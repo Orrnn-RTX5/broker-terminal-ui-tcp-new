@@ -1558,6 +1558,13 @@ func classifyBrokerRoute(kind AppKind, r *http.Request) (service string, rewritt
 		return "manager", p, true
 	}
 
+	// Unified cross-device workspace sync (/api/v2/workspace/*) and live algo control
+	// (/api/v2/algo/*) always route directly to rtx5-gateway (:8090) across all broker apps.
+	if p == "/api/v2/workspace" || strings.HasPrefix(p, "/api/v2/workspace/") ||
+		p == "/api/v2/algo" || strings.HasPrefix(p, "/api/v2/algo/") {
+		return "gateway", p, true
+	}
+
 	// Normalize GET /api/v2/orders/pending?account_login={login} -> /api/v2/orders/pending/{login}
 	// so Manager UI's fetchPendingOrders(accountLogin) hits gateway's GET /api/v2/orders/pending/{login}.
 	if r.Method == http.MethodGet && p == "/api/v2/orders/pending" && r.URL != nil {
@@ -1747,7 +1754,15 @@ func (c *DesktopClient) serveEmbeddedSPA(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if ctype := mime.TypeByExtension(path.Ext(cleanPath)); ctype != "" {
+	var ctype string
+	switch strings.ToLower(path.Ext(cleanPath)) {
+	case ".wasm":
+		// Enforce RFC-standard MIME regardless of Windows Registry overrides.
+		ctype = "application/wasm"
+	default:
+		ctype = mime.TypeByExtension(path.Ext(cleanPath))
+	}
+	if ctype != "" {
 		w.Header().Set("Content-Type", ctype)
 	}
 	if rs, ok := f.(io.ReadSeeker); ok {

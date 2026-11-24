@@ -2,7 +2,7 @@ import { useDesktopUpdater } from '../../hooks/useDesktopUpdater';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import React, { useCallback, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import ReactDOM from 'react-dom';
-import { Bug, Menu as MenuIcon } from 'lucide-react';
+import { Bot, Bug, Menu as MenuIcon, Play } from 'lucide-react';
 import { Icon, type IconName } from '../ui/Icon';
 import { RetainedLazyFeature } from '../../startup/RetainedLazyFeature';
 import { FileMenu } from './FileMenu';
@@ -23,6 +23,7 @@ import { useDrawingSidebarStore } from '../../store/useDrawingSidebarStore';
 import { useTerminalBarsStore } from '../../store/useTerminalBarsStore';
 import { TERMINAL_RESOLUTION_PRESETS, useTerminalResolutionStore } from '../../store/useTerminalResolutionStore';
 import { isUnavailableDockSection, lockedTerminalTool, unavailableDockSections } from '../../config/terminalToolAvailability';
+import { openBottomDockTab, type BottomDockNavigationTab } from '../../services/bottomDockNavigation';
 import { supportedLanguages } from '../../config/supportedLanguages';
 import { changeInterfaceLanguage } from '../../i18n';
 import { getTerminalShortcutHint, runTerminalShortcutAction } from '../../services/shortcutCatalog';
@@ -38,6 +39,18 @@ import { optionsFeature, symbolsFeature, loginFeature, chartPropertiesFeature, c
 const OptionsDialog = optionsFeature.Component;
 const SymbolsDialog = symbolsFeature.Component;
 const LoginDialog = loginFeature.Component;
+
+const openBottomDockSection = (tab: 'Strategy Tester' | 'Script Editor' | 'Visual Replay' | 'Live Bots'): void => {
+    try {
+        if (typeof useDockLayoutStore.getState().addPanel === 'function') {
+            openBottomDockTab(tab as unknown as BottomDockNavigationTab);
+            return;
+        }
+    } catch {
+        // Fall through to window event fallback in isolated test harnesses.
+    }
+    window.dispatchEvent(new CustomEvent('rtx:open-bottom-dock-tab', { detail: { tab } }));
+};
 
 interface MenuItem {
     label: string;
@@ -564,7 +577,14 @@ export const MenuBar = ({
             { label: t('menu.view.dataWindow'), icon: <Icon name="data-window" size="sm" />, ...terminalShortcut('view.data-window') },
             { label: t('menu.view.navigator'), icon: <Icon name="compass" size="sm" />, ...terminalShortcut('view.navigator') },
             { label: t('menu.view.toolbox'), icon: <Icon name="terminal" size="sm" />, ...terminalShortcut('view.terminal') },
-            { label: t('menu.view.strategyTester'), icon: <Icon name="strategy-tester" size="sm" />, ...lockedTerminalTool('strategyTester') },
+            {
+                label: t('menu.view.strategyTester'),
+                icon: <Icon name="strategy-tester" size="sm" />,
+                action: () => {
+                    openBottomDockSection('Strategy Tester');
+                    closeMenu();
+                },
+            },
             { divider: true, label: '' },
             { label: t('menu.view.fullScreen'), icon: <Icon name="layout-template" size="sm" />, action: () => { if (!document.fullscreenElement) { document.documentElement.requestFullscreen().catch(() => { }); } else { document.exitFullscreen().catch(() => { }); } setActiveMenu(null); } }
         ],
@@ -700,12 +720,36 @@ export const MenuBar = ({
             {
                 label: t('menu.tools.strategyTester'),
                 icon: <Icon name="activity" size="sm" />,
-                ...lockedTerminalTool('strategyTester'),
+                action: () => {
+                    openBottomDockSection('Strategy Tester');
+                    closeMenu();
+                },
             },
             {
                 label: t('menu.tools.scriptEditor'),
-                icon: <Icon name="credit-card" size="sm" />,
-                ...lockedTerminalTool('scriptEditor'),
+                icon: <Icon name="code" size="sm" />,
+                action: () => {
+                    openBottomDockSection('Script Editor');
+                    closeMenu();
+                },
+            },
+            {
+                label: 'Visual Replay',
+                translateLabel: false,
+                icon: <Play size={14} aria-hidden="true" />,
+                action: () => {
+                    openBottomDockSection('Visual Replay');
+                    closeMenu();
+                },
+            },
+            {
+                label: 'Live Algo Bots',
+                translateLabel: false,
+                icon: <Bot size={14} aria-hidden="true" />,
+                action: () => {
+                    openBottomDockSection('Live Bots');
+                    closeMenu();
+                },
             },
             {
                 label: t('menu.tools.agentsManager'),

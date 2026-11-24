@@ -3,9 +3,53 @@
  * Calculates and manages technical indicators using background Web Workers
  */
 
-import type { IChartApi, ISeriesApi, Time } from 'lightweight-charts';
+import type { IChartApi, ISeriesApi, SeriesType, Time } from 'lightweight-charts';
 import { LineSeries } from 'lightweight-charts';
 import { getWorkerManager } from './aggregationWorkerManager';
+import { getActiveChartSource } from './activeChartSource';
+import { OrrnnIndicatorHost, type HostedIndicatorEntry } from '../features/orrnn-editor/orrnnIndicatorHost';
+import type { BarInput, IWorkspaceSyncAdapter, TickInput } from '../features/orrnn-editor/orrnnTypes';
+
+export interface ChartIndicatorBridge {
+  contextId: string;
+  getSymbol: () => string;
+  getTimeframe: () => string;
+  getIndicatorManager: () => IndicatorManager;
+  getOrrnnHost: () => OrrnnIndicatorHost;
+}
+
+const chartIndicatorBridges = new Map<string, ChartIndicatorBridge>();
+const chartIndicatorBridgeListeners = new Set<() => void>();
+
+const notifyChartIndicatorBridges = (): void => {
+  chartIndicatorBridgeListeners.forEach((listener) => listener());
+};
+
+export const registerChartIndicatorBridge = (bridge: ChartIndicatorBridge): (() => void) => {
+  chartIndicatorBridges.set(bridge.contextId, bridge);
+  notifyChartIndicatorBridges();
+  return () => {
+    if (chartIndicatorBridges.get(bridge.contextId) !== bridge) return;
+    chartIndicatorBridges.delete(bridge.contextId);
+    notifyChartIndicatorBridges();
+  };
+};
+
+export const getActiveChartIndicatorBridge = (): ChartIndicatorBridge | null => {
+  const activeId = getActiveChartSource()?.id;
+  if (activeId && chartIndicatorBridges.has(activeId)) {
+    return chartIndicatorBridges.get(activeId) ?? null;
+  }
+  const all = Array.from(chartIndicatorBridges.values());
+  return all.length > 0 ? all[all.length - 1] : null;
+};
+
+export const subscribeChartIndicatorBridge = (listener: () => void): (() => void) => {
+  chartIndicatorBridgeListeners.add(listener);
+  return () => {
+    chartIndicatorBridgeListeners.delete(listener);
+  };
+};
 
 export interface IndicatorConfig {
   id: string;
@@ -30,10 +74,119 @@ export class IndicatorManager {
   private indicatorSeries: Map<string, ISeriesApi<any>> = new Map();
   private indicatorValues: Map<string, Map<number, number>> = new Map();
   private chart: IChartApi | null = null;
+  private rx5BaseSeries: ISeriesApi<SeriesType, Time> | null = null;
+  private rx5Host: OrrnnIndicatorHost | null = null;
+  private rx5SyncUnsub: (() => void) | null = null;
   private ohlcData: OHLCData[] = [];
   private hidden = false;
 
   constructor() { }
+
+  private toRx5Bars(data: OHLCData[] = this.ohlcData): BarInput[] {
+    const out: BarInput[] = [];
+    for (let i = 0; i < data.length; i++) {
+      const bar = data[i];
+      const timeSec = Number(bar.time);
+      if (!Number.isFinite(timeSec)) continue;
+      out.push({
+        time: timeSec,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume ?? 0,
+        barIndex: i,
+        isBarClosed: i < data.length - 1,
+      });
+    }
+    return out;
+  }
+
+  /** Lazily initialize the multi-pane .rx5 indicator host for this chart. */
+  ensureRx5Host(): OrrnnIndicatorHost {
+    if (!this.rx5Host) {
+      this.rx5Host = new OrrnnIndicatorHost();
+      if (this.chart) {
+        this.rx5Host.setChart(this.chart, this.rx5BaseSeries);
+      }
+      if (this.ohlcData.length > 0) {
+        this.rx5Host.setBars(this.toRx5Bars());
+      }
+    }
+    return this.rx5Host;
+  }
+
+  /** Bind LWC chart and Pane-0 base series to the multi-pane .rx5 host. */
+  setRx5Chart(chart: IChartApi | null, baseSeries?: ISeriesApi<SeriesType, Time> | null): void {
+    this.chart = chart;
+    this.rx5BaseSeries = baseSeries ?? null;
+    this.rx5Host?.setChart(chart, this.rx5BaseSeries);
+  }
+
+  /** Attach or detach WorkspaceSync adapter (EventKind = 8) on the .rx5 host. */
+  attachRx5WorkspaceSync(syncAdapter: IWorkspaceSyncAdapter | null): () => void {
+    this.rx5SyncUnsub?.();
+    this.rx5SyncUnsub = null;
+    if (!syncAdapter) {
+      return () => undefined;
+    }
+    const unsub = this.ensureRx5Host().attachWorkspaceSync(syncAdapter);
+    this.rx5SyncUnsub = unsub;
+    return () => {
+      unsub();
+      if (this.rx5SyncUnsub === unsub) {
+        this.rx5SyncUnsub = null;
+      }
+    };
+  }
+
+  addRx5Indicator(params: Parameters<OrrnnIndicatorHost['addOrReplaceIndicator']>[0]): Promise<HostedIndicatorEntry> {
+    return this.ensureRx5Host().addOrReplaceIndicator({
+      ...params,
+      bars: params.bars ?? (this.ohlcData.length > 0 ? this.toRx5Bars() : undefined),
+    });
+  }
+
+  updateRx5Indicator(
+    instanceId: string,
+    inputs: Record<string, number | boolean | string>,
+    visible?: boolean,
+    opts?: { skipSync?: boolean },
+  ): Promise<HostedIndicatorEntry | null> {
+    if (!this.rx5Host) return Promise.resolve(null);
+    return this.rx5Host.updateIndicator(instanceId, inputs, visible, opts);
+  }
+
+  removeRx5Indicator(instanceId: string, opts?: { skipSync?: boolean }): Promise<void> {
+    if (!this.rx5Host) return Promise.resolve();
+    return this.rx5Host.removeIndicator(instanceId, opts);
+  }
+
+  getRx5Indicators(): HostedIndicatorEntry[] {
+    return this.rx5Host ? this.rx5Host.getIndicators() : [];
+  }
+
+  subscribeRx5Indicators(listener: () => void): () => void {
+    return this.ensureRx5Host().subscribe(listener);
+  }
+
+  stepRx5Bar(bar: BarInput): Promise<void> {
+    if (!this.rx5Host || this.rx5Host.getIndicators().length === 0) return Promise.resolve();
+    return this.rx5Host.stepBar(bar);
+  }
+
+  stepRx5Tick(tick: TickInput): Promise<void> {
+    if (!this.rx5Host || this.rx5Host.getIndicators().length === 0) return Promise.resolve();
+    return this.rx5Host.stepTick(tick);
+  }
+
+  disposeRx5Host(): void {
+    this.rx5SyncUnsub?.();
+    this.rx5SyncUnsub = null;
+    this.rx5Host?.dispose();
+    this.rx5Host = null;
+    this.rx5BaseSeries = null;
+  }
 
   /** Chart-level visibility gate ("Hide indicators"); stacks with per-indicator visibility. */
   setHidden(hidden: boolean): void {
@@ -78,6 +231,10 @@ export class IndicatorManager {
    */
   setChart(chart: IChartApi | null): void {
     this.chart = chart;
+    if (!chart) {
+      this.rx5BaseSeries = null;
+    }
+    this.rx5Host?.setChart(chart, this.rx5BaseSeries);
   }
 
   /**
@@ -85,6 +242,13 @@ export class IndicatorManager {
    */
   setOHLCData(data: OHLCData[]): void {
     this.ohlcData = data;
+    if (this.rx5Host) {
+      const bars = this.toRx5Bars(data);
+      this.rx5Host.setBars(bars);
+      if (bars.length > 0 && this.rx5Host.getIndicators().length > 0) {
+        void this.rx5Host.stepBar(bars[bars.length - 1]);
+      }
+    }
     this.recalculateAll();
   }
 
@@ -419,6 +583,11 @@ export class IndicatorManager {
     this.indicators.forEach((_, id) => {
       this.removeIndicator(id);
     });
+    if (this.rx5Host) {
+      for (const entry of this.rx5Host.getIndicators()) {
+        void this.rx5Host.removeIndicator(entry.instanceId, { skipSync: true });
+      }
+    }
   }
 
   /**

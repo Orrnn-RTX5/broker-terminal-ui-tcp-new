@@ -1,3 +1,7 @@
+// Package main: DEPRECATED legacy local-disk drawing sync shim (/api/fix/drawings* and
+// /__rtx5_drawing_ws). Retained only for pre-STEP-10 clients until chart sync migrates
+// to rtx5-gateway's PostgreSQL-backed /api/v2/workspace/* endpoints and EventKind = 8.
+// Never intercept /api/v2/workspace/* or /api/v2/algo/* in this file or serveHTTP.
 package main
 
 import (

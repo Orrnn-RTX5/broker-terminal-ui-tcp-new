@@ -1,8 +1,6 @@
 // These services have no connected implementation in this terminal. Keep every
 // entry point locked until the corresponding service/runtime is integrated.
 export const unavailableTerminalTools = {
-    strategyTester: 'Strategy testing is currently unavailable. A connected strategy testing engine is required.',
-    scriptEditor: 'Script editing is currently unavailable. The scripting environment is not connected.',
     agentsManager: 'Agents Manager is currently unavailable. No automation agents are connected.',
     taskManager: 'Task Manager is currently unavailable. No automation runtime is connected.',
     globalVariables: 'Global Variables is currently unavailable. No automation runtime is connected.',
@@ -11,8 +9,26 @@ export const unavailableTerminalTools = {
     cloudHosting: 'RTX5 Cloud Hosting is currently unavailable. The hosting service is not connected.',
 } as const;
 
-export function lockedTerminalTool(tool: keyof typeof unavailableTerminalTools) {
-    return { disabled: true, unavailableReason: unavailableTerminalTools[tool] } as const;
+export const unlockedTerminalTools = {
+    strategyTester: 'Strategy Tester',
+    scriptEditor: 'Script Editor',
+} as const;
+
+export type UnavailableTerminalToolKey = keyof typeof unavailableTerminalTools;
+export type UnlockedTerminalToolKey = keyof typeof unlockedTerminalTools;
+
+export function isUnavailableTerminalTool(tool: string): tool is UnavailableTerminalToolKey {
+    return Object.prototype.hasOwnProperty.call(unavailableTerminalTools, tool);
+}
+
+export function lockedTerminalTool(tool: UnavailableTerminalToolKey | UnlockedTerminalToolKey) {
+    if (isUnavailableTerminalTool(tool)) {
+        return { disabled: true, unavailableReason: unavailableTerminalTools[tool] } as const;
+    }
+    return {
+        disabled: true,
+        unavailableReason: `${unlockedTerminalTools[tool]} opens from the application menu bar or bottom dock tabs.`,
+    } as const;
 }
 
 // Bottom-dock sections from Mailbox through Experts have no connected service (News is connected).

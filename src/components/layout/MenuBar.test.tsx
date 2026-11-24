@@ -218,7 +218,7 @@ describe('unavailable terminal services', () => {
         };
         openTools();
         const dispatchSpy = vi.spyOn(window, 'dispatchEvent');
-        for (const key of ['strategyTester', 'scriptEditor', 'agentsManager', 'taskManager', 'globalVariables', 'marketplace', 'signalsHub', 'cloudHosting']) {
+        for (const key of ['agentsManager', 'taskManager', 'globalVariables', 'marketplace', 'signalsHub', 'cloudHosting']) {
             const item = screen.getByRole('menuitem', { name: `menu.tools.${key}` });
             expect(item).toBeDisabled();
             expect(item).toHaveAttribute('aria-disabled', 'true');
@@ -231,6 +231,19 @@ describe('unavailable terminal services', () => {
             fireEvent.keyDown(item, { key: ' ' });
         }
         expect(dispatchSpy).not.toHaveBeenCalled();
+
+        for (const [key, expectedTab] of [['strategyTester', 'Strategy Tester'], ['scriptEditor', 'Script Editor']] as const) {
+            const unlockedItem = screen.getByRole('menuitem', { name: `menu.tools.${key}` });
+            expect(unlockedItem).toBeEnabled();
+            fireEvent.click(unlockedItem);
+            expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                type: 'rtx:open-bottom-dock-tab',
+                detail: { tab: expectedTab },
+            }));
+            openTools();
+        }
+        dispatchSpy.mockClear();
+
         const newOrder = screen.getByRole('menuitem', { name: 'menu.tools.newOrder' });
         expect(newOrder).toBeEnabled();
         fireEvent.click(newOrder);
@@ -242,11 +255,18 @@ describe('unavailable terminal services', () => {
         expect(await screen.findByRole('dialog', { name: 'Options' })).toBeInTheDocument();
     }, menuInteractionTimeoutMs);
 
-    it('also locks duplicate service entries under desktop View and Help', () => {
+    it('opens integrated Strategy Tester from desktop View while locking duplicate unsupported services under Help', () => {
         installElectronBridge();
         render(<MenuBar />);
+        const dispatchSpy = vi.spyOn(window, 'dispatchEvent');
         fireEvent.click(screen.getByRole('menuitem', { name: 'View' }));
-        expect(screen.getByRole('menuitem', { name: 'menu.view.strategyTester' })).toBeDisabled();
+        const viewStrategyTester = screen.getByRole('menuitem', { name: 'menu.view.strategyTester' });
+        expect(viewStrategyTester).toBeEnabled();
+        fireEvent.click(viewStrategyTester);
+        expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'rtx:open-bottom-dock-tab',
+            detail: { tab: 'Strategy Tester' },
+        }));
         fireEvent.click(screen.getByRole('menuitem', { name: 'Help' }));
         for (const key of ['marketplace', 'signals', 'cloudHosting']) {
             expect(screen.getByRole('menuitem', { name: `menu.help.${key}` })).toBeDisabled();

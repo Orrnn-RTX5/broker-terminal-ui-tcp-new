@@ -57,6 +57,7 @@ export const FRAME_BINARY_CANDLE_BATCH = 0x22;
 export const FRAME_BINARY_MARKET_DATA_EXT = 0x23;
 export const FRAME_BINARY_DEPTH_BATCH = 0x24;
 export const FRAME_BINARY_TRADE_EVENT = 0x3A;
+export const WORKSPACE_SYNC_EVENT_KIND = 8;
 
 export const BINARY_SYMBOL_MAX_BYTES = 16;
 export const BINARY_TICK_RECORD_SIZE = 48;
@@ -121,10 +122,20 @@ export interface DecodedBinaryTradeEvent {
   rawText: string;
 }
 
+export interface DecodedWorkspaceSyncEvent {
+  eventKind: typeof WORKSPACE_SYNC_EVENT_KIND; // 8=workspace_sync
+  accountLogin: number;
+  timestampMs: number;
+  channel: string;   // e.g. "workspace.demo.200001"
+  payload: unknown;  // parsed JSON payload from UTF-8 Data bytes
+  rawText: string;
+}
+
 type BinaryTickListener = (tick: DecodedBinaryTick) => void;
 type BinaryCandleListener = (candle: DecodedBinaryCandle) => void;
 type BinaryDepthListener = (depth: DecodedBinaryDepth) => void;
 export type BinaryTradeEventListener = (ev: DecodedBinaryTradeEvent) => void;
+export type WorkspaceSyncEventListener = (ev: DecodedWorkspaceSyncEvent) => void;
 type StreamStateListener = (connected: boolean) => void;
 
 const textDecoder = new TextDecoder();
@@ -273,18 +284,35 @@ export async function fetchBinaryCandles(
   return decodeRawBinaryCandlesBuffer(buffer, timeframe);
 }
 
-export function decodeBinaryTradeEvent(payload: Uint8Array): DecodedBinaryTradeEvent | null {
+interface RawBinaryEventEnvelope {
+  eventKind: number;
+  accountLogin: number;
+  timestampMs: number;
+  channel: string;
+  rawText: string;
+}
+
+function decodeRawBinaryEventEnvelope(
+  payload: Uint8Array,
+  expectedEventKind?: number,
+): RawBinaryEventEnvelope | null {
   if (!payload || payload.byteLength < BINARY_TRADE_EVENT_MIN_SIZE || payload[0] !== 1) {
     return null;
   }
 
-  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
   const eventKind = payload[1];
-  // dealing begin
-  if (eventKind === DEALING_WIRE_TRADE_EVENT_KIND) {
+  if (expectedEventKind !== undefined) {
+    if (eventKind !== expectedEventKind) {
+      return null;
+    }
+  } else if (
+    eventKind === DEALING_WIRE_TRADE_EVENT_KIND
+    || eventKind === WORKSPACE_SYNC_EVENT_KIND
+  ) {
     return null;
   }
-  // dealing end
+
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
   const accountLogin = Number(view.getBigInt64(2, true));
   const timestampMs = Number(view.getBigInt64(10, true));
   const channelLen = view.getUint16(18, true);
@@ -303,20 +331,63 @@ export function decodeBinaryTradeEvent(payload: Uint8Array): DecodedBinaryTradeE
   const rawText = textDecoder.decode(
     payload.subarray(22 + channelLen, 22 + channelLen + dataLen),
   );
-  let parsedPayload: unknown = rawText;
-  try {
-    parsedPayload = JSON.parse(rawText);
-  } catch {
-    parsedPayload = rawText;
-  }
 
   return {
     eventKind,
     accountLogin,
     timestampMs,
     channel,
-    payload: parsedPayload,
     rawText,
+  };
+}
+
+export function decodeBinaryTradeEvent(payload: Uint8Array): DecodedBinaryTradeEvent | null {
+  const env = decodeRawBinaryEventEnvelope(payload);
+  if (!env) {
+    return null;
+  }
+
+  let parsedPayload: unknown = env.rawText;
+  try {
+    parsedPayload = JSON.parse(env.rawText);
+  } catch {
+    parsedPayload = env.rawText;
+  }
+
+  return {
+    eventKind: env.eventKind,
+    accountLogin: env.accountLogin,
+    timestampMs: env.timestampMs,
+    channel: env.channel,
+    payload: parsedPayload,
+    rawText: env.rawText,
+  };
+}
+
+/**
+ * Decodes an incoming `0x3A` `EventKind = 8` (`WORKSPACE_SYNC_EVENT_KIND`) frame payload.
+ * Requires valid UTF-8 JSON bytes and returns `null` for non-8 kinds or malformed JSON.
+ */
+export function decodeWorkspaceSyncEvent(payload: Uint8Array): DecodedWorkspaceSyncEvent | null {
+  const env = decodeRawBinaryEventEnvelope(payload, WORKSPACE_SYNC_EVENT_KIND);
+  if (!env || env.rawText.length === 0) {
+    return null;
+  }
+
+  let parsedPayload: unknown;
+  try {
+    parsedPayload = JSON.parse(env.rawText);
+  } catch {
+    return null;
+  }
+
+  return {
+    eventKind: WORKSPACE_SYNC_EVENT_KIND,
+    accountLogin: env.accountLogin,
+    timestampMs: env.timestampMs,
+    channel: env.channel,
+    payload: parsedPayload,
+    rawText: env.rawText,
   };
 }
 
@@ -496,6 +567,7 @@ class BinaryTcpMarketStream {
   private readonly candleListeners = new Map<string, Set<BinaryCandleListener>>();
   private readonly depthListeners = new Map<string, Set<BinaryDepthListener>>();
   private readonly tradeEventListeners = new Set<BinaryTradeEventListener>();
+  private readonly workspaceSyncListeners = new Set<WorkspaceSyncEventListener>();
   private readonly stateListeners = new Set<StreamStateListener>();
 
   // While a Binary TCP order is in flight, coalesce UI listener notifications
@@ -791,6 +863,18 @@ class BinaryTcpMarketStream {
     };
   }
 
+  public onWorkspaceSyncEvent(listener: WorkspaceSyncEventListener): () => void {
+    const wasEmpty = this.workspaceSyncListeners.size === 0;
+    this.workspaceSyncListeners.add(listener);
+    this.ensureStarted();
+    if (wasEmpty && this.connected) {
+      this.syncAccountSubscription();
+    }
+    return () => {
+      this.workspaceSyncListeners.delete(listener);
+    };
+  }
+
   public onStateChange(listener: StreamStateListener): () => void {
     this.stateListeners.add(listener);
     listener(this.connected);
@@ -807,6 +891,7 @@ class BinaryTcpMarketStream {
       || this.candleListeners.size > 0
       || this.depthListeners.size > 0
       || this.tradeEventListeners.size > 0
+      || this.workspaceSyncListeners.size > 0
       || this.stateListeners.size > 0
     );
   }
@@ -1182,6 +1267,21 @@ class BinaryTcpMarketStream {
       return;
     }
     // dealing end
+    if (
+      payloadLen >= 2
+      && buf[payloadOffset] === 1
+      && buf[payloadOffset + 1] === WORKSPACE_SYNC_EVENT_KIND
+    ) {
+      if (this.workspaceSyncListeners.size === 0) return;
+      const decodedSync = decodeWorkspaceSyncEvent(
+        buf.subarray(payloadOffset, payloadOffset + payloadLen),
+      );
+      if (!decodedSync) return;
+      this.workspaceSyncListeners.forEach((cb) => {
+        try { cb(decodedSync); } catch { /* ignore */ }
+      });
+      return;
+    }
     if (this.tradeEventListeners.size === 0) return;
     const decoded = decodeBinaryTradeEvent(buf.subarray(payloadOffset, payloadOffset + payloadLen));
     if (!decoded) return;
@@ -1465,6 +1565,12 @@ export function subscribeTradeEvents(
   listener: (ev: DecodedBinaryTradeEvent) => void,
 ): () => void {
   return binaryTcpMarketStream.subscribeTradeEvents(listener);
+}
+
+export function onWorkspaceSyncEvent(
+  listener: WorkspaceSyncEventListener,
+): () => void {
+  return binaryTcpMarketStream.onWorkspaceSyncEvent(listener);
 }
 
 

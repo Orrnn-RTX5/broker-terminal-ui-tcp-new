@@ -3,6 +3,10 @@ import type { RefObject } from 'react';
 import type { IChartApi, ISeriesApi, Time } from 'lightweight-charts';
 import { formatTradingChartCrosshairLabel } from '../utils/chartTimeFormat';
 import { formatChartAxisPrice } from '../utils/chartPriceScale';
+import {
+  resolveChartPaneLayoutAtY,
+  resolveChartPaneLayouts,
+} from '../utils/chartOverlayGeometryPrimitive';
 
 interface CursorState {
   x: number;
@@ -172,9 +176,22 @@ export function useCrosshair({
       const timeScale = chart.timeScale();
       const priceScaleWidth = chart.priceScale('right').width();
       const timeScaleHeight = timeScale.height();
-      const plotWidth = Math.max(0, containerWidth - priceScaleWidth);
-      const plotHeight = Math.max(0, containerHeight - timeScaleHeight);
-      if (rawX < 0 || rawX >= plotWidth || y < 0 || y >= plotHeight) {
+      const fallbackPlotWidth = Math.max(0, containerWidth - priceScaleWidth);
+      const fallbackPlotHeight = Math.max(0, containerHeight - timeScaleHeight);
+      const paneLayouts = resolveChartPaneLayouts(
+        chart,
+        series,
+        containerWidth,
+        containerHeight,
+        container,
+      );
+      const activePane = resolveChartPaneLayoutAtY(paneLayouts, y);
+      const lastPane = paneLayouts[paneLayouts.length - 1];
+      const totalPlotHeight = lastPane
+        ? Math.max(0, lastPane.top + lastPane.height)
+        : fallbackPlotHeight;
+      const plotWidth = activePane?.width ?? paneLayouts[0]?.width ?? fallbackPlotWidth;
+      if (rawX < 0 || rawX >= plotWidth || y < 0 || y >= totalPlotHeight) {
         hideAll();
         return;
       }
@@ -182,15 +199,19 @@ export function useCrosshair({
       const vertLine = vertLineRef.current;
       if (vertLine) {
         vertLine.style.opacity = '1';
-        vertLine.style.height = `${plotHeight}px`;
+        vertLine.style.height = `${totalPlotHeight}px`;
         vertLine.style.transform = `translate3d(${Math.round(rawX)}px,0,0)`;
       }
 
       const horizLine = horizLineRef.current;
       if (horizLine) {
-        horizLine.style.opacity = '1';
-        horizLine.style.width = `${plotWidth}px`;
-        horizLine.style.transform = `translate3d(0,${Math.round(y)}px,0)`;
+        if (!activePane) {
+          horizLine.style.opacity = '0';
+        } else {
+          horizLine.style.opacity = '1';
+          horizLine.style.width = `${activePane.width}px`;
+          horizLine.style.transform = `translate3d(0,${Math.round(y)}px,0)`;
+        }
       }
 
       // The pointer glyph is a native CSS cursor. Keeping it out of this RAF
@@ -220,17 +241,35 @@ export function useCrosshair({
 
       const priceLabel = priceLabelRef.current;
       if (priceLabel) {
-        const price = series.coordinateToPrice(y);
-        if (price === null) {
+        const activeSeries = activePane?.primarySeries ?? (paneLayouts.length <= 1 ? series : null);
+        if (!activePane || !activeSeries) {
           priceLabel.style.opacity = '0';
         } else {
-          const text = formatChartAxisPrice(price, latestDigits);
-          if (priceLabel.textContent !== text) priceLabel.textContent = text;
-          priceLabel.style.opacity = '1';
-          const labelWidth = priceScaleWidth;
-          priceLabel.style.width = `${labelWidth}px`;
-          const halfHeight = (priceLabel.offsetHeight || 20) / 2;
-          priceLabel.style.transform = `translate3d(${containerWidth - labelWidth}px,${y - halfHeight}px,0)`;
+          const paneLocalY = y - activePane.top;
+          const price = activeSeries.coordinateToPrice(paneLocalY);
+          if (price === null) {
+            priceLabel.style.opacity = '0';
+          } else {
+            let paneDigits = latestDigits;
+            if (activeSeries !== series) {
+              try {
+                const precision = (activeSeries.options?.() as { priceFormat?: { precision?: number } } | undefined)
+                  ?.priceFormat?.precision;
+                if (typeof precision === 'number' && Number.isFinite(precision)) {
+                  paneDigits = precision;
+                }
+              } catch {
+                // Ignore mock series without options().
+              }
+            }
+            const text = formatChartAxisPrice(price, paneDigits);
+            if (priceLabel.textContent !== text) priceLabel.textContent = text;
+            priceLabel.style.opacity = '1';
+            const labelWidth = activePane.priceScaleWidth || priceScaleWidth;
+            priceLabel.style.width = `${labelWidth}px`;
+            const halfHeight = (priceLabel.offsetHeight || 20) / 2;
+            priceLabel.style.transform = `translate3d(${containerWidth - labelWidth}px,${y - halfHeight}px,0)`;
+          }
         }
       }
     };

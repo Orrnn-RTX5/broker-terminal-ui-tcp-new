@@ -530,3 +530,85 @@ export const resolveOpenOrderTargetSymbol = (
       ?? readSymbolName(symbols.selectedSymbol),
     lastUsedSymbol: symbols.lastUsedSymbol,
   });
+
+/** Direct selector for the automation settings slice. */
+export const selectAutomationSettings = (state: SettingsState): AutomationSettings =>
+  state.automation;
+
+/** Return true when automated strategy execution is enabled in terminal settings. */
+export const isAutomationAllowed = (
+  automation: Pick<AutomationSettings, 'enableStrategies'>,
+): boolean => automation.enableStrategies === true;
+
+/** Return true when strategies should be disabled upon switching accounts. */
+export const shouldDisableStrategiesOnAccountChange = (
+  automation: Pick<AutomationSettings, 'enableStrategies' | 'disableOnAccountChange'>,
+): boolean => automation.enableStrategies && automation.disableOnAccountChange;
+
+/** Return true when strategies should be disabled upon switching profiles. */
+export const shouldDisableStrategiesOnProfileChange = (
+  automation: Pick<AutomationSettings, 'enableStrategies' | 'disableOnProfileChange'>,
+): boolean => automation.enableStrategies && automation.disableOnProfileChange;
+
+/** Return true when strategies should be disabled upon changing symbol/timeframe. */
+export const shouldDisableStrategiesOnChartChange = (
+  automation: Pick<AutomationSettings, 'enableStrategies' | 'disableOnChartChange'>,
+): boolean => automation.enableStrategies && automation.disableOnChartChange;
+
+/** Check whether an outbound HTTP(S) WebRequest target is permitted by automation settings. */
+export const isWebRequestAllowed = (
+  automation: Pick<AutomationSettings, 'allowWebRequest' | 'allowedURLs'>,
+  rawUrl: string,
+): boolean => {
+  if (!automation.allowWebRequest) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  if (automation.allowedURLs.length === 0) return true;
+  const normalizedTarget = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+  return automation.allowedURLs.some((entry) => {
+    try {
+      const allowed = new URL(entry);
+      const normalizedAllowed = `${allowed.origin}${allowed.pathname}`.replace(/\/+$/, '');
+      return normalizedTarget === normalizedAllowed || normalizedTarget.startsWith(`${normalizedAllowed}/`);
+    } catch {
+      return false;
+    }
+  });
+};
+
+/**
+ * Enforce `disableOnAccountChange` when the committed account scope switches.
+ * Returns true if automated strategies were active and have been disabled.
+ */
+export const applyAccountChangeAutomationGuard = (): boolean => {
+  const { automation, updateAutomationSettings } = useSettingsStore.getState();
+  if (!shouldDisableStrategiesOnAccountChange(automation)) return false;
+  updateAutomationSettings({ enableStrategies: false });
+  return true;
+};
+
+/**
+ * Subscribe to committed account scope changes and enforce `disableOnAccountChange`.
+ * Only transitions between two distinct identified scopes trigger the guard.
+ */
+export const bindAutomationSessionGuard = (
+  getScopeKey: () => string,
+  subscribeScopeChange: (listener: () => void) => () => void,
+  onDisabled?: (previousScope: string, nextScope: string) => void,
+): (() => void) => {
+  let previousScope = getScopeKey();
+  return subscribeScopeChange(() => {
+    const nextScope = getScopeKey();
+    if (previousScope && nextScope && nextScope !== previousScope) {
+      if (applyAccountChangeAutomationGuard()) {
+        onDisabled?.(previousScope, nextScope);
+      }
+    }
+    previousScope = nextScope;
+  });
+};

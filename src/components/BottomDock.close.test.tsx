@@ -227,4 +227,69 @@ describe('Toolbox header close control', () => {
         expect(allBtn).not.toHaveClass('active-tab');
         expect(tradeTab).toHaveClass('active-tab');
     });
+
+    it('mounts Script Editor, Strategy Tester, Visual Replay, and Live Bots tabs cleanly via tab clicks, navigation events, and TOGGLE_STRATEGY_TESTER', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ bots: [], scripts: [], rev: 0, consented: false }),
+            json: async () => ({ bots: [], scripts: [], rev: 0, consented: false }),
+        } as unknown as Response);
+
+        try {
+            render(
+                <BottomDock
+                    height={300}
+                    onClosePosition={vi.fn()}
+                    onModifyPosition={vi.fn()}
+                />,
+            );
+
+            await act(async () => {
+                fireEvent.click(screen.getByRole('button', { name: /^Script Editor/ }));
+            });
+            expect(await screen.findByRole('button', { name: /Compile/ })).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: /^Script Editor/ })).toHaveClass('active-tab');
+
+            await act(async () => {
+                fireEvent.click(screen.getByRole('button', { name: /^Strategy Tester/ }));
+            });
+            expect(await screen.findByRole('button', { name: /Optimization/i })).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: /^Strategy Tester/ })).toHaveClass('active-tab');
+
+            await act(async () => {
+                fireEvent.click(screen.getByRole('button', { name: /^Visual Replay/ }));
+            });
+            expect(await screen.findByText(/Replay/i)).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: /^Visual Replay/ })).toHaveClass('active-tab');
+
+            await act(async () => {
+                fireEvent.click(screen.getByRole('button', { name: /^Live Bots/ }));
+            });
+            expect(await screen.findByTestId('algo-consent-status-button')).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: /^Live Bots/ })).toHaveClass('active-tab');
+
+            await act(async () => {
+                window.dispatchEvent(new CustomEvent('rtx:open-orrnn-script', {
+                    detail: {
+                        scriptId: 'ema-cross-overlay',
+                        name: 'Orrnn EMA Cross',
+                        source: '//@orrnn=1\nindicator("Orrnn EMA Cross", overlay = true)\nplot(close)\n',
+                    },
+                }));
+            });
+            expect(screen.getByRole('button', { name: /^Script Editor/ })).toHaveClass('active-tab');
+
+            const { commandBus } = await import('../services/commandBus');
+            await act(async () => {
+                commandBus.dispatch({ type: 'TOGGLE_STRATEGY_TESTER' });
+            });
+            expect(screen.getByRole('button', { name: /^Strategy Tester/ })).toHaveClass('active-tab');
+            await act(async () => {
+                await new Promise((r) => setTimeout(r, 20));
+            });
+        } finally {
+            fetchSpy.mockRestore();
+        }
+    });
 });

@@ -19,6 +19,11 @@ import {
     useServerSettings,
     useSettingsStore,
     useTradeSettings,
+    selectAutomationSettings,
+    shouldDisableStrategiesOnAccountChange,
+    applyAccountChangeAutomationGuard,
+    bindAutomationSessionGuard,
+    isWebRequestAllowed,
 } from './useSettingsStore';
 
 beforeEach(() => {
@@ -106,5 +111,46 @@ describe('settings hook interface contract', () => {
         expect(automation.result.current).toBe(state.automation);
         expect(notifications.result.current).toBe(state.notifications);
         expect(shortcuts.result.current).toBe(state.keyboardShortcuts);
+    });
+
+    it('enforces automation account-change guards and web-request checks without altering persisted slice keys', () => {
+        useSettingsStore.getState().updateAutomationSettings({
+            enableStrategies: true,
+            disableOnAccountChange: true,
+            allowWebRequest: true,
+            allowedURLs: ['https://api.example.com/v2'],
+        });
+        const automation = selectAutomationSettings(useSettingsStore.getState());
+        expect(shouldDisableStrategiesOnAccountChange(automation)).toBe(true);
+        expect(isWebRequestAllowed(automation, 'https://api.example.com/v2/algo')).toBe(true);
+        expect(isWebRequestAllowed(automation, 'https://evil.example.org/hook')).toBe(false);
+
+        let scope = 'brokerA:1001';
+        let listener: (() => void) | null = null;
+        let disabledArgs: [string, string] | null = null;
+        const unbind = bindAutomationSessionGuard(
+            () => scope,
+            (cb) => {
+                listener = cb;
+                return () => { listener = null; };
+            },
+            (prev, next) => { disabledArgs = [prev, next]; },
+        );
+
+        // Same scope change is a no-op.
+        listener?.();
+        expect(useSettingsStore.getState().automation.enableStrategies).toBe(true);
+
+        // Switching to a different committed account disables strategies when guarded.
+        scope = 'brokerA:2002';
+        listener?.();
+        expect(useSettingsStore.getState().automation.enableStrategies).toBe(false);
+        expect(disabledArgs).toEqual(['brokerA:1001', 'brokerA:2002']);
+
+        // Re-enabled with guard off leaves enableStrategies active on direct guard call.
+        useSettingsStore.getState().updateAutomationSettings({ enableStrategies: true, disableOnAccountChange: false });
+        expect(applyAccountChangeAutomationGuard()).toBe(false);
+        expect(useSettingsStore.getState().automation.enableStrategies).toBe(true);
+        unbind();
     });
 });

@@ -44,7 +44,15 @@ import { DrawingPersistenceCoordinator } from '../drawing-tools/runtime/DrawingP
 import { DrawingGlobalEventBindings } from '../drawing-tools/runtime/DrawingGlobalEventBindings';
 import { applyDrawingDragUpdate } from '../drawing-tools/runtime/applyDrawingDragUpdate';
 import { DrawingGeometryRuntime } from '../drawing-tools/runtime/DrawingGeometryRuntime';
-import { ensureDrawingSvgOverlay } from '../drawing-tools/runtime/drawingSvgOverlay';
+import {
+  createPaneDrawingLayer,
+  ensureDrawingSvgOverlay,
+} from '../drawing-tools/runtime/drawingSvgOverlay';
+import {
+  DrawingPanePrimitive,
+  resolveChartPaneLayouts,
+  type ChartPaneLayout,
+} from '../utils/chartOverlayGeometryPrimitive';
 import {
   DrawingAxisOverlayRenderer,
   DRAWING_AXIS_OVERLAY_ATTRIBUTE,
@@ -67,6 +75,13 @@ import {
 import { getForecastingMeasurementTool } from '../drawing-tools/forecastingMeasurementToolCatalog';
 import { getAnnotationTool, annotationTable } from '../drawing-tools/annotationToolCatalog';
 import { useChartObjectStateStore } from '../store/useChartObjectStateStore';
+
+declare module '../drawing-tools/model/drawing' {
+  interface Drawing {
+    /** Optional owning LWC pane index (defaults to Pane 0). */
+    paneIndex?: number;
+  }
+}
 
 export type {
   AnnotationStyle,
@@ -155,6 +170,14 @@ export class DrawingManager {
   private hiddenDrawingContexts: Set<string> = new Set();
 
   private readonly chartContexts = new DrawingContextRegistry();
+  private readonly panePrimitivesByContext = new Map<
+    HTMLElement,
+    Array<{
+      paneIndex: number;
+      host: { attachPrimitive?: (p: DrawingPanePrimitive) => void; detachPrimitive?: (p: DrawingPanePrimitive) => void };
+      primitive: DrawingPanePrimitive;
+    }>
+  >();
   private activeContainer: HTMLElement | null = null;
 
   private chart: IChartApi | null = null;
@@ -539,6 +562,7 @@ export class DrawingManager {
 
     if (!chart || !series) {
       // Cleanup / dispose chart panel
+      this.detachPanePrimitives(overlayContainer);
       const context = this.chartContexts.get(overlayContainer);
       if (context?.svgOverlay) {
         context.svgOverlay.remove();
@@ -596,6 +620,10 @@ export class DrawingManager {
     // an unchanged binding only changes the active target; it must not rebuild
     // every panel's SVG. The caller renders its own changed geometry separately.
     if (isIdenticalRegisteredContext) return;
+
+    if (existingContext && (existingContext.chart !== chart || existingContext.series !== series)) {
+      this.detachPanePrimitives(overlayContainer);
+    }
 
     // Get or create context
     let context = existingContext;
@@ -657,6 +685,141 @@ export class DrawingManager {
 
   private ensureSvgOverlayForContainer(container: HTMLElement, context: ChartContext): void {
     context.svgOverlay = ensureDrawingSvgOverlay(container, context.svgOverlay);
+  }
+
+  private normalizePaneIndex(value: unknown): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+    return Math.max(0, Math.floor(value));
+  }
+
+  private resolveDrawingPaneIndex(drawing: Drawing | null | undefined): number {
+    return this.normalizePaneIndex(drawing?.paneIndex);
+  }
+
+  private detachPanePrimitives(container: HTMLElement): void {
+    const existing = this.panePrimitivesByContext.get(container);
+    if (!existing || existing.length === 0) {
+      this.panePrimitivesByContext.delete(container);
+      return;
+    }
+    for (const entry of existing) {
+      try {
+        entry.host.detachPrimitive?.(entry.primitive);
+      } catch {
+        // Ignore disposed chart/series teardown errors.
+      }
+    }
+    this.panePrimitivesByContext.delete(container);
+  }
+
+  private reconcilePanePrimitives(
+    container: HTMLElement,
+    context: ChartContext,
+    layouts: readonly ChartPaneLayout[],
+  ): void {
+    const chartPanes = typeof (context.chart as { panes?: () => Array<{
+      paneIndex?: () => number;
+      attachPrimitive?: (p: DrawingPanePrimitive) => void;
+      detachPrimitive?: (p: DrawingPanePrimitive) => void;
+    }> }).panes === 'function'
+      ? (() => {
+          try {
+            return (context.chart as { panes: () => Array<{
+              paneIndex?: () => number;
+              attachPrimitive?: (p: DrawingPanePrimitive) => void;
+              detachPrimitive?: (p: DrawingPanePrimitive) => void;
+            }> }).panes() ?? [];
+          } catch {
+            return [];
+          }
+        })()
+      : [];
+
+    const desired: Array<{
+      paneIndex: number;
+      host: { attachPrimitive?: (p: DrawingPanePrimitive) => void; detachPrimitive?: (p: DrawingPanePrimitive) => void };
+    }> = [];
+
+    for (const layout of layouts) {
+      const seriesHost = layout.primarySeries as unknown as {
+        attachPrimitive?: (p: DrawingPanePrimitive) => void;
+        detachPrimitive?: (p: DrawingPanePrimitive) => void;
+      } | null;
+      const paneApi = chartPanes.find((p, idx) => (p?.paneIndex?.() ?? idx) === layout.paneIndex);
+      const host = typeof seriesHost?.attachPrimitive === 'function'
+        ? seriesHost
+        : (typeof paneApi?.attachPrimitive === 'function' ? paneApi : null);
+      if (host && typeof host.attachPrimitive === 'function') {
+        desired.push({ paneIndex: layout.paneIndex, host });
+      }
+    }
+
+    const current = this.panePrimitivesByContext.get(container) ?? [];
+    const matches =
+      current.length === desired.length &&
+      current.every((entry, idx) => (
+        entry.paneIndex === desired[idx].paneIndex && entry.host === desired[idx].host
+      ));
+    if (matches) return;
+
+    this.detachPanePrimitives(container);
+    const attached: Array<{
+      paneIndex: number;
+      host: { attachPrimitive?: (p: DrawingPanePrimitive) => void; detachPrimitive?: (p: DrawingPanePrimitive) => void };
+      primitive: DrawingPanePrimitive;
+    }> = [];
+
+    for (const item of desired) {
+      const primitive = new DrawingPanePrimitive({
+        paneIndex: item.paneIndex,
+        onViewportChange: () => {
+          this.renderContext(container);
+        },
+      });
+      try {
+        item.host.attachPrimitive?.(primitive);
+        attached.push({ paneIndex: item.paneIndex, host: item.host, primitive });
+      } catch {
+        // Ignore mock or disposed attachPrimitive errors.
+      }
+    }
+
+    if (attached.length > 0) {
+      this.panePrimitivesByContext.set(container, attached);
+    }
+  }
+
+  private resolvePaneLayoutForDrawing(
+    drawing: Drawing | null | undefined,
+    container: HTMLElement | null = this.activeContainer,
+  ): ChartPaneLayout | null {
+    const context = container ? this.chartContexts.get(container) : undefined;
+    const chart = context?.chart ?? this.chart;
+    const series = context?.series ?? this.series;
+    if (!chart) return null;
+    const W = container?.clientWidth || 2000;
+    const H = container?.clientHeight || 1200;
+    const layouts = resolveChartPaneLayouts(chart, series, W, H, container);
+    const paneIndex = this.resolveDrawingPaneIndex(drawing);
+    return layouts.find((layout) => layout.paneIndex === paneIndex)
+      ?? (paneIndex === 0 ? (layouts[0] ?? null) : null);
+  }
+
+  private withDrawingPaneContext<T>(
+    drawing: Drawing | null | undefined,
+    fn: (layout: ChartPaneLayout | null) => T,
+    container: HTMLElement | null = this.activeContainer,
+  ): T {
+    const layout = this.resolvePaneLayoutForDrawing(drawing, container);
+    const origSeries = this.series;
+    if (layout?.primarySeries) {
+      this.series = layout.primarySeries;
+    }
+    try {
+      return fn(layout);
+    } finally {
+      this.series = origSeries;
+    }
   }
 
   setScrollLockCallbacks(contextId: string, lock: () => void, unlock: () => void): () => void;
@@ -783,7 +946,7 @@ export class DrawingManager {
   // ──────────────────────────────────────────────
   // Drawing Lifecycle
   // ──────────────────────────────────────────────
-  startDrawing(type: DrawingType, color = '#2196F3', meta?: { subtype?: string }): string {
+  startDrawing(type: DrawingType, color = '#2196F3', meta?: { subtype?: string; paneIndex?: number }): string {
     const id = `d-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const runtimeDefaults = getTrendToolRuntimeDefaults(meta?.subtype);
     this.activeDrawing = {
@@ -798,6 +961,9 @@ export class DrawingManager {
         : undefined,
     };
     if (meta?.subtype) this.activeDrawing.subtype = meta.subtype;
+    if (meta?.paneIndex !== undefined) {
+      this.activeDrawing.paneIndex = this.normalizePaneIndex(meta.paneIndex);
+    }
     const patternTool = getChartPatternTool(this.activeDrawing);
     if (patternTool?.background) {
       this.activeDrawing.fillColor = color;
@@ -862,30 +1028,19 @@ export class DrawingManager {
     if (!this.activeDrawing) return false;
     if (contextId && this.activeDrawingOwner?.contextId !== contextId) return false;
 
+    const activePaneIndex = this.resolveDrawingPaneIndex(this.activeDrawing);
     // Magnet snap to OHLC (and indicator levels when enabled). Weak mode only
     // snaps while the cursor stays within the hovered candle's range.
-    let finalPrice = this.snapMagnetPrice(time, price, seriesData);
+    let finalPrice = activePaneIndex === 0
+      ? this.snapMagnetPrice(time, price, seriesData)
+      : price;
 
-    let finalTime = time;
-    let finalLogicalIndex = Number.isFinite(logicalIndex) ? logicalIndex : undefined;
-    if (shiftPressed && this.canConstrainTrendline(this.activeDrawing)) {
-      const projected = this.projectTrendlinePoint(this.activeDrawing, {
-        time: finalTime,
-        price: finalPrice,
-        ...(finalLogicalIndex !== undefined ? { logicalIndex: finalLogicalIndex } : {}),
-      });
-      finalTime = projected.time;
-      finalPrice = projected.price;
-      finalLogicalIndex = projected.logicalIndex;
-    }
-    if (this.activeDrawing.type === 'measure' && this.activeDrawing.subtype === 'sector') {
-      const pointIndex = this.activeDrawing.points.length;
-      const origin = this.activeDrawing.points[0];
-      const radiusPoint = this.activeDrawing.points[1];
-      if (pointIndex === 2 && origin && radiusPoint) {
-        // Click three selects the angle. TradingView projects it onto the exact
-        // circular radius established by click two while retaining that angle.
-        const projected = this.projectSectorPoint(this.activeDrawing, {
+    const completed = this.withDrawingPaneContext(this.activeDrawing, () => {
+      if (!this.activeDrawing) return null;
+      let finalTime = time;
+      let finalLogicalIndex = Number.isFinite(logicalIndex) ? logicalIndex : undefined;
+      if (shiftPressed && this.canConstrainTrendline(this.activeDrawing)) {
+        const projected = this.projectTrendlinePoint(this.activeDrawing, {
           time: finalTime,
           price: finalPrice,
           ...(finalLogicalIndex !== undefined ? { logicalIndex: finalLogicalIndex } : {}),
@@ -894,72 +1049,92 @@ export class DrawingManager {
         finalPrice = projected.price;
         finalLogicalIndex = projected.logicalIndex;
       }
-    }
+      if (this.activeDrawing.type === 'measure' && this.activeDrawing.subtype === 'sector') {
+        const pointIndex = this.activeDrawing.points.length;
+        const origin = this.activeDrawing.points[0];
+        const radiusPoint = this.activeDrawing.points[1];
+        if (pointIndex === 2 && origin && radiusPoint) {
+          // Click three selects the angle. TradingView projects it onto the exact
+          // circular radius established by click two while retaining that angle.
+          const projected = this.projectSectorPoint(this.activeDrawing, {
+            time: finalTime,
+            price: finalPrice,
+            ...(finalLogicalIndex !== undefined ? { logicalIndex: finalLogicalIndex } : {}),
+          });
+          finalTime = projected.time;
+          finalPrice = projected.price;
+          finalLogicalIndex = projected.logicalIndex;
+        }
+      }
 
-    if (
-      this.activeDrawing.subtype === 'fib_wedge'
-      && this.activeDrawing.points.length === 2
-    ) {
-      const projected = this.projectFibWedgePoint(this.activeDrawing, {
+      if (
+        this.activeDrawing.subtype === 'fib_wedge'
+        && this.activeDrawing.points.length === 2
+      ) {
+        const projected = this.projectFibWedgePoint(this.activeDrawing, {
+          time: finalTime,
+          price: finalPrice,
+          ...(finalLogicalIndex !== undefined ? { logicalIndex: finalLogicalIndex } : {}),
+        });
+        finalTime = projected.time;
+        finalPrice = projected.price;
+        finalLogicalIndex = projected.logicalIndex;
+      }
+
+      const nextShapePoint = this.anchorShapePoint(this.activeDrawing, this.clampRegressionPoint(this.activeDrawing, {
         time: finalTime,
         price: finalPrice,
         ...(finalLogicalIndex !== undefined ? { logicalIndex: finalLogicalIndex } : {}),
-      });
-      finalTime = projected.time;
-      finalPrice = projected.price;
-      finalLogicalIndex = projected.logicalIndex;
-    }
-
-    const nextShapePoint = this.anchorShapePoint(this.activeDrawing, this.clampRegressionPoint(this.activeDrawing, {
-      time: finalTime,
-      price: finalPrice,
-      ...(finalLogicalIndex !== undefined ? { logicalIndex: finalLogicalIndex } : {}),
-    }, this.activeDrawingOwner));
-    const isOpenEnded = getBrushShapeTool(this.activeDrawing)?.requiredPoints === 0
-      || (this.activeDrawing.type === 'measure' && this.activeDrawing.subtype === 'ghost_feed');
-    if (isOpenEnded && this.activeDrawing.points.length) {
-      const previous = this.px(this.activeDrawing.points.at(-1)!);
-      const next = this.px(nextShapePoint);
-      // The second press of a double-click must not create a duplicate vertex.
-      if (previous && next && Math.hypot(previous.x - next.x, previous.y - next.y) < 1) return false;
-    }
-    if (this.activeDrawing.type === 'pattern' && this.activeDrawing.subtype === 'time_cycles' && this.activeDrawing.points[0]) {
-      nextShapePoint.price = this.activeDrawing.points[0].price;
-    }
-    this.activeDrawing.points.push(nextShapePoint);
-    this.rawTrendlinePreviewPoint = null;
-    if (
-      this.activeDrawing.type === 'measure'
-      && this.activeDrawing.subtype === 'bars_pattern'
-      && this.activeDrawing.points.length === 2
-    ) {
-      // Freeze the selected candles as soon as the source range is complete.
-      // The third click only positions that already-captured pattern.
-      this.refreshBarsPatternSnapshot(this.activeDrawing);
-    }
-    const required = requiredPointsForDrawing(this.activeDrawing);
-    // A preview sampled before this click belongs to the previous phase. Keep
-    // continuous drawings visible by using the just-recorded point as their
-    // live endpoint. Info line also shows zero measurements at its first click.
-    const showInitialInfoMetrics = this.activeDrawing.type === 'trendline'
-      && this.activeDrawing.subtype === 'info_line'
-      && this.activeDrawing.points.length === 1;
-    this.previewPoint = required === 0 || showInitialInfoMetrics
-      ? { ...this.activeDrawing.points[this.activeDrawing.points.length - 1] }
-      : null;
-    if (required > 0 && this.activeDrawing.points.length >= required) {
-      if (this.activeDrawing.type === 'shapes' && ['curve', 'double_curve'].includes(this.activeDrawing.subtype!) && this.activeDrawing.points.length === 2 && this.chart && this.series) {
-        const [a, b] = this.activeDrawing.points.map(point => this.px(point));
-        if (a && b) {
-          const bends = this.activeDrawing.subtype === 'curve' ? [defaultCurveBend(a, b)] : defaultDoubleCurveBends(a, b);
-          bends.forEach(bend => {
-            const anchor = freehandPointAt(this.chart!, this.series!, bend.x, bend.y);
-            if (anchor) this.activeDrawing!.points.push(anchor);
-          });
-        }
+      }, this.activeDrawingOwner));
+      const isOpenEnded = getBrushShapeTool(this.activeDrawing)?.requiredPoints === 0
+        || (this.activeDrawing.type === 'measure' && this.activeDrawing.subtype === 'ghost_feed');
+      if (isOpenEnded && this.activeDrawing.points.length) {
+        const previous = this.px(this.activeDrawing.points.at(-1)!);
+        const next = this.px(nextShapePoint);
+        // The second press of a double-click must not create a duplicate vertex.
+        if (previous && next && Math.hypot(previous.x - next.x, previous.y - next.y) < 1) return false;
       }
-      return this._completeDrawing() !== null;
-    }
+      if (this.activeDrawing.type === 'pattern' && this.activeDrawing.subtype === 'time_cycles' && this.activeDrawing.points[0]) {
+        nextShapePoint.price = this.activeDrawing.points[0].price;
+      }
+      this.activeDrawing.points.push(nextShapePoint);
+      this.rawTrendlinePreviewPoint = null;
+      if (
+        this.activeDrawing.type === 'measure'
+        && this.activeDrawing.subtype === 'bars_pattern'
+        && this.activeDrawing.points.length === 2
+      ) {
+        // Freeze the selected candles as soon as the source range is complete.
+        // The third click only positions that already-captured pattern.
+        this.refreshBarsPatternSnapshot(this.activeDrawing);
+      }
+      const required = requiredPointsForDrawing(this.activeDrawing);
+      // A preview sampled before this click belongs to the previous phase. Keep
+      // continuous drawings visible by using the just-recorded point as their
+      // live endpoint. Info line also shows zero measurements at its first click.
+      const showInitialInfoMetrics = this.activeDrawing.type === 'trendline'
+        && this.activeDrawing.subtype === 'info_line'
+        && this.activeDrawing.points.length === 1;
+      this.previewPoint = required === 0 || showInitialInfoMetrics
+        ? { ...this.activeDrawing.points[this.activeDrawing.points.length - 1] }
+        : null;
+      if (required > 0 && this.activeDrawing.points.length >= required) {
+        if (this.activeDrawing.type === 'shapes' && ['curve', 'double_curve'].includes(this.activeDrawing.subtype!) && this.activeDrawing.points.length === 2 && this.chart && this.series) {
+          const [a, b] = this.activeDrawing.points.map(point => this.px(point));
+          if (a && b) {
+            const bends = this.activeDrawing.subtype === 'curve' ? [defaultCurveBend(a, b)] : defaultDoubleCurveBends(a, b);
+            bends.forEach(bend => {
+              const anchor = freehandPointAt(this.chart!, this.series!, bend.x, bend.y);
+              if (anchor) this.activeDrawing!.points.push(anchor);
+            });
+          }
+        }
+        return this._completeDrawing() !== null;
+      }
+      return null;
+    });
+
+    if (completed !== null) return completed;
 
     this.renderAll();
     return false;
@@ -1003,29 +1178,34 @@ export class DrawingManager {
       }
       return;
     }
-    // Always update — both before first click (ghost preview) and after
-    const candidatePreview: DrawingPoint = this.anchorShapePoint(this.activeDrawing, {
-      time,
-      price: this.snapMagnetPrice(time, price),
-      ...(Number.isFinite(logicalIndex) ? { logicalIndex } : {}),
+    const activePaneIndex = this.resolveDrawingPaneIndex(this.activeDrawing);
+    const snappedPrice = activePaneIndex === 0 ? this.snapMagnetPrice(time, price) : price;
+    this.withDrawingPaneContext(this.activeDrawing, () => {
+      if (!this.activeDrawing) return;
+      // Always update — both before first click (ghost preview) and after
+      const candidatePreview: DrawingPoint = this.anchorShapePoint(this.activeDrawing, {
+        time,
+        price: snappedPrice,
+        ...(Number.isFinite(logicalIndex) ? { logicalIndex } : {}),
+      });
+      if (this.activeDrawing.type === 'pattern' && this.activeDrawing.subtype === 'time_cycles' && this.activeDrawing.points[0]) {
+        candidatePreview.price = this.activeDrawing.points[0].price;
+      }
+      this.previewCursorVisible = true;
+      this.rawTrendlinePreviewPoint = this.canConstrainTrendline(this.activeDrawing)
+        ? candidatePreview
+        : null;
+      this.previewPoint = this.activeDrawing.points.length === 2
+        && this.activeDrawing.subtype === 'fib_wedge'
+        ? this.projectFibWedgePoint(this.activeDrawing, candidatePreview)
+        : this.activeDrawing.points.length === 2
+          && this.activeDrawing.type === 'measure'
+          && this.activeDrawing.subtype === 'sector'
+          ? this.projectSectorPoint(this.activeDrawing, candidatePreview)
+          : shiftPressed && this.canConstrainTrendline(this.activeDrawing)
+            ? this.projectTrendlinePoint(this.activeDrawing, candidatePreview)
+            : this.clampRegressionPoint(this.activeDrawing, candidatePreview, this.activeDrawingOwner);
     });
-    if (this.activeDrawing.type === 'pattern' && this.activeDrawing.subtype === 'time_cycles' && this.activeDrawing.points[0]) {
-      candidatePreview.price = this.activeDrawing.points[0].price;
-    }
-    this.previewCursorVisible = true;
-    this.rawTrendlinePreviewPoint = this.canConstrainTrendline(this.activeDrawing)
-      ? candidatePreview
-      : null;
-    this.previewPoint = this.activeDrawing.points.length === 2
-      && this.activeDrawing.subtype === 'fib_wedge'
-      ? this.projectFibWedgePoint(this.activeDrawing, candidatePreview)
-      : this.activeDrawing.points.length === 2
-        && this.activeDrawing.type === 'measure'
-        && this.activeDrawing.subtype === 'sector'
-        ? this.projectSectorPoint(this.activeDrawing, candidatePreview)
-        : shiftPressed && this.canConstrainTrendline(this.activeDrawing)
-          ? this.projectTrendlinePoint(this.activeDrawing, candidatePreview)
-          : this.clampRegressionPoint(this.activeDrawing, candidatePreview, this.activeDrawingOwner);
     this.renderAll();
   }
 
@@ -1033,15 +1213,19 @@ export class DrawingManager {
   addFreehandPoint(x: number, y: number, contextId: string, force = false): boolean {
     const drawing = this.getActiveDrawing(contextId);
     if (drawing?.type !== 'freehand' || !this.chart || !this.series) return false;
-    const point = freehandPointAt(this.chart, this.series, x, y);
-    if (!point) return false;
-    const last = drawing.points.at(-1);
-    const previous = last ? projectFreehandPoint(this.chart, this.series, last) : null;
-    if (previous && Math.hypot(x - previous.x, y - previous.y) < (force ? .001 : .75)) return false;
-    drawing.points.push(point);
-    this.previewPoint = point;
-    this.renderAll();
-    return true;
+    return this.withDrawingPaneContext(drawing, (layout) => {
+      if (!this.chart || !this.series) return false;
+      const localY = y - (layout?.top ?? 0);
+      const point = freehandPointAt(this.chart, this.series, x, localY);
+      if (!point) return false;
+      const last = drawing.points.at(-1);
+      const previous = last ? projectFreehandPoint(this.chart, this.series, last) : null;
+      if (previous && Math.hypot(x - previous.x, localY - previous.y) < (force ? .001 : .75)) return false;
+      drawing.points.push(point);
+      this.previewPoint = point;
+      this.renderAll();
+      return true;
+    });
   }
 
   /** Hide the moving coordinate labels without discarding unfinished geometry. */
@@ -1172,10 +1356,17 @@ export class DrawingManager {
     drawing: Drawing,
     identity: DrawingContextIdentity | null,
   ): void {
-    const screenPoints = drawing.points
-      .map(point => drawing.type === 'freehand' && this.chart && this.series
-        ? projectFreehandPoint(this.chart, this.series, point) : this.px(point))
-      .filter((point): point is { x: number; y: number } => point !== null);
+    const screenPoints = this.withDrawingPaneContext(drawing, (layout) => {
+      const paneTop = layout?.top ?? 0;
+      return drawing.points
+        .map((point) => {
+          const projected = drawing.type === 'freehand' && this.chart && this.series
+            ? projectFreehandPoint(this.chart, this.series, point)
+            : this.px(point);
+          return projected ? { x: projected.x, y: projected.y + paneTop } : null;
+        })
+        .filter((point): point is { x: number; y: number } => point !== null);
+    });
     const containerRect = this.overlayContainer?.getBoundingClientRect();
     const centerX = screenPoints.length > 0
       ? screenPoints.reduce((sum, point) => sum + point.x, 0) / screenPoints.length
@@ -1219,7 +1410,10 @@ export class DrawingManager {
     this.withTargetContext(targetContextId, identity => {
       const drawing = this.getDrawingsFor(identity).find(item => item.id === id);
       if (!drawing || drawing.locked) return;
-      const point = this.px(drawing.points.at(-1)!);
+      const point = this.withDrawingPaneContext(drawing, (layout) => {
+        const projected = this.px(drawing.points.at(-1)!);
+        return projected ? { x: projected.x, y: projected.y + (layout?.top ?? 0) } : null;
+      });
       const rect = this.overlayContainer?.getBoundingClientRect();
       if (!point || !rect) return;
       window.dispatchEvent(new CustomEvent('drawing:edit-annotation', { detail: {
@@ -1235,7 +1429,11 @@ export class DrawingManager {
       if (!drawing || drawing.locked || drawing.subtype !== 'table') return;
       const cells = annotationTable(drawing.annotation?.tableData);
       if (!cells[row] || column < 0 || column >= cells[row].length) return;
-      const point = this.px(drawing.points[0]); const rect = this.overlayContainer?.getBoundingClientRect();
+      const point = this.withDrawingPaneContext(drawing, (layout) => {
+        const projected = this.px(drawing.points[0]);
+        return projected ? { x: projected.x, y: projected.y + (layout?.top ?? 0) } : null;
+      });
+      const rect = this.overlayContainer?.getBoundingClientRect();
       if (!point || !rect) return;
       const width = Math.max(40, Math.min(300, drawing.annotation?.cellWidth ?? 120));
       const height = Math.max((drawing.annotation?.fontSize ?? 14) + 12, drawing.annotation?.cellHeight ?? 32);
@@ -1686,6 +1884,55 @@ export class DrawingManager {
     const W = container.clientWidth || 2000;
     const H = container.clientHeight || 1200;
 
+    const layouts = resolveChartPaneLayouts(context.chart, context.series, W, H, container);
+    this.reconcilePanePrimitives(container, context, layouts);
+    const hasScaleOrPaneApi =
+      typeof (context.chart as { panes?: unknown }).panes === 'function' ||
+      (typeof context.chart.priceScale === 'function' && typeof context.chart.timeScale === 'function');
+    const timeScaleHeight = typeof context.chart.timeScale === 'function'
+      ? Math.max(0, context.chart.timeScale()?.height?.() ?? 0)
+      : 0;
+    const defaultRightScaleWidth = typeof context.chart.priceScale === 'function'
+      ? Math.max(0, context.chart.priceScale('right')?.width?.() ?? 0)
+      : 0;
+    const layoutByPane = new Map<number, ChartPaneLayout>(layouts.map(layout => [layout.paneIndex, layout]));
+    const paneLayers = new Map<number, ReturnType<typeof createPaneDrawingLayer>>();
+
+    const resolvePaneRenderTarget = (paneIndex: number) => {
+      const normalizedPane = this.normalizePaneIndex(paneIndex);
+      const layout = layoutByPane.get(normalizedPane);
+      if (!layout || !layout.primarySeries) return null;
+      let layer = paneLayers.get(normalizedPane);
+      if (!layer) {
+        const plotW = hasScaleOrPaneApi ? layout.width : W;
+        const plotH = hasScaleOrPaneApi ? layout.height : H;
+        layer = createPaneDrawingLayer({
+          svg,
+          contextId: context.contextId,
+          paneIndex: normalizedPane,
+          paneTop: layout.top,
+          plotWidth: plotW,
+          plotHeight: plotH,
+        });
+        paneLayers.set(normalizedPane, layer);
+      }
+      const rendererW = hasScaleOrPaneApi ? layout.width + defaultRightScaleWidth : W;
+      const rendererH = hasScaleOrPaneApi ? layout.height + timeScaleHeight : H;
+      const plotW = hasScaleOrPaneApi ? layout.width : W;
+      const plotH = hasScaleOrPaneApi ? layout.height : H;
+      return { layout, layer, rendererW, rendererH, plotW, plotH };
+    };
+
+    const withPaneSeries = <T,>(layout: ChartPaneLayout, fn: () => T): T => {
+      const prevSeries = this.series;
+      this.series = layout.primarySeries ?? context.series;
+      try {
+        return fn();
+      } finally {
+        this.series = prevSeries;
+      }
+    };
+
     // Add defs for arrowhead
     const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
     defs.innerHTML = `
@@ -1699,12 +1946,28 @@ export class DrawingManager {
       buildDrawingContextKey(this.identityForContext(context)),
     ) || [];
 
-    // Render drawings for this symbol
-    symbolDrawings.forEach(d => this.renderDrawing(svg, d, W, H, false));
+    // Render drawings grouped into their owning pane layer & projected on that pane's series
+    symbolDrawings.forEach((drawing) => {
+      const target = resolvePaneRenderTarget(this.resolveDrawingPaneIndex(drawing));
+      if (!target) return;
+      withPaneSeries(target.layout, () => {
+        this.renderDrawing(
+          target.layer.host as unknown as SVGSVGElement,
+          drawing,
+          target.rendererW,
+          target.rendererH,
+          false,
+        );
+      });
+    });
+
+    const activePaneTarget = this.contextOwnsActiveDrawing(context) && this.activeDrawing
+      ? resolvePaneRenderTarget(this.resolveDrawingPaneIndex(this.activeDrawing))
+      : null;
 
     // Render cursor-following ghost BEFORE first click (vline, hline get a ghost from day 0)
     // Only draw the active/preview drawings on the active container if it matches this context!
-    if (this.contextOwnsActiveDrawing(context) && this.activeDrawing && this.activeDrawing.points.length === 0 && this.previewPoint) {
+    if (activePaneTarget && this.activeDrawing && this.activeDrawing.points.length === 0 && this.previewPoint) {
       const type = this.activeDrawing.type;
       const showGhost = this.previewCursorVisible || type !== 'stamp' || !isPictographStamp(this.activeDrawing.subtype);
       if (
@@ -1720,12 +1983,20 @@ export class DrawingManager {
           selected: false,
           color: this.activeDrawing.color || '#2196F3',
         };
-        this.renderDrawing(svg, ghost, W, H, true);
+        withPaneSeries(activePaneTarget.layout, () => {
+          this.renderDrawing(
+            activePaneTarget.layer.host as unknown as SVGSVGElement,
+            ghost,
+            activePaneTarget.rendererW,
+            activePaneTarget.rendererH,
+            true,
+          );
+        });
       }
     }
 
     // Render active drawing in progress with preview point appended
-    if (this.contextOwnsActiveDrawing(context) && this.activeDrawing && this.activeDrawing.points.length > 0 && this.previewPoint) {
+    if (activePaneTarget && this.activeDrawing && this.activeDrawing.points.length > 0 && this.previewPoint) {
       const preview: Drawing = {
         ...this.activeDrawing,
         id: this.activeDrawing.id + '-preview',
@@ -1733,12 +2004,20 @@ export class DrawingManager {
         selected: false,
         color: this.activeDrawing.color || '#2196F3',
       };
-      this.renderDrawing(svg, preview, W, H, true);
+      withPaneSeries(activePaneTarget.layout, () => {
+        this.renderDrawing(
+          activePaneTarget.layer.host as unknown as SVGSVGElement,
+          preview,
+          activePaneTarget.rendererW,
+          activePaneTarget.rendererH,
+          true,
+        );
+      });
     }
 
     // Text and notes expose their chart anchors, not the pixel bounds of the
     // text bubble/table. Keep committed coordinates when the cursor leaves.
-    if (this.contextOwnsActiveDrawing(context) && this.activeDrawing
+    if (activePaneTarget && this.activeDrawing
       && getAnnotationTool(this.activeDrawing)?.group === 'Text and notes') {
       const points = [...this.activeDrawing.points];
       const cursorIndex = this.previewPoint && this.previewCursorVisible ? points.length : -1;
@@ -1746,10 +2025,16 @@ export class DrawingManager {
       const construction = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       construction.setAttribute('data-id', `${this.activeDrawing.id}-annotation-construction`);
       construction.setAttribute('pointer-events', 'none');
-      this.appendAnnotationScaleHighlights(construction, { ...this.activeDrawing, points },
-        Math.max(0, W - this.chart.priceScale('right').width()),
-        Math.max(0, H - this.chart.timeScale().height()), cursorIndex);
-      svg.appendChild(construction);
+      withPaneSeries(activePaneTarget.layout, () => {
+        this.appendAnnotationScaleHighlights(
+          construction,
+          { ...this.activeDrawing!, points },
+          activePaneTarget.plotW,
+          activePaneTarget.plotH,
+          cursorIndex,
+        );
+      });
+      activePaneTarget.layer.host.appendChild(construction);
     }
 
     // Coordinates belong to the construction as well as the completed drawing.
@@ -1767,7 +2052,7 @@ export class DrawingManager {
     // Keep committed anchors visible even before the next pointer move.
     // Construction handles are visual only; clicks still reach the chart.
     if (
-      this.contextOwnsActiveDrawing(context)
+      activePaneTarget
       && this.activeDrawing
       && (this.canConstrainTrendline(this.activeDrawing) || isChannel || showAnchorCoordinates)
       && (this.activeDrawing.points.length > 0 || ((isChannel || showAnchorCoordinates) && this.previewPoint))
@@ -1775,122 +2060,124 @@ export class DrawingManager {
       const construction = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       construction.setAttribute('data-id', `${this.activeDrawing.id}-construction`);
       construction.setAttribute('pointer-events', 'none');
-      const plotW = Math.max(0, W - (this.chart?.priceScale('right').width() ?? 0));
-      const plotH = Math.max(0, H - (this.chart?.timeScale().height() ?? 0));
-      if (isForecasting) {
-        const points = [...this.activeDrawing.points];
-        if (this.previewPoint && this.previewCursorVisible) points.push(this.previewPoint);
-        this.appendForecastingScaleHighlights(construction, { ...this.activeDrawing, points }, plotW, plotH, false);
-      }
-      if (getBrushShapeTool(this.activeDrawing)) {
-        const points = [...this.activeDrawing.points];
-        if (this.previewPoint && this.previewCursorVisible) points.push(this.previewPoint);
-        this.appendSelectionScaleBands(construction,
-          points.map(point => this.px(point)).filter((point): point is { x: number; y: number } => point !== null),
-          plotW, plotH);
-      }
-      const committedScreens = this.activeDrawing.points
-        .map(point => this.px(point))
-        .filter(Boolean) as Array<{ x: number; y: number }>;
-      const priceBandScreens = [...committedScreens];
-      // Include the visible candidate anchor in the Gann and pattern price range.
-      if ((getGannFibonacciTool(this.activeDrawing.subtype)?.group === 'Gann' || activePattern)
-        && committedScreens.length > 0 && this.previewPoint && this.previewCursorVisible) {
-        const previewScreen = this.px(this.previewPoint);
-        if (previewScreen) priceBandScreens.push(previewScreen);
-      }
-      if (activePattern?.group === 'Cycles' && priceBandScreens.length >= 2) {
-        const bandXs = priceBandScreens.map(screen => screen.x);
-        this.appendTimeScaleRangeBand(
-          construction, plotW, plotH, Math.min(...bandXs), Math.max(...bandXs),
-          this.activeDrawing.color || '#2962ff',
-        );
-      }
-      const isTimeBasedFibConstruction = this.activeDrawing.subtype === 'fib_time_zone'
-        || this.activeDrawing.subtype === 'trend_based_fib_time';
-      if (isTimeBasedFibConstruction) {
-        const bandXs = committedScreens.map(screen => screen.x);
-        // The second time-zone anchor is still the cursor during construction.
-        // Include it so the highlighted interval follows the preview in either direction.
-        if (this.activeDrawing.subtype === 'fib_time_zone'
+      const plotW = activePaneTarget.plotW;
+      const plotH = activePaneTarget.plotH;
+      withPaneSeries(activePaneTarget.layout, () => {
+        if (isForecasting) {
+          const points = [...this.activeDrawing!.points];
+          if (this.previewPoint && this.previewCursorVisible) points.push(this.previewPoint);
+          this.appendForecastingScaleHighlights(construction, { ...this.activeDrawing!, points }, plotW, plotH, false);
+        }
+        if (getBrushShapeTool(this.activeDrawing!)) {
+          const points = [...this.activeDrawing!.points];
+          if (this.previewPoint && this.previewCursorVisible) points.push(this.previewPoint);
+          this.appendSelectionScaleBands(construction,
+            points.map(point => this.px(point)).filter((point): point is { x: number; y: number } => point !== null),
+            plotW, plotH);
+        }
+        const committedScreens = this.activeDrawing!.points
+          .map(point => this.px(point))
+          .filter(Boolean) as Array<{ x: number; y: number }>;
+        const priceBandScreens = [...committedScreens];
+        // Include the visible candidate anchor in the Gann and pattern price range.
+        if ((getGannFibonacciTool(this.activeDrawing!.subtype)?.group === 'Gann' || activePattern)
           && committedScreens.length > 0 && this.previewPoint && this.previewCursorVisible) {
           const previewScreen = this.px(this.previewPoint);
-          if (previewScreen) bandXs.push(previewScreen.x);
+          if (previewScreen) priceBandScreens.push(previewScreen);
         }
-        if (bandXs.length >= 2) {
+        if (activePattern?.group === 'Cycles' && priceBandScreens.length >= 2) {
+          const bandXs = priceBandScreens.map(screen => screen.x);
           this.appendTimeScaleRangeBand(
-            construction,
-            plotW,
-            plotH,
-            Math.min(...bandXs),
-            Math.max(...bandXs),
-            this.activeDrawing.color || '#2962ff',
+            construction, plotW, plotH, Math.min(...bandXs), Math.max(...bandXs),
+            this.activeDrawing!.color || '#2962ff',
           );
         }
-      } else if (priceBandScreens.length >= 2 && (isPitchfork || isFibonacci || isPricePattern)) {
-        const bandYs = priceBandScreens.map(screen => screen.y);
-        this.appendPriceScaleRangeBand(
-          construction,
-          plotW,
-          Math.min(...bandYs),
-          Math.max(...bandYs),
-          this.activeDrawing.color || '#2962ff',
-          bandYs.map(y => Number(this.series?.coordinateToPrice(y) ?? 0)),
-        );
-      }
-      const appendCoordinates = (point: DrawingPoint, role: string, accent: string) => {
-        const screen = this.px(point);
-        if (!screen) return;
-        const isProfile = isForecasting && (this.activeDrawing?.subtype === 'fixed_range_volume_profile'
-          || this.activeDrawing?.subtype === 'anchored_volume_profile');
-        if ((!isProfile || role === 'cursor') && screen.y >= 0 && screen.y <= plotH) {
-          this.appendPriceScaleLabel(construction, plotW, screen.y, point.price, accent, `${role}-price-scale-label`);
+        const isTimeBasedFibConstruction = this.activeDrawing!.subtype === 'fib_time_zone'
+          || this.activeDrawing!.subtype === 'trend_based_fib_time';
+        if (isTimeBasedFibConstruction) {
+          const bandXs = committedScreens.map(screen => screen.x);
+          // The second time-zone anchor is still the cursor during construction.
+          // Include it so the highlighted interval follows the preview in either direction.
+          if (this.activeDrawing!.subtype === 'fib_time_zone'
+            && committedScreens.length > 0 && this.previewPoint && this.previewCursorVisible) {
+            const previewScreen = this.px(this.previewPoint);
+            if (previewScreen) bandXs.push(previewScreen.x);
+          }
+          if (bandXs.length >= 2) {
+            this.appendTimeScaleRangeBand(
+              construction,
+              plotW,
+              plotH,
+              Math.min(...bandXs),
+              Math.max(...bandXs),
+              this.activeDrawing!.color || '#2962ff',
+            );
+          }
+        } else if (priceBandScreens.length >= 2 && (isPitchfork || isFibonacci || isPricePattern)) {
+          const bandYs = priceBandScreens.map(screen => screen.y);
+          this.appendPriceScaleRangeBand(
+            construction,
+            plotW,
+            Math.min(...bandYs),
+            Math.max(...bandYs),
+            this.activeDrawing!.color || '#2962ff',
+            bandYs.map(y => Number(this.series?.coordinateToPrice(y) ?? 0)),
+          );
         }
-        if (screen.x >= 0 && screen.x <= plotW) {
-          this.appendTimeScaleLabel(construction, screen.x, plotH, isBrushShape || isForecasting ? this.shapeLabelTime(point, screen.x) : point.time, accent, `${role}-time-scale-label`);
+        const appendCoordinates = (point: DrawingPoint, role: string, accent: string) => {
+          const screen = this.px(point);
+          if (!screen) return;
+          const isProfile = isForecasting && (this.activeDrawing?.subtype === 'fixed_range_volume_profile'
+            || this.activeDrawing?.subtype === 'anchored_volume_profile');
+          if ((!isProfile || role === 'cursor') && screen.y >= 0 && screen.y <= plotH) {
+            this.appendPriceScaleLabel(construction, plotW, screen.y, point.price, accent, `${role}-price-scale-label`);
+          }
+          if (screen.x >= 0 && screen.x <= plotW) {
+            this.appendTimeScaleLabel(construction, screen.x, plotH, isBrushShape || isForecasting ? this.shapeLabelTime(point, screen.x) : point.time, accent, `${role}-time-scale-label`);
+          }
+        };
+        this.activeDrawing!.points.forEach((point, index) => {
+          const screen = this.px(point);
+          if (!screen) return;
+          const handle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+          handle.setAttribute('cx', String(screen.x));
+          handle.setAttribute('cy', String(screen.y));
+          handle.setAttribute('r', '5');
+          handle.setAttribute('fill', this.getThemeToken('--bg-primary', '#0d0d11'));
+          handle.setAttribute('stroke', this.activeDrawing!.color || '#2962ff');
+          handle.setAttribute('stroke-width', '2');
+          handle.setAttribute('data-geometry-role', `construction-anchor-${index + 1}`);
+          handle.setAttribute('pointer-events', 'none');
+          construction.appendChild(handle);
+          if (showAnchorCoordinates) {
+            appendCoordinates(point, `anchor-${index + 1}`, this.activeDrawing!.color || '#2962ff');
+          }
+        });
+        if (showAnchorCoordinates && this.previewPoint && this.previewCursorVisible) {
+          appendCoordinates(this.previewPoint, 'cursor', '#131722');
         }
-      };
-      this.activeDrawing.points.forEach((point, index) => {
-        const screen = this.px(point);
-        if (!screen) return;
-        const handle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-        handle.setAttribute('cx', String(screen.x));
-        handle.setAttribute('cy', String(screen.y));
-        handle.setAttribute('r', '5');
-        handle.setAttribute('fill', this.getThemeToken('--bg-primary', '#0d0d11'));
-        handle.setAttribute('stroke', this.activeDrawing!.color || '#2962ff');
-        handle.setAttribute('stroke-width', '2');
-        handle.setAttribute('data-geometry-role', `construction-anchor-${index + 1}`);
-        handle.setAttribute('pointer-events', 'none');
-        construction.appendChild(handle);
-        if (showAnchorCoordinates) {
-          appendCoordinates(point, `anchor-${index + 1}`, this.activeDrawing!.color || '#2962ff');
+        if (isChannel) {
+          this.appendChannelScaleLabels(construction, this.activeDrawing!, plotW, plotH, true);
+        }
+        if (getBrushShapeTool(this.activeDrawing!)?.requiredPoints === 0) {
+          const hint = this.svgText(16, Math.max(20, plotH - 16), 'Double-click or press Enter to finish', this.activeDrawing!.color || '#2962ff', 12);
+          hint.setAttribute('data-geometry-role', 'shape-finish-hint');
+          construction.appendChild(hint);
+        }
+        if (isForecasting && this.activeDrawing!.subtype === 'ghost_feed') {
+          const hint = this.svgText(16, Math.max(20, plotH - 16), 'Double-click or press Enter to finish', this.activeDrawing!.color || '#2962ff', 12);
+          hint.setAttribute('data-geometry-role', 'forecast-finish-hint');
+          construction.appendChild(hint);
         }
       });
-      if (showAnchorCoordinates && this.previewPoint && this.previewCursorVisible) {
-        appendCoordinates(this.previewPoint, 'cursor', '#131722');
-      }
-      if (isChannel) {
-        this.appendChannelScaleLabels(construction, this.activeDrawing, plotW, plotH, true);
-      }
-      if (getBrushShapeTool(this.activeDrawing)?.requiredPoints === 0) {
-        const hint = this.svgText(16, Math.max(20, plotH - 16), 'Double-click or press Enter to finish', this.activeDrawing.color || '#2962ff', 12);
-        hint.setAttribute('data-geometry-role', 'shape-finish-hint');
-        construction.appendChild(hint);
-      }
-      if (isForecasting && this.activeDrawing.subtype === 'ghost_feed') {
-        const hint = this.svgText(16, Math.max(20, plotH - 16), 'Double-click or press Enter to finish', this.activeDrawing.color || '#2962ff', 12);
-        hint.setAttribute('data-geometry-role', 'forecast-finish-hint');
-        construction.appendChild(hint);
-      }
-      svg.appendChild(construction);
+      activePaneTarget.layer.host.appendChild(construction);
     }
 
     // Three-click tools have meaningful committed construction geometry after
     // point two. Keep it visible during the brief interval before the pointer
     // supplies the third-point preview.
     if (
-      this.contextOwnsActiveDrawing(context)
+      activePaneTarget
       && (
         (
           this.activeDrawing?.type === 'measure'
@@ -1899,16 +2186,22 @@ export class DrawingManager {
         || this.activeDrawing?.subtype === 'fib_wedge'
         || Boolean(getBrushShapeTool(this.activeDrawing) || getChartPatternTool(this.activeDrawing))
       )
-      && this.activeDrawing.points.length >= 2
+      && this.activeDrawing!.points.length >= 2
       && !this.previewPoint
     ) {
-      this.renderDrawing(svg, {
-        ...this.activeDrawing,
-        id: `${this.activeDrawing.id}-stage`,
-        selected: false,
-      }, W, H, true);
+      withPaneSeries(activePaneTarget.layout, () => {
+        this.renderDrawing(activePaneTarget.layer.host as unknown as SVGSVGElement, {
+          ...this.activeDrawing!,
+          id: `${this.activeDrawing!.id}-stage`,
+          selected: false,
+        }, activePaneTarget.rendererW, activePaneTarget.rendererH, true);
+      });
     }
-    this.clipDrawingsToPlotArea(svg, context, W, H);
+    if (hasScaleOrPaneApi) {
+      for (const layer of paneLayers.values()) {
+        this.applyPlotClip(layer.host, layer.clipUrl);
+      }
+    }
     // Existing fills, strokes, and handles must let anchor clicks reach the
     // chart while placing another tool. Setting only the group's attribute
     // does not override descendants with their own pointer-events values.
@@ -1920,33 +2213,6 @@ export class DrawingManager {
     this.renderSeriesDataCache = null;
   }
 
-
-  /**
-   * Keep drawing geometry inside the price pane. Lines projected far off-screen
-   * (e.g. after the price scale is compressed) would otherwise spill over the
-   * time axis and the panels below. Axis labels and range bands stay unclipped.
-   */
-  private clipDrawingsToPlotArea(svg: SVGSVGElement, context: ChartContext, W: number, H: number): void {
-    // Minimal chart stubs (and charts torn down mid-render) expose no scales.
-    if (typeof this.chart?.priceScale !== 'function' || typeof this.chart.timeScale !== 'function') return;
-    const plotW = Math.max(0, W - this.chart.priceScale('right').width());
-    const plotH = Math.max(0, H - this.chart.timeScale().height());
-    const clipId = `rtx-drawing-plot-clip-${context.contextId.replace(/[^\w-]/g, '_')}`;
-    const clip = document.createElementNS('http://www.w3.org/2000/svg', 'clipPath');
-    clip.setAttribute('id', clipId);
-    const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    rect.setAttribute('x', '0');
-    rect.setAttribute('y', '0');
-    rect.setAttribute('width', String(plotW));
-    rect.setAttribute('height', String(plotH));
-    clip.appendChild(rect);
-    const defs = svg.querySelector('defs') ?? svg.insertBefore(
-      document.createElementNS('http://www.w3.org/2000/svg', 'defs'),
-      svg.firstChild,
-    );
-    defs.appendChild(clip);
-    this.applyPlotClip(svg, `url(#${clipId})`);
-  }
 
   private applyPlotClip(parent: Element, clipUrl: string): void {
     for (const child of Array.from(parent.children)) {
@@ -2100,40 +2366,64 @@ export class DrawingManager {
     const drawing = this.drawings.find(candidate => candidate.id === this.draggingId);
     if (!drawing) return;
 
-    applyDrawingDragUpdate({
-      event,
-      drawing,
-      owner: this.draggingOwner,
-      nodeIndex: this.draggingNodeIndex,
-      startX: this.dragStartX,
-      startY: this.dragStartY,
-      initialPoints: this.dragInitialPoints,
-      initialDrawing: this.dragInitialDrawingCopy,
-      chart: this.chart,
-      series: this.series,
-      overlay: this.svgOverlay,
-      projectPoint: point => this.px(point),
-      minMove: () => this.getSeriesPriceFormat().minMove,
-      resolveDraggedPointTime: (point, initialX, targetX) => (
-        this.resolveDraggedPointTime(point, initialX, targetX)
-      ),
-      clampRegressionPoint: (target, candidate, owner) => (
-        this.clampRegressionPoint(target, candidate, owner)
-      ),
-      canConstrainTrendline: target => this.canConstrainTrendline(target),
-      projectTrendlinePoint: (target, candidate, fixedIndex, screen) => (
-        this.projectTrendlinePoint(target, candidate, fixedIndex, screen)
-      ),
-      constrainSector: target => this.constrainSector(target),
-      constrainFibWedge: target => this.constrainFibWedge(target),
-      positionEndX: (target, anchor) => this.positionEndX(target, anchor),
-      offsetCoordinateByLogicalBars: (x, bars) => this.offsetCoordinateByLogicalBars(x, bars),
-      syncPositionEndFromCoordinate: (target, endX) => (
-        this.syncPositionEndFromCoordinate(target, endX)
-      ),
-      defaultPositionRisk: entry => this.defaultPositionRisk(entry),
-      timeframeSeconds: () => this.timeframeSeconds(),
-      refreshBarsPatternSnapshot: target => this.refreshBarsPatternSnapshot(target),
+    this.withDrawingPaneContext(drawing, (layout) => {
+      if (!this.chart || !this.series) return;
+      const paneTop = layout?.top ?? 0;
+      const dragOverlay = paneTop !== 0 && this.svgOverlay
+        ? ({
+            getBoundingClientRect: () => {
+              const base = this.svgOverlay!.getBoundingClientRect();
+              const paneHeight = layout?.height ?? base.height;
+              return {
+                x: base.left,
+                y: base.top + paneTop,
+                left: base.left,
+                right: base.right,
+                top: base.top + paneTop,
+                bottom: base.top + paneTop + paneHeight,
+                width: base.width,
+                height: paneHeight,
+                toJSON: () => ({}),
+              } as DOMRect;
+            },
+          } as SVGSVGElement)
+        : this.svgOverlay;
+
+      applyDrawingDragUpdate({
+        event,
+        drawing,
+        owner: this.draggingOwner,
+        nodeIndex: this.draggingNodeIndex,
+        startX: this.dragStartX,
+        startY: this.dragStartY,
+        initialPoints: this.dragInitialPoints,
+        initialDrawing: this.dragInitialDrawingCopy,
+        chart: this.chart,
+        series: this.series,
+        overlay: dragOverlay,
+        projectPoint: point => this.px(point),
+        minMove: () => this.getSeriesPriceFormat().minMove,
+        resolveDraggedPointTime: (point, initialX, targetX) => (
+          this.resolveDraggedPointTime(point, initialX, targetX)
+        ),
+        clampRegressionPoint: (target, candidate, owner) => (
+          this.clampRegressionPoint(target, candidate, owner)
+        ),
+        canConstrainTrendline: target => this.canConstrainTrendline(target),
+        projectTrendlinePoint: (target, candidate, fixedIndex, screen) => (
+          this.projectTrendlinePoint(target, candidate, fixedIndex, screen)
+        ),
+        constrainSector: target => this.constrainSector(target),
+        constrainFibWedge: target => this.constrainFibWedge(target),
+        positionEndX: (target, anchor) => this.positionEndX(target, anchor),
+        offsetCoordinateByLogicalBars: (x, bars) => this.offsetCoordinateByLogicalBars(x, bars),
+        syncPositionEndFromCoordinate: (target, endX) => (
+          this.syncPositionEndFromCoordinate(target, endX)
+        ),
+        defaultPositionRisk: entry => this.defaultPositionRisk(entry),
+        timeframeSeconds: () => this.timeframeSeconds(),
+        refreshBarsPatternSnapshot: target => this.refreshBarsPatternSnapshot(target),
+      });
     });
     this.renderAll();
   };

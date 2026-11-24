@@ -64,7 +64,9 @@ import { getChartGridRenderingOptions } from '../utils/chartGridOptions';
 import { createChartGridTimeProjection, type ChartGridTimeProjection } from '../utils/chartGridTimeProjection';
 import { getChartCandleCountdownText } from '../utils/chartCandleCountdown';
 import type { PeriodSeparator } from '../utils/periodSeparators';
-import { IndicatorManager, type IndicatorConfig } from '../services/indicatorManager';
+import { IndicatorManager, registerChartIndicatorBridge, type IndicatorConfig } from '../services/indicatorManager';
+import { OrrnnWorkspaceSyncService } from '../features/orrnn-editor/orrnnCompilerService';
+import { getCommittedBrokerAccountSessionScope } from '../services/brokerSession';
 import { candleCache } from '../services/candleCache';
 import { createChartHistoryBackfillDiagnostics, createSelectedTimeframeHistoryCoordinator, resolveDeferredVisibleRangeHistoryAction, type ChartHistoryBackfillDiagnostics } from '../services/chartHistoryLoader';
 import { getChartPriceFromQuote, createRenderedPriceReference, isPriceCompatibleWithReference, normalizeCandlesToReference, resetLiveQuoteGuardState, type RenderedPriceReference } from '../services/chartPriceGuards';
@@ -807,6 +809,67 @@ export const TradingChart = React.memo(function TradingChart({
     activeChartSourceId,
     (time) => localIndicatorManager.getSnapValuesAt(time),
   ), [activeChartSourceId, localIndicatorManager]);
+
+  // Register this chart's multi-pane .rx5 host and bind its EventKind = 8
+  // workspace sync lifecycle cleanly to the active broker/account session.
+  useEffect(() => {
+    return registerChartIndicatorBridge({
+      contextId: activeChartSourceId,
+      getSymbol: () => activeSymbolRef.current,
+      getTimeframe: () => prevTimeframeRef.current || activeTimeframe,
+      getIndicatorManager: () => localIndicatorManager,
+      getOrrnnHost: () => localIndicatorManager.ensureRx5Host(),
+    });
+  }, [activeChartSourceId, activeTimeframe, localIndicatorManager]);
+
+  useEffect(() => {
+    const scope = getCommittedBrokerAccountSessionScope();
+    if (!scope.authenticated || !scope.brokerId) {
+      localIndicatorManager.attachRx5WorkspaceSync(null);
+      return undefined;
+    }
+    const parsedLogin = Number(scope.accountId || 0);
+    const syncService = new OrrnnWorkspaceSyncService({
+      brokerId: scope.brokerId,
+      accountLogin: Number.isFinite(parsedLogin) ? parsedLogin : 0,
+    });
+    const detachSync = localIndicatorManager.attachRx5WorkspaceSync(syncService);
+    return () => {
+      detachSync();
+      localIndicatorManager.attachRx5WorkspaceSync(null);
+      syncService.close();
+    };
+  }, [brokerAccountSessionScope, localIndicatorManager]);
+
+  useEffect(() => {
+    localIndicatorManager.setRx5Chart(chartRef.current, seriesRef.current);
+  }, [candlesLoadedRev, localIndicatorManager, localChartType]);
+
+  useEffect(() => {
+    let rafId: number | null = null;
+    const unsub = localIndicatorManager.subscribeRx5Indicators(() => {
+      localIndicatorManager.setRx5Chart(chartRef.current, seriesRef.current);
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          drawingManager.renderAll();
+        });
+      }
+    });
+    return () => {
+      if (rafId !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(rafId);
+      }
+      unsub();
+    };
+  }, [localIndicatorManager]);
+
+  useEffect(() => {
+    return () => {
+      localIndicatorManager.disposeRx5Host();
+    };
+  }, [localIndicatorManager]);
 
   // Broker/source time remains authoritative across timeframe changes. A symbol
   // switch must wait for that instrument's own first source timestamp before
@@ -2467,6 +2530,7 @@ useTradingChartInitialization({
 
     const series = createPriceSeries(chart, type);
     seriesRef.current = series;
+    localIndicatorManager.setRx5Chart(chart, series);
     prevChartTypeRef.current = type;
 
     drawingManager.setChart(

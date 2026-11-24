@@ -99,6 +99,8 @@ type WebTerminalServer struct {
 	logoMu    sync.RWMutex
 	logoCache map[string]*cachedBrokerLogo
 
+	// Deprecated legacy local-disk drawing sync hub (retained only for pre-STEP-10
+	// /api/fix/drawings* and /__rtx5_drawing_ws callers; never used for /api/v2/workspace/* or /api/v2/algo/*).
 	drawingHubOnce sync.Once
 	drawingHub     *drawingSyncHub
 
@@ -1304,6 +1306,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		c.serveBinaryAccountSub(w, r)
 		return
 
+	// Deprecated legacy drawing WebSocket (pre-STEP-10 only; /api/v2/workspace/* and /api/v2/algo/* route to rtx5-gateway).
 	case "/__rtx5_drawing_ws":
 		c.serveDrawingSyncWS(w, r)
 		return
@@ -1530,6 +1533,8 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Deprecated legacy local-disk drawing shim (pre-STEP-10 only).
+	// Must never intercept /api/v2/workspace/* or /api/v2/algo/*, which route directly to rtx5-gateway.
 	normDrawingPath := strings.TrimPrefix(p, "/ext-api")
 	if normDrawingPath == "/api/fix/drawings" || strings.HasPrefix(normDrawingPath, "/api/fix/drawings/") {
 		c.serveDrawingSyncHTTP(w, r, normDrawingPath)
@@ -1896,6 +1901,13 @@ func classifyBrokerRoute(appKind string, r *http.Request) (service string, rewri
 		return "manager", p, true
 	}
 
+	// Unified cross-device workspace sync (/api/v2/workspace/*) and live algo control
+	// (/api/v2/algo/*) always route directly to rtx5-gateway (:8090) across all broker apps.
+	if p == "/api/v2/workspace" || strings.HasPrefix(p, "/api/v2/workspace/") ||
+		p == "/api/v2/algo" || strings.HasPrefix(p, "/api/v2/algo/") {
+		return "gateway", p, true
+	}
+
 	// Normalize GET /api/v2/orders/pending?account_login={login} -> /api/v2/orders/pending/{login}
 	// so Manager UI's fetchPendingOrders(accountLogin) hits gateway's GET /api/v2/orders/pending/{login}.
 	if r.Method == http.MethodGet && p == "/api/v2/orders/pending" && r.URL != nil {
@@ -2088,7 +2100,15 @@ func (c *WebTerminalServer) serveEmbeddedSPA(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if ctype := mime.TypeByExtension(path.Ext(cleanPath)); ctype != "" {
+	var ctype string
+	switch strings.ToLower(path.Ext(cleanPath)) {
+	case ".wasm":
+		// Enforce RFC-standard MIME regardless of Windows Registry overrides.
+		ctype = "application/wasm"
+	default:
+		ctype = mime.TypeByExtension(path.Ext(cleanPath))
+	}
+	if ctype != "" {
 		w.Header().Set("Content-Type", ctype)
 	}
 	if rs, ok := f.(io.ReadSeeker); ok {

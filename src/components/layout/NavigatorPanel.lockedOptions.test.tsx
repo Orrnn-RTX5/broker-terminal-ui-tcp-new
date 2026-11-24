@@ -110,5 +110,24 @@ describe('Navigator locked placeholder sections', () => {
       fireEvent.keyDown(row, { key: ' ' });
       expect(screen.queryByText(child)).not.toBeInTheDocument();
     });
+
+    const scriptsRoot = getTreeRow('Custom Scripts (.orrnn)');
+    expect(scriptsRoot).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByText('Orrnn EMA Cross.orrnn')).toBeInTheDocument();
+
+    const botsRoot = getTreeRow('Live Algo Bots');
+    expect(botsRoot).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByText('Open Live Bots Monitor')).toBeInTheDocument();
+
+    const dispatchSpy = vi.spyOn(window, 'dispatchEvent');
+    fireEvent.click(getTreeRow('Orrnn EMA Cross.orrnn'));
+    expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'rtx:open-bottom-dock-tab',
+      detail: { tab: 'Script Editor' },
+    }));
+    expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'rtx:open-orrnn-script',
+      detail: expect.objectContaining({ scriptId: 'ema-cross-overlay', name: 'Orrnn EMA Cross' }),
+    }));
   });
 });

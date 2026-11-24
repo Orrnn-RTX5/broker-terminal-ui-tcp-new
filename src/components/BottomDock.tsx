@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useUiTranslation } from '../hooks/useUiTranslation';
 import { Icon } from './ui/Icon';
@@ -15,7 +15,22 @@ import {
   subscribeWorkspaceViewReset,
   writeSessionString,
 } from '../services/sessionViewState';
-import { onCommittedBrokerAccountSessionScopeChange } from '../services/brokerSession';
+import { onCommittedBrokerAccountSessionScopeChange, getCommittedBrokerAccountSessionScope } from '../services/brokerSession';
+import { commandBus } from '../services/commandBus';
+import {
+  getActiveChartIndicatorBridge,
+  subscribeChartIndicatorBridge,
+  type ChartIndicatorBridge,
+} from '../services/indicatorManager';
+import { resolveDisplayAccountType } from '../services/tradingAccountType';
+import { bindAutomationSessionGuard } from '../store/useSettingsStore';
+import { useTesterSessionStore } from '../store/useTesterSessionStore';
+import type { OptimizationManifestInput, OptimizationManifestInputEntry } from '../features/strategy-tester/optimization/OptimizationPanel';
+import type { TesterScriptManifest } from '../features/strategy-tester/types';
+import type { OrrnnCompilerService, OrrnnWorkspaceSyncService } from '../features/orrnn-editor/orrnnCompilerService';
+import type { OrrnnIndicatorHost } from '../features/orrnn-editor/orrnnIndicatorHost';
+import type { UserScriptRecord } from '../features/orrnn-editor/orrnnTypes';
+import type { VisualReplayController } from '../features/visual-replay/VisualReplayController';
 import type {
   BulkCancelOrdersAction,
   CancelOrderAction,
@@ -72,6 +87,13 @@ const MemoCalendarTab = memo(CalendarTab);
 const MemoNewsTab = memo(NewsTab);
 const MemoJournalTab = memo(JournalTab);
 
+const LazyOrrnnEditorPanel = lazy(() => import('../features/orrnn-editor/OrrnnEditorPanel').then(module => ({ default: module.OrrnnEditorPanel })));
+const LazyStrategyTesterPanel = lazy(() => import('../features/strategy-tester/components/StrategyTesterPanel').then(module => ({ default: module.StrategyTesterPanel })));
+const LazyOptimizationPanel = lazy(() => import('../features/strategy-tester/optimization/OptimizationPanel').then(module => ({ default: module.OptimizationPanel })));
+const LazyVisualReplayToolbar = lazy(() => import('../features/visual-replay/VisualReplayToolbar').then(module => ({ default: module.VisualReplayToolbar })));
+const LazyVisualReplayBottomTabs = lazy(() => import('../features/visual-replay/VisualReplayBottomTabs').then(module => ({ default: module.VisualReplayBottomTabs })));
+const LazyLiveBotsPanel = lazy(() => import('../features/live-bots/LiveBotsPanel').then(module => ({ default: module.LiveBotsPanel })));
+
 const HIDDEN_TAB_ROWS: never[] = [];
 
 interface BottomDockProps {
@@ -88,7 +110,29 @@ interface BottomDockProps {
   historyInstrumentCatalog?: readonly unknown[];
 }
 
-type TabType = 'Toolbox' | 'Trade' | 'Exposure' | 'History' | 'News' | 'Mailbox' | 'Calendar' | 'Company' | 'Alerts' | 'Journal';
+type TabType =
+  | 'Toolbox'
+  | 'Trade'
+  | 'Exposure'
+  | 'History'
+  | 'News'
+  | 'Mailbox'
+  | 'Calendar'
+  | 'Company'
+  | 'Alerts'
+  | 'Journal'
+  | 'Script Editor'
+  | 'Strategy Tester'
+  | 'Visual Replay'
+  | 'Live Bots';
+
+interface PendingOrrnnScriptLaunch {
+  scriptId: string;
+  name: string;
+  source: string;
+  applyToChart?: boolean;
+  nonce: number;
+}
 
 const TABS: { id: TabType; locked?: boolean }[] = [
   { id: 'Trade' },
@@ -101,6 +145,10 @@ const TABS: { id: TabType; locked?: boolean }[] = [
   { id: 'Company' },
   { id: 'Alerts', locked: true },
   { id: 'Journal' },
+  { id: 'Script Editor' },
+  { id: 'Strategy Tester' },
+  { id: 'Visual Replay' },
+  { id: 'Live Bots' },
 ];
 
 const isAvailableTab = (tab: string | null | undefined): tab is TabType => (
@@ -118,6 +166,10 @@ const TAB_HOVER_COMMENTS: Record<TabType, string> = {
   Company: 'Broker company information',
   Alerts: 'Price and terminal alerts',
   Journal: 'Terminal logs and connection events',
+  'Script Editor': 'Orrnn Script Editor (.orrnn compiler and multi-pane indicator host)',
+  'Strategy Tester': 'Strategy Tester and Optimization workspace',
+  'Visual Replay': 'Visual Strategy Replay controls and playback journal',
+  'Live Bots': 'Live Server Algo Bots Monitor (Demo-only and e-Consent guarded)',
 };
 
 export function BottomDock({
@@ -151,6 +203,7 @@ export function BottomDock({
         return isAvailableTab(stored) ? stored : 'Trade';
     });
     const [historyMounted, setHistoryMounted] = useState(activeTab === 'History');
+    const [pendingEditorScript, setPendingEditorScript] = useState<PendingOrrnnScriptLaunch | null>(null);
     const historyAccountId = useAppStore(state => state.accountId);
     const isTradeSurfaceLive = activeTab === 'Trade';
     const isExposureSurfaceLive = activeTab === 'Exposure';
@@ -247,6 +300,40 @@ export function BottomDock({
 
         window.addEventListener('rtx:open-bottom-dock-tab', handleOpenBottomDockTab);
         return () => window.removeEventListener('rtx:open-bottom-dock-tab', handleOpenBottomDockTab);
+    }, []);
+
+    useEffect(() => {
+        const unsubTester = commandBus.subscribe('TOGGLE_STRATEGY_TESTER', () => {
+            setActiveTab('Strategy Tester');
+        });
+        const handleOpenOrrnnScript = (event: Event) => {
+            const detail = (event as CustomEvent<{
+                scriptId?: string;
+                name?: string;
+                source?: string;
+                applyToChart?: boolean;
+            }>).detail;
+            setActiveTab('Script Editor');
+            if (detail?.source && detail.scriptId && detail.name) {
+                setPendingEditorScript({
+                    scriptId: detail.scriptId,
+                    name: detail.name,
+                    source: detail.source,
+                    applyToChart: detail.applyToChart,
+                    nonce: Date.now(),
+                });
+            }
+        };
+        window.addEventListener('rtx:open-orrnn-script', handleOpenOrrnnScript);
+        const unsubAutomationGuard = bindAutomationSessionGuard(
+            getCurrentBrokerAccountSessionScopeKey,
+            onCommittedBrokerAccountSessionScopeChange,
+        );
+        return () => {
+            unsubTester();
+            window.removeEventListener('rtx:open-orrnn-script', handleOpenOrrnnScript);
+            unsubAutomationGuard();
+        };
     }, []);
 
     // Auto-switch to Journal if the account equity hits 0 (margin call / account blown)
@@ -423,6 +510,46 @@ export function BottomDock({
                     <RetainedLazyFeature active={activeTab === 'News'}><MemoNewsTab active={activeTab === 'News'} /></RetainedLazyFeature>
                 </div>
 
+                <div
+                    className="h-full min-h-0 flex-1 overflow-hidden"
+                    hidden={activeTab !== 'Script Editor'}
+                    aria-hidden={activeTab !== 'Script Editor'}
+                >
+                    <RetainedLazyFeature active={activeTab === 'Script Editor'}>
+                        <ScriptEditorDockTab pendingLaunch={pendingEditorScript} />
+                    </RetainedLazyFeature>
+                </div>
+
+                <div
+                    className="h-full min-h-0 flex-1 overflow-hidden"
+                    hidden={activeTab !== 'Strategy Tester'}
+                    aria-hidden={activeTab !== 'Strategy Tester'}
+                >
+                    <RetainedLazyFeature active={activeTab === 'Strategy Tester'}>
+                        <StrategyTesterDockTab onSwitchToVisualReplay={() => setActiveTab('Visual Replay')} />
+                    </RetainedLazyFeature>
+                </div>
+
+                <div
+                    className="h-full min-h-0 flex-1 overflow-hidden"
+                    hidden={activeTab !== 'Visual Replay'}
+                    aria-hidden={activeTab !== 'Visual Replay'}
+                >
+                    <RetainedLazyFeature active={activeTab === 'Visual Replay'}>
+                        <VisualReplayDockTab onCloseReplay={() => setActiveTab('Strategy Tester')} />
+                    </RetainedLazyFeature>
+                </div>
+
+                <div
+                    className="h-full min-h-0 flex-1 overflow-hidden"
+                    hidden={activeTab !== 'Live Bots'}
+                    aria-hidden={activeTab !== 'Live Bots'}
+                >
+                    <RetainedLazyFeature active={activeTab === 'Live Bots'}>
+                        <LiveBotsDockTab account={toolboxTrade.account ?? account} />
+                    </RetainedLazyFeature>
+                </div>
+
                 {/* Placeholder Tabs */}
                 {['Mailbox', 'Alerts'].includes(activeTab) && (
                     <PlaceholderTab title={activeTab} />
@@ -553,3 +680,316 @@ function PlaceholderTab({ title }: { title: string }) {
 }
 
 export { ToolboxTab };
+
+const ScriptEditorDockTab = memo(function ScriptEditorDockTab({
+    pendingLaunch,
+}: {
+    pendingLaunch: PendingOrrnnScriptLaunch | null;
+}) {
+    const [activeBridge, setActiveBridge] = useState<ChartIndicatorBridge | null>(() => getActiveChartIndicatorBridge());
+    const [compilerService, setCompilerService] = useState<OrrnnCompilerService | null>(null);
+    const [syncService, setSyncService] = useState<OrrnnWorkspaceSyncService | null>(null);
+    const [scopeRev, setScopeRev] = useState(0);
+    const hostRef = useRef<OrrnnIndicatorHost | null>(null);
+
+    useEffect(() => {
+        setActiveBridge(getActiveChartIndicatorBridge());
+        return subscribeChartIndicatorBridge(() => {
+            setActiveBridge(getActiveChartIndicatorBridge());
+        });
+    }, []);
+
+    useEffect(() => onCommittedBrokerAccountSessionScopeChange(() => {
+        setScopeRev((prev) => prev + 1);
+    }), []);
+
+    useEffect(() => {
+        let cancelled = false;
+        let localCompiler: OrrnnCompilerService | null = null;
+        void import('../features/orrnn-editor/orrnnCompilerService').then(({ OrrnnCompilerService: CompilerCtor }) => {
+            if (cancelled) return;
+            localCompiler = new CompilerCtor();
+            setCompilerService(localCompiler);
+        });
+        return () => {
+            cancelled = true;
+            localCompiler?.dispose();
+            setCompilerService(null);
+        };
+    }, []);
+
+    useEffect(() => {
+        const scope = getCommittedBrokerAccountSessionScope();
+        if (!scope.authenticated || !scope.brokerId) {
+            setSyncService(null);
+            return undefined;
+        }
+        let cancelled = false;
+        let client: OrrnnWorkspaceSyncService | null = null;
+        const parsedLogin = Number(scope.accountId || 0);
+        void import('../features/orrnn-editor/orrnnCompilerService').then(({ OrrnnWorkspaceSyncService: SyncCtor }) => {
+            if (cancelled) return;
+            client = new SyncCtor({
+                brokerId: scope.brokerId,
+                accountLogin: Number.isFinite(parsedLogin) ? parsedLogin : 0,
+            });
+            setSyncService(client);
+        });
+        return () => {
+            cancelled = true;
+            client?.close();
+            setSyncService(null);
+        };
+    }, [scopeRev]);
+
+    const indicatorHost = activeBridge?.getOrrnnHost() ?? null;
+    hostRef.current = indicatorHost;
+    const symbol = activeBridge?.getSymbol() || 'EURUSD';
+    const timeframe = activeBridge?.getTimeframe() || 'M1';
+
+    useEffect(() => {
+        if (!pendingLaunch?.applyToChart || !pendingLaunch.source || !hostRef.current) return;
+        let cancelled = false;
+        void import('../features/orrnn-editor/orrnnCompilerCore').then(({ compileOrrnnSource }) => {
+            if (cancelled || !hostRef.current) return;
+            const compiled = compileOrrnnSource(pendingLaunch.source, { scriptId: pendingLaunch.scriptId });
+            if (compiled.ok && compiled.rx5Bytes) {
+                void hostRef.current.addOrReplaceIndicator({
+                    instanceId: `orrnn-${pendingLaunch.scriptId}`,
+                    scriptId: pendingLaunch.scriptId,
+                    rx5Bytes: compiled.rx5Bytes,
+                    symbol,
+                    timeframe,
+                });
+            }
+        });
+        return () => { cancelled = true; };
+    }, [pendingLaunch, symbol, timeframe]);
+
+    const initialScripts = useMemo<UserScriptRecord[] | undefined>(() => {
+        if (!pendingLaunch) return undefined;
+        const scope = getCommittedBrokerAccountSessionScope();
+        const parsedLogin = Number(scope.accountId || 0);
+        return [
+            {
+                script_id: pendingLaunch.scriptId,
+                broker_id: scope.brokerId || '',
+                account_login: Number.isFinite(parsedLogin) ? parsedLogin : 0,
+                name: pendingLaunch.name,
+                mode: 'indicator',
+                source_orrnn: pendingLaunch.source,
+                rx5_sha256: '',
+                version: 1,
+                updated_at: new Date().toISOString(),
+            },
+        ];
+    }, [pendingLaunch]);
+
+    return (
+        <Suspense fallback={null}>
+            <LazyOrrnnEditorPanel
+                key={pendingLaunch ? `launch-${pendingLaunch.nonce}` : 'default'}
+                compilerService={compilerService ?? undefined}
+                indicatorHost={indicatorHost}
+                syncService={syncService}
+                symbol={symbol}
+                timeframe={timeframe}
+                initialScripts={initialScripts}
+            />
+        </Suspense>
+    );
+});
+
+const toOptimizationManifest = (manifest: TesterScriptManifest | null): OptimizationManifestInput | null => {
+    if (!manifest) return null;
+    const toOptType = (type: string): OptimizationManifestInputEntry['type'] => {
+        if (type === 'int' || type === 'float' || type === 'bool' || type === 'enum') return type;
+        return 'string';
+    };
+    return {
+        scriptName: manifest.title,
+        flagGpuCompatible: manifest.gpuCompatible !== false,
+        inputs: manifest.inputs.map((entry) => ({
+            name: entry.id,
+            label: entry.title,
+            type: toOptType(entry.type),
+            defaultValue: entry.defval,
+            step: entry.step,
+            min: entry.min,
+            max: entry.max,
+            options: entry.options,
+        })),
+    };
+};
+
+const StrategyTesterDockTab = memo(function StrategyTesterDockTab({
+    onSwitchToVisualReplay,
+}: {
+    onSwitchToVisualReplay: () => void;
+}) {
+    const tr = useUiTranslation();
+    const manifest = useTesterSessionStore((state) => state.manifest);
+    const config = useTesterSessionStore((state) => state.config);
+    const marketWatchSymbols = useMemo(() => {
+        const state = typeof useAppStore.getState === 'function' ? useAppStore.getState() : null;
+        const keys = state?.ticks ? Object.keys(state.ticks) : [];
+        if (state?.selectedSymbol && !keys.includes(state.selectedSymbol)) {
+            keys.unshift(state.selectedSymbol);
+        }
+        return keys;
+    }, []);
+    const optimizationManifest = useMemo(() => toOptimizationManifest(manifest), [manifest]);
+
+    return (
+        <Suspense fallback={null}>
+            <LazyStrategyTesterPanel
+                onStartRun={(nextConfig) => {
+                    const testerStore = useTesterSessionStore.getState();
+                    testerStore.setStatus('running');
+                    testerStore.setProgress({
+                        completedBars: 0,
+                        totalBars: 0,
+                        pct: 0,
+                        phaseLabel: 'Queued',
+                    });
+                    testerStore.appendJournal({
+                        timeMs: Date.now(),
+                        level: 'info',
+                        source: 'StrategyTester',
+                        message: `Started backtest "${nextConfig.scriptTitle}" on ${nextConfig.symbol} (${nextConfig.timeframe}, ${nextConfig.modelingMode})`,
+                    });
+                    if (nextConfig.visualMode) {
+                        testerStore.setVisualModeActive(true);
+                        onSwitchToVisualReplay();
+                    }
+                }}
+                onStopRun={() => {
+                    useTesterSessionStore.getState().setStatus('cancelled');
+                }}
+                optimizationSlot={(
+                    <LazyOptimizationPanel
+                        manifest={optimizationManifest}
+                        dateBounds={{ from: config.dateFrom, to: config.dateTo }}
+                        marketWatchSymbols={marketWatchSymbols}
+                        onStartOptimization={(optConfig) => {
+                            useTesterSessionStore.getState().appendJournal({
+                                timeMs: Date.now(),
+                                level: 'info',
+                                source: 'Optimization',
+                                message: `Queued ${optConfig.optimizationMode} optimization (${optConfig.computeBackend}, forward=${optConfig.forwardSplit}, passes=${optConfig.totalCombinations})`,
+                            });
+                        }}
+                        onApplyPass={(pass) => {
+                            const testerStore = useTesterSessionStore.getState();
+                            for (const [key, value] of Object.entries(pass.params)) {
+                                testerStore.setInputValue(key, value);
+                            }
+                            testerStore.setActiveTab('inputs');
+                        }}
+                        tr={tr}
+                    />
+                )}
+            />
+        </Suspense>
+    );
+});
+
+const VisualReplayDockTab = memo(function VisualReplayDockTab({
+    onCloseReplay,
+}: {
+    onCloseReplay: () => void;
+}) {
+    const symbol = useTesterSessionStore((state) => state.config.symbol || 'EURUSD');
+    const timeframe = useTesterSessionStore((state) => state.config.timeframe || 'M15');
+    const [controller, setController] = useState<VisualReplayController | null>(null);
+
+    useEffect(() => {
+        let disposed = false;
+        let instance: VisualReplayController | null = null;
+        void import('../features/visual-replay/VisualReplayController').then(({ VisualReplayController: ControllerCtor }) => {
+            if (disposed) return;
+            const cfg = useTesterSessionStore.getState().config;
+            instance = new ControllerCtor({
+                symbol: cfg.symbol || 'EURUSD',
+                timeframe: cfg.timeframe || 'M15',
+            });
+            setController(instance);
+        });
+        return () => {
+            disposed = true;
+            instance?.dispose();
+            setController(null);
+        };
+    }, []);
+
+    useEffect(() => {
+        controller?.setSessionMetadata(symbol, timeframe);
+    }, [controller, symbol, timeframe]);
+
+    if (!controller) return null;
+
+    return (
+        <Suspense fallback={null}>
+            <div
+                className="flex h-full min-h-0 flex-col"
+                style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
+            >
+                <div style={{ borderBottom: '1px solid var(--border-primary)' }}>
+                    <LazyVisualReplayToolbar
+                        controller={controller}
+                        symbol={symbol}
+                        timeframe={timeframe}
+                        onClose={onCloseReplay}
+                    />
+                </div>
+                <div className="min-h-0 flex-1 overflow-hidden">
+                    <LazyVisualReplayBottomTabs controller={controller} />
+                </div>
+            </div>
+        </Suspense>
+    );
+});
+
+const LiveBotsDockTab = memo(function LiveBotsDockTab({
+    account,
+}: {
+    account: unknown;
+}) {
+    const [scopeTick, setScopeTick] = useState(0);
+    useEffect(() => onCommittedBrokerAccountSessionScopeChange(() => {
+        setScopeTick((prev) => prev + 1);
+    }), []);
+
+    const { brokerId, accountLogin, accountMode, isInvestor } = useMemo(() => {
+        void scopeTick;
+        const scope = getCommittedBrokerAccountSessionScope();
+        const acct = account as {
+            login?: number | string;
+            brokerId?: string;
+            broker?: string;
+            isInvestor?: boolean;
+            accountType?: 'demo' | 'real';
+            account_type?: 'demo' | 'real';
+            isDemo?: boolean;
+            isLive?: boolean;
+        } | null;
+        const parsedLogin = Number(scope.accountId || acct?.login || 0);
+        return {
+            brokerId: scope.brokerId || acct?.brokerId || acct?.broker || '',
+            accountLogin: Number.isFinite(parsedLogin) && parsedLogin > 0 ? parsedLogin : null,
+            accountMode: acct ? resolveDisplayAccountType(acct) : undefined,
+            isInvestor: Boolean(acct?.isInvestor),
+        };
+    }, [account, scopeTick]);
+
+    return (
+        <Suspense fallback={null}>
+            <LazyLiveBotsPanel
+                brokerId={brokerId}
+                accountLogin={accountLogin}
+                accountMode={accountMode}
+                isInvestor={isInvestor}
+            />
+        </Suspense>
+    );
+});

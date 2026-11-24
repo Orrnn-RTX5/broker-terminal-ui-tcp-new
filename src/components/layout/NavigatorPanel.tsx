@@ -4,7 +4,14 @@ import { useBrokerAccountSessionScope } from '../../hooks/useBrokerAccountSessio
 import { Icon } from '../ui/Icon';
 import React, { lazy, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAppStore, type SavedAccount } from '../../store/useAppStore';
-import { ArrowDownToLine, ArrowUpFromLine, FileCode } from 'lucide-react';
+import { Activity, ArrowDownToLine, ArrowUpFromLine, Bot, Code2, FileCode, FileCode2 } from 'lucide-react';
+import { openBottomDockTab, type BottomDockNavigationTab } from '../../services/bottomDockNavigation';
+import { useDockLayoutStore } from '../../store/useDockLayoutStore';
+import { onWorkspaceSyncEvent } from '../../services/binaryTcpMarketStream';
+import { DEFAULT_ORRNN_TEMPLATES } from '../../features/orrnn-editor/OrrnnEditorPanel';
+import { OrrnnWorkspaceSyncService } from '../../features/orrnn-editor/orrnnCompilerService';
+import type { UserScriptRecord } from '../../features/orrnn-editor/orrnnTypes';
+import { liveBotsService, parseWorkspaceSyncPayload, type AlgoBotInstance } from '../../features/live-bots/liveBotsService';
 import { ContextMenu, type ContextMenuItemConfig } from '../ui/ContextMenu';
 import { RetainedLazyFeature } from '../../startup/RetainedLazyFeature';
 import { openAccountFeature } from '../../startup/terminalFeatures';
@@ -48,6 +55,18 @@ import './NavigatorPanel.css';
 
 const LoginDialog = lazy(() => import('../LoginDialog').then(module => ({ default: module.LoginDialog })));
 const OpenAccountDialog = openAccountFeature.Component;
+
+const openNavigatorBottomDockTab = (tab: 'Script Editor' | 'Live Bots'): void => {
+    try {
+        if (typeof useDockLayoutStore.getState().addPanel === 'function') {
+            openBottomDockTab(tab as unknown as BottomDockNavigationTab);
+            return;
+        }
+    } catch {
+        // Fall back to direct event dispatch if dock store is stubbed.
+    }
+    window.dispatchEvent(new CustomEvent('rtx:open-bottom-dock-tab', { detail: { tab } }));
+};
 
 type BrokerLogoInfo = {
     candidates: string[];
@@ -292,6 +311,15 @@ export const NavigatorPanel: React.FC = () => {
     const [selectedAccountForPassword, setSelectedAccountForPassword] = useState<SavedAccount | null>(null);
     const [switchingLogin, setSwitchingLogin] = useState<number | null>(null);
     const [brokerLogoState, setBrokerLogoState] = useState<{ scope: string; logos: Record<string, BrokerLogoInfo> }>({ scope: '', logos: {} });
+    const [workspaceScripts, setWorkspaceScripts] = useState<Array<{ scriptId: string; name: string; source: string; synced: boolean }>>(() =>
+        DEFAULT_ORRNN_TEMPLATES.map((tpl) => ({
+            scriptId: tpl.id,
+            name: tpl.name,
+            source: tpl.source,
+            synced: false,
+        })),
+    );
+    const [liveAlgoBots, setLiveAlgoBots] = useState<AlgoBotInstance[]>([]);
 
     const menuScopeKey = `${sessionScope}:${isAuthenticated}:${accountId}`;
     const activeBrokerActionMenu = brokerActionMenu?.scopeKey === menuScopeKey ? brokerActionMenu : null;
@@ -316,6 +344,91 @@ export const NavigatorPanel: React.FC = () => {
             expiresAt: storeState?.tokenExpiresAt ?? undefined,
         });
     }, [isAuthenticated, accountId, brokerScope]);
+
+    useEffect(() => {
+        const defaults = DEFAULT_ORRNN_TEMPLATES.map((tpl) => ({
+            scriptId: tpl.id,
+            name: tpl.name,
+            source: tpl.source,
+            synced: false,
+        }));
+        if (!isAuthenticated || !brokerScope.authenticated || !brokerScope.brokerId) {
+            setWorkspaceScripts(defaults);
+            setLiveAlgoBots([]);
+            return;
+        }
+
+        let cancelled = false;
+        const parsedLogin = Number(accountId || brokerScope.accountId || 0);
+        const numericLogin = Number.isFinite(parsedLogin) ? parsedLogin : 0;
+        const syncClient = new OrrnnWorkspaceSyncService({
+            brokerId: brokerScope.brokerId,
+            accountLogin: numericLogin,
+        });
+
+        const mergeRemoteScripts = (records: UserScriptRecord[]) => {
+            const byId = new Map<string, { scriptId: string; name: string; source: string; synced: boolean }>();
+            for (const item of defaults) byId.set(item.scriptId, item);
+            for (const rec of records) {
+                if (!rec.deleted_at) {
+                    byId.set(rec.script_id, {
+                        scriptId: rec.script_id,
+                        name: rec.name,
+                        source: rec.source_orrnn,
+                        synced: true,
+                    });
+                }
+            }
+            setWorkspaceScripts(Array.from(byId.values()));
+        };
+
+        void syncClient.getSnapshot().then((snap) => {
+            if (!cancelled) mergeRemoteScripts(snap.scripts ?? []);
+        }).catch(() => undefined);
+
+        const unsubScripts = syncClient.subscribe((delta) => {
+            if (cancelled || delta.entity_type !== 'script') return;
+            setWorkspaceScripts((prev) => {
+                if (delta.op === 'delete') {
+                    return prev.filter((item) => item.scriptId !== delta.entity_id);
+                }
+                const payload = delta.payload_json as unknown as UserScriptRecord | undefined;
+                if (!payload?.script_id) return prev;
+                const next = prev.filter((item) => item.scriptId !== payload.script_id);
+                next.push({
+                    scriptId: payload.script_id,
+                    name: payload.name,
+                    source: payload.source_orrnn,
+                    synced: true,
+                });
+                return next;
+            });
+        });
+
+        const refreshBots = () => {
+            if (!brokerScope.brokerId || numericLogin <= 0) return;
+            void liveBotsService.getSnapshot().then((res) => {
+                if (!cancelled) setLiveAlgoBots(res.bots ?? []);
+            }).catch(() => undefined);
+        };
+        refreshBots();
+
+        const unsubWireBots = onWorkspaceSyncEvent((event) => {
+            if (cancelled) return;
+            if (numericLogin > 0 && event.accountLogin !== numericLogin) return;
+            const parsed = parseWorkspaceSyncPayload(event);
+            if (parsed && (parsed.kind === 'workspace_invalidation' || parsed.entity_type === 'algo')) {
+                refreshBots();
+            }
+        });
+
+        return () => {
+            cancelled = true;
+            unsubScripts();
+            unsubWireBots();
+            syncClient.close();
+        };
+    }, [accountId, brokerScope.accountId, brokerScope.authenticated, brokerScope.brokerId, isAuthenticated]);
 
 
 
@@ -950,6 +1063,88 @@ export const NavigatorPanel: React.FC = () => {
                     <TreeItem label={tr("Market")} icon={<Icon name="box" size="sm" className="text-zinc-400" />} />
                     <TreeItem label={tr("Signals")} icon={<Icon name="signal" size="sm" className="text-zinc-400" />} />
                     <TreeItem label={tr("Virtual Hosting")} icon={<Icon name="globe" size="sm" className="text-zinc-400" />} isLast />
+                </TreeItem>
+
+                {/* Custom .orrnn Scripts */}
+                <TreeItem
+                    label="Custom Scripts (.orrnn)"
+                    icon={<Code2 size={14} className="text-zinc-300" />}
+                    defaultOpen
+                >
+                    {workspaceScripts.map((script, idx) => (
+                        <TreeItem
+                            key={script.scriptId}
+                            label={`${script.name}.orrnn`}
+                            icon={<FileCode2 size={14} className="text-zinc-300" />}
+                            isLast={idx === workspaceScripts.length - 1}
+                            tooltip={script.synced ? 'Click or double-click to edit or run script' : 'Starter .orrnn template — click to open in Script Editor'}
+                            onItemClick={() => {
+                                openNavigatorBottomDockTab('Script Editor');
+                                window.dispatchEvent(new CustomEvent('rtx:open-orrnn-script', {
+                                    detail: {
+                                        scriptId: script.scriptId,
+                                        name: script.name,
+                                        source: script.source,
+                                    },
+                                }));
+                            }}
+                            onItemDoubleClick={() => {
+                                openNavigatorBottomDockTab('Script Editor');
+                                window.dispatchEvent(new CustomEvent('rtx:open-orrnn-script', {
+                                    detail: {
+                                        scriptId: script.scriptId,
+                                        name: script.name,
+                                        source: script.source,
+                                        applyToChart: true,
+                                    },
+                                }));
+                            }}
+                        />
+                    ))}
+                </TreeItem>
+
+                {/* Live Algo Bots */}
+                <TreeItem
+                    label="Live Algo Bots"
+                    icon={<Bot size={14} className="text-zinc-300" />}
+                    defaultOpen
+                    isLast
+                >
+                    {liveAlgoBots.length === 0 ? (
+                        <TreeItem
+                            label="Open Live Bots Monitor"
+                            icon={<Activity size={14} className="text-zinc-300" />}
+                            isLast
+                            tooltip="Open Demo-only Live Algo Bots Monitor & e-Consent controls"
+                            onItemClick={() => {
+                                openNavigatorBottomDockTab('Live Bots');
+                            }}
+                        />
+                    ) : (
+                        liveAlgoBots.map((bot, idx) => (
+                            <TreeItem
+                                key={bot.bot_id}
+                                label={`${bot.script_name} (${bot.symbol} · ${bot.status})`}
+                                icon={(
+                                    <Bot
+                                        size={14}
+                                        style={{
+                                            color: bot.status === 'running'
+                                                ? 'var(--color-profit)'
+                                                : bot.status === 'killed'
+                                                    ? 'var(--color-loss)'
+                                                    : 'var(--color-warning)',
+                                        }}
+                                    />
+                                )}
+                                isLast={idx === liveAlgoBots.length - 1}
+                                tooltip={`${bot.symbol} ${bot.timeframe} · Magic #${bot.magic_number} — click to open Live Bots Monitor`}
+                                onItemClick={() => {
+                                    openNavigatorBottomDockTab('Live Bots');
+                                }}
+                            />
+                        ))
+                    )}
                 </TreeItem>
             </div>
 
