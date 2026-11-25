@@ -111,6 +111,7 @@ type DesktopClient struct {
 	activeBrokerID           string
 	activeBrokerName         string
 	otaChannel               string
+	disableOTA               bool
 	cachedBrokers            []DiscoveredBroker
 	cachedBrokersAt          time.Time
 	activeMux                *rtx5tcp.MuxSession
@@ -147,6 +148,22 @@ func (l tcpNoDelayListener) Accept() (net.Conn, error) {
 		_ = tc.SetWriteBuffer(256 * 1024)
 	}
 	return conn, nil
+}
+
+// buildDisableOTA can be set at build time via:
+//
+//	-ldflags "-X rtx5-desktop-clients/clientcore.buildDisableOTA=true"
+//
+// Empty in normal releases so standard OTA behavior is unchanged.
+var buildDisableOTA string
+
+func isOTADisabledByBuildOrEnv() bool {
+	b := strings.TrimSpace(buildDisableOTA)
+	if strings.EqualFold(b, "true") || b == "1" {
+		return true
+	}
+	e := strings.TrimSpace(os.Getenv("RTX5_DISABLE_OTA"))
+	return e == "1" || strings.EqualFold(e, "true")
 }
 
 func Run(cfg AppConfig) {
@@ -199,7 +216,7 @@ func Run(cfg AppConfig) {
 	_ = os.MkdirAll(dataDir, 0755)
 
 	// Load client-config.json from dataDir (or adjacent to .exe) if present
-	disableOTA := os.Getenv("RTX5_DISABLE_OTA") == "1" || strings.EqualFold(strings.TrimSpace(os.Getenv("RTX5_DISABLE_OTA")), "true")
+	disableOTA := isOTADisabledByBuildOrEnv()
 	cfgFilePath := filepath.Join(dataDir, "client-config.json")
 	if _, serr := os.Stat(cfgFilePath); serr != nil {
 		cfgFilePath = filepath.Join(exeDir, "client-config.json")
@@ -364,6 +381,7 @@ func Run(cfg AppConfig) {
 		activeBrokerID:   strings.TrimSpace(*brokerIDFlag),
 		activeBrokerName: strings.TrimSpace(*brokerNameFlag),
 		otaChannel:       normalizeOTAChannel(*otaChannelFlag),
+		disableOTA:       disableOTA,
 		binHub:           newClientBinaryMarketHub(),
 	}
 	if !disableOTA {
@@ -743,7 +761,7 @@ func (c *DesktopClient) persistClientConfig() {
 	}
 	cfgFilePath := filepath.Join(baseDir, "client-config.json")
 	c.mu.RLock()
-	doc := map[string]string{
+	doc := map[string]any{
 		"server_tcp":     c.targetTCPAddr,
 		"superadmin_tcp": c.superAdminTCP,
 		"broker_id":      c.activeBrokerID,
@@ -751,6 +769,9 @@ func (c *DesktopClient) persistClientConfig() {
 		"ota_channel":    normalizeOTAChannel(c.otaChannel),
 		"protocol":       "RTX5-BINARY-TCP-V2",
 		"magic_hex":      "52545805",
+	}
+	if c.disableOTA {
+		doc["disable_ota"] = true
 	}
 	c.mu.RUnlock()
 	if raw, merr := json.MarshalIndent(doc, "", "    "); merr == nil {
@@ -1070,6 +1091,7 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			ch := normalizeOTAChannel(req.Channel)
 			c.mu.Lock()
 			c.otaChannel = ch
+			otaDisabled := c.disableOTA
 			c.mu.Unlock()
 			if c.ota != nil {
 				c.ota.mu.Lock()
@@ -1077,9 +1099,11 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				c.ota.mu.Unlock()
 			}
 			c.persistClientConfig()
-			go func() {
-				_ = c.checkAndApplyOTA()
-			}()
+			if !otaDisabled {
+				go func() {
+					_ = c.checkAndApplyOTA()
+				}()
+			}
 		}
 		snap := c.getOTAStatusSnapshot()
 		writeJSON(w, http.StatusOK, map[string]any{
