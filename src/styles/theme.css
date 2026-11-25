@@ -28,6 +28,25 @@
   --color-loss-dim:      #ff4d4f40;
   --color-loss-dimmer:   #ff4d4f20;
 
+  /* === OrrnnScript Chart Palette (TradingView-aligned reference tokens) === */
+  --orrnn-color-green:   #089981;
+  --orrnn-color-red:     #f23645;
+  --orrnn-color-blue:    #2962ff;
+  --orrnn-color-teal:    #00897b;
+  --orrnn-color-aqua:    #00bcd4;
+  --orrnn-color-lime:    #00e676;
+  --orrnn-color-maroon:  #880e4f;
+  --orrnn-color-purple:  #9c27b0;
+  --orrnn-color-fuchsia: #e040fb;
+  --orrnn-color-orange:  #ff9800;
+  --orrnn-color-yellow:  #fdd835;
+  --orrnn-color-gray:    #787b86;
+  --orrnn-color-silver:  #b2b5be;
+  --orrnn-color-white:   #d1d4dc;
+  --orrnn-color-black:   #131722;
+  --orrnn-color-navy:    #311b92;
+  --orrnn-color-olive:   #808000;
+
   /* === Accent — Pure neutral gray (no blue/purple) === */
   --color-primary:        #8a8a8f;
   --color-primary-dim:    #8a8a8f30;

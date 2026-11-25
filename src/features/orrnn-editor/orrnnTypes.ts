@@ -103,6 +103,10 @@ export interface CompileOptions {
   version?: string;
   includeSourceMap?: boolean;
   gpuCheck?: boolean;
+  compiledUtc?: number;
+  authorPubKey?: Uint8Array;
+  authorSig?: Uint8Array;
+  signFn?: (msg: Uint8Array) => Uint8Array;
 }
 
 export interface CompileResult {
@@ -183,7 +187,13 @@ export interface BoxOutput {
   borderColor?: string;
   bgColor?: string;
   borderWidth?: number;
+  borderStyle?: 'solid' | 'dashed' | 'dotted';
+  extend?: 'none' | 'left' | 'right' | 'both';
   text?: string;
+  textColor?: string;
+  textHAlign?: 'left' | 'center' | 'right';
+  textVAlign?: 'top' | 'center' | 'bottom';
+  textSize?: 'tiny' | 'small' | 'normal' | 'large' | 'huge';
   paneIndex: number;
 }
 
@@ -207,7 +217,8 @@ export interface LabelOutput {
   text: string;
   color?: string;
   textColor?: string;
-  style?: 'label_up' | 'label_down' | 'label_left' | 'label_right' | 'none';
+  style?: 'label_up' | 'label_down' | 'label_left' | 'label_right' | 'label_center' | 'label_none' | 'none';
+  size?: 'tiny' | 'small' | 'normal' | 'large' | 'huge';
   paneIndex: number;
 }
 
@@ -237,6 +248,17 @@ export interface AlertOutput {
   time: number;
 }
 
+export interface AccountStateInput {
+  balance: number;
+  equity: number;
+  freeMargin: number;
+  margin: number;
+  positionSize: number;
+  positionAvgPrice: number;
+  positionPnl: number;
+  positionCount: number;
+}
+
 export interface OrderIntentOutput {
   action: string;
   symbol?: string;
@@ -244,6 +266,11 @@ export interface OrderIntentOutput {
   price?: number;
   sl?: number;
   tp?: number;
+  ticket?: number;
+  comment?: string;
+  reduceOnly?: boolean;
+  barTime?: number;
+  barIndex?: number;
 }
 
 export interface RuntimeOutputs {

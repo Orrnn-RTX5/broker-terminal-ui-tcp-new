@@ -16,6 +16,7 @@ import {
   HeapLimitError,
   PermissionDeniedError,
   SignatureVerificationError,
+  type AccountStateInput,
   type AlertOutput,
   type BarInput,
   type BoxOutput,
@@ -130,6 +131,8 @@ const enum BuiltinId {
   DRAW_TABLE_CELL = 42,
   ALERT = 43,
   LOG_NOP = 44,
+  TRADE_CALL = 45,
+  COLOR_RGB = 46,
 }
 
 const BUILTIN_ID_BY_NAME: Record<string, BuiltinId> = {
@@ -168,6 +171,7 @@ const BUILTIN_ID_BY_NAME: Record<string, BuiltinId> = {
   'math.nz': BuiltinId.MATH_NZ,
   nz: BuiltinId.MATH_NZ,
   'color.new': BuiltinId.COLOR_NEW,
+  'color.rgb': BuiltinId.COLOR_RGB,
   plot: BuiltinId.PLOT,
   hline: BuiltinId.HLINE,
   plot_shape: BuiltinId.PLOT_SHAPE,
@@ -392,6 +396,48 @@ function resolveKwKey(val: unknown): string | undefined {
   return cached;
 }
 
+function toColorArgString(val: unknown): string | undefined {
+  if (val === undefined) return undefined;
+  if (val === null || (typeof val === 'number' && Number.isNaN(val))) {
+    return 'token:transparent';
+  }
+  return typeof val === 'string' ? val : String(val);
+}
+
+function channelsToHslColor(
+  rRaw: number,
+  gRaw: number,
+  bRaw: number,
+  transpRaw?: number,
+): string {
+  const clampChan = (v: number): number =>
+    Number.isFinite(v) ? Math.max(0, Math.min(255, v)) / 255 : 0;
+  const r = clampChan(rRaw);
+  const g = clampChan(gRaw);
+  const b = clampChan(bRaw);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  const l = (max + min) / 2;
+  let h = 0;
+  let s = 0;
+  if (d > 0) {
+    s = d / (1 - Math.abs(2 * l - 1));
+    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+    else if (max === g) h = ((b - r) / d + 2) * 60;
+    else h = ((r - g) / d + 4) * 60;
+  }
+  const hDeg = Math.round(((h % 360) + 360) % 360);
+  const sPct = Math.round(Math.max(0, Math.min(1, s)) * 100);
+  const lPct = Math.round(Math.max(0, Math.min(1, l)) * 100);
+  const base = `hsl(${hDeg}, ${sPct}%, ${lPct}%)`;
+  if (transpRaw === undefined || !Number.isFinite(transpRaw)) return base;
+  const transp = Math.max(0, Math.min(100, transpRaw));
+  const alpha = Math.round(100 - transp) / 100;
+  if (alpha <= 0) return 'token:transparent';
+  return `${base}@${alpha}`;
+}
+
 interface CallSiteLayout {
   readonly argCount: number;
   readonly checkReg: number;
@@ -404,8 +450,14 @@ interface CallSiteLayout {
   readonly r4: number; // linewidth / size / bottom / y2 / color / border_color / text_color
   readonly r5: number; // border_color / width / text_color / bg_color / bg_color
   readonly r6: number; // bg_color / style / style
-  readonly r7: number; // border_width / extend
+  readonly r7: number; // border_width / extend / size
   readonly r8: number; // text
+  readonly r9: number; // box text_color
+  readonly r10: number; // box text_halign
+  readonly r11: number; // box text_valign
+  readonly r12: number; // box text_size
+  readonly r13: number; // box extend
+  readonly r14: number; // box border_style
 }
 
 const PLOT_KW_SLOTS: Record<string, number> = { series: 0, x: 0, title: 1, color: 2, style: 3, linewidth: 4 };
@@ -413,13 +465,38 @@ const PLOT_POS_SLOTS = [0, 1, 2];
 const PLOT_SHAPE_KW_SLOTS: Record<string, number> = { series: 0, shape: 1, location: 2, color: 3, text: 4, size: 5 };
 const PLOT_SHAPE_POS_SLOTS = [0, -1, 1];
 const DRAW_BOX_KW_SLOTS: Record<string, number> = {
-  id: 0, left: 1, top: 2, right: 3, bottom: 4, border_color: 5, bg_color: 6, border_width: 7, text: 8,
+  id: 0,
+  left: 1,
+  top: 2,
+  right: 3,
+  bottom: 4,
+  border_color: 5,
+  bg_color: 6,
+  bgcolor: 6,
+  border_width: 7,
+  text: 8,
+  text_color: 9,
+  textcolor: 9,
+  text_halign: 10,
+  text_valign: 11,
+  text_size: 12,
+  extend: 13,
+  border_style: 14,
 };
 const DRAW_LINE_KW_SLOTS: Record<string, number> = {
   id: 0, x1: 1, y1: 2, x2: 3, y2: 4, color: 5, width: 6, style: 7, extend: 8,
 };
 const DRAW_LABEL_KW_SLOTS: Record<string, number> = {
-  id: 0, time: 1, price: 2, text: 3, color: 4, text_color: 5, style: 6,
+  id: 0,
+  time: 1,
+  price: 2,
+  text: 3,
+  color: 4,
+  bgcolor: 4,
+  text_color: 5,
+  textcolor: 5,
+  style: 6,
+  size: 7,
 };
 const DRAW_TABLE_KW_SLOTS: Record<string, number> = {
   id: 0, position: 1, columns: 2, rows: 3, border_color: 4, bg_color: 5,
@@ -462,7 +539,35 @@ const EMPTY_TABLE_SENTINEL: TableOutput = {
 };
 
 export class OrrnnIndicatorVm implements IOrrnnRuntime {
+  protected readonly allowStrategyMode: boolean;
+  private accountState: AccountStateInput = {
+    balance: 0,
+    equity: 0,
+    freeMargin: 0,
+    margin: 0,
+    positionSize: 0,
+    positionAvgPrice: 0,
+    positionPnl: 0,
+    positionCount: 0,
+  };
+  private orderIntents: OrderIntentOutput[] = [];
+  private stepOrderIntents: OrderIntentOutput[] = [];
   private handle: LoadedScriptHandle | null = null;
+
+  constructor(allowStrategyMode = false) {
+    this.allowStrategyMode = allowStrategyMode;
+  }
+
+  setAccountState(state: Partial<AccountStateInput>): void {
+    this.accountState = { ...this.accountState, ...state };
+  }
+
+  drainOrderIntents(): OrderIntentOutput[] {
+    if (this.stepOrderIntents.length === 0) return [];
+    const out = this.stepOrderIntents.slice();
+    this.stepOrderIntents.length = 0;
+    return out;
+  }
   private program: CompiledBytecodeProgram | null = null;
   private insLen = 0;
   private flatCode = new Int32Array(0);
@@ -570,8 +675,11 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
   loadRx5Sync(bytes: Uint8Array): LoadedScriptHandle {
     if (this.disposed) throw new Error('VM runtime is disposed');
     const decoded = decodeAndVerifyRx5(bytes);
-    if (decoded.manifest.mode !== 'indicator') {
+    if (!this.allowStrategyMode && decoded.manifest.mode !== 'indicator') {
       throw new PermissionDeniedError(`Indicator worker rejects '${decoded.manifest.mode}' package`);
+    }
+    if (this.allowStrategyMode && decoded.manifest.mode !== 'strategy' && decoded.manifest.mode !== 'algo') {
+      throw new PermissionDeniedError(`Strategy runtime rejects '${decoded.manifest.mode}' package`);
     }
 
     const consts = decoded.constPool.length > 0 ? decodeCanonicalCbor<unknown[]>(decoded.constPool) : [];
@@ -622,7 +730,7 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
       if (op === opCallBuiltin) {
         const fnName = String(consts[b]);
         if (fnName.startsWith('trade.')) {
-          builtinIdsByPc[pc] = BuiltinId.BLOCKED_TRADE;
+          builtinIdsByPc[pc] = this.allowStrategyMode ? BuiltinId.TRADE_CALL : BuiltinId.BLOCKED_TRADE;
         } else {
           builtinIdsByPc[pc] = BUILTIN_ID_BY_NAME[fnName] ?? BuiltinId.UNKNOWN;
         }
@@ -770,7 +878,7 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
                         ? [DRAW_TABLE_KW_SLOTS, POS_4_SLOTS]
                         : [DRAW_TABLE_CELL_KW_SLOTS, POS_4_SLOTS];
           const [kwSlots, posSlots] = kwMeta;
-          const out = [-1, -1, -1, -1, -1, -1, -1, -1, -1];
+          const out = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1];
           let posIdx = 0;
           const end = d + e;
           for (let idx = d; idx < end; ) {
@@ -801,6 +909,12 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
             r6: out[6],
             r7: out[7],
             r8: out[8],
+            r9: out[9],
+            r10: out[10],
+            r11: out[11],
+            r12: out[12],
+            r13: out[13],
+            r14: out[14],
           };
           const dst = nextSsaSlot++;
           regMap[a] = dst;
@@ -811,9 +925,34 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
             hasDraw = true;
             drawDsts.add(dst);
             if (!isConstOrUnset(plan.r0)) drawArgsOk = false;
-            else if ((bid === 38 || bid === 39) && !(isConstOrUnset(plan.r5) && isConstOrUnset(plan.r6) && isConstOrUnset(plan.r7) && isConstOrUnset(plan.r8))) drawArgsOk = false;
-            else if (bid === 40 && !(isConstOrUnset(plan.r3) && isConstOrUnset(plan.r4) && isConstOrUnset(plan.r5) && isConstOrUnset(plan.r6))) drawArgsOk = false;
-            else if (bid === 41 && !(isConstOrUnset(plan.r1) && isConstOrUnset(plan.r2) && isConstOrUnset(plan.r3) && isConstOrUnset(plan.r4) && isConstOrUnset(plan.r5))) drawArgsOk = false;
+            else if (
+              (bid === 38 || bid === 39) &&
+              !(
+                isConstOrUnset(plan.r5) &&
+                isConstOrUnset(plan.r6) &&
+                isConstOrUnset(plan.r7) &&
+                isConstOrUnset(plan.r8) &&
+                isConstOrUnset(plan.r9) &&
+                isConstOrUnset(plan.r10) &&
+                isConstOrUnset(plan.r11) &&
+                isConstOrUnset(plan.r12) &&
+                isConstOrUnset(plan.r13) &&
+                isConstOrUnset(plan.r14)
+              )
+            ) {
+              drawArgsOk = false;
+            } else if (
+              bid === 40 &&
+              !(
+                isConstOrUnset(plan.r3) &&
+                isConstOrUnset(plan.r4) &&
+                isConstOrUnset(plan.r5) &&
+                isConstOrUnset(plan.r6) &&
+                isConstOrUnset(plan.r7)
+              )
+            ) {
+              drawArgsOk = false;
+            } else if (bid === 41 && !(isConstOrUnset(plan.r1) && isConstOrUnset(plan.r2) && isConstOrUnset(plan.r3) && isConstOrUnset(plan.r4) && isConstOrUnset(plan.r5))) drawArgsOk = false;
             else if (bid === 42 && !(isConstOrUnset(plan.r1) && isConstOrUnset(plan.r2) && isConstOrUnset(plan.r4) && isConstOrUnset(plan.r5))) drawArgsOk = false;
           }
           emitted[outBase] = 100 + bid;
@@ -1128,6 +1267,8 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
     this.labelsById.clear();
     this.tablesById.clear();
     this.alerts = [];
+    this.orderIntents = [];
+    this.stepOrderIntents = [];
   }
 
   private setCurrentBarFromInput(bar: BarInput, barIdx: number): void {
@@ -1157,6 +1298,7 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
     }
 
     this.isFreshReset = false;
+    this.stepOrderIntents.length = 0;
     if (this.hasBatchPlotBufs) this.materializeAllBatchPlots();
     const isClosed = bar.isBarClosed !== false;
     if (isClosed) {
@@ -1514,7 +1656,7 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
       lines: this.linesById.size === 0 ? [] : Array.from(this.linesById.values()),
       labels: this.labelsById.size === 0 ? [] : Array.from(this.labelsById.values()),
       tables: this.tablesById.size === 0 ? [] : Array.from(this.tablesById.values()),
-      orderIntents: [] as OrderIntentOutput[],
+      orderIntents: this.orderIntents.length === 0 ? [] : this.orderIntents.slice(),
       alerts: this.alerts.length === 0 ? [] : this.alerts.slice(),
     };
   }
@@ -1921,6 +2063,28 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
       case 12: return (bar.ask ?? bar.close) - (bar.bid ?? bar.close);
       case 13: return bar.isBarClosed === false ? 0 : 1;
       case 14: return bar.isRealtime ? 1 : 0;
+      case 15:
+      case 16:
+      case 17:
+      case 18:
+      case 19:
+      case 20:
+      case 21:
+      case 22: {
+        if (!this.allowStrategyMode) {
+          throwPermissionDenied('Account/position fields are blocked in indicator worker');
+        }
+        switch (fieldId) {
+          case 15: return this.accountState.balance;
+          case 16: return this.accountState.equity;
+          case 17: return this.accountState.freeMargin;
+          case 18: return this.accountState.margin;
+          case 19: return this.accountState.positionSize;
+          case 20: return this.accountState.positionAvgPrice;
+          case 21: return this.accountState.positionPnl;
+          case 22: return this.accountState.positionCount;
+        }
+      }
       default: return Number.NaN;
     }
   }
@@ -1934,7 +2098,7 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
     const states = this.states;
     const consts = this.consts;
     const seriesBuffers = this.seriesBuffers;
-    let callStack: Array<{ retPc: number; dstReg: number; savedVars: unknown[] }> | null = null;
+    let callStack: Array<{ retPc: number; dstReg: number; savedVars: unknown[]; savedRegs: unknown[] }> | null = null;
 
     let pc = startPc;
     let gas = 0;
@@ -1960,15 +2124,14 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
           regs[a] = consts[b];
           break;
         case 2: { // Op.LOAD_INPUT
-          if (!this.hasInputOverrides) break;
           const inputId = String(consts[b]);
-          if (Object.prototype.hasOwnProperty.call(this.inputOverrides, inputId)) {
-            const ov = this.inputOverrides[inputId];
-            if (typeof ov === 'string') {
-              const fid = lookupMarketFieldId(ov);
-              regs[a] = fid !== undefined ? this.readMarketField(fid) : ov;
-            } else {
-              regs[a] = ov;
+          if (this.hasInputOverrides && Object.prototype.hasOwnProperty.call(this.inputOverrides, inputId)) {
+            regs[a] = this.inputOverrides[inputId];
+          }
+          if ((c === 1 || this.hasInputOverrides) && typeof regs[a] === 'string') {
+            const fid = lookupMarketFieldId(regs[a] as string);
+            if (fid !== undefined) {
+              regs[a] = this.readMarketField(fid);
             }
           }
           break;
@@ -2021,10 +2184,11 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
           if (!callStack) callStack = [];
           if (callStack.length >= 64) throwHeapLimit('Call stack overflow');
           const savedVars = vars.slice();
+          const savedRegs = regs.slice();
           for (let i = 0; i < fn.paramSlots.length; i++) {
             vars[fn.paramSlots[i]] = i < d ? regs[c + i] : 0;
           }
-          callStack.push({ retPc: pc, dstReg: a, savedVars });
+          callStack.push({ retPc: pc, dstReg: a, savedVars, savedRegs });
           pc = fn.entryPc;
           break;
         }
@@ -2033,6 +2197,7 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
           const frame = callStack ? callStack.pop() : undefined;
           if (!frame) return gas;
           for (let i = 0; i < frame.savedVars.length; i++) vars[i] = frame.savedVars[i];
+          for (let i = 0; i < frame.savedRegs.length; i++) regs[i] = frame.savedRegs[i];
           regs[frame.dstReg] = retVal;
           pc = frame.retPc;
           break;
@@ -2198,8 +2363,33 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
         const v = Number(regs[argStart]);
         return Number.isFinite(v) ? v : Number(argCount > 1 ? regs[argStart + 1] : 0);
       }
-      case 34:
-        return String(regs[argStart] ?? 'token:info');
+      case 34: { // COLOR_NEW
+        const base = toColorArgString(regs[argStart]) ?? 'token:info';
+        if (
+          base === 'token:transparent' ||
+          base === 'transparent' ||
+          base === 'none' ||
+          base === 'na'
+        ) {
+          return 'token:transparent';
+        }
+        if (argCount < 2) return base;
+        const rawTransp = Number(regs[argStart + 1]);
+        if (!Number.isFinite(rawTransp)) return base;
+        const transp = Math.max(0, Math.min(100, rawTransp));
+        const alpha = Math.round(100 - transp) / 100;
+        const sep = base.indexOf('@');
+        const cleanBase = sep >= 0 ? base.slice(0, sep) : base;
+        return `${cleanBase}@${alpha}`;
+      }
+      case 46: { // COLOR_RGB
+        return channelsToHslColor(
+          Number(regs[argStart]),
+          Number(regs[argStart + 1]),
+          Number(regs[argStart + 2]),
+          argCount > 3 ? Number(regs[argStart + 3]) : undefined,
+        );
+      }
       case 44:
         return null;
       case 35: // PLOT
@@ -2303,6 +2493,42 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
         return true;
       }
 
+      case 45: { // TRADE_CALL (strategy/algo mode only)
+        if (!this.allowStrategyMode) {
+          throwPermissionDenied(`'${String(this.consts[fnConstIdx])}' is blocked in indicator worker`);
+        }
+        const fnName = String(this.consts[fnConstIdx]);
+        const action = fnName.startsWith('trade.') ? fnName.slice(6) : fnName;
+        const isPending = action === 'buy_limit' || action === 'sell_limit' || action === 'buy_stop' || action === 'sell_stop';
+        const isExit = action === 'close' || action === 'close_all';
+        const optNum = (v: unknown): number | undefined => {
+          if (v === undefined || v === null) return undefined;
+          const n = Number(v);
+          return Number.isFinite(n) ? n : undefined;
+        };
+        const volume = optNum(named.lots ?? named.volume ?? named.qty ?? (action !== 'modify' && action !== 'cancel' && action !== 'cancel_all' && action !== 'close_all' ? pos[0] : undefined));
+        const price = optNum(named.price ?? (isPending ? pos[1] : undefined));
+        const sl = optNum(named.sl ?? (isPending ? pos[2] : action === 'buy' || action === 'sell' ? pos[1] : action === 'modify' ? pos[0] : undefined));
+        const tp = optNum(named.tp ?? (isPending ? pos[3] : action === 'buy' || action === 'sell' ? pos[2] : action === 'modify' ? pos[1] : undefined));
+        const ticket = optNum(named.ticket ?? (action === 'cancel' ? pos[0] : undefined));
+        const intent: OrderIntentOutput = {
+          action,
+          symbol: named.symbol !== undefined ? String(named.symbol) : undefined,
+          volume,
+          price,
+          sl,
+          tp,
+          ticket,
+          comment: named.comment !== undefined ? String(named.comment) : undefined,
+          reduceOnly: isExit ? true : undefined,
+          barTime: this.currentBar.time,
+          barIndex: this.currentBarIndex,
+        };
+        this.orderIntents.push(intent);
+        this.stepOrderIntents.push(intent);
+        return true;
+      }
+
       default:
         return Number.NaN;
     }
@@ -2317,7 +2543,7 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
   ): CallSiteLayout {
     const regs = this.regs;
     const end = argStart + argCount;
-    const out = [-1, -1, -1, -1, -1, -1, -1, -1, -1];
+    const out = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1];
     let posIdx = 0;
     let checkReg = -1;
     let checkVal = '';
@@ -2354,6 +2580,12 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
       r6: out[6],
       r7: out[7],
       r8: out[8],
+      r9: out[9],
+      r10: out[10],
+      r11: out[11],
+      r12: out[12],
+      r13: out[13],
+      r14: out[14],
     };
     while (this.callLayoutsByPc.length <= curPc) this.callLayoutsByPc.push(undefined);
     this.callLayoutsByPc[curPc] = plan;
@@ -2516,25 +2748,50 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
     const topPrice = plan.r2 >= 0 ? Number(regs[plan.r2]) : bar.high;
     const rightTime = plan.r3 >= 0 ? Number(regs[plan.r3]) : bar.time;
     const bottomPrice = plan.r4 >= 0 ? Number(regs[plan.r4]) : bar.low;
-    const borderColorVal = plan.r5 >= 0 ? regs[plan.r5] : undefined;
-    const bgColorVal = plan.r6 >= 0 ? regs[plan.r6] : undefined;
-    const borderWidthVal = plan.r7 >= 0 ? regs[plan.r7] : undefined;
+    const borderColor = plan.r5 >= 0 ? toColorArgString(regs[plan.r5]) : undefined;
+    const bgColor = plan.r6 >= 0 ? toColorArgString(regs[plan.r6]) : undefined;
+    const rawBorderWidth = plan.r7 >= 0 ? Number(regs[plan.r7]) : undefined;
+    const borderWidth = rawBorderWidth !== undefined && Number.isFinite(rawBorderWidth) ? Math.max(0, rawBorderWidth) : undefined;
     const textVal = plan.r8 >= 0 ? regs[plan.r8] : undefined;
+    const textColor = plan.r9 >= 0 ? toColorArgString(regs[plan.r9]) : undefined;
+    const textHAlignVal = plan.r10 >= 0 ? regs[plan.r10] : undefined;
+    const textVAlignVal = plan.r11 >= 0 ? regs[plan.r11] : undefined;
+    const textSizeVal = plan.r12 >= 0 ? regs[plan.r12] : undefined;
+    const extendVal = plan.r13 >= 0 ? regs[plan.r13] : undefined;
+    const borderStyleVal = plan.r14 >= 0 ? regs[plan.r14] : undefined;
 
     if (existing) {
       existing.leftTime = leftTime;
       existing.rightTime = rightTime;
       existing.topPrice = topPrice;
       existing.bottomPrice = bottomPrice;
-      if (borderColorVal !== undefined && borderColorVal !== existing.borderColor) {
-        existing.borderColor = typeof borderColorVal === 'string' ? borderColorVal : String(borderColorVal);
+      if (borderColor !== undefined && borderColor !== existing.borderColor) {
+        existing.borderColor = borderColor;
       }
-      if (bgColorVal !== undefined && bgColorVal !== existing.bgColor) {
-        existing.bgColor = typeof bgColorVal === 'string' ? bgColorVal : String(bgColorVal);
+      if (bgColor !== undefined && bgColor !== existing.bgColor) {
+        existing.bgColor = bgColor;
       }
-      if (borderWidthVal !== undefined) existing.borderWidth = Number(borderWidthVal);
+      if (borderWidth !== undefined) existing.borderWidth = borderWidth;
       if (textVal !== undefined && textVal !== existing.text) {
         existing.text = typeof textVal === 'string' ? textVal : String(textVal);
+      }
+      if (textColor !== undefined && textColor !== existing.textColor) {
+        existing.textColor = textColor;
+      }
+      if (textHAlignVal !== undefined) {
+        existing.textHAlign = (typeof textHAlignVal === 'string' ? textHAlignVal : String(textHAlignVal)) as BoxOutput['textHAlign'];
+      }
+      if (textVAlignVal !== undefined) {
+        existing.textVAlign = (typeof textVAlignVal === 'string' ? textVAlignVal : String(textVAlignVal)) as BoxOutput['textVAlign'];
+      }
+      if (textSizeVal !== undefined) {
+        existing.textSize = (typeof textSizeVal === 'string' ? textSizeVal : String(textSizeVal)) as BoxOutput['textSize'];
+      }
+      if (extendVal !== undefined) {
+        existing.extend = (typeof extendVal === 'string' ? extendVal : String(extendVal)) as BoxOutput['extend'];
+      }
+      if (borderStyleVal !== undefined) {
+        existing.borderStyle = (typeof borderStyleVal === 'string' ? borderStyleVal : String(borderStyleVal)) as BoxOutput['borderStyle'];
       }
       existing.paneIndex = this.defaultPaneIndex;
       this.boxBySlot[taSlot] = existing;
@@ -2545,10 +2802,16 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
         rightTime,
         topPrice,
         bottomPrice,
-        borderColor: borderColorVal !== undefined ? (typeof borderColorVal === 'string' ? borderColorVal : String(borderColorVal)) : undefined,
-        bgColor: bgColorVal !== undefined ? (typeof bgColorVal === 'string' ? bgColorVal : String(bgColorVal)) : undefined,
-        borderWidth: borderWidthVal !== undefined ? Number(borderWidthVal) : 1,
+        borderColor,
+        bgColor,
+        borderWidth: borderWidth ?? 1,
+        borderStyle: borderStyleVal !== undefined ? (typeof borderStyleVal === 'string' ? borderStyleVal : String(borderStyleVal)) as BoxOutput['borderStyle'] : undefined,
+        extend: extendVal !== undefined ? (typeof extendVal === 'string' ? extendVal : String(extendVal)) as BoxOutput['extend'] : undefined,
         text: textVal !== undefined ? (typeof textVal === 'string' ? textVal : String(textVal)) : undefined,
+        textColor,
+        textHAlign: textHAlignVal !== undefined ? (typeof textHAlignVal === 'string' ? textHAlignVal : String(textHAlignVal)) as BoxOutput['textHAlign'] : undefined,
+        textVAlign: textVAlignVal !== undefined ? (typeof textVAlignVal === 'string' ? textVAlignVal : String(textVAlignVal)) as BoxOutput['textVAlign'] : undefined,
+        textSize: textSizeVal !== undefined ? (typeof textSizeVal === 'string' ? textSizeVal : String(textSizeVal)) as BoxOutput['textSize'] : undefined,
         paneIndex: this.defaultPaneIndex,
       };
       this.boxBySlot[taSlot] = box;
@@ -2576,7 +2839,7 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
     const y1Price = plan.r2 >= 0 ? Number(regs[plan.r2]) : bar.close;
     const x2Time = plan.r3 >= 0 ? Number(regs[plan.r3]) : bar.time;
     const y2Price = plan.r4 >= 0 ? Number(regs[plan.r4]) : bar.close;
-    const colorVal = plan.r5 >= 0 ? regs[plan.r5] : undefined;
+    const color = plan.r5 >= 0 ? toColorArgString(regs[plan.r5]) : undefined;
     const widthVal = plan.r6 >= 0 ? regs[plan.r6] : undefined;
     const styleVal = plan.r7 >= 0 ? regs[plan.r7] : undefined;
     const extendVal = plan.r8 >= 0 ? regs[plan.r8] : undefined;
@@ -2586,8 +2849,8 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
       existing.y1Price = y1Price;
       existing.x2Time = x2Time;
       existing.y2Price = y2Price;
-      if (colorVal !== undefined && colorVal !== existing.color) {
-        existing.color = typeof colorVal === 'string' ? colorVal : String(colorVal);
+      if (color !== undefined && color !== existing.color) {
+        existing.color = color;
       }
       if (widthVal !== undefined) existing.width = Number(widthVal);
       if (styleVal !== undefined && styleVal !== existing.style) {
@@ -2605,7 +2868,7 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
         y1Price,
         x2Time,
         y2Price,
-        color: colorVal !== undefined ? (typeof colorVal === 'string' ? colorVal : String(colorVal)) : undefined,
+        color,
         width: widthVal !== undefined ? Number(widthVal) : 1,
         style: (styleVal !== undefined ? (typeof styleVal === 'string' ? styleVal : String(styleVal)) : 'solid') as LineOutput['style'],
         extend: (extendVal !== undefined ? (typeof extendVal === 'string' ? extendVal : String(extendVal)) : 'none') as LineOutput['extend'],
@@ -2635,22 +2898,26 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
     const time = plan.r1 >= 0 ? Number(regs[plan.r1]) : bar.time;
     const price = plan.r2 >= 0 ? Number(regs[plan.r2]) : bar.close;
     const textVal = plan.r3 >= 0 ? regs[plan.r3] : undefined;
-    const colorVal = plan.r4 >= 0 ? regs[plan.r4] : undefined;
-    const textColorVal = plan.r5 >= 0 ? regs[plan.r5] : undefined;
+    const color = plan.r4 >= 0 ? toColorArgString(regs[plan.r4]) : undefined;
+    const textColor = plan.r5 >= 0 ? toColorArgString(regs[plan.r5]) : undefined;
     const styleVal = plan.r6 >= 0 ? regs[plan.r6] : undefined;
+    const sizeVal = plan.r7 >= 0 ? regs[plan.r7] : undefined;
 
     if (existing) {
       existing.time = time;
       existing.price = price;
       if (textVal !== existing.text) existing.text = typeof textVal === 'string' ? textVal : textVal !== undefined ? String(textVal) : '';
-      if (colorVal !== undefined && colorVal !== existing.color) {
-        existing.color = typeof colorVal === 'string' ? colorVal : String(colorVal);
+      if (color !== undefined && color !== existing.color) {
+        existing.color = color;
       }
-      if (textColorVal !== undefined && textColorVal !== existing.textColor) {
-        existing.textColor = typeof textColorVal === 'string' ? textColorVal : String(textColorVal);
+      if (textColor !== undefined && textColor !== existing.textColor) {
+        existing.textColor = textColor;
       }
       if (styleVal !== undefined && styleVal !== existing.style) {
         existing.style = (typeof styleVal === 'string' ? styleVal : String(styleVal)) as LabelOutput['style'];
+      }
+      if (sizeVal !== undefined) {
+        existing.size = (typeof sizeVal === 'string' ? sizeVal : String(sizeVal)) as LabelOutput['size'];
       }
       existing.paneIndex = this.defaultPaneIndex;
       this.labelBySlot[taSlot] = existing;
@@ -2660,9 +2927,10 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
         time,
         price,
         text: typeof textVal === 'string' ? textVal : textVal !== undefined ? String(textVal) : '',
-        color: colorVal !== undefined ? (typeof colorVal === 'string' ? colorVal : String(colorVal)) : undefined,
-        textColor: textColorVal !== undefined ? (typeof textColorVal === 'string' ? textColorVal : String(textColorVal)) : undefined,
+        color,
+        textColor,
         style: (styleVal !== undefined ? (typeof styleVal === 'string' ? styleVal : String(styleVal)) : 'label_up') as LabelOutput['style'],
+        size: sizeVal !== undefined ? (typeof sizeVal === 'string' ? sizeVal : String(sizeVal)) as LabelOutput['size'] : undefined,
         paneIndex: this.defaultPaneIndex,
       };
       this.labelBySlot[taSlot] = label;
@@ -2688,8 +2956,8 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
     const posVal = plan.r1 >= 0 ? regs[plan.r1] : undefined;
     const columns = Math.max(1, Math.floor(Number(plan.r2 >= 0 ? regs[plan.r2] : 2)));
     const rows = Math.max(1, Math.floor(Number(plan.r3 >= 0 ? regs[plan.r3] : 2)));
-    const borderColorVal = plan.r4 >= 0 ? regs[plan.r4] : undefined;
-    const bgColorVal = plan.r5 >= 0 ? regs[plan.r5] : undefined;
+    const borderColor = plan.r4 >= 0 ? toColorArgString(regs[plan.r4]) : undefined;
+    const bgColor = plan.r5 >= 0 ? toColorArgString(regs[plan.r5]) : undefined;
 
     if (existing) {
       if (posVal !== existing.position) {
@@ -2697,11 +2965,11 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
       }
       existing.columns = columns;
       existing.rows = rows;
-      if (borderColorVal !== undefined && borderColorVal !== existing.borderColor) {
-        existing.borderColor = typeof borderColorVal === 'string' ? borderColorVal : String(borderColorVal);
+      if (borderColor !== undefined && borderColor !== existing.borderColor) {
+        existing.borderColor = borderColor;
       }
-      if (bgColorVal !== undefined && bgColorVal !== existing.bgColor) {
-        existing.bgColor = typeof bgColorVal === 'string' ? bgColorVal : String(bgColorVal);
+      if (bgColor !== undefined && bgColor !== existing.bgColor) {
+        existing.bgColor = bgColor;
       }
       existing.paneIndex = this.defaultPaneIndex;
       this.tableBySlot[taSlot] = existing;
@@ -2712,8 +2980,8 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
         position: (typeof posVal === 'string' ? posVal : posVal !== undefined ? String(posVal) : 'top_right') as TableOutput['position'],
         columns,
         rows,
-        borderColor: borderColorVal !== undefined ? (typeof borderColorVal === 'string' ? borderColorVal : String(borderColorVal)) : undefined,
-        bgColor: bgColorVal !== undefined ? (typeof bgColorVal === 'string' ? bgColorVal : String(bgColorVal)) : undefined,
+        borderColor,
+        bgColor,
         cells: [],
         paneIndex: this.defaultPaneIndex,
       };
@@ -2760,15 +3028,15 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
     if (row + 1 > table.rows) table.rows = row + 1;
 
     const textVal = plan.r3 >= 0 ? regs[plan.r3] : undefined;
-    const textColorVal = plan.r4 >= 0 ? regs[plan.r4] : undefined;
-    const bgColorVal = plan.r5 >= 0 ? regs[plan.r5] : undefined;
+    const textColor = plan.r4 >= 0 ? toColorArgString(regs[plan.r4]) : undefined;
+    const bgColor = plan.r5 >= 0 ? toColorArgString(regs[plan.r5]) : undefined;
     const cells = table.cells;
     for (let i = 0; i < cells.length; i++) {
       const cell = cells[i];
       if (cell.col === col && cell.row === row) {
         if (textVal !== cell.text) cell.text = typeof textVal === 'string' ? textVal : textVal !== undefined ? String(textVal) : '';
-        if (textColorVal !== cell.textColor) cell.textColor = textColorVal !== undefined ? (typeof textColorVal === 'string' ? textColorVal : String(textColorVal)) : undefined;
-        if (bgColorVal !== cell.bgColor) cell.bgColor = bgColorVal !== undefined ? (typeof bgColorVal === 'string' ? bgColorVal : String(bgColorVal)) : undefined;
+        if (textColor !== cell.textColor) cell.textColor = textColor;
+        if (bgColor !== cell.bgColor) cell.bgColor = bgColor;
         return id;
       }
     }
@@ -2776,9 +3044,15 @@ export class OrrnnIndicatorVm implements IOrrnnRuntime {
       col,
       row,
       text: typeof textVal === 'string' ? textVal : textVal !== undefined ? String(textVal) : '',
-      textColor: textColorVal !== undefined ? (typeof textColorVal === 'string' ? textColorVal : String(textColorVal)) : undefined,
-      bgColor: bgColorVal !== undefined ? (typeof bgColorVal === 'string' ? bgColorVal : String(bgColorVal)) : undefined,
+      textColor,
+      bgColor,
     });
     return id;
+  }
+}
+
+export class OrrnnStrategyVm extends OrrnnIndicatorVm {
+  constructor() {
+    super(true);
   }
 }

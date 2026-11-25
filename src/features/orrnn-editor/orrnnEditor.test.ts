@@ -25,8 +25,10 @@ import {
   type CompilerWorkerClientPort,
 } from './orrnnCompilerService';
 import {
+  OrrnnDrawingsPrimitive,
   OrrnnIndicatorHost,
   resolveOrrnnColorToken,
+  resolveOrrnnColorWithAlpha,
   type IndicatorWorkerClientPort,
 } from './orrnnIndicatorHost';
 import {
@@ -1078,5 +1080,257 @@ if not dirUp
     });
     expect(container.querySelectorAll('[data-testid="orrnn-diagnostic-row"]')).toHaveLength(0);
     expect(container.textContent).toContain('Ready to compile .orrnn -> .rx5');
+  });
+
+  it('preserves color.new and color.rgb transparency and strips alpha in resolveOrrnnColorToken', () => {
+    const colorRgbCall = ['color', 'rgb'].join('.');
+    const source = `//@orrnn=1
+indicator("Color Alpha Test", overlay = true)
+let c_transp = color.new(color.white, 100)
+let c_red_20 = color.new(color.red, 80)
+let c_nested = color.new(color.new(color.red, 20), 80)
+let c_na = color.new(na, 50)
+let c_rgb_20 = ${colorRgbCall}(242, 54, 69, 80)
+let c_rgb_transp = ${colorRgbCall}(255, 255, 255, 100)
+draw.label("lbl_t", time = time, price = high, text = "POI", color = c_transp, text_color = color.white)
+draw.label("lbl_r", time = time, price = close, text = "BOS", color = c_rgb_20, text_color = c_rgb_transp)
+draw.box("box_r", left = time, top = high, right = time, bottom = low, border_color = c_nested, bg_color = c_red_20, border_width = 0, text = "SUPPLY")
+draw.line("ln_na", x1 = time, y1 = low, x2 = time, y2 = high, color = c_na)
+`;
+    const compiled = compileOrrnnSource(source, { scriptId: 'color_alpha_test' });
+    expect(compiled.ok && compiled.rx5Bytes).toBeTruthy();
+
+    const vm = new OrrnnIndicatorVm();
+    cleanups.push(() => vm.dispose());
+    vm.loadRx5Sync(compiled.rx5Bytes!);
+    const exec = vm.executeBars(generateBars(5));
+
+    const lblT = exec.outputs.labels.find((l) => l.id === 'lbl_t');
+    const lblR = exec.outputs.labels.find((l) => l.id === 'lbl_r');
+    const boxR = exec.outputs.boxes.find((b) => b.id === 'box_r');
+    const lnNa = exec.outputs.lines.find((l) => l.id === 'ln_na');
+
+    expect(lblT?.color).toBe('token:tv_white@0');
+    expect(resolveOrrnnColorWithAlpha(lblT?.color)).toEqual({
+      color: 'transparent',
+      alpha: 0,
+      hasExplicitAlpha: true,
+    });
+    expect(resolveOrrnnColorToken(lblT?.color)).toBe('transparent');
+
+    expect(boxR?.bgColor).toBe('token:tv_red@0.2');
+    expect(boxR?.borderColor).toBe('token:tv_red@0.2');
+    expect(boxR?.borderWidth).toBe(0);
+    expect(resolveOrrnnColorWithAlpha(boxR?.bgColor)).toEqual({
+      color: 'crimson',
+      alpha: 0.2,
+      hasExplicitAlpha: true,
+    });
+    expect(resolveOrrnnColorToken('token:tv_red@0.2')).toBe('crimson');
+
+    expect(lnNa?.color).toBe('token:transparent');
+    expect(resolveOrrnnColorWithAlpha(lnNa?.color)).toEqual({
+      color: 'transparent',
+      alpha: 0,
+      hasExplicitAlpha: true,
+    });
+
+    expect(lblR?.color).toMatch(/^hsl\(.+\)@0\.2$/);
+    expect(resolveOrrnnColorWithAlpha(lblR?.color).alpha).toBe(0.2);
+    expect(lblR?.textColor).toBe('token:transparent');
+    expect(resolveOrrnnColorWithAlpha(lblR?.textColor).alpha).toBe(0);
+  });
+
+  it('OrrnnDrawingsPrimitive skips transparent/none label rects, interpolates midpoint BOS labels, centers box text, and extends lines', () => {
+    const primitive = new OrrnnDrawingsPrimitive();
+    const bars = [
+      { time: 1000, open: 100, high: 105, low: 95, close: 102 },
+      { time: 1060, open: 102, high: 108, low: 100, close: 106 },
+      { time: 1120, open: 106, high: 110, low: 103, close: 107 },
+      { time: 1180, open: 107, high: 112, low: 104, close: 109 },
+    ];
+    const coordByTime = new Map<number, number>([
+      [1000, 100],
+      [1060, 200],
+      [1120, 300],
+      [1180, 400],
+    ]);
+
+    const mockChart = {
+      timeScale: () => ({
+        timeToCoordinate: (t: number) => coordByTime.get(t) ?? null,
+        getVisibleRange: () => ({ from: 1000, to: 1180 }),
+      }),
+    };
+    const mockSeries = {
+      data: () => bars,
+      priceToCoordinate: (p: number) => 400 - p,
+    };
+
+    primitive.attached({
+      chart: mockChart as never,
+      series: mockSeries as never,
+      requestUpdate: vi.fn(),
+    });
+
+    const fillRectCalls: Array<{ x: number; y: number; w: number; h: number; alpha: number; fillStyle: string }> = [];
+    const strokeRectCalls: Array<unknown> = [];
+    const fillTextCalls: Array<{ text: string; x: number; y: number; textAlign: string; textBaseline: string; fillStyle: string }> = [];
+    const lineToCalls: Array<{ x: number; y: number }> = [];
+
+    const stateStack: Array<{ globalAlpha: number; fillStyle: string; strokeStyle: string; textAlign: string; textBaseline: string; lineWidth: number }> = [];
+    const mockCtx: Record<string, unknown> = {
+      globalAlpha: 1,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '10px sans-serif',
+      textAlign: 'start',
+      textBaseline: 'alphabetic',
+      save: () => {
+        stateStack.push({
+          globalAlpha: Number(mockCtx.globalAlpha),
+          fillStyle: String(mockCtx.fillStyle),
+          strokeStyle: String(mockCtx.strokeStyle),
+          textAlign: String(mockCtx.textAlign),
+          textBaseline: String(mockCtx.textBaseline),
+          lineWidth: Number(mockCtx.lineWidth),
+        });
+      },
+      restore: () => {
+        const prev = stateStack.pop();
+        if (prev) Object.assign(mockCtx, prev);
+      },
+      beginPath: vi.fn(),
+      rect: vi.fn(),
+      clip: vi.fn(),
+      scale: vi.fn(),
+      setLineDash: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: (x: number, y: number) => {
+        lineToCalls.push({ x, y });
+      },
+      stroke: vi.fn(),
+      measureText: (txt: string) => ({ width: txt.length * 6 }),
+      fillRect: (x: number, y: number, w: number, h: number) => {
+        fillRectCalls.push({
+          x,
+          y,
+          w,
+          h,
+          alpha: Number(mockCtx.globalAlpha),
+          fillStyle: String(mockCtx.fillStyle),
+        });
+      },
+      strokeRect: (...args: unknown[]) => {
+        strokeRectCalls.push(args);
+      },
+      fillText: (text: string, x: number, y: number) => {
+        fillTextCalls.push({
+          text,
+          x,
+          y,
+          textAlign: String(mockCtx.textAlign),
+          textBaseline: String(mockCtx.textBaseline),
+          fillStyle: String(mockCtx.fillStyle),
+        });
+      },
+    };
+
+    const runDraw = () => {
+      fillRectCalls.length = 0;
+      strokeRectCalls.length = 0;
+      fillTextCalls.length = 0;
+      lineToCalls.length = 0;
+      primitive.drawToCanvas({
+        useBitmapCoordinateSpace: (
+          cb: (scope: {
+            context: CanvasRenderingContext2D;
+            bitmapSize: { width: number; height: number };
+            horizontalPixelRatio: number;
+            verticalPixelRatio: number;
+          }) => void,
+        ) => {
+          cb({
+            context: mockCtx as unknown as CanvasRenderingContext2D,
+            bitmapSize: { width: 800, height: 400 },
+            horizontalPixelRatio: 1,
+            verticalPixelRatio: 1,
+          });
+        },
+      } as never);
+    };
+
+    // 1) Transparent label and style="none" label must draw zero boxes/borders
+    primitive.setSnapshot({
+      paneIndex: 0,
+      boxes: [],
+      lines: [],
+      labels: [
+        { id: 'l_t', time: 1060, price: 105, text: 'POI', color: 'token:tv_white@0', textColor: 'token:tv_white', style: 'label_up', paneIndex: 0 },
+        { id: 'l_n', time: 1090, price: 108, text: 'BOS', color: 'token:tv_red', textColor: 'token:tv_red', style: 'none', paneIndex: 0 },
+      ],
+      tables: [],
+    });
+    runDraw();
+
+    expect(fillRectCalls).toHaveLength(0);
+    expect(strokeRectCalls).toHaveLength(0);
+    expect(fillTextCalls.map((c) => c.text)).toEqual(['POI', 'BOS']);
+    const bosCall = fillTextCalls.find((c) => c.text === 'BOS')!;
+    // Midpoint 1090 between 1060 (x=200) and 1120 (x=300) -> interpolated x = 250
+    expect(bosCall.x).toBeCloseTo(250, 5);
+
+    // 2) Box with color.new alpha + border_width=0 + centered text, plus right-extended line
+    primitive.setSnapshot({
+      paneIndex: 0,
+      boxes: [
+        {
+          id: 'b_sup',
+          leftTime: 1000,
+          rightTime: 1120,
+          topPrice: 110,
+          bottomPrice: 100,
+          borderColor: 'token:tv_red@0.2',
+          bgColor: 'token:tv_red@0.2',
+          borderWidth: 0,
+          text: 'SUPPLY',
+          textColor: 'token:tv_white',
+          paneIndex: 0,
+        },
+      ],
+      lines: [
+        {
+          id: 'ln_bos',
+          x1Time: 1000,
+          y1Price: 105,
+          x2Time: 1120,
+          y2Price: 105,
+          color: 'token:tv_green',
+          width: 1,
+          style: 'solid',
+          extend: 'right',
+          paneIndex: 0,
+        },
+      ],
+      labels: [],
+      tables: [],
+    });
+    runDraw();
+
+    expect(fillRectCalls).toHaveLength(1);
+    expect(fillRectCalls[0].alpha).toBeCloseTo(0.2, 5);
+    expect(fillRectCalls[0].fillStyle).toBe('crimson');
+    expect(strokeRectCalls).toHaveLength(0);
+
+    expect(fillTextCalls).toHaveLength(1);
+    expect(fillTextCalls[0].text).toBe('SUPPLY');
+    expect(fillTextCalls[0].textAlign).toBe('center');
+    expect(fillTextCalls[0].textBaseline).toBe('middle');
+    expect(fillTextCalls[0].x).toBeCloseTo(200, 5);
+    expect(fillTextCalls[0].y).toBeCloseTo(295, 5);
+
+    expect(lineToCalls).toHaveLength(1);
+    expect(lineToCalls[0].x).toBe(800);
   });
 });

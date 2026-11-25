@@ -62,39 +62,194 @@ const CSS_TOKEN_MAP: Record<string, { cssVar: string; namedFallback: string }> =
   'token:text': { cssVar: '--text-primary', namedFallback: 'white' },
   'token:bg': { cssVar: '--bg-elevated', namedFallback: 'black' },
   'token:border': { cssVar: '--border-primary', namedFallback: 'gray' },
+  'token:tv_green': { cssVar: '--orrnn-color-green', namedFallback: 'seagreen' },
+  'token:tv_red': { cssVar: '--orrnn-color-red', namedFallback: 'crimson' },
+  'token:tv_blue': { cssVar: '--orrnn-color-blue', namedFallback: 'royalblue' },
+  'token:tv_teal': { cssVar: '--orrnn-color-teal', namedFallback: 'teal' },
+  'token:tv_aqua': { cssVar: '--orrnn-color-aqua', namedFallback: 'darkturquoise' },
+  'token:tv_lime': { cssVar: '--orrnn-color-lime', namedFallback: 'springgreen' },
+  'token:tv_maroon': { cssVar: '--orrnn-color-maroon', namedFallback: 'maroon' },
+  'token:tv_purple': { cssVar: '--orrnn-color-purple', namedFallback: 'darkorchid' },
+  'token:tv_fuchsia': { cssVar: '--orrnn-color-fuchsia', namedFallback: 'orchid' },
+  'token:tv_orange': { cssVar: '--orrnn-color-orange', namedFallback: 'darkorange' },
+  'token:tv_yellow': { cssVar: '--orrnn-color-yellow', namedFallback: 'gold' },
+  'token:tv_gray': { cssVar: '--orrnn-color-gray', namedFallback: 'slategray' },
+  'token:tv_silver': { cssVar: '--orrnn-color-silver', namedFallback: 'silver' },
+  'token:tv_white': { cssVar: '--orrnn-color-white', namedFallback: 'gainsboro' },
+  'token:tv_black': { cssVar: '--orrnn-color-black', namedFallback: 'black' },
+  'token:tv_navy': { cssVar: '--orrnn-color-navy', namedFallback: 'navy' },
+  'token:tv_olive': { cssVar: '--orrnn-color-olive', namedFallback: 'olive' },
 };
+
+export interface ResolvedOrrnnColor {
+  color: string;
+  alpha: number;
+  hasExplicitAlpha: boolean;
+}
+
+const TRANSPARENT_COLOR_TOKENS = new Set([
+  'transparent',
+  'token:transparent',
+  'none',
+  'na',
+  'nan',
+]);
+
+function resolveOrrnnColorAlphaWithStyle(
+  rawColor: string | undefined,
+  computedStyle: CSSStyleDeclaration | null,
+): ResolvedOrrnnColor {
+  const trimmed = (rawColor || 'token:info').trim();
+  if (!trimmed || TRANSPARENT_COLOR_TOKENS.has(trimmed.toLowerCase())) {
+    return { color: 'transparent', alpha: 0, hasExplicitAlpha: true };
+  }
+
+  let base = trimmed;
+  let alpha = 1;
+  let hasExplicitAlpha = false;
+  const sep = trimmed.lastIndexOf('@');
+  if (sep > 0) {
+    const parsedAlpha = Number(trimmed.slice(sep + 1).trim());
+    if (Number.isFinite(parsedAlpha)) {
+      base = trimmed.slice(0, sep).trim();
+      alpha = Math.max(0, Math.min(1, parsedAlpha));
+      hasExplicitAlpha = true;
+    }
+  }
+
+  if (!base || TRANSPARENT_COLOR_TOKENS.has(base.toLowerCase()) || alpha <= 0) {
+    return { color: 'transparent', alpha: 0, hasExplicitAlpha: true };
+  }
+
+  const mapping = CSS_TOKEN_MAP[base];
+  if (mapping) {
+    if (computedStyle) {
+      const computed = computedStyle.getPropertyValue(mapping.cssVar).trim();
+      if (computed) return { color: computed, alpha, hasExplicitAlpha };
+    }
+    return { color: mapping.namedFallback, alpha, hasExplicitAlpha };
+  }
+
+  return { color: base || 'dodgerblue', alpha, hasExplicitAlpha };
+}
+
+function getSafeRootComputedStyle(element?: HTMLElement | null): CSSStyleDeclaration | null {
+  if (typeof window !== 'undefined' && typeof getComputedStyle === 'function') {
+    const target = element ?? (typeof document !== 'undefined' ? document.documentElement : null);
+    if (!target) return null;
+    const hasStylesheets = typeof document !== 'undefined' && document.styleSheets && document.styleSheets.length > 0;
+    if (element || hasStylesheets || target.style.length > 0) {
+      return getComputedStyle(target);
+    }
+  }
+  return null;
+}
+
+export function resolveOrrnnColorWithAlpha(
+  rawColor?: string,
+  element?: HTMLElement | null,
+): ResolvedOrrnnColor {
+  return resolveOrrnnColorAlphaWithStyle(rawColor, getSafeRootComputedStyle(element));
+}
 
 function resolveOrrnnColorWithStyle(
   rawColor: string | undefined,
   computedStyle: CSSStyleDeclaration | null,
 ): string {
-  const token = (rawColor || 'token:info').trim();
-  const mapping = CSS_TOKEN_MAP[token];
-  if (mapping) {
-    if (computedStyle) {
-      const computed = computedStyle.getPropertyValue(mapping.cssVar).trim();
-      if (computed) return computed;
-    }
-    return mapping.namedFallback;
-  }
-  return token || 'dodgerblue';
+  const resolved = resolveOrrnnColorAlphaWithStyle(rawColor, computedStyle);
+  return resolved.alpha <= 0 ? 'transparent' : resolved.color;
 }
 
 export function resolveOrrnnColorToken(rawColor?: string, element?: HTMLElement | null): string {
-  const token = (rawColor || 'token:info').trim();
-  const mapping = CSS_TOKEN_MAP[token];
-  if (mapping) {
-    if (typeof window !== 'undefined' && typeof getComputedStyle === 'function') {
-      const target = element ?? document.documentElement;
-      const hasStylesheets = typeof document !== 'undefined' && document.styleSheets && document.styleSheets.length > 0;
-      if (element || hasStylesheets || target.style.length > 0) {
-        const computed = getComputedStyle(target).getPropertyValue(mapping.cssVar).trim();
-        if (computed) return computed;
+  const resolved = resolveOrrnnColorWithAlpha(rawColor, element);
+  return resolved.alpha <= 0 ? 'transparent' : resolved.color;
+}
+
+function resolvePrimitiveFontSize(
+  size?: 'tiny' | 'small' | 'normal' | 'large' | 'huge',
+  defaultSize = 10,
+): number {
+  switch (size) {
+    case 'tiny':
+      return 9;
+    case 'small':
+      return 10;
+    case 'normal':
+      return 11;
+    case 'large':
+      return 13;
+    case 'huge':
+      return 16;
+    default:
+      return defaultSize;
+  }
+}
+
+function resolveTimeX(
+  timeScale: ReturnType<IChartApi['timeScale']>,
+  series: ISeriesApi<SeriesType, Time>,
+  rawTime: number,
+  mediaWidth: number,
+): { x: number | null; side: 'left' | 'right' | 'inside' } {
+  const direct = timeScale.timeToCoordinate(rawTime as Time);
+  if (direct !== null && Number.isFinite(direct)) {
+    return { x: direct, side: 'inside' };
+  }
+
+  const bars = series.data?.();
+  if (bars && bars.length > 0) {
+    const len = bars.length;
+    const firstTime = Number(bars[0].time);
+    const lastTime = Number(bars[len - 1].time);
+    if (Number.isFinite(firstTime) && Number.isFinite(lastTime)) {
+      if (rawTime > firstTime && rawTime < lastTime) {
+        let lo = 0;
+        let hi = len - 1;
+        while (lo + 1 < hi) {
+          const mid = (lo + hi) >> 1;
+          const midTime = Number(bars[mid].time);
+          if (midTime <= rawTime) lo = mid;
+          else hi = mid;
+        }
+        const t0 = Number(bars[lo].time);
+        const t1 = Number(bars[hi].time);
+        if (Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0) {
+          const x0 = timeScale.timeToCoordinate(t0 as Time);
+          const x1 = timeScale.timeToCoordinate(t1 as Time);
+          if (x0 !== null && x1 !== null && Number.isFinite(x0) && Number.isFinite(x1)) {
+            const x = x0 + ((rawTime - t0) / (t1 - t0)) * (x1 - x0);
+            return { x, side: 'inside' };
+          }
+        }
+      } else if (rawTime > lastTime && len >= 2) {
+        const tPrev = Number(bars[len - 2].time);
+        const dt = lastTime - tPrev;
+        if (dt > 0) {
+          const xPrev = timeScale.timeToCoordinate(tPrev as Time);
+          const xLast = timeScale.timeToCoordinate(lastTime as Time);
+          if (xPrev !== null && xLast !== null && Number.isFinite(xPrev) && Number.isFinite(xLast)) {
+            const x = xLast + ((rawTime - lastTime) / dt) * (xLast - xPrev);
+            if (x <= mediaWidth) return { x, side: 'inside' };
+            return { x: mediaWidth, side: 'right' };
+          }
+        }
       }
     }
-    return mapping.namedFallback;
   }
-  return token || 'dodgerblue';
+
+  const visible = timeScale.getVisibleRange?.();
+  if (visible) {
+    const fromVal = Number(visible.from);
+    const toVal = Number(visible.to);
+    if (Number.isFinite(fromVal) && rawTime < fromVal) {
+      return { x: 0, side: 'left' };
+    }
+    if (Number.isFinite(toVal) && rawTime > toVal) {
+      return { x: mediaWidth, side: 'right' };
+    }
+  }
+
+  return { x: null, side: 'inside' };
 }
 
 function toLwcLineStyle(style?: 'solid' | 'dashed' | 'dotted'): LineStyle {
@@ -175,47 +330,151 @@ export class OrrnnDrawingsPrimitive implements ISeriesPrimitive<Time> {
 
       const mediaWidth = bitmapSize.width / horizontalPixelRatio;
       const mediaHeight = bitmapSize.height / verticalPixelRatio;
+      const rootComputedStyle = getSafeRootComputedStyle();
+      const resolveColorAlpha = (raw?: string): ResolvedOrrnnColor =>
+        resolveOrrnnColorAlphaWithStyle(raw, rootComputedStyle);
 
       // Draw boxes
       for (const box of snap.boxes) {
-        const x1 = timeScale.timeToCoordinate(box.leftTime as Time);
-        const x2 = timeScale.timeToCoordinate(box.rightTime as Time);
+        const leftProbe = resolveTimeX(timeScale, series, box.leftTime, mediaWidth);
+        const rightProbe = resolveTimeX(timeScale, series, box.rightTime, mediaWidth);
+        const extend = box.extend ?? 'none';
+
+        let x1 = leftProbe.x;
+        let x2 = rightProbe.x;
+        if (extend === 'left' || extend === 'both') x1 = 0;
+        if (extend === 'right' || extend === 'both') x2 = mediaWidth;
+        if (x1 === null || x2 === null) continue;
+        if (
+          extend === 'none' &&
+          ((leftProbe.side === 'left' && rightProbe.side === 'left') ||
+            (leftProbe.side === 'right' && rightProbe.side === 'right'))
+        ) {
+          continue;
+        }
+
         const y1 = series.priceToCoordinate(box.topPrice);
         const y2 = series.priceToCoordinate(box.bottomPrice);
-        if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
+        if (y1 === null || y2 === null || !Number.isFinite(y1) || !Number.isFinite(y2)) continue;
         const left = Math.min(x1, x2);
+        const right = Math.max(x1, x2);
         const top = Math.min(y1, y2);
-        const width = Math.max(1, Math.abs(x2 - x1));
-        const height = Math.max(1, Math.abs(y2 - y1));
+        const bottom = Math.max(y1, y2);
+        if (right < 0 || left > mediaWidth || bottom < 0 || top > mediaHeight) continue;
+        const width = Math.max(1, right - left);
+        const height = Math.max(1, bottom - top);
 
         context.save();
         if (box.bgColor) {
-          context.globalAlpha = 0.2;
-          context.fillStyle = resolveOrrnnColorToken(box.bgColor);
-          context.fillRect(left, top, width, height);
-          context.globalAlpha = 1;
+          const bg = resolveColorAlpha(box.bgColor);
+          const fillAlpha = bg.hasExplicitAlpha ? bg.alpha : 0.22;
+          if (fillAlpha > 0) {
+            context.globalAlpha = fillAlpha;
+            context.fillStyle = bg.color;
+            context.fillRect(left, top, width, height);
+            context.globalAlpha = 1;
+          }
         }
-        context.strokeStyle = resolveOrrnnColorToken(box.borderColor ?? 'token:info');
-        context.lineWidth = box.borderWidth ?? 1;
-        context.strokeRect(left, top, width, height);
-        if (box.text) {
-          context.fillStyle = resolveOrrnnColorToken('token:text');
-          context.font = '11px sans-serif';
-          context.fillText(box.text, left + 4, top + 14);
+
+        const borderWidth = box.borderWidth ?? 1;
+        if (borderWidth > 0) {
+          const border = resolveColorAlpha(box.borderColor ?? 'token:info');
+          if (border.alpha > 0) {
+            context.globalAlpha = border.alpha;
+            context.strokeStyle = border.color;
+            context.lineWidth = borderWidth;
+            if (box.borderStyle === 'dashed') context.setLineDash([6, 4]);
+            else if (box.borderStyle === 'dotted') context.setLineDash([2, 3]);
+            else context.setLineDash([]);
+            context.strokeRect(left, top, width, height);
+            context.setLineDash([]);
+            context.globalAlpha = 1;
+          }
+        }
+
+        if (box.text && box.text.trim().length > 0) {
+          const txt = resolveColorAlpha(box.textColor ?? 'token:tv_white');
+          if (txt.alpha > 0) {
+            const fontSize = resolvePrimitiveFontSize(box.textSize, 10);
+            const visLeft = Math.max(0, left);
+            const visRight = Math.min(mediaWidth, right);
+            const hAlign = box.textHAlign ?? 'center';
+            const vAlign = box.textVAlign ?? 'center';
+            const padX = 6;
+            const padY = 4;
+            const tx =
+              hAlign === 'left'
+                ? visLeft + padX
+                : hAlign === 'right'
+                  ? visRight - padX
+                  : visLeft + (visRight - visLeft) / 2;
+            const ty =
+              vAlign === 'top'
+                ? top + padY
+                : vAlign === 'bottom'
+                  ? top + height - padY
+                  : top + height / 2;
+            context.globalAlpha = txt.alpha;
+            context.fillStyle = txt.color;
+            context.font = `500 ${fontSize}px sans-serif`;
+            context.textAlign = hAlign === 'left' ? 'left' : hAlign === 'right' ? 'right' : 'center';
+            context.textBaseline = vAlign === 'top' ? 'top' : vAlign === 'bottom' ? 'bottom' : 'middle';
+            context.fillText(box.text, tx, ty);
+            context.globalAlpha = 1;
+          }
         }
         context.restore();
       }
 
       // Draw lines
       for (const ln of snap.lines) {
-        const x1 = timeScale.timeToCoordinate(ln.x1Time as Time);
-        const x2 = timeScale.timeToCoordinate(ln.x2Time as Time);
-        const y1 = series.priceToCoordinate(ln.y1Price);
-        const y2 = series.priceToCoordinate(ln.y2Price);
-        if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
+        const p1 = resolveTimeX(timeScale, series, ln.x1Time, mediaWidth);
+        const p2 = resolveTimeX(timeScale, series, ln.x2Time, mediaWidth);
+        const extend = ln.extend ?? 'none';
+        if (p1.x === null || p2.x === null) continue;
+        if (
+          extend === 'none' &&
+          ((p1.side === 'left' && p2.side === 'left') ||
+            (p1.side === 'right' && p2.side === 'right'))
+        ) {
+          continue;
+        }
+
+        const y1Raw = series.priceToCoordinate(ln.y1Price);
+        const y2Raw = series.priceToCoordinate(ln.y2Price);
+        if (y1Raw === null || y2Raw === null || !Number.isFinite(y1Raw) || !Number.isFinite(y2Raw)) continue;
+
+        let x1: number = p1.x;
+        let y1: number = y1Raw;
+        let x2: number = p2.x;
+        let y2: number = y2Raw;
+
+        if (x2 !== x1) {
+          const slope = (y2 - y1) / (x2 - x1);
+          if (extend === 'left' || extend === 'both') {
+            y1 = y1 + slope * (0 - x1);
+            x1 = 0;
+          }
+          if (extend === 'right' || extend === 'both') {
+            y2 = y2 + slope * (mediaWidth - x2);
+            x2 = mediaWidth;
+          }
+        } else if (extend !== 'none') {
+          y1 = 0;
+          y2 = mediaHeight;
+        }
+
+        if (Math.max(x1, x2) < 0 || Math.min(x1, x2) > mediaWidth) continue;
+        if (Math.max(y1, y2) < 0 || Math.min(y1, y2) > mediaHeight) continue;
+
+        const lineWidth = ln.width ?? 1;
+        const strokeCol = resolveColorAlpha(ln.color ?? 'token:info');
+        if (lineWidth <= 0 || strokeCol.alpha <= 0) continue;
+
         context.save();
-        context.strokeStyle = resolveOrrnnColorToken(ln.color ?? 'token:info');
-        context.lineWidth = ln.width ?? 1;
+        context.globalAlpha = strokeCol.alpha;
+        context.strokeStyle = strokeCol.color;
+        context.lineWidth = lineWidth;
         if (ln.style === 'dashed') context.setLineDash([6, 4]);
         else if (ln.style === 'dotted') context.setLineDash([2, 3]);
         context.beginPath();
@@ -227,23 +486,85 @@ export class OrrnnDrawingsPrimitive implements ISeriesPrimitive<Time> {
 
       // Draw labels
       for (const lbl of snap.labels) {
-        const x = timeScale.timeToCoordinate(lbl.time as Time);
+        const probe = resolveTimeX(timeScale, series, lbl.time, mediaWidth);
         const y = series.priceToCoordinate(lbl.price);
-        if (x === null || y === null) continue;
+        if (probe.x === null || probe.side !== 'inside' || y === null || !Number.isFinite(y)) continue;
+        const x = probe.x;
+        if (x < -160 || x > mediaWidth + 160 || y < -80 || y > mediaHeight + 80) continue;
+
+        const style = (lbl.style ?? 'label_up').toLowerCase();
+        const isStyleNone = style === 'none' || style === 'label_none';
+        const bg = isStyleNone
+          ? { color: 'transparent', alpha: 0, hasExplicitAlpha: true }
+          : resolveColorAlpha(lbl.color ?? 'token:bg');
+        const drawBg = !isStyleNone && bg.alpha > 0;
+        const txt = resolveColorAlpha(lbl.textColor ?? 'token:tv_white');
+        const fontSize = resolvePrimitiveFontSize(lbl.size, drawBg ? 11 : 10);
+
         context.save();
-        context.font = '11px sans-serif';
+        context.font = `500 ${fontSize}px sans-serif`;
+        const textW = typeof context.measureText === 'function' ? context.measureText(lbl.text).width : lbl.text.length * 6;
         const padX = 6;
-        const boxH = 18;
-        const textW = context.measureText(lbl.text).width;
+        const padY = 4;
         const boxW = textW + padX * 2;
-        const bx = x - boxW / 2;
-        const by = lbl.style === 'label_down' ? y - boxH - 4 : y + 4;
-        context.fillStyle = resolveOrrnnColorToken(lbl.color ?? 'token:bg');
-        context.strokeStyle = resolveOrrnnColorToken('token:border');
-        context.fillRect(bx, by, boxW, boxH);
-        context.strokeRect(bx, by, boxW, boxH);
-        context.fillStyle = resolveOrrnnColorToken(lbl.textColor ?? 'token:text');
-        context.fillText(lbl.text, bx + padX, by + 13);
+        const boxH = fontSize + padY * 2;
+        const gap = drawBg ? 4 : 2;
+
+        let bx = x - boxW / 2;
+        let by = y - boxH / 2;
+        if (style === 'none' || style === 'label_none' || style === 'label_center') {
+          bx = x - boxW / 2;
+          by = y - boxH / 2;
+        } else if (style === 'label_down') {
+          bx = x - boxW / 2;
+          by = y - boxH - gap;
+        } else if (style === 'label_up') {
+          bx = x - boxW / 2;
+          by = y + gap;
+        } else if (style === 'label_left') {
+          bx = x + gap;
+          by = y - boxH / 2;
+        } else if (style === 'label_right') {
+          bx = x - boxW - gap;
+          by = y - boxH / 2;
+        }
+        const tx = bx + boxW / 2;
+        const ty = by + boxH / 2;
+
+        if (drawBg) {
+          context.globalAlpha = bg.alpha;
+          context.fillStyle = bg.color;
+          const roundRectFn = (
+            context as CanvasRenderingContext2D & {
+              roundRect?: (rx: number, ry: number, rw: number, rh: number, r: number) => void;
+            }
+          ).roundRect;
+          if (typeof roundRectFn === 'function') {
+            context.beginPath();
+            roundRectFn.call(context, bx, by, boxW, boxH, 2);
+            context.fill();
+          } else {
+            context.fillRect(bx, by, boxW, boxH);
+          }
+          if (!lbl.color || lbl.color === 'token:bg') {
+            const borderCol = resolveColorAlpha('token:border');
+            if (borderCol.alpha > 0) {
+              context.strokeStyle = borderCol.color;
+              context.lineWidth = 1;
+              context.strokeRect(bx, by, boxW, boxH);
+            }
+          }
+          context.globalAlpha = 1;
+        }
+
+        if (lbl.text && txt.alpha > 0) {
+          context.globalAlpha = txt.alpha;
+          context.fillStyle = txt.color;
+          context.textAlign = 'center';
+          context.textBaseline = 'middle';
+          context.fillText(lbl.text, tx, ty);
+          context.globalAlpha = 1;
+        }
         context.restore();
       }
 
@@ -266,23 +587,44 @@ export class OrrnnDrawingsPrimitive implements ISeriesPrimitive<Time> {
         }
 
         context.save();
-        context.fillStyle = resolveOrrnnColorToken(tbl.bgColor ?? 'token:bg');
-        context.strokeStyle = resolveOrrnnColorToken(tbl.borderColor ?? 'token:border');
-        context.fillRect(ox, oy, w, h);
-        context.strokeRect(ox, oy, w, h);
+        const tblBg = resolveColorAlpha(tbl.bgColor ?? 'token:bg');
+        const tblBorder = resolveColorAlpha(tbl.borderColor ?? 'token:border');
+        if (tblBg.alpha > 0) {
+          context.globalAlpha = tblBg.alpha;
+          context.fillStyle = tblBg.color;
+          context.fillRect(ox, oy, w, h);
+        }
+        if (tblBorder.alpha > 0) {
+          context.globalAlpha = tblBorder.alpha;
+          context.strokeStyle = tblBorder.color;
+          context.strokeRect(ox, oy, w, h);
+        }
+        context.globalAlpha = 1;
         context.font = '11px sans-serif';
 
         for (const cell of tbl.cells) {
           const cx = ox + cell.col * cellW;
           const cy = oy + cell.row * cellH;
           if (cell.bgColor) {
-            context.fillStyle = resolveOrrnnColorToken(cell.bgColor);
-            context.fillRect(cx + 1, cy + 1, cellW - 2, cellH - 2);
+            const cellBg = resolveColorAlpha(cell.bgColor);
+            if (cellBg.alpha > 0) {
+              context.globalAlpha = cellBg.alpha;
+              context.fillStyle = cellBg.color;
+              context.fillRect(cx + 1, cy + 1, cellW - 2, cellH - 2);
+            }
           }
-          context.strokeStyle = resolveOrrnnColorToken(tbl.borderColor ?? 'token:border');
-          context.strokeRect(cx, cy, cellW, cellH);
-          context.fillStyle = resolveOrrnnColorToken(cell.textColor ?? 'token:text');
-          context.fillText(cell.text, cx + 6, cy + 15, cellW - 12);
+          if (tblBorder.alpha > 0) {
+            context.globalAlpha = tblBorder.alpha;
+            context.strokeStyle = tblBorder.color;
+            context.strokeRect(cx, cy, cellW, cellH);
+          }
+          const cellTxt = resolveColorAlpha(cell.textColor ?? 'token:text');
+          if (cell.text && cellTxt.alpha > 0) {
+            context.globalAlpha = cellTxt.alpha;
+            context.fillStyle = cellTxt.color;
+            context.fillText(cell.text, cx + 6, cy + 15, cellW - 12);
+          }
+          context.globalAlpha = 1;
         }
         context.restore();
       }

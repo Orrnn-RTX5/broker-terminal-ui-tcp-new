@@ -76,6 +76,17 @@ export const MARKET_FIELDS: Record<string, number> = {
   is_realtime: 14,
 };
 
+export const ACCOUNT_FIELDS: Record<string, number> = {
+  'account.balance': 15,
+  'account.equity': 16,
+  'account.free_margin': 17,
+  'account.margin': 18,
+  'position.size': 19,
+  'position.avg_price': 20,
+  'position.pnl': 21,
+  'position.count': 22,
+};
+
 export interface CompiledFunctionMeta {
   name: string;
   entryPc: number;
@@ -449,7 +460,7 @@ class Parser {
     const barStmts: Stmt[] = [];
     const tickStmts: Stmt[] = [];
     const functions: FnDecl[] = [];
-    const pendingInputStmts: Array<{ name: string; stmt: Stmt }> = [];
+    const pendingInputStmts: Array<{ name: string; stmt: Stmt; isSource: boolean }> = [];
 
     while (this.peek().kind !== 'eof') {
       const t = this.peek();
@@ -515,16 +526,18 @@ class Parser {
       const stmt = this.parseStmt(0);
       if (stmt) {
         if (stmt.kind === 'let' && isInputCall(stmt.init)) {
+          const isSource = isInputSourceCall(stmt.init);
           initStmts.push(stmt);
-          pendingInputStmts.push({ name: stmt.name, stmt });
+          pendingInputStmts.push({ name: stmt.name, stmt, isSource });
         } else {
           barStmts.push(stmt);
         }
       }
     }
 
-    for (const entry of pendingInputStmts) {
-      if (stmtAssignsVar(barStmts, entry.name) || stmtAssignsVar(tickStmts, entry.name)) {
+    for (let i = pendingInputStmts.length - 1; i >= 0; i--) {
+      const entry = pendingInputStmts[i];
+      if (entry.isSource || stmtAssignsVar(barStmts, entry.name) || stmtAssignsVar(tickStmts, entry.name)) {
         barStmts.unshift(entry.stmt);
       }
     }
@@ -922,25 +935,39 @@ function isInputCall(expr: Expr): boolean {
   return Boolean(name && name.startsWith('input.'));
 }
 
+function isInputSourceCall(expr: Expr): boolean {
+  const name = expr.kind === 'call' ? flattenCallee(expr.callee) : null;
+  return name === 'input.source';
+}
+
 const KNOWN_COLOR_TOKENS: Record<string, string> = {
-  'color.blue': 'token:info',
+  'color.blue': 'token:tv_blue',
   'color.info': 'token:info',
-  'color.green': 'token:profit',
+  'color.green': 'token:tv_green',
   'color.profit': 'token:profit',
-  'color.red': 'token:loss',
+  'color.red': 'token:tv_red',
   'color.loss': 'token:loss',
-  'color.yellow': 'token:warning',
-  'color.orange': 'token:warning',
+  'color.yellow': 'token:tv_yellow',
+  'color.orange': 'token:tv_orange',
   'color.warning': 'token:warning',
-  'color.gray': 'token:primary',
-  'color.grey': 'token:primary',
+  'color.gray': 'token:tv_gray',
+  'color.grey': 'token:tv_gray',
   'color.primary': 'token:primary',
-  'color.white': 'token:text',
+  'color.white': 'token:tv_white',
   'color.text': 'token:text',
-  'color.black': 'token:bg',
+  'color.black': 'token:tv_black',
   'color.bg': 'token:bg',
   'color.border': 'token:border',
-  'color.purple': 'token:info',
+  'color.purple': 'token:tv_purple',
+  'color.transparent': 'token:transparent',
+  'color.teal': 'token:tv_teal',
+  'color.aqua': 'token:tv_aqua',
+  'color.lime': 'token:tv_lime',
+  'color.maroon': 'token:tv_maroon',
+  'color.silver': 'token:tv_silver',
+  'color.fuchsia': 'token:tv_fuchsia',
+  'color.navy': 'token:tv_navy',
+  'color.olive': 'token:tv_olive',
 };
 
 const KNOWN_BUILTINS = new Set([
@@ -950,7 +977,7 @@ const KNOWN_BUILTINS = new Set([
   'math.abs', 'math.max', 'math.min', 'math.sqrt', 'math.pow', 'math.log',
   'math.exp', 'math.round', 'math.floor', 'math.ceil', 'math.sin', 'math.cos',
   'math.clamp', 'math.is_na', 'math.nz', 'nz', 'na',
-  'color.new',
+  'color.new', 'color.rgb',
   'plot', 'hline', 'plot_shape', 'alert',
   'draw.line', 'draw.box', 'draw.label', 'draw.table', 'draw.table_cell',
   'log.info', 'log.warn', 'log.error',
@@ -963,6 +990,7 @@ class Emitter {
   readonly consts: unknown[] = [];
   private readonly constMap = new Map<string, number>();
   private readonly vars = new Map<string, number>();
+  private nextVarSlot = 0;
   private readonly states = new Map<string, number>();
   private readonly seriesMap = new Map<string, number>();
   private readonly userFns = new Map<string, number>();
@@ -1015,13 +1043,16 @@ class Emitter {
     return r;
   }
 
-  private getOrAllocVar(name: string): number {
-    let slot = this.vars.get(name);
-    if (slot === undefined) {
-      slot = this.vars.size;
-      this.vars.set(name, slot);
-    }
+  private allocFreshVarSlot(name: string): number {
+    const slot = this.nextVarSlot++;
+    this.vars.set(name, slot);
     return slot;
+  }
+
+  private getOrAllocVar(name: string): number {
+    const slot = this.vars.get(name);
+    if (slot !== undefined) return slot;
+    return this.allocFreshVarSlot(name);
   }
 
   private getOrAllocSeries(name: string): number {
@@ -1133,7 +1164,8 @@ class Emitter {
       const savedVars = new Map(this.vars);
       const paramSlots: number[] = [];
       for (const p of fn.params) {
-        const slot = this.getOrAllocVar(`__fn_${fn.name}_${p}`);
+        const slot = this.allocFreshVarSlot(`__fn_${fn.name}_${p}`);
+        this.vars.set(p, slot);
         paramSlots.push(slot);
       }
       const entryPc = this.instructions.length;
@@ -1172,7 +1204,7 @@ class Emitter {
     return {
       magic: OBC_MAGIC,
       registerCount: this.maxReg + 8,
-      varCount: this.vars.size,
+      varCount: this.nextVarSlot,
       stateCount: this.states.size,
       stateInitPc,
       initPc,
@@ -1215,9 +1247,14 @@ class Emitter {
           const reg = this.allocReg();
           const defConst = this.internConst(defval);
           const idConst = this.internConst(stmt.name);
+          const isSourceFlag = callName === 'input.source' ? 1 : 0;
           this.emit(Op.LOAD_CONST, reg, defConst);
-          this.emit(Op.LOAD_INPUT, reg, idConst);
+          this.emit(Op.LOAD_INPUT, reg, idConst, isSourceFlag);
           this.emit(Op.STORE_VAR, slot, reg);
+          if (this.indexedSeriesNames.has(stmt.name)) {
+            const seriesSlot = this.getOrAllocSeries(stmt.name);
+            this.emit(Op.SERIES_PUSH, seriesSlot, reg);
+          }
           break;
         }
         const valReg = this.compileExpr(stmt.init);
@@ -1384,6 +1421,22 @@ class Emitter {
         if (full && KNOWN_COLOR_TOKENS[full]) {
           const reg = this.allocReg();
           this.emit(Op.LOAD_CONST, reg, this.internConst(KNOWN_COLOR_TOKENS[full]));
+          return reg;
+        }
+        if (full && ACCOUNT_FIELDS[full] !== undefined) {
+          const reg = this.allocReg();
+          if (this.mode === 'indicator') {
+            this.diagnostics.push({
+              code: 'ORR2001',
+              severity: 'error',
+              message: `'${full}' is forbidden in indicator() mode; use strategy() or algo()`,
+              line: expr.line,
+              column: expr.col,
+            });
+            this.emit(Op.LOAD_CONST, reg, this.internConst(Number.NaN));
+            return reg;
+          }
+          this.emit(Op.LOAD_MARKET, reg, ACCOUNT_FIELDS[full]);
           return reg;
         }
         const objReg = this.compileExpr(expr.obj);
@@ -1688,6 +1741,10 @@ export function compileOrrnnSource(source: string, opts: CompileOptions = {}): C
     visualSchema,
     sourceMap,
     srcSha256,
+    compiledUtc: opts.compiledUtc,
+    authorPubKey: opts.authorPubKey,
+    authorSig: opts.authorSig,
+    signFn: opts.signFn,
   });
 
   return {
