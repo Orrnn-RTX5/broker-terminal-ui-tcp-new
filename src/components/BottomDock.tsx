@@ -22,7 +22,6 @@ import {
   subscribeChartIndicatorBridge,
   type ChartIndicatorBridge,
 } from '../services/indicatorManager';
-import { resolveDisplayAccountType } from '../services/tradingAccountType';
 import { bindAutomationSessionGuard } from '../store/useSettingsStore';
 import { useTesterSessionStore } from '../store/useTesterSessionStore';
 import type { OptimizationManifestInput, OptimizationManifestInputEntry } from '../features/strategy-tester/optimization/OptimizationPanel';
@@ -987,7 +986,7 @@ const LiveBotsDockTab = memo(function LiveBotsDockTab({
         setScopeTick((prev) => prev + 1);
     }), []);
 
-    const { brokerId, accountLogin, accountMode, isInvestor } = useMemo(() => {
+    const { brokerId, accountLogin, isInvestor } = useMemo(() => {
         void scopeTick;
         const scope = getCommittedBrokerAccountSessionScope();
         const acct = account as {
@@ -995,16 +994,11 @@ const LiveBotsDockTab = memo(function LiveBotsDockTab({
             brokerId?: string;
             broker?: string;
             isInvestor?: boolean;
-            accountType?: 'demo' | 'real';
-            account_type?: 'demo' | 'real';
-            isDemo?: boolean;
-            isLive?: boolean;
         } | null;
         const parsedLogin = Number(scope.accountId || acct?.login || 0);
         return {
             brokerId: scope.brokerId || acct?.brokerId || acct?.broker || '',
             accountLogin: Number.isFinite(parsedLogin) && parsedLogin > 0 ? parsedLogin : null,
-            accountMode: acct ? resolveDisplayAccountType(acct) : undefined,
             isInvestor: Boolean(acct?.isInvestor),
         };
     }, [account, scopeTick]);
@@ -1014,7 +1008,6 @@ const LiveBotsDockTab = memo(function LiveBotsDockTab({
             <LazyLiveBotsPanel
                 brokerId={brokerId}
                 accountLogin={accountLogin}
-                accountMode={accountMode}
                 isInvestor={isInvestor}
             />
         </Suspense>

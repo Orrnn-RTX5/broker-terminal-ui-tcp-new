@@ -5,6 +5,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WORKSPACE_SYNC_EVENT_KIND, type DecodedWorkspaceSyncEvent, type WorkspaceSyncEventListener } from '../../services/binaryTcpMarketStream';
+import { useAppStore } from '../../store/useAppStore';
 import { AlgoConsentModal } from './AlgoConsentModal';
 import { LiveBotsPanel } from './LiveBotsPanel';
 import {
@@ -611,5 +612,110 @@ describe('LiveBots UI & e-Consent (STEP-22 & STEP-24)', () => {
     expect(provViewer).toHaveTextContent('ORD-8821');
     expect(provViewer).toHaveTextContent(`grant=${GRANT_UUID.slice(0, 8)}`);
     expect(provViewer).toHaveTextContent('epoch=9');
+  });
+
+  it('resolves Demo accounts accurately without accountMode prop via server account_mode and savedAccounts fallback', async () => {
+    const prevAccountId = useAppStore.getState().accountId;
+    const prevSavedAccounts = useAppStore.getState().savedAccounts;
+
+    try {
+      // Case 1: Store savedAccounts identifies 200007 as Demo before server consent returns account_mode
+      useAppStore.setState({
+        accountId: 200007,
+        savedAccounts: [
+          {
+            login: 200007,
+            name: 'sudfyg astdfg',
+            server: 'Gamma Ltd',
+            brokerId: 'gamma',
+            accountType: 'demo',
+            isLive: false,
+          },
+        ],
+      });
+
+      const fetchFallbackOnly = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/v2/workspace/snapshot')) {
+          return makeJsonResponse(200, {
+            broker_id: 'gamma',
+            account_login: 200007,
+            rev: 1,
+            scripts: [],
+            algos: [],
+          });
+        }
+        if (url.endsWith('/api/v2/algo/consent')) {
+          return makeJsonResponse(200, {
+            consented: false,
+            required_waiver_version: DEFAULT_ALGO_WAIVER_VERSION,
+            live_accounts_enabled: false,
+          });
+        }
+        return makeJsonResponse(404, { message: 'not found' });
+      });
+
+      const svc1 = createLiveBotsService({ fetchFn: fetchFallbackOnly as unknown as typeof fetch });
+      const { unmount } = render(
+        React.createElement(LiveBotsPanel, {
+          service: svc1,
+          brokerId: 'gamma',
+          accountLogin: 200007,
+          subscribeSyncEvents: () => () => {},
+        }),
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('algo-account-mode-badge')).toHaveTextContent('DEMO · 200007');
+      });
+      expect(screen.queryByTestId('algo-real-account-blocked-banner')).not.toBeInTheDocument();
+      unmount();
+
+      // Case 2: No savedAccounts match in store, but GET /api/v2/algo/consent returns authoritative account_mode='demo'
+      useAppStore.setState({ accountId: 200007, savedAccounts: [] });
+
+      const fetchServerMode = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/v2/workspace/snapshot')) {
+          return makeJsonResponse(200, {
+            broker_id: 'gamma',
+            account_login: 200007,
+            rev: 2,
+            scripts: [{ script_id: SCRIPT_UUID, name: 'DemoBot', mode: 'algo', rx5_sha256: DEMO_SHA256, version: 1 }],
+            algos: [makeBot({ broker_id: 'gamma', account_login: 200007, script_name: 'DemoBot', status: 'stopped' })],
+          });
+        }
+        if (url.endsWith('/api/v2/algo/consent')) {
+          return makeJsonResponse(200, {
+            consented: false,
+            required_waiver_version: DEFAULT_ALGO_WAIVER_VERSION,
+            live_accounts_enabled: false,
+            account_mode: 'demo',
+          });
+        }
+        return makeJsonResponse(404, { message: 'not found' });
+      });
+
+      const svc2 = createLiveBotsService({ fetchFn: fetchServerMode as unknown as typeof fetch });
+      render(
+        React.createElement(LiveBotsPanel, {
+          service: svc2,
+          brokerId: 'gamma',
+          accountLogin: 200007,
+          subscribeSyncEvents: () => () => {},
+        }),
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('algo-account-mode-badge')).toHaveTextContent('DEMO · 200007');
+      });
+      expect(screen.queryByTestId('algo-real-account-blocked-banner')).not.toBeInTheDocument();
+      expect(screen.getByTestId(`algo-start-btn-${BOT_UUID}`)).toBeEnabled();
+    } finally {
+      useAppStore.setState({
+        accountId: prevAccountId,
+        savedAccounts: prevSavedAccounts,
+      });
+    }
   });
 });

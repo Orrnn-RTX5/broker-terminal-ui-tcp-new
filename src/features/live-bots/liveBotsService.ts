@@ -142,6 +142,7 @@ export interface AlgoConsentResponse {
   accepted_at: string;
   accepted_ip?: string;
   live_accounts_enabled?: boolean;
+  account_mode?: TradingAccountType;
 }
 
 export interface UpsertAlgoBotInput {
@@ -796,6 +797,11 @@ export function createLiveBotsService(options: LiveBotsServiceOptions = {}) {
         : raw?.algo_live_accounts_enabled === true
           ? true
           : undefined;
+      const rawMode = String(raw?.account_mode ?? '').trim().toLowerCase();
+      const accountMode: TradingAccountType | undefined =
+        rawMode === 'demo' || rawMode === 'real' || rawMode === 'contest'
+          ? rawMode
+          : undefined;
       return {
         consent_id: typeof (raw?.consent_id ?? consentObj?.consent_id) === 'string'
           ? String(raw?.consent_id ?? consentObj?.consent_id)
@@ -807,6 +813,7 @@ export function createLiveBotsService(options: LiveBotsServiceOptions = {}) {
           ? String(raw?.accepted_ip ?? consentObj?.accepted_ip)
           : undefined,
         ...(liveEnabled !== undefined ? { live_accounts_enabled: liveEnabled } : {}),
+        ...(accountMode ? { account_mode: accountMode } : {}),
       };
     },
 

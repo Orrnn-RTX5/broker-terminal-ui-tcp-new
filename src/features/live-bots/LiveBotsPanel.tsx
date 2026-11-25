@@ -315,6 +315,7 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
 }) => {
   const tr = useUiTranslation();
   const storeAccountId = useAppStore((state) => state.accountId);
+  const storeAccount = useAppStore((state) => state.account);
   const storeAccounts = useAppStore((state) => state.savedAccounts);
   const storeAuthToken = useAppStore((state) => state.authToken);
 
@@ -365,8 +366,16 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
   const resolvedAccountMode: TradingAccountType = useMemo(() => {
     if (propAccountMode) return propAccountMode;
     if (consentStatus.account_mode) return consentStatus.account_mode;
-    return resolveDisplayAccountType(matchedAccount, jwtClaims);
-  }, [propAccountMode, consentStatus.account_mode, matchedAccount, jwtClaims]);
+    const storedAccountType = typeof window !== 'undefined'
+      ? window.localStorage.getItem('account_type')
+      : null;
+    return resolveDisplayAccountType(
+      matchedAccount,
+      storeAccount,
+      jwtClaims,
+      storedAccountType ? { account_type: storedAccountType } : undefined,
+    );
+  }, [propAccountMode, consentStatus.account_mode, matchedAccount, storeAccount, jwtClaims]);
 
   const isInvestorSession = Boolean(
     propIsInvestor
@@ -591,6 +600,7 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
   }, [activeLogin, appendLogs, applyIncrementalChanges, resolvedBrokerId]);
 
   useEffect(() => {
+    setConsentStatus((prev) => (prev.account_mode ? { ...prev, account_mode: undefined } : prev));
     const controller = new AbortController();
     void hydrateFromSnapshot(controller.signal);
     return () => controller.abort();
@@ -744,6 +754,7 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
       ...(result.live_accounts_enabled !== undefined
         ? { algo_live_accounts_enabled: result.live_accounts_enabled }
         : {}),
+      ...(result.account_mode ? { account_mode: result.account_mode } : {}),
     }));
     setConsentModalOpen(false);
 
