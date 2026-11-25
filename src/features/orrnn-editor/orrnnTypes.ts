@@ -321,6 +321,7 @@ export class SignatureVerificationError extends Error {
 export type IndicatorScopeMode = 'symbol_all_tf' | 'symbol_tf';
 
 export interface UserScriptRecord {
+  rev?: number;
   script_id: string;
   broker_id: string;
   account_login: number;
@@ -328,14 +329,17 @@ export interface UserScriptRecord {
   mode: OrrnnScriptMode;
   source_orrnn: string;
   rx5_sha256: string;
+  rx5_base64?: string;
   rx5_bytes_b64?: string;
   manifest?: Rx5Manifest;
   version: number;
+  entity_rev?: number;
   deleted_at?: string | null;
   updated_at: string;
 }
 
 export interface ChartIndicatorInstance {
+  rev?: number;
   instance_id: string;
   broker_id: string;
   account_login: number;
@@ -361,6 +365,7 @@ export interface WorkspaceSyncDelta {
   entity_id: string;
   op: 'upsert' | 'delete' | 'status';
   payload_json?: Record<string, unknown>;
+  payload?: Record<string, unknown>;
   origin_client_id: string;
   deleted_at?: string | null;
   created_at?: string;
@@ -374,6 +379,7 @@ export interface WorkspaceSnapshot {
 
 export interface IWorkspaceSyncAdapter {
   getSnapshot(symbol?: string, timeframe?: string): Promise<WorkspaceSnapshot>;
+  fetchScriptRx5?(scriptId: string): Promise<Uint8Array | null>;
   upsertScript(script: Omit<UserScriptRecord, 'updated_at'> & { base_version?: number }): Promise<UserScriptRecord>;
   deleteScript(scriptId: string): Promise<void>;
   upsertIndicator(

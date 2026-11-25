@@ -27,7 +27,12 @@ import { bindAutomationSessionGuard } from '../store/useSettingsStore';
 import { useTesterSessionStore } from '../store/useTesterSessionStore';
 import type { OptimizationManifestInput, OptimizationManifestInputEntry } from '../features/strategy-tester/optimization/OptimizationPanel';
 import type { TesterScriptManifest } from '../features/strategy-tester/types';
-import type { OrrnnCompilerService, OrrnnWorkspaceSyncService } from '../features/orrnn-editor/orrnnCompilerService';
+import {
+    deriveIndicatorInstanceUuid,
+    uint8ToBase64,
+    type OrrnnCompilerService,
+    type OrrnnWorkspaceSyncService,
+} from '../features/orrnn-editor/orrnnCompilerService';
 import type { OrrnnIndicatorHost } from '../features/orrnn-editor/orrnnIndicatorHost';
 import type { UserScriptRecord } from '../features/orrnn-editor/orrnnTypes';
 import type { VisualReplayController } from '../features/visual-replay/VisualReplayController';
@@ -744,18 +749,40 @@ const ScriptEditorDockTab = memo(function ScriptEditorDockTab({
 
     const indicatorHost = activeBridge?.getOrrnnHost() ?? null;
     hostRef.current = indicatorHost;
+    const syncServiceRef = useRef<OrrnnWorkspaceSyncService | null>(null);
+    syncServiceRef.current = syncService;
     const symbol = activeBridge?.getSymbol() || 'EURUSD';
     const timeframe = activeBridge?.getTimeframe() || 'M1';
 
     useEffect(() => {
         if (!pendingLaunch?.applyToChart || !pendingLaunch.source || !hostRef.current) return;
         let cancelled = false;
-        void import('../features/orrnn-editor/orrnnCompilerCore').then(({ compileOrrnnSource }) => {
+        void import('../features/orrnn-editor/orrnnCompilerCore').then(async ({ compileOrrnnSource }) => {
             if (cancelled || !hostRef.current) return;
             const compiled = compileOrrnnSource(pendingLaunch.source, { scriptId: pendingLaunch.scriptId });
-            if (compiled.ok && compiled.rx5Bytes) {
+            if (compiled.ok && compiled.rx5Bytes && compiled.manifest) {
+                const activeSync = syncServiceRef.current;
+                if (activeSync) {
+                    const rx5Base64 = uint8ToBase64(compiled.rx5Bytes);
+                    await activeSync
+                        .upsertScript({
+                            script_id: pendingLaunch.scriptId,
+                            broker_id: '',
+                            account_login: 0,
+                            name: pendingLaunch.name,
+                            mode: compiled.manifest.mode,
+                            source_orrnn: pendingLaunch.source,
+                            rx5_sha256: compiled.rx5Sha256 ?? '',
+                            rx5_base64: rx5Base64,
+                            rx5_bytes_b64: rx5Base64,
+                            manifest: compiled.manifest,
+                            version: 1,
+                        })
+                        .catch(() => undefined);
+                }
+                if (cancelled || !hostRef.current) return;
                 void hostRef.current.addOrReplaceIndicator({
-                    instanceId: `orrnn-${pendingLaunch.scriptId}`,
+                    instanceId: deriveIndicatorInstanceUuid(pendingLaunch.scriptId, symbol),
                     scriptId: pendingLaunch.scriptId,
                     rx5Bytes: compiled.rx5Bytes,
                     symbol,

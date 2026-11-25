@@ -386,12 +386,20 @@ export class OrrnnIndicatorHost {
   private readonly listeners = new Set<() => void>();
   private syncAdapter: IWorkspaceSyncAdapter | null = null;
   private unsubSync: (() => void) | null = null;
+  private currentSymbol = '';
+  private currentTimeframe = '';
+  private readonly remoteApplyQueue = new Map<string, Promise<void>>();
 
   constructor(private readonly workerFactory?: () => IndicatorWorkerClientPort) {}
 
   setChart(chart: IChartApi | null, pane0BaseSeries?: ISeriesApi<SeriesType, Time> | null): void {
     this.chart = chart;
     this.pane0BaseSeries = pane0BaseSeries ?? null;
+  }
+
+  setMarketContext(symbol: string, timeframe: string): void {
+    this.currentSymbol = symbol.trim().toUpperCase();
+    this.currentTimeframe = timeframe.trim();
   }
 
   setBars(bars: readonly BarInput[]): void {
@@ -406,11 +414,10 @@ export class OrrnnIndicatorHost {
       if (delta.entity_type !== 'indicator') return;
       if (delta.op === 'delete') {
         void this.removeIndicator(delta.entity_id, { skipSync: true });
-      } else if (delta.op === 'upsert' && delta.payload_json) {
-        const inst = delta.payload_json as unknown as ChartIndicatorInstance;
-        const slot = this.slots.get(inst.instance_id);
-        if (slot) {
-          void this.updateIndicator(inst.instance_id, inst.inputs_json, inst.visible, { skipSync: true });
+      } else if (delta.op === 'upsert') {
+        const inst = (delta.payload_json ?? delta.payload) as unknown as ChartIndicatorInstance | undefined;
+        if (inst?.instance_id) {
+          void this.enqueueRemoteApply(inst);
         }
       }
     });
@@ -418,6 +425,67 @@ export class OrrnnIndicatorHost {
       this.unsubSync?.();
       this.unsubSync = null;
     };
+  }
+
+  async hydrateFromWorkspaceSnapshot(symbol: string, timeframe: string): Promise<void> {
+    this.setMarketContext(symbol, timeframe);
+    if (!this.syncAdapter) return;
+    const snap = await this.syncAdapter.getSnapshot(symbol, timeframe);
+    for (const ind of snap.indicators ?? []) {
+      if (!ind.deleted_at) {
+        await this.enqueueRemoteApply(ind);
+      }
+    }
+  }
+
+  private enqueueRemoteApply(inst: ChartIndicatorInstance): Promise<void> {
+    const id = inst.instance_id;
+    const prev = this.remoteApplyQueue.get(id) ?? Promise.resolve();
+    const next = prev
+      .catch(() => undefined)
+      .then(() => this.applyRemoteIndicator(inst))
+      .finally(() => {
+        if (this.remoteApplyQueue.get(id) === next) {
+          this.remoteApplyQueue.delete(id);
+        }
+      });
+    this.remoteApplyQueue.set(id, next);
+    return next;
+  }
+
+  private async applyRemoteIndicator(inst: ChartIndicatorInstance): Promise<void> {
+    if (!inst || !inst.instance_id || inst.deleted_at) return;
+    if (this.syncAdapter?.isDeletedTombstone?.('indicator', inst.instance_id)) return;
+    const instSymbol = (inst.symbol || '').trim().toUpperCase();
+    if (this.currentSymbol && instSymbol && instSymbol !== this.currentSymbol) return;
+    if (inst.scope_mode === 'symbol_tf' && this.currentTimeframe && inst.timeframe !== this.currentTimeframe) {
+      return;
+    }
+
+    const existing = this.slots.get(inst.instance_id);
+    if (existing) {
+      await this.updateIndicator(inst.instance_id, inst.inputs_json ?? {}, inst.visible, { skipSync: true });
+      if (typeof inst.entity_rev === 'number' && inst.entity_rev > 0) {
+        existing.entityRev = inst.entity_rev;
+      }
+      return;
+    }
+
+    if (!inst.script_id || !this.syncAdapter?.fetchScriptRx5) return;
+    const rx5Bytes = await this.syncAdapter.fetchScriptRx5(inst.script_id);
+    if (!rx5Bytes) return;
+    await this.addOrReplaceIndicator({
+      instanceId: inst.instance_id,
+      scriptId: inst.script_id,
+      rx5Bytes,
+      inputs: inst.inputs_json ?? {},
+      visible: inst.visible,
+      symbol: inst.symbol,
+      timeframe: inst.timeframe,
+      scopeMode: inst.scope_mode,
+      entityRev: inst.entity_rev,
+      skipSync: true,
+    });
   }
 
   subscribe(listener: () => void): () => void {
@@ -531,6 +599,7 @@ export class OrrnnIndicatorHost {
     symbol?: string;
     timeframe?: string;
     scopeMode?: 'symbol_all_tf' | 'symbol_tf';
+    entityRev?: number;
     skipSync?: boolean;
   }): Promise<HostedIndicatorEntry> {
     const existing = this.slots.get(params.instanceId);
@@ -594,7 +663,7 @@ export class OrrnnIndicatorHost {
       drawingsPrimitive: null,
       lastOutputs: resp.outputs,
       lastElapsedMs: resp.elapsedMs ?? 0,
-      entityRev: 1,
+      entityRev: params.entityRev && params.entityRev > 0 ? params.entityRev : 1,
       symbol: params.symbol ?? 'EURUSD',
       timeframe: params.timeframe ?? 'M1',
       scopeMode: params.scopeMode ?? 'symbol_all_tf',
@@ -603,7 +672,7 @@ export class OrrnnIndicatorHost {
     this.renderSlotOutputs(slot, resp.outputs);
 
     if (!params.skipSync && this.syncAdapter) {
-      await this.syncAdapter.upsertIndicator({
+      const saved = await this.syncAdapter.upsertIndicator({
         instance_id: slot.instanceId,
         broker_id: '',
         account_login: 0,
@@ -619,6 +688,9 @@ export class OrrnnIndicatorHost {
         entity_rev: slot.entityRev,
         updated_by_client: '',
       });
+      if (typeof saved?.entity_rev === 'number' && saved.entity_rev > 0) {
+        slot.entityRev = saved.entity_rev;
+      }
     }
 
     this.notify();
@@ -657,8 +729,8 @@ export class OrrnnIndicatorHost {
     }
 
     if (!opts?.skipSync && this.syncAdapter) {
-      slot.entityRev++;
-      await this.syncAdapter.upsertIndicator({
+      const prevRev = slot.entityRev;
+      const saved = await this.syncAdapter.upsertIndicator({
         instance_id: slot.instanceId,
         broker_id: '',
         account_login: 0,
@@ -671,10 +743,11 @@ export class OrrnnIndicatorHost {
         style_json: {},
         visible: slot.visible,
         z_order: slot.paneIndex,
-        entity_rev: slot.entityRev,
-        base_entity_rev: slot.entityRev - 1,
+        entity_rev: prevRev + 1,
+        base_entity_rev: prevRev,
         updated_by_client: '',
       });
+      slot.entityRev = typeof saved?.entity_rev === 'number' && saved.entity_rev > 0 ? saved.entity_rev : prevRev + 1;
     }
 
     this.notify();

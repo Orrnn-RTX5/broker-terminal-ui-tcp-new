@@ -272,7 +272,7 @@ describe('Toolbox header close control', () => {
             await act(async () => {
                 window.dispatchEvent(new CustomEvent('rtx:open-orrnn-script', {
                     detail: {
-                        scriptId: 'ema-cross-overlay',
+                        scriptId: '10000000-0000-4000-8000-000000000001',
                         name: 'Orrnn EMA Cross',
                         source: '//@orrnn=1\nindicator("Orrnn EMA Cross", overlay = true)\nplot(close)\n',
                     },

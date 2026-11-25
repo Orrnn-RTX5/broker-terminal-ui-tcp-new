@@ -15,11 +15,13 @@ import {
   type IndicatorWorkerPortLike,
 } from '../../workers/orrnn-indicator.worker';
 import { IndicatorInputsDialog } from './IndicatorInputsDialog';
-import { OrrnnEditorPanel } from './OrrnnEditorPanel';
+import { DEFAULT_ORRNN_TEMPLATES, OrrnnEditorPanel } from './OrrnnEditorPanel';
 import { compileOrrnnSource } from './orrnnCompilerCore';
 import {
   OrrnnCompilerService,
   OrrnnWorkspaceSyncService,
+  deriveIndicatorInstanceUuid,
+  uint8ToBase64,
   type CompilerWorkerClientPort,
 } from './orrnnCompilerService';
 import {
@@ -725,5 +727,171 @@ plot(ta.sma(close, len))
       expect(content, `${relPath} must not contain rgb/rgba color functions`).not.toMatch(rgbPattern);
       expect(content, `${relPath} must not contain injected font-face rules`).not.toMatch(fontFacePattern);
     }
+  });
+
+  it('uses valid UUIDs, sends rx5_base64, normalizes Go changes/payload wire fields, and hydrates remote Device-2 indicators via fetchScriptRx5', async () => {
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    for (const tpl of DEFAULT_ORRNN_TEMPLATES) {
+      expect(tpl.id).toMatch(uuidRe);
+      expect(deriveIndicatorInstanceUuid(tpl.id, 'XAUUSD')).toMatch(uuidRe);
+    }
+    expect(deriveIndicatorInstanceUuid(DEFAULT_ORRNN_TEMPLATES[0].id, 'xauusd')).toBe(
+      deriveIndicatorInstanceUuid(DEFAULT_ORRNN_TEMPLATES[0].id, 'XAUUSD'),
+    );
+
+    const compiled = compileOrrnnSource(DEFAULT_ORRNN_TEMPLATES[0].source, {
+      scriptId: DEFAULT_ORRNN_TEMPLATES[0].id,
+    });
+    expect(compiled.ok && compiled.rx5Bytes).toBeTruthy();
+    const rx5Bytes = compiled.rx5Bytes!;
+    const scriptId = DEFAULT_ORRNN_TEMPLATES[0].id;
+    const instId = deriveIndicatorInstanceUuid(scriptId, 'XAUUSD');
+
+    let wireListener: ((ev: { eventKind: 8; accountLogin: number; timestampMs: number; channel: string; payload: unknown; rawText: string }) => void) | null = null;
+    const scriptPutBodies: Array<Record<string, unknown>> = [];
+    const indPutBodies: Array<Record<string, unknown>> = [];
+    let scriptRev = 0;
+
+    const remoteIndPayload = {
+      rev: 5,
+      instance_id: instId,
+      broker_id: 'gamma',
+      account_login: 200005,
+      symbol: 'XAUUSD',
+      timeframe: 'M1',
+      scope_mode: 'symbol_all_tf' as const,
+      script_id: scriptId,
+      pane_id: 'pane-0',
+      inputs_json: { fast_len: 12 },
+      style_json: {},
+      visible: true,
+      z_order: 0,
+      entity_rev: 2,
+      updated_by_client: 'desktop-device',
+      updated_at: '2026-11-25T09:00:00Z',
+    };
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(`/api/v2/workspace/scripts/${scriptId}/rx5`) && (!init?.method || init.method === 'GET')) {
+        return new Response(new Uint8Array(rx5Bytes), {
+          status: 200,
+          headers: { 'Content-Type': 'application/octet-stream', 'X-Rx5-Sha256': compiled.rx5Sha256! },
+        });
+      }
+      if (url.includes(`/api/v2/workspace/scripts/${scriptId}`) && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        scriptPutBodies.push(body);
+        if (scriptRev === 0 && body.base_version === undefined && body.base_entity_rev === undefined) {
+          scriptRev = 1;
+          return new Response(JSON.stringify({ error: 'REVISION_CONFLICT', current_entity_rev: 1 }), { status: 409 });
+        }
+        scriptRev++;
+        return new Response(
+          JSON.stringify({ ...body, rev: 3, version: scriptRev, entity_rev: scriptRev, updated_at: '2026-11-25T09:00:00Z' }),
+          { status: 200 },
+        );
+      }
+      if (url.includes(`/api/v2/workspace/indicators/${instId}`) && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        indPutBodies.push(body);
+        return new Response(JSON.stringify({ ...body, rev: 4, entity_rev: 1, updated_at: '2026-11-25T09:00:00Z' }), { status: 200 });
+      }
+      if (url.includes('/api/v2/workspace/changes')) {
+        return new Response(
+          JSON.stringify({
+            rev: 5,
+            current_rev: 5,
+            changes: [
+              {
+                rev: 5,
+                entity_type: 'indicator',
+                entity_id: instId,
+                op: 'upsert',
+                payload: remoteIndPayload,
+                origin_client_id: 'desktop-device',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/v2/workspace/snapshot')) {
+        return new Response(
+          JSON.stringify({
+            rev: 5,
+            scripts: [],
+            indicators: [remoteIndPayload],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const dev1Sync = new OrrnnWorkspaceSyncService({
+      brokerId: 'gamma',
+      accountLogin: 200005,
+      clientOriginId: 'desktop-device',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      getAuthToken: () => 'jwt',
+      resolveUrl: (p) => `http://127.0.0.1${p}`,
+      subscribeEventKind8: () => () => undefined,
+    });
+    const savedScript = await dev1Sync.upsertScript({
+      script_id: scriptId,
+      broker_id: '',
+      account_login: 0,
+      name: 'Orrnn EMA Cross',
+      mode: 'indicator',
+      source_orrnn: DEFAULT_ORRNN_TEMPLATES[0].source,
+      rx5_sha256: compiled.rx5Sha256!,
+      rx5_bytes_b64: uint8ToBase64(rx5Bytes),
+      version: 1,
+    });
+    expect(savedScript.version).toBe(2);
+    expect(scriptPutBodies[0].rx5_base64).toBe(uint8ToBase64(rx5Bytes));
+    expect(scriptPutBodies[1].base_version).toBe(1);
+
+    const dev2IndMock = createMockIndicatorWorker();
+    cleanups.push(dev2IndMock.cleanup);
+    const dev2Host = new OrrnnIndicatorHost(() => dev2IndMock.port);
+    const { chart, baseSeries } = createMockLwcChart();
+    dev2Host.setChart(chart, baseSeries);
+    dev2Host.setBars(generateBars(30));
+    dev2Host.setMarketContext('XAUUSD', 'M1');
+
+    const dev2Sync = new OrrnnWorkspaceSyncService({
+      brokerId: 'gamma',
+      accountLogin: 200005,
+      clientOriginId: 'browser-device',
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      getAuthToken: () => 'jwt',
+      resolveUrl: (p) => `http://127.0.0.1${p}`,
+      subscribeEventKind8: (fn) => {
+        wireListener = fn;
+        return () => {
+          wireListener = null;
+        };
+      },
+    });
+    dev2Host.attachWorkspaceSync(dev2Sync);
+    cleanups.push(() => dev1Sync.close(), () => dev2Sync.close(), () => dev2Host.dispose());
+
+    // Push a >32KB invalidation stub on EventKind=8 -> Device 2 pulls /changes (using changes + payload fields) -> fetches /rx5 -> renders locally with zero echo PUT!
+    wireListener?.({
+      eventKind: 8,
+      accountLogin: 200005,
+      timestampMs: Date.now(),
+      channel: 'workspace.gamma.200005',
+      payload: { kind: 'workspace_invalidation', rev: 5 },
+      rawText: '{}',
+    });
+
+    await vi.waitFor(() => {
+      expect(dev2Host.getIndicators()).toHaveLength(1);
+    });
+    expect(dev2Host.getIndicators()[0].instanceId).toBe(instId);
+    expect(dev2Host.getIndicators()[0].inputs.fast_len).toBe(12);
+    expect(indPutBodies).toHaveLength(0);
   });
 });

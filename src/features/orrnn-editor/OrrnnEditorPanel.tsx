@@ -19,6 +19,8 @@ import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { IndicatorInputsDialog } from './IndicatorInputsDialog';
 import {
   OrrnnCompilerService,
+  createScriptUuid,
+  deriveIndicatorInstanceUuid,
   uint8ToBase64,
 } from './orrnnCompilerService';
 import type { OrrnnIndicatorHost } from './orrnnIndicatorHost';
@@ -38,7 +40,7 @@ export interface OrrnnScriptTemplate {
 
 export const DEFAULT_ORRNN_TEMPLATES: readonly OrrnnScriptTemplate[] = [
   {
-    id: 'ema-cross-overlay',
+    id: '10000000-0000-4000-8000-000000000001',
     name: 'Orrnn EMA Cross',
     source: `//@orrnn=1
 indicator("Orrnn EMA Cross", overlay = true, max_bars_back = 500)
@@ -56,7 +58,7 @@ plot_shape(ta.crossunder(fast, slow), title = "Bearish Cross", shape = "arrow_do
 `,
   },
   {
-    id: 'rsi-oscillator-pane',
+    id: '10000000-0000-4000-8000-000000000002',
     name: 'Orrnn RSI Oscillator',
     source: `//@orrnn=1
 indicator("Orrnn RSI Oscillator", overlay = false, max_bars_back = 500)
@@ -70,7 +72,7 @@ hline(30, title = "Oversold", color = color.profit, linestyle = "dashed")
 `,
   },
   {
-    id: 'smc-levels-table',
+    id: '10000000-0000-4000-8000-000000000003',
     name: 'Orrnn Range & Table',
     source: `//@orrnn=1
 indicator("Orrnn Range & Table", overlay = true, max_bars_back = 500)
@@ -109,9 +111,8 @@ interface EditorScriptItem {
   synced: boolean;
 }
 
-function makeScriptId(name: string): string {
-  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'script';
-  return `scr-${slug}-${Date.now().toString(36)}`;
+function makeScriptId(): string {
+  return createScriptUuid();
 }
 
 export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
@@ -174,6 +175,65 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    if (!syncService) return undefined;
+    let cancelled = false;
+    const mergeRecord = (rec: UserScriptRecord) => {
+      if (!rec?.script_id || rec.deleted_at) return;
+      setScripts((prev) => {
+        const idx = prev.findIndex((item) => item.scriptId === rec.script_id);
+        const nextItem: EditorScriptItem = {
+          scriptId: rec.script_id,
+          name: rec.name,
+          source: rec.source_orrnn,
+          version: rec.version || 1,
+          lastCompile: idx >= 0 && prev[idx].source === rec.source_orrnn ? prev[idx].lastCompile : null,
+          synced: true,
+        };
+        if (idx < 0) return [...prev, nextItem];
+        const updated = prev.slice();
+        updated[idx] = nextItem;
+        return updated;
+      });
+    };
+
+    void syncService
+      .getSnapshot()
+      .then((snap) => {
+        if (cancelled) return;
+        for (const rec of snap.scripts ?? []) {
+          mergeRecord(rec);
+        }
+      })
+      .catch(() => undefined);
+
+    const unsub = syncService.subscribe((delta) => {
+      if (cancelled || delta.entity_type !== 'script') return;
+      if (delta.op === 'delete') {
+        setScripts((prev) => {
+          if (prev.length <= 1) return prev;
+          const next = prev.filter((item) => item.scriptId !== delta.entity_id);
+          if (next.length > 0 && next.length !== prev.length) {
+            setActiveId((cur) => (cur === delta.entity_id ? next[0].scriptId : cur));
+          }
+          return next;
+        });
+        return;
+      }
+      if (delta.op === 'upsert') {
+        const payload = (delta.payload_json ?? delta.payload) as UserScriptRecord | undefined;
+        if (payload?.script_id) {
+          mergeRecord(payload);
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [syncService]);
+
   const activeScript = useMemo(
     () => scripts.find((s) => s.scriptId === activeId) ?? scripts[0],
     [activeId, scripts],
@@ -232,6 +292,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
         return;
       }
       if (syncService) {
+        const rx5Base64 = uint8ToBase64(compiled.rx5Bytes);
         const saved = await syncService.upsertScript({
           script_id: activeScript.scriptId,
           broker_id: '',
@@ -240,7 +301,8 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
           mode: compiled.manifest.mode,
           source_orrnn: activeScript.source,
           rx5_sha256: compiled.rx5Sha256,
-          rx5_bytes_b64: uint8ToBase64(compiled.rx5Bytes),
+          rx5_base64: rx5Base64,
+          rx5_bytes_b64: rx5Base64,
           manifest: compiled.manifest,
           version: activeScript.version,
           base_version: activeScript.synced ? activeScript.version : undefined,
@@ -268,11 +330,29 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
         if (!compiled?.ok || !compiled.rx5Bytes || !compiled.manifest) {
           return;
         }
+        if (syncService && !activeScript.synced) {
+          const rx5Base64 = uint8ToBase64(compiled.rx5Bytes);
+          const saved = await syncService.upsertScript({
+            script_id: activeScript.scriptId,
+            broker_id: '',
+            account_login: 0,
+            name: activeScript.name,
+            mode: compiled.manifest.mode,
+            source_orrnn: activeScript.source,
+            rx5_sha256: compiled.rx5Sha256 ?? '',
+            rx5_base64: rx5Base64,
+            rx5_bytes_b64: rx5Base64,
+            manifest: compiled.manifest,
+            version: activeScript.version,
+            base_version: undefined,
+          });
+          updateActiveScript({ version: saved.version, synced: true });
+        }
         if (!indicatorHost) {
           setStatusMessage('Compiled .rx5 ready (no chart host connected)');
           return;
         }
-        const instanceId = `orrnn-${activeScript.scriptId}`;
+        const instanceId = deriveIndicatorInstanceUuid(activeScript.scriptId, symbol);
         const hosted = await indicatorHost.addOrReplaceIndicator({
           instanceId,
           scriptId: activeScript.scriptId,
@@ -301,7 +381,9 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
       runCompile,
       scopeMode,
       symbol,
+      syncService,
       timeframe,
+      updateActiveScript,
       visibleOnChart,
     ],
   );
@@ -310,7 +392,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
     const num = scripts.length + 1;
     const name = `Custom Script ${num}`;
     const newItem: EditorScriptItem = {
-      scriptId: makeScriptId(name),
+      scriptId: makeScriptId(),
       name,
       source: `//@orrnn=1\nindicator("${name}", overlay = true, max_bars_back = 500)\n\nlet len = input.int(14, title = "Length", min = 1, max = 500)\nlet ma = ta.sma(close, len)\nplot(ma, title = "SMA", color = color.info, linewidth = 2)\n`,
       version: 1,

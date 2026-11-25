@@ -828,6 +828,7 @@ export const TradingChart = React.memo(function TradingChart({
       localIndicatorManager.attachRx5WorkspaceSync(null);
       return undefined;
     }
+    localIndicatorManager.setRx5MarketContext(symbol, activeTimeframe);
     const parsedLogin = Number(scope.accountId || 0);
     const syncService = new OrrnnWorkspaceSyncService({
       brokerId: scope.brokerId,
@@ -840,6 +841,15 @@ export const TradingChart = React.memo(function TradingChart({
       syncService.close();
     };
   }, [brokerAccountSessionScope, localIndicatorManager]);
+
+  useEffect(() => {
+    localIndicatorManager.setRx5MarketContext(symbol, activeTimeframe);
+    const scope = getCommittedBrokerAccountSessionScope();
+    if (!scope.authenticated || !scope.brokerId || candlesLoadedRev <= 0) {
+      return;
+    }
+    void localIndicatorManager.hydrateRx5FromWorkspace(symbol, activeTimeframe).catch(() => undefined);
+  }, [brokerAccountSessionScope, symbol, activeTimeframe, candlesLoadedRev, localIndicatorManager]);
 
   useEffect(() => {
     localIndicatorManager.setRx5Chart(chartRef.current, seriesRef.current);

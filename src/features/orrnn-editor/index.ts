@@ -16,6 +16,8 @@ export {
   base64ToUint8,
   uint8ToBase64,
   createClientOriginId,
+  createScriptUuid,
+  deriveIndicatorInstanceUuid,
   type CompilerWorkerClientPort,
   type WorkspaceSyncServiceOptions,
 } from './orrnnCompilerService';

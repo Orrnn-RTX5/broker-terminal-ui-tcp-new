@@ -195,6 +195,65 @@ export function createClientOriginId(): string {
   return `orrnn-ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+/** Generate an RFC 4122 lowercase UUID for user scripts. */
+export function createScriptUuid(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID().toLowerCase();
+    }
+  } catch {
+    // Fallback below
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  return formatUuidBytes(bytes);
+}
+
+/**
+ * Deterministically hash `(scriptId, symbol)` into a canonical lowercase RFC 4122 UUID
+ * so `/api/v2/workspace/indicators/{instance_id}` stays identical across devices.
+ */
+export function deriveIndicatorInstanceUuid(scriptId: string, symbol: string): string {
+  const input = `${scriptId.trim().toLowerCase()}:${symbol.trim().toUpperCase() || 'EURUSD'}`;
+  let h0 = 0x811c9dc5;
+  let h1 = 0x9e3779b1;
+  let h2 = 0x85ebca6b;
+  let h3 = 0xc2b2ae35;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h0 = Math.imul(h0 ^ ch, 0x01000193) >>> 0;
+    h1 = Math.imul(h1 ^ (ch + i), 0x85ebca6b) >>> 0;
+    h2 = Math.imul(h2 ^ ((ch << 3) | i), 0xc2b2ae35) >>> 0;
+    h3 = Math.imul(h3 ^ (ch * 31 + i), 0x27d4eb2f) >>> 0;
+  }
+  const bytes = new Uint8Array(16);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, h0, false);
+  view.setUint32(4, h1, false);
+  view.setUint32(8, h2, false);
+  view.setUint32(12, h3, false);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  return formatUuidBytes(bytes);
+}
+
+function formatUuidBytes(bytes: Uint8Array): string {
+  let hex = '';
+  for (let i = 0; i < 16; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+    if (i === 3 || i === 5 || i === 7 || i === 9) hex += '-';
+  }
+  return hex;
+}
+
 export interface WorkspaceSyncServiceOptions {
   brokerId?: string;
   accountLogin?: number;
@@ -335,6 +394,26 @@ export class OrrnnWorkspaceSyncService implements IWorkspaceSyncAdapter {
     }
   }
 
+  private normalizeDelta(raw: WorkspaceSyncDelta): WorkspaceSyncDelta {
+    const payload = raw.payload_json ?? raw.payload;
+    if (payload && raw.payload_json !== payload) {
+      return { ...raw, payload_json: payload };
+    }
+    return raw;
+  }
+
+  private async readConflictCurrentRev(res: Response): Promise<number | null> {
+    try {
+      const body = (await res.json()) as { current_entity_rev?: unknown };
+      if (typeof body?.current_entity_rev === 'number' && Number.isFinite(body.current_entity_rev)) {
+        return body.current_entity_rev;
+      }
+    } catch {
+      // Ignore non-JSON conflict bodies
+    }
+    return null;
+  }
+
   private handleWireEvent(ev: DecodedWorkspaceSyncEvent): void {
     const payload = ev.payload as Record<string, unknown> | null;
     if (!payload || typeof payload !== 'object') return;
@@ -347,12 +426,13 @@ export class OrrnnWorkspaceSyncService implements IWorkspaceSyncAdapter {
     }
     const delta = payload as unknown as WorkspaceSyncDelta;
     if (typeof delta.entity_type === 'string' && typeof delta.entity_id === 'string') {
-      this.handleIncomingDelta(delta);
+      this.handleIncomingDelta(this.normalizeDelta(delta));
     }
   }
 
-  private handleIncomingDelta(delta: WorkspaceSyncDelta): void {
-    if (!delta) return;
+  private handleIncomingDelta(rawDelta: WorkspaceSyncDelta): void {
+    if (!rawDelta) return;
+    const delta = this.normalizeDelta(rawDelta);
     if (delta.origin_client_id && delta.origin_client_id === this.clientOriginId) {
       if (delta.rev > this.lastRev) this.lastRev = delta.rev;
       return;
@@ -382,6 +462,19 @@ export class OrrnnWorkspaceSyncService implements IWorkspaceSyncAdapter {
       if (res.status === 410) {
         const snap = await this.getSnapshot();
         this.lastRev = snap.rev;
+        for (const scr of snap.scripts) {
+          this.listeners.forEach((cb) =>
+            cb({
+              rev: snap.rev,
+              entity_type: 'script',
+              entity_id: scr.script_id,
+              op: scr.deleted_at ? 'delete' : 'upsert',
+              payload_json: scr as unknown as Record<string, unknown>,
+              origin_client_id: 'server-resync',
+              deleted_at: scr.deleted_at,
+            }),
+          );
+        }
         for (const ind of snap.indicators) {
           this.listeners.forEach((cb) =>
             cb({
@@ -398,20 +491,48 @@ export class OrrnnWorkspaceSyncService implements IWorkspaceSyncAdapter {
         return;
       }
       if (!res.ok) return;
-      const body = (await res.json()) as { deltas?: WorkspaceSyncDelta[]; rev?: number };
-      for (const delta of body.deltas ?? []) {
+      const body = (await res.json()) as {
+        changes?: WorkspaceSyncDelta[];
+        deltas?: WorkspaceSyncDelta[];
+        current_rev?: number;
+        rev?: number;
+      };
+      const deltas = body.changes ?? body.deltas ?? [];
+      for (const raw of deltas) {
+        const delta = this.normalizeDelta(raw);
         if (delta.rev > this.lastRev) this.lastRev = delta.rev;
         if (delta.op === 'delete' && (delta.entity_type === 'indicator' || delta.entity_type === 'script')) {
           this.markTombstone(delta.entity_type, delta.entity_id);
         }
         this.listeners.forEach((cb) => cb(delta));
       }
-      if (typeof body.rev === 'number' && body.rev > this.lastRev) {
-        this.lastRev = body.rev;
+      const nextRev = body.current_rev ?? body.rev;
+      if (typeof nextRev === 'number' && nextRev > this.lastRev) {
+        this.lastRev = nextRev;
       }
     } finally {
       this.resyncInFlight = false;
     }
+  }
+
+  async fetchScriptRx5(scriptId: string): Promise<Uint8Array | null> {
+    if (this.externalClient?.fetchScriptRx5) {
+      return this.externalClient.fetchScriptRx5(scriptId);
+    }
+    const cached = this.rx5Cache.get(scriptId);
+    if (cached) return cached;
+    const token = this.authTokenFn();
+    const headers: Record<string, string> = { Accept: 'application/octet-stream' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const url = this.resolveUrlFn(`/api/v2/workspace/scripts/${encodeURIComponent(scriptId)}/rx5`);
+    const res = await this.fetchFn(url, { method: 'GET', headers });
+    if (!res.ok) return null;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.byteLength === 0) return null;
+    this.cacheRx5(scriptId, bytes);
+    const shaHeader = res.headers?.get?.('X-Rx5-Sha256');
+    if (shaHeader) this.cacheRx5(shaHeader, bytes);
+    return bytes;
   }
 
   async getSnapshot(symbol?: string, timeframe?: string): Promise<WorkspaceSnapshot> {
@@ -443,22 +564,56 @@ export class OrrnnWorkspaceSyncService implements IWorkspaceSyncAdapter {
     if (this.isDeletedTombstone('script', script.script_id)) {
       throw new Error(`Refusing to resurrect deleted script ${script.script_id}`);
     }
+    const b64 = script.rx5_base64 ?? script.rx5_bytes_b64;
+    const payload: Record<string, unknown> = {
+      ...script,
+      broker_id: script.broker_id || (this.brokerId && this.brokerId !== 'local' ? this.brokerId : undefined),
+      account_login:
+        script.account_login && script.account_login > 0
+          ? script.account_login
+          : this.accountLogin > 0
+            ? this.accountLogin
+            : undefined,
+      rx5_base64: b64,
+      rx5_bytes_b64: b64,
+      origin_client_id: this.clientOriginId,
+    };
     const url = this.resolveUrlFn(`/api/v2/workspace/scripts/${encodeURIComponent(script.script_id)}`);
-    const res = await this.fetchFn(url, {
+    let res = await this.fetchFn(url, {
       method: 'PUT',
       headers: this.headers(),
-      body: JSON.stringify(script),
+      body: JSON.stringify(payload),
     });
     if (res.status === 409) {
-      throw new Error('Conflict (409): script version changed on another device');
+      const currentRev = await this.readConflictCurrentRev(res);
+      if (currentRev !== null) {
+        res = await this.fetchFn(url, {
+          method: 'PUT',
+          headers: this.headers(),
+          body: JSON.stringify({ ...payload, base_version: currentRev, base_entity_rev: currentRev }),
+        });
+      }
+      if (res.status === 409) {
+        throw new Error('Conflict (409): script version changed on another device');
+      }
     }
     if (!res.ok) {
       throw new Error(`Script sync failed (${res.status})`);
     }
     const saved = (await res.json()) as UserScriptRecord;
-    const rev = ++this.lastRev;
+    if (b64) {
+      try {
+        const rawBytes = base64ToUint8(b64);
+        this.cacheRx5(saved.script_id, rawBytes);
+        if (saved.rx5_sha256) this.cacheRx5(saved.rx5_sha256, rawBytes);
+      } catch {
+        // Ignore malformed local base64 cache populate
+      }
+    }
+    const nextRev = typeof saved.rev === 'number' && saved.rev > 0 ? saved.rev : this.lastRev + 1;
+    this.lastRev = Math.max(this.lastRev, nextRev);
     this.broadcastDelta({
-      rev,
+      rev: this.lastRev,
       entity_type: 'script',
       entity_id: saved.script_id,
       op: 'upsert',
@@ -494,25 +649,45 @@ export class OrrnnWorkspaceSyncService implements IWorkspaceSyncAdapter {
     if (this.isDeletedTombstone('indicator', instance.instance_id)) {
       throw new Error(`Refusing to resurrect deleted indicator ${instance.instance_id}`);
     }
+    const payload: Record<string, unknown> = {
+      ...instance,
+      broker_id: instance.broker_id || (this.brokerId && this.brokerId !== 'local' ? this.brokerId : undefined),
+      account_login:
+        instance.account_login && instance.account_login > 0
+          ? instance.account_login
+          : this.accountLogin > 0
+            ? this.accountLogin
+            : undefined,
+      origin_client_id: this.clientOriginId,
+      updated_by_client: this.clientOriginId,
+    };
     const url = this.resolveUrlFn(`/api/v2/workspace/indicators/${encodeURIComponent(instance.instance_id)}`);
-    const res = await this.fetchFn(url, {
+    let res = await this.fetchFn(url, {
       method: 'PUT',
       headers: this.headers(),
-      body: JSON.stringify({
-        ...instance,
-        updated_by_client: this.clientOriginId,
-      }),
+      body: JSON.stringify(payload),
     });
     if (res.status === 409) {
-      throw new Error('Conflict (409): indicator revision changed on another device');
+      const currentRev = await this.readConflictCurrentRev(res);
+      if (currentRev !== null) {
+        res = await this.fetchFn(url, {
+          method: 'PUT',
+          headers: this.headers(),
+          body: JSON.stringify({ ...payload, base_entity_rev: currentRev }),
+        });
+      }
+      if (res.status === 409) {
+        throw new Error('Conflict (409): indicator revision changed on another device');
+      }
     }
     if (!res.ok) {
       throw new Error(`Indicator sync failed (${res.status})`);
     }
     const saved = (await res.json()) as ChartIndicatorInstance;
-    const rev = ++this.lastRev;
+    const nextRev = typeof saved.rev === 'number' && saved.rev > 0 ? saved.rev : this.lastRev + 1;
+    this.lastRev = Math.max(this.lastRev, nextRev);
     this.broadcastDelta({
-      rev,
+      rev: this.lastRev,
       entity_type: 'indicator',
       entity_id: saved.instance_id,
       op: 'upsert',

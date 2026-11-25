@@ -140,6 +140,16 @@ export class IndicatorManager {
     };
   }
 
+  /** Set current chart symbol/timeframe context for remote indicator sync filtering. */
+  setRx5MarketContext(symbol: string, timeframe: string): void {
+    this.ensureRx5Host().setMarketContext(symbol, timeframe);
+  }
+
+  /** Hydrate synced .rx5 indicators from /api/v2/workspace/snapshot once bars are ready. */
+  hydrateRx5FromWorkspace(symbol: string, timeframe: string): Promise<void> {
+    return this.ensureRx5Host().hydrateFromWorkspaceSnapshot(symbol, timeframe);
+  }
+
   addRx5Indicator(params: Parameters<OrrnnIndicatorHost['addOrReplaceIndicator']>[0]): Promise<HostedIndicatorEntry> {
     return this.ensureRx5Host().addOrReplaceIndicator({
       ...params,
