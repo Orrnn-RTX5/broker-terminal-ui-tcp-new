@@ -199,6 +199,7 @@ func Run(cfg AppConfig) {
 	_ = os.MkdirAll(dataDir, 0755)
 
 	// Load client-config.json from dataDir (or adjacent to .exe) if present
+	disableOTA := os.Getenv("RTX5_DISABLE_OTA") == "1" || strings.EqualFold(strings.TrimSpace(os.Getenv("RTX5_DISABLE_OTA")), "true")
 	cfgFilePath := filepath.Join(dataDir, "client-config.json")
 	if _, serr := os.Stat(cfgFilePath); serr != nil {
 		cfgFilePath = filepath.Join(exeDir, "client-config.json")
@@ -210,6 +211,7 @@ func Run(cfg AppConfig) {
 			BrokerID      string `json:"broker_id"`
 			BrokerName    string `json:"broker_name"`
 			OTAChannel    string `json:"ota_channel"`
+			DisableOTA    bool   `json:"disable_ota"`
 		}
 		if json.Unmarshal(rawCfg, &fileCfg) == nil {
 			if fileCfg.ServerTCP != "" && *targetFlag == cfg.DefaultTargetTCP {
@@ -226,6 +228,9 @@ func Run(cfg AppConfig) {
 			}
 			if fileCfg.OTAChannel != "" && *otaChannelFlag == defaultOTAChannel {
 				*otaChannelFlag = normalizeOTAChannel(fileCfg.OTAChannel)
+			}
+			if fileCfg.DisableOTA {
+				disableOTA = true
 			}
 		}
 	}
@@ -361,7 +366,9 @@ func Run(cfg AppConfig) {
 		otaChannel:       normalizeOTAChannel(*otaChannelFlag),
 		binHub:           newClientBinaryMarketHub(),
 	}
-	dc.initOTAEngine(exePath, dc.masterPubHex)
+	if !disableOTA {
+		dc.initOTAEngine(exePath, dc.masterPubHex)
+	}
 
 	// Refresh Broker directory cache asynchronously on startup (never blocking UI launch on :9100 dial!)
 	if cfg.Kind != KindSuperAdmin {
@@ -370,7 +377,9 @@ func Run(cfg AppConfig) {
 
 	// Warm initial Encrypted Binary TCP connection + background Ping RTT + Ed25519 OTA poller
 	go dc.backgroundReconnectLoop()
-	go dc.runBackgroundOTALoop()
+	if !disableOTA {
+		go dc.runBackgroundOTALoop()
+	}
 
 	log.Printf("[%s] Guard DLL Verified (%.12s..) | Local Loopback Bridge: %s (FastOrder: %s) ===> Binary TCP (Magic: RTX\\x05): %s",
 		cfg.WindowTitle, guard.DLLSHA256(), localOrigin, fastOrderOrigin, dc.getTargetTCP())
