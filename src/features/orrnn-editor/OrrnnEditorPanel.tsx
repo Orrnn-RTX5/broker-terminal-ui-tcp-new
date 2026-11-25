@@ -5,9 +5,16 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCopy,
   Code2,
+  Copy,
+  CornerDownRight,
   FileCode2,
   Layers,
+  Maximize2,
+  Minimize2,
   Play,
   Plus,
   RefreshCw,
@@ -15,6 +22,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
+import { ContextMenu, type ContextMenuItemConfig } from '../../components/ui/ContextMenu';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { IndicatorInputsDialog } from './IndicatorInputsDialog';
 import {
@@ -115,6 +123,56 @@ function makeScriptId(): string {
   return createScriptUuid();
 }
 
+export function formatDiagnosticLine(diag: OrrnnDiagnostic): string {
+  return `${diag.code} [${diag.line}:${diag.column}] ${diag.message}`;
+}
+
+export function formatAllDiagnostics(
+  diagnostics: readonly OrrnnDiagnostic[],
+  statusMessage: string | null,
+): string {
+  if (diagnostics.length > 0) {
+    return diagnostics.map(formatDiagnosticLine).join('\n');
+  }
+  return statusMessage ?? '';
+}
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to execCommand below when navigator.clipboard is restricted.
+  }
+
+  if (typeof document === 'undefined' || !document.body) {
+    return false;
+  }
+
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.left = '-9999px';
+  textarea.style.top = '0';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.focus();
+  textarea.select();
+  let copied = false;
+  try {
+    copied = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+  } catch {
+    copied = false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+  return copied;
+}
+
 export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
   compilerService,
   indicatorHost,
@@ -174,6 +232,37 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
+  const editorColumnRef = useRef<HTMLDivElement>(null);
+  const diagContainerRef = useRef<HTMLDivElement>(null);
+  const diagListRef = useRef<HTMLDivElement>(null);
+  const copyFeedbackTimerRef = useRef<number | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  const [diagHeightPx, setDiagHeightPx] = useState<number>(136);
+  const [diagViewMode, setDiagViewMode] = useState<'normal' | 'expanded' | 'collapsed'>('normal');
+  const [selectedDiagIndex, setSelectedDiagIndex] = useState<number | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const [diagContextMenu, setDiagContextMenu] = useState<{
+    x: number;
+    y: number;
+    diagnostic: OrrnnDiagnostic | null;
+    selectedText: string;
+  } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyFeedbackTimerRef.current !== null) {
+        window.clearTimeout(copyFeedbackTimerRef.current);
+      }
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    setSelectedDiagIndex(null);
+    setDiagContextMenu(null);
+  }, [activeId]);
 
   useEffect(() => {
     if (!syncService) return undefined;
@@ -259,6 +348,8 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
     if (!activeScript) return null;
     setIsCompiling(true);
     setStatusMessage(null);
+    setSelectedDiagIndex(null);
+    setDiagContextMenu(null);
     try {
       const result = await compiler.compile(activeScript.source, {
         scriptId: activeScript.scriptId,
@@ -416,18 +507,21 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
     });
   };
 
-  const jumpToDiagnostic = (diag: OrrnnDiagnostic) => {
-    const el = textareaRef.current;
-    if (!el || !activeScript) return;
-    const lines = activeScript.source.split('\n');
-    let offset = 0;
-    for (let i = 0; i < Math.min(diag.line - 1, lines.length); i++) {
-      offset += lines[i].length + 1;
-    }
-    offset += Math.max(0, diag.column - 1);
-    el.focus();
-    el.setSelectionRange(offset, offset);
-  };
+  const jumpToDiagnostic = useCallback(
+    (diag: OrrnnDiagnostic) => {
+      const el = textareaRef.current;
+      if (!el || !activeScript) return;
+      const lines = activeScript.source.split('\n');
+      let offset = 0;
+      for (let i = 0; i < Math.min(diag.line - 1, lines.length); i++) {
+        offset += lines[i].length + 1;
+      }
+      offset += Math.max(0, diag.column - 1);
+      el.focus();
+      el.setSelectionRange(offset, offset);
+    },
+    [activeScript],
+  );
 
   const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Tab') {
@@ -451,6 +545,239 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
 
   const diagnostics = activeScript?.lastCompile?.diagnostics ?? [];
   const compiledManifest = activeScript?.lastCompile?.manifest ?? null;
+
+  const flashCopyFeedback = useCallback((msg: string) => {
+    setCopyFeedback(msg);
+    if (copyFeedbackTimerRef.current !== null) {
+      window.clearTimeout(copyFeedbackTimerRef.current);
+    }
+    copyFeedbackTimerRef.current = window.setTimeout(() => {
+      setCopyFeedback(null);
+      copyFeedbackTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  const handleCopyText = useCallback(
+    async (text: string, feedbackLabel: string) => {
+      const ok = await copyTextToClipboard(text);
+      if (ok) {
+        flashCopyFeedback(feedbackLabel);
+      }
+    },
+    [flashCopyFeedback],
+  );
+
+  const handleCopyAllDiagnostics = useCallback(async () => {
+    const text = formatAllDiagnostics(diagnostics, statusMessage);
+    if (!text) return;
+    const label =
+      diagnostics.length > 0 ? tr(`Copied ${diagnostics.length} diagnostic(s)`) : tr('Copied output');
+    await handleCopyText(text, label);
+  }, [diagnostics, handleCopyText, statusMessage, tr]);
+
+  const handleCopyDiagnostic = useCallback(
+    async (diag: OrrnnDiagnostic | null, selectedText?: string) => {
+      const trimmed = selectedText?.trim() ?? '';
+      if (trimmed) {
+        await handleCopyText(trimmed, tr('Copied selection'));
+        return;
+      }
+      if (diag) {
+        await handleCopyText(formatDiagnosticLine(diag), tr('Copied 1 diagnostic'));
+        return;
+      }
+      if (selectedDiagIndex !== null && diagnostics[selectedDiagIndex]) {
+        await handleCopyText(formatDiagnosticLine(diagnostics[selectedDiagIndex]), tr('Copied 1 diagnostic'));
+        return;
+      }
+      await handleCopyAllDiagnostics();
+    },
+    [diagnostics, handleCopyAllDiagnostics, handleCopyText, selectedDiagIndex, tr],
+  );
+
+  const handleSelectAllDiagnostics = useCallback(() => {
+    if (typeof window === 'undefined' || !diagListRef.current || !window.getSelection || typeof document.createRange !== 'function') {
+      return;
+    }
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    range.selectNodeContents(diagListRef.current);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }, []);
+
+  const handleClearDiagnostics = useCallback(() => {
+    if (!activeScript) return;
+    updateActiveScript({ lastCompile: null });
+    setStatusMessage(null);
+    setSelectedDiagIndex(null);
+    setDiagContextMenu(null);
+  }, [activeScript, updateActiveScript]);
+
+  const toggleDiagExpanded = useCallback(() => {
+    setDiagViewMode((mode) => (mode === 'expanded' ? 'normal' : 'expanded'));
+  }, []);
+
+  const toggleDiagCollapsed = useCallback(() => {
+    setDiagViewMode((mode) => (mode === 'collapsed' ? 'normal' : 'collapsed'));
+  }, []);
+
+  const handleDiagResizeMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      resizeCleanupRef.current?.();
+      const startY = e.clientY;
+      const measuredHeight = diagContainerRef.current?.getBoundingClientRect().height || diagHeightPx;
+      const startHeight = diagViewMode === 'collapsed' ? 72 : Math.max(72, measuredHeight);
+      if (diagViewMode !== 'normal') {
+        setDiagViewMode('normal');
+        setDiagHeightPx(startHeight);
+      }
+
+      const prevCursor = document.body.style.cursor;
+      document.body.style.cursor = 'row-resize';
+
+      const handleMouseMove = (moveEvent: MouseEvent) => {
+        const deltaY = startY - moveEvent.clientY;
+        const colHeight = editorColumnRef.current?.clientHeight || 600;
+        const maxH = Math.max(220, colHeight - 80);
+        const nextHeight = Math.round(Math.max(72, Math.min(maxH, startHeight + deltaY)));
+        setDiagHeightPx(nextHeight);
+      };
+
+      const cleanup = () => {
+        document.body.style.cursor = prevCursor;
+        window.removeEventListener('mousemove', handleMouseMove);
+        window.removeEventListener('mouseup', cleanup);
+        resizeCleanupRef.current = null;
+      };
+
+      resizeCleanupRef.current = cleanup;
+      window.addEventListener('mousemove', handleMouseMove);
+      window.addEventListener('mouseup', cleanup);
+    },
+    [diagHeightPx, diagViewMode],
+  );
+
+  const openDiagContextMenu = useCallback(
+    (e: React.MouseEvent, diagnostic: OrrnnDiagnostic | null, index: number | null) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (index !== null) {
+        setSelectedDiagIndex(index);
+      }
+      const selectedText = typeof window !== 'undefined' ? (window.getSelection()?.toString().trim() ?? '') : '';
+      setDiagContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        diagnostic,
+        selectedText,
+      });
+    },
+    [],
+  );
+
+  const handleDiagnosticsKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        void handleCopyAllDiagnostics();
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'c') {
+        const selected = typeof window !== 'undefined' ? window.getSelection()?.toString() ?? '' : '';
+        if (!selected) {
+          e.preventDefault();
+          const diag = selectedDiagIndex !== null ? diagnostics[selectedDiagIndex] ?? null : null;
+          void handleCopyDiagnostic(diag);
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        handleSelectAllDiagnostics();
+      }
+    },
+    [diagnostics, handleCopyAllDiagnostics, handleCopyDiagnostic, handleSelectAllDiagnostics, selectedDiagIndex],
+  );
+
+  const diagContextMenuItems = useMemo<ContextMenuItemConfig[]>(() => {
+    if (!diagContextMenu) return [];
+    const clickedDiag = diagContextMenu.diagnostic;
+    const hasAnyOutput = diagnostics.length > 0 || Boolean(statusMessage);
+    const items: ContextMenuItemConfig[] = [];
+
+    if (clickedDiag) {
+      items.push({
+        label: `Go to Line [${clickedDiag.line}:${clickedDiag.column}]`,
+        icon: <CornerDownRight className="h-3.5 w-3.5" aria-hidden="true" />,
+        action: () => jumpToDiagnostic(clickedDiag),
+      });
+      items.push({ divider: true });
+    }
+
+    items.push(
+      {
+        label: diagContextMenu.selectedText ? 'Copy Selection' : 'Copy',
+        icon: <Copy className="h-3.5 w-3.5" aria-hidden="true" />,
+        shortcut: 'Ctrl+C',
+        disabled: !diagContextMenu.selectedText && !clickedDiag && !hasAnyOutput,
+        action: () => void handleCopyDiagnostic(clickedDiag, diagContextMenu.selectedText),
+      },
+      {
+        label: diagnostics.length > 0 ? `Copy All (${diagnostics.length})` : 'Copy All',
+        icon: <ClipboardCopy className="h-3.5 w-3.5" aria-hidden="true" />,
+        shortcut: 'Ctrl+Shift+C',
+        disabled: !hasAnyOutput,
+        action: () => void handleCopyAllDiagnostics(),
+      },
+      {
+        label: 'Select All',
+        shortcut: 'Ctrl+A',
+        disabled: !hasAnyOutput,
+        action: () => handleSelectAllDiagnostics(),
+      },
+      { divider: true },
+      {
+        label: diagViewMode === 'expanded' ? 'Restore Panel Size' : 'Expand Panel',
+        icon:
+          diagViewMode === 'expanded' ? (
+            <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+          ),
+        action: toggleDiagExpanded,
+      },
+      {
+        label: diagViewMode === 'collapsed' ? 'Show Output' : 'Minimize Output',
+        icon:
+          diagViewMode === 'collapsed' ? (
+            <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+          ),
+        action: toggleDiagCollapsed,
+      },
+      { divider: true },
+      {
+        label: 'Clear Output',
+        icon: <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />,
+        disabled: !hasAnyOutput,
+        action: handleClearDiagnostics,
+      },
+    );
+
+    return items;
+  }, [
+    diagContextMenu,
+    diagViewMode,
+    diagnostics,
+    handleClearDiagnostics,
+    handleCopyAllDiagnostics,
+    handleCopyDiagnostic,
+    handleSelectAllDiagnostics,
+    jumpToDiagnostic,
+    statusMessage,
+    toggleDiagCollapsed,
+    toggleDiagExpanded,
+  ]);
 
   return (
     <div
@@ -581,7 +908,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
         </aside>
 
         {/* Code Editor + Diagnostics */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div ref={editorColumnRef} className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <div className="relative flex min-h-0 flex-1 overflow-hidden bg-[var(--bg-primary)]">
             <div
               ref={gutterRef}
@@ -616,70 +943,204 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
             />
           </div>
 
+          {/* Draggable Horizontal Splitter */}
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label={tr('Resize diagnostics panel')}
+            data-testid="orrnn-diagnostics-resizer"
+            onMouseDown={handleDiagResizeMouseDown}
+            onDoubleClick={toggleDiagExpanded}
+            title={tr('Drag to resize diagnostics panel (double-click to expand/restore)')}
+            className="h-1.5 shrink-0 cursor-row-resize border-t border-[var(--border-primary)] bg-[var(--bg-tertiary)] transition-colors hover:bg-[var(--color-info)]"
+          />
+
           {/* Compiler Output / Diagnostics Strip */}
-          <div className="flex max-h-36 min-h-[72px] shrink-0 flex-col border-t border-[var(--border-primary)] bg-[var(--bg-secondary)]">
-            <div className="flex items-center justify-between border-b border-[var(--border-primary)] bg-[var(--bg-tertiary)] px-3 py-1 text-[11px]">
-              <span className="font-medium text-[var(--text-secondary)]">
-                {tr('Diagnostics & Compiler Output')}
-                {diagnostics.length > 0 ? ` (${diagnostics.length})` : ''}
-              </span>
-              {statusMessage && (
-                <span
-                  role="status"
-                  style={{ fontFamily: 'var(--font-mono)' }}
-                  className={`truncate text-[11px] ${
-                    activeScript?.lastCompile?.ok === false
-                      ? 'text-[var(--color-loss)]'
-                      : 'text-[var(--color-profit)]'
-                  }`}
-                >
-                  {statusMessage}
+          <div
+            ref={diagContainerRef}
+            data-testid="orrnn-diagnostics-panel"
+            data-panel-mode={diagViewMode}
+            style={
+              diagViewMode === 'collapsed'
+                ? undefined
+                : diagViewMode === 'expanded'
+                  ? { height: '70%', minHeight: '220px' }
+                  : { height: `${diagHeightPx}px`, minHeight: '72px' }
+            }
+            className="flex shrink-0 flex-col bg-[var(--bg-secondary)]"
+          >
+            <div
+              onDoubleClick={toggleDiagExpanded}
+              onContextMenu={(e) => openDiagContextMenu(e, null, null)}
+              className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-primary)] bg-[var(--bg-tertiary)] px-3 py-1 text-[11px]"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="font-medium text-[var(--text-secondary)]">
+                  {tr('Diagnostics & Compiler Output')}
+                  {diagnostics.length > 0 ? ` (${diagnostics.length})` : ''}
                 </span>
-              )}
-            </div>
-            <div className="flex-1 overflow-y-auto px-3 py-1.5 text-[11px]">
-              {diagnostics.length === 0 ? (
-                <div className="flex items-center gap-2 text-[var(--text-secondary)]">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-[var(--color-profit)]" aria-hidden="true" />
-                  <span>
-                    {activeScript?.lastCompile?.ok
-                      ? `Valid .rx5 binary (${activeScript.lastCompile.rx5Sha256?.slice(0, 16)}...)`
-                      : tr('Ready to compile .orrnn -> .rx5')}
+                {copyFeedback && (
+                  <span
+                    data-testid="orrnn-copy-feedback"
+                    className="truncate text-[10px] font-medium text-[var(--color-info)]"
+                  >
+                    {copyFeedback}
                   </span>
-                </div>
-              ) : (
-                <ul className="space-y-1">
-                  {diagnostics.map((d, idx) => (
-                    <li key={`${d.code}-${d.line}-${idx}`}>
-                      <button
-                        type="button"
-                        onClick={() => jumpToDiagnostic(d)}
-                        className="flex w-full items-start gap-2 rounded-[var(--radius-sm)] px-1.5 py-0.5 text-left hover:bg-[var(--bg-quaternary)]"
-                      >
-                        {d.severity === 'error' ? (
-                          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-loss)]" aria-hidden="true" />
-                        ) : (
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-warning)]" aria-hidden="true" />
-                        )}
-                        <span
-                          style={{ fontFamily: 'var(--font-mono)' }}
-                          className="shrink-0 font-semibold text-[var(--color-loss)]"
-                        >
-                          {d.code}
-                        </span>
-                        <span className="text-[var(--text-tertiary)]">
-                          [{d.line}:{d.column}]
-                        </span>
-                        <span className="text-[var(--text-primary)]">{d.message}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
+                )}
+              </div>
+              <div className="flex min-w-0 items-center gap-1.5">
+                {statusMessage && (
+                  <span
+                    role="status"
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                    className={`truncate text-[11px] select-text ${
+                      activeScript?.lastCompile?.ok === false
+                        ? 'text-[var(--color-loss)]'
+                        : 'text-[var(--color-profit)]'
+                    }`}
+                  >
+                    {statusMessage}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  data-testid="orrnn-diagnostics-copy-all-btn"
+                  title={tr('Copy all diagnostics (Ctrl+Shift+C)')}
+                  aria-label={tr('Copy all diagnostics')}
+                  disabled={diagnostics.length === 0 && !statusMessage}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleCopyAllDiagnostics();
+                  }}
+                  className="inline-flex h-5 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--border-tertiary)] disabled:opacity-40"
+                >
+                  <ClipboardCopy className="h-3 w-3" aria-hidden="true" />
+                  {tr('Copy All')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="orrnn-diagnostics-expand-btn"
+                  title={diagViewMode === 'expanded' ? tr('Restore Panel Size') : tr('Expand Panel')}
+                  aria-label={diagViewMode === 'expanded' ? tr('Restore Panel Size') : tr('Expand Panel')}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleDiagExpanded();
+                  }}
+                  className="inline-flex h-5 w-5 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] text-[var(--text-secondary)] hover:border-[var(--border-tertiary)] hover:text-[var(--text-primary)]"
+                >
+                  {diagViewMode === 'expanded' ? (
+                    <Minimize2 className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <Maximize2 className="h-3 w-3" aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-testid="orrnn-diagnostics-collapse-btn"
+                  title={diagViewMode === 'collapsed' ? tr('Show Output') : tr('Minimize Output')}
+                  aria-label={diagViewMode === 'collapsed' ? tr('Show Output') : tr('Minimize Output')}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleDiagCollapsed();
+                  }}
+                  className="inline-flex h-5 w-5 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] text-[var(--text-secondary)] hover:border-[var(--border-tertiary)] hover:text-[var(--text-primary)]"
+                >
+                  {diagViewMode === 'collapsed' ? (
+                    <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
             </div>
+            {diagViewMode !== 'collapsed' && (
+              <div
+                ref={diagListRef}
+                data-testid="orrnn-diagnostics-output"
+                tabIndex={0}
+                onKeyDown={handleDiagnosticsKeyDown}
+                onContextMenu={(e) => openDiagContextMenu(e, null, null)}
+                className="flex-1 overflow-y-auto px-3 py-1.5 text-[11px] select-text focus:outline-none"
+              >
+                {diagnostics.length === 0 ? (
+                  <div className="flex items-center gap-2 text-[var(--text-secondary)] select-text">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[var(--color-profit)]" aria-hidden="true" />
+                    <span>
+                      {activeScript?.lastCompile?.ok
+                        ? `Valid .rx5 binary (${activeScript.lastCompile.rx5Sha256?.slice(0, 16)}...)`
+                        : tr('Ready to compile .orrnn -> .rx5')}
+                    </span>
+                  </div>
+                ) : (
+                  <div role="listbox" aria-label={tr('Compiler diagnostics')} className="space-y-1 select-text">
+                    {diagnostics.map((d, idx) => {
+                      const isRowSelected = selectedDiagIndex === idx;
+                      return (
+                        <div
+                          key={`${d.code}-${d.line}-${idx}`}
+                          role="option"
+                          tabIndex={0}
+                          aria-selected={isRowSelected}
+                          data-testid="orrnn-diagnostic-row"
+                          onClick={() => {
+                            setSelectedDiagIndex(idx);
+                            const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+                            if (!sel) {
+                              jumpToDiagnostic(d);
+                            }
+                          }}
+                          onDoubleClick={() => jumpToDiagnostic(d)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              jumpToDiagnostic(d);
+                            }
+                          }}
+                          onContextMenu={(e) => openDiagContextMenu(e, d, idx)}
+                          className={`flex w-full cursor-pointer items-start gap-2 rounded-[var(--radius-sm)] border px-1.5 py-0.5 text-left select-text ${
+                            isRowSelected
+                              ? 'border-[var(--color-info-dim)] bg-[var(--bg-quaternary)]'
+                              : 'border-transparent hover:bg-[var(--bg-quaternary)]'
+                          }`}
+                        >
+                          {d.severity === 'error' ? (
+                            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-loss)]" aria-hidden="true" />
+                          ) : (
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-warning)]" aria-hidden="true" />
+                          )}
+                          <span
+                            style={{ fontFamily: 'var(--font-mono)' }}
+                            className="shrink-0 font-semibold text-[var(--color-loss)] select-text"
+                          >
+                            {d.code}
+                          </span>
+                          <span className="shrink-0 text-[var(--text-tertiary)] select-text">
+                            [{d.line}:{d.column}]
+                          </span>
+                          <span className="min-w-0 break-words text-[var(--text-primary)] select-text">{d.message}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
+
+      {diagContextMenu && (
+        <ContextMenu
+          items={diagContextMenuItems}
+          position={{ x: diagContextMenu.x, y: diagContextMenu.y }}
+          variant="theme"
+          density="compact"
+          onClose={() => setDiagContextMenu(null)}
+        />
+      )}
 
       <IndicatorInputsDialog
         isOpen={inputsDialogOpen}

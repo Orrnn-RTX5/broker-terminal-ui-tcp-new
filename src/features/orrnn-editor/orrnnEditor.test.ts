@@ -894,4 +894,189 @@ plot(ta.sma(close, len))
     expect(dev2Host.getIndicators()[0].inputs.fast_len).toBe(12);
     expect(indPutBodies).toHaveLength(0);
   });
+
+  it('supports MT5-style diagnostics right-click menu (Copy / Copy All / Clear), selectable rows, expand toggle, and drag resize', async () => {
+    const compMock = createMockCompilerWorker();
+    cleanups.push(compMock.cleanup);
+
+    const compilerSvc = new OrrnnCompilerService(() => compMock.port);
+    cleanups.push(() => compilerSvc.dispose());
+
+    const origClipboardDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+    cleanups.push(() => {
+      if (origClipboardDesc) {
+        Object.defineProperty(navigator, 'clipboard', origClipboardDesc);
+      } else {
+        Reflect.deleteProperty(navigator, 'clipboard');
+      }
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+
+    const invalidPineLikeSource = `//@orrnn=1
+indicator("Pine Syntax Test", overlay = true)
+if not dirUp
+  lastHigh := high[swing_length]
+  line.delete(li)
+`;
+
+    await act(async () => {
+      root.render(
+        React.createElement(OrrnnEditorPanel, {
+          compilerService: compilerSvc,
+          initialScripts: [
+            {
+              script_id: DEFAULT_ORRNN_TEMPLATES[0].id,
+              broker_id: 'gamma',
+              account_login: 200005,
+              name: 'Custom Script 2',
+              mode: 'indicator',
+              source_orrnn: invalidPineLikeSource,
+              rx5_sha256: '00',
+              version: 1,
+              updated_at: '2026-11-25T09:00:00Z',
+            },
+          ],
+        }),
+      );
+    });
+
+    const compileBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Compile'),
+    )!;
+    expect(compileBtn).toBeTruthy();
+
+    await act(async () => {
+      compileBtn.click();
+    });
+
+    let rows: Element[] = [];
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      rows = Array.from(container.querySelectorAll('[data-testid="orrnn-diagnostic-row"]'));
+      expect(rows.length).toBeGreaterThanOrEqual(2);
+    });
+
+    // Diagnostic rows must not be non-selectable <button> elements and must allow text selection.
+    expect(rows[0].tagName).not.toBe('BUTTON');
+    expect(rows[0].className).toContain('select-text');
+
+    // Open MT5-style context menu on the first diagnostic row and click Copy All.
+    await act(async () => {
+      rows[0].dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 220,
+        }),
+      );
+    });
+
+    expect(document.body.textContent).toContain('Go to Line');
+    expect(document.body.textContent).toContain('Copy All');
+    expect(document.body.textContent).toContain('Expand Panel');
+    expect(document.body.textContent).toContain('Clear Output');
+
+    const getMenuItemByLabel = (prefix: string, exact = false) =>
+      Array.from(document.body.querySelectorAll('[role="menuitem"]')).find((el) => {
+        const labelText = el.querySelector('.rtx-context-menu__label')?.textContent?.trim() ?? '';
+        return exact ? labelText === prefix : labelText.startsWith(prefix);
+      }) as HTMLElement | undefined;
+
+    const copyAllItem = getMenuItemByLabel('Copy All');
+    expect(copyAllItem).toBeTruthy();
+
+    await act(async () => {
+      copyAllItem!.click();
+      await Promise.resolve();
+    });
+
+    expect(writeTextMock).toHaveBeenCalledTimes(1);
+    const copiedAll = String(writeTextMock.mock.calls[0][0]);
+    expect(copiedAll.split('\n')).toHaveLength(rows.length);
+
+    // Open context menu again and copy just the clicked diagnostic row.
+    await act(async () => {
+      rows[0].dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 220,
+        }),
+      );
+    });
+
+    const copySingleItem = getMenuItemByLabel('Copy', true);
+    expect(copySingleItem).toBeTruthy();
+
+    await act(async () => {
+      copySingleItem!.click();
+      await Promise.resolve();
+    });
+
+    expect(writeTextMock).toHaveBeenCalledTimes(2);
+    const copiedSingle = String(writeTextMock.mock.calls[1][0]);
+    expect(copiedSingle).not.toContain('\n');
+    expect(copiedSingle).toContain('ORR');
+
+    // Expand toggle changes panel mode & height cleanly, and restores on second click.
+    const diagPanel = container.querySelector('[data-testid="orrnn-diagnostics-panel"]') as HTMLElement;
+    const expandBtn = container.querySelector('[data-testid="orrnn-diagnostics-expand-btn"]') as HTMLButtonElement;
+    expect(diagPanel.dataset.panelMode).toBe('normal');
+
+    await act(async () => {
+      expandBtn.click();
+    });
+    expect(diagPanel.dataset.panelMode).toBe('expanded');
+    expect(diagPanel.style.height).toBe('70%');
+
+    await act(async () => {
+      expandBtn.click();
+    });
+    expect(diagPanel.dataset.panelMode).toBe('normal');
+    expect(diagPanel.style.height).toBe('136px');
+
+    // Dragging the horizontal resizer upward increases diagnostics height smoothly.
+    const resizer = container.querySelector('[data-testid="orrnn-diagnostics-resizer"]') as HTMLElement;
+    await act(async () => {
+      resizer.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientY: 400 }));
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientY: 280 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientY: 280 }));
+    });
+    expect(parseInt(diagPanel.style.height, 10)).toBeGreaterThan(136);
+
+    // Right-click Clear Output empties diagnostics and restores ready prompt.
+    await act(async () => {
+      rows[0].dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 220,
+        }),
+      );
+    });
+    const clearItem = getMenuItemByLabel('Clear Output', true);
+    expect(clearItem).toBeTruthy();
+    await act(async () => {
+      clearItem!.click();
+    });
+    expect(container.querySelectorAll('[data-testid="orrnn-diagnostic-row"]')).toHaveLength(0);
+    expect(container.textContent).toContain('Ready to compile .orrnn -> .rx5');
+  });
 });
