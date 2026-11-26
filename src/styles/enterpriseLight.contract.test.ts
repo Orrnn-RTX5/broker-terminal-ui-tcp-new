@@ -254,9 +254,9 @@ describe('enterprise light visual-system contract', () => {
     expect(tokenValues.get('--rtx-light-ui-font-weight')).toBe('var(--rtx-font-weight-body)');
     expect(tokenValues.get('--rtx-light-type-body')).toBe('var(--rtx-ui-font-size)');
     expect(tokenValues.get('--rtx-light-type-caption')).toBe('var(--rtx-ui-font-size)');
-    expect(tokenValues.get('--rtx-light-weight-body')).toBe('300');
-    expect(tokenValues.get('--rtx-light-weight-control')).toBe('300');
-    expect(tokenValues.get('--rtx-light-weight-heading')).toBe('300');
+    expect(tokenValues.get('--rtx-light-weight-body')).toBe('400');
+    expect(tokenValues.get('--rtx-light-weight-control')).toBe('500');
+    expect(tokenValues.get('--rtx-light-weight-heading')).toBe('600');
     expect(readSource('src/authenticatedStyles.ts')).toContain("import './styles/light-typography.css';");
   });
 
@@ -328,13 +328,13 @@ describe('enterprise light visual-system contract', () => {
       /\[data-dock-panel\]:not\(\[data-dock-floating-panel='true'\]\) > div:first-child\s*\{[\s\S]*?border-top: 0 !important;[\s\S]*?border-left: 0 !important;[\s\S]*?border-right: 1px solid var\(--rtx-light-line-border, #64748b\) !important;[\s\S]*?border-bottom: 1px solid var\(--rtx-light-line-border, #64748b\) !important;/,
     );
     expect(marketWatchDesktopCss).toMatch(
-      /\.rtx-market-watch\.rtx-market-watch--desktop\s+\.rtx-market-watch__symbol\s*\{[\s\S]*?font-size: 12px !important;[\s\S]*?font-weight: 300 !important;/,
+      /\.rtx-market-watch\.rtx-market-watch--desktop\s+\.rtx-market-watch__symbol\s*\{[\s\S]*?font-size: 12px !important;[\s\S]*?font-weight: 400 !important;/,
     );
     expect(marketWatchDesktopCss).toMatch(
       /\.rtx-market-watch\.rtx-market-watch--desktop\s+\.rtx-market-watch__view-tabs\s+button\[aria-selected='true'\]\s*\{[\s\S]*?box-shadow:\s*none !important;/,
     );
     expect(lightTypographyCss).toMatch(
-      /\.rtx-market-watch__symbol,\s*\.rtx-market-watch__price \.price-big\s*\)\s*\{[\s\S]*?--rtx-type-size: max\(12px, calc\(var\(--rtx-ui-font-size\) - 2px\)\);[\s\S]*?--rtx-type-weight: 300;/,
+      /\.rtx-market-watch__symbol,\s*\.rtx-market-watch__price \.price-big\s*\)\s*\{[\s\S]*?--rtx-type-size: max\(12px, calc\(var\(--rtx-ui-font-size\) - 2px\)\);[\s\S]*?--rtx-type-weight: 400;/,
     );
     expect(chartThemeSource).toContain("scaleBorder: useReferenceLightSurface\n      ? '#64748b'");
   });
@@ -397,6 +397,110 @@ describe('enterprise light visual-system contract', () => {
     );
     expect(lightTypographyCss).toMatch(
       /\.rtx-bottom-dock__tabs \.rtx-dock-tab\.active-tab\s*\{[\s\S]*?border: 1px solid var\(--rtx-toolbox-border-tab, #a0a0a0\) !important;[\s\S]*?border-top: 0 !important;/,
+    );
+  });
+
+  it('keeps Modify Position and solid light action button labels visible on hover and click', () => {
+    const modifyDialogCss = readSource('src/styles/modify-position-dialog.css');
+    const lastSymbolCss = readSource('src/styles/last-symbol-panel.css');
+    const bugReportCss = readSource('src/styles/bug-report-dialog.css');
+    const historyDownloaderCss = readSource('src/styles/history-downloader.css');
+
+    for (const excludedClass of [
+      '.rtx-modify-btn--market',
+      '.rtx-modify-btn--submit',
+      '.rtx-modify-btn--close',
+      '.last-symbol-trade-button',
+      '.rtx-bug-report-send',
+      '.rtx-history-primary-button',
+    ]) {
+      expect(legacyLightCss).toContain(excludedClass);
+    }
+
+    expect(modifyDialogCss).toMatch(
+      /\.rtx-modify-btn--sell:hover:not\(:disabled\)\s*\{[\s\S]*?background: var\(--rtx-light-sell-hover, #b91c1c\) !important;[\s\S]*?color: #ffffff !important;/,
+    );
+    expect(modifyDialogCss).toMatch(
+      /\.rtx-modify-btn--sell:active:not\(:disabled\)\s*\{[\s\S]*?background: var\(--rtx-light-sell-pressed, #991b1b\) !important;[\s\S]*?color: #ffffff !important;/,
+    );
+    expect(modifyDialogCss).toMatch(
+      /\.rtx-modify-btn--buy:hover:not\(:disabled\)\s*\{[\s\S]*?background: var\(--rtx-light-buy-hover, #1d4ed8\) !important;[\s\S]*?color: #ffffff !important;/,
+    );
+    expect(modifyDialogCss).toMatch(
+      /\.rtx-modify-btn--buy:active:not\(:disabled\)\s*\{[\s\S]*?background: var\(--rtx-light-buy-pressed, #1e40af\) !important;[\s\S]*?color: #ffffff !important;/,
+    );
+    expect(modifyDialogCss).toMatch(
+      /\.rtx-modify-btn--submit:hover:not\(:disabled\)\s*\{[\s\S]*?background: var\(--rtx-light-accent-strong, #1e4788\) !important;[\s\S]*?color: #ffffff !important;/,
+    );
+    expect(modifyDialogCss).toMatch(
+      /\.rtx-modify-btn--submit:active:not\(:disabled\)\s*\{[\s\S]*?background: var\(--rtx-light-accent-pressed, #173768\) !important;[\s\S]*?color: #ffffff !important;/,
+    );
+    expect(modifyDialogCss).toMatch(
+      /\.rtx-modify-dialog button:disabled\s*\{[\s\S]*?background: var\(--rtx-light-panel-subtle, #f1f4f8\) !important;[\s\S]*?color: var\(--rtx-light-text-muted, #475569\) !important;/,
+    );
+    expect(lastSymbolCss).toMatch(
+      /\.last-symbol-trade-button--sell:hover:not\(:disabled\)\s*\{[\s\S]*?background: var\(--rtx-light-sell-hover, #b91c1c\) !important;[\s\S]*?color: #ffffff !important;/,
+    );
+    expect(bugReportCss).toMatch(
+      /\.rtx-bug-report-send:hover:not\(:disabled\)\s*\{[\s\S]*?background: var\(--rtx-light-accent-strong, #1e4788\) !important;[\s\S]*?color: #ffffff !important;/,
+    );
+    expect(historyDownloaderCss).toMatch(
+      /\.rtx-history-primary-button:hover:not\(:disabled\)\s*\{[\s\S]*?background: var\(--rtx-light-accent-strong, #1e4788\) !important;[\s\S]*?color: var\(--text-inverse, #ffffff\) !important;/,
+    );
+  });
+
+  it('keeps text crisp across Windows, big desktop displays, and Windows native executables', () => {
+    const appTypographyCss = readSource('src/styles/app-typography.css');
+    const lightTypographyCss = readSource('src/styles/light-typography.css');
+    const mt5SurfacesCss = readSource('src/styles/mt5-toolbox-surfaces.css');
+    const marketWatchDesktopCss = readSource('src/components/market-watch/market-watch-desktop.css');
+    const themeCss = readSource('src/styles/theme.css');
+    const chartThemeSource = readSource('src/features/trading-chart/presentation/chartTheme.ts');
+    const winWindowSource = readSource('desktop-clients/clientcore/window_windows.go');
+    const winGuardSource = readSource('desktop-clients/clientcore/guard_embed_windows.go');
+    const winSetupSource = readSource('desktop-clients/cmd/rtx5-setup-installer/main.go');
+    const winManifestSource = readSource('desktop-clients/assets/rtx5.exe.manifest');
+
+    for (const css of [appTypographyCss, lightTypographyCss, marketWatchDesktopCss]) {
+      expect(css).not.toMatch(/font-weight:\s*300\b/);
+      expect(css).not.toMatch(/--rtx-(?:font-weight|light-weight|type-weight)[^:]*:\s*300\b/);
+    }
+    expect(mt5SurfacesCss).not.toMatch(/--rtx-(?:font-weight|light-weight)-(?:body|control|heading):\s*300\b/);
+
+    expect(appTypographyCss).toContain(
+      '--rtx-ui-font-family: -apple-system, BlinkMacSystemFont, "Plus Jakarta Sans Variable", "Segoe UI", Arial, sans-serif;',
+    );
+    expect(chartThemeSource).toContain(
+      "'-apple-system, BlinkMacSystemFont, \"Plus Jakarta Sans Variable\", \"Segoe UI\", Arial, sans-serif'",
+    );
+    expect(appTypographyCss).toContain('font-weight: var(--rtx-type-weight, var(--rtx-font-weight-body)) !important;');
+    expect(appTypographyCss).toContain('text-rendering: auto;');
+    expect(themeCss).toContain('text-rendering: auto;');
+
+    const expectedDesktopQuery = /@media \(min-width: 1601px\) and \(min-height: 821px\),\s*\(max-resolution: 1\.49dppx\) and \(min-width: 1280px\) and \(min-height: 680px\) \{[\s\S]*?--rtx-ui-font-size:\s*13px;[\s\S]*?--rtx-ui-font-size:\s*12px;[\s\S]*?--rtx-ui-font-size:\s*14px;/;
+    expect(appTypographyCss).toMatch(expectedDesktopQuery);
+    expect(lightTypographyCss).toMatch(expectedDesktopQuery);
+    expect(mt5SurfacesCss).toMatch(
+      /@media \(min-width: 1601px\) and \(min-height: 821px\),\s*\(max-resolution: 1\.49dppx\) and \(min-width: 1280px\) and \(min-height: 680px\) \{[\s\S]*?--rtx-ui-font-size:\s*12px;[\s\S]*?--rtx-ui-font-size:\s*11px;[\s\S]*?--rtx-ui-font-size:\s*13px;/,
+    );
+
+    expect(appTypographyCss).toContain('-webkit-font-smoothing: auto;');
+    expect(appTypographyCss).toMatch(/@media \(-webkit-min-device-pixel-ratio: 1\.5\), \(min-resolution: 1\.5dppx\) \{[\s\S]*?-webkit-font-smoothing: antialiased;/);
+    expect(themeCss).toMatch(/\* \{[\s\S]*?-webkit-font-smoothing: auto;[\s\S]*?-moz-osx-font-smoothing: auto;/);
+    expect(themeCss).toMatch(/@media \(-webkit-min-device-pixel-ratio: 1\.5\), \(min-resolution: 1\.5dppx\) \{[\s\S]*?-webkit-font-smoothing: antialiased;/);
+
+    expect(winManifestSource).toContain('<dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>');
+    expect(winWindowSource).toContain('func EnableProcessDPIAwareness()');
+    expect(winWindowSource).toContain('func installWin32DpiHandler(');
+    expect(winWindowSource).toContain('SetProcessDpiAwarenessContext');
+    expect(winWindowSource).toContain('SetProcessDpiAwareness');
+    expect(winWindowSource).toContain('SetProcessDPIAware');
+    expect(winWindowSource.indexOf('EnableProcessDPIAwareness()')).toBeLessThan(
+      winWindowSource.indexOf('webview2.NewWithOptions'),
+    );
+    expect(winGuardSource).toContain('EnableProcessDPIAwareness()');
+    expect(winSetupSource.indexOf('clientcore.EnableProcessDPIAwareness()')).toBeLessThan(
+      winSetupSource.indexOf('webview2.NewWithOptions'),
     );
   });
 });

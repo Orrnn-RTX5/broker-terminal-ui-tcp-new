@@ -8,11 +8,113 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
 	"github.com/jchv/go-webview2"
 )
+
+var (
+	win32DpiAwarenessOnce sync.Once
+	win32SubclassOnce     sync.Once
+	win32SubclassProcPtr  uintptr
+	win32OrigWndProcs     sync.Map
+	user32DpiDLL          = syscall.NewLazyDLL("user32.dll")
+	procCallWindowProcW   = user32DpiDLL.NewProc("CallWindowProcW")
+	procDefWindowProcW    = user32DpiDLL.NewProc("DefWindowProcW")
+	procSetWindowPos      = user32DpiDLL.NewProc("SetWindowPos")
+	procSetWindowLongPtr  = user32DpiDLL.NewProc("SetWindowLongPtrW")
+)
+
+func init() {
+	EnableProcessDPIAwareness()
+}
+
+func win32DpiWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	const (
+		wmNcDestroy   = 0x0082
+		wmDpiChanged  = 0x02E0
+		swpNoZOrder   = 0x0004
+		swpNoActivate = 0x0010
+	)
+	if orig, ok := win32OrigWndProcs.Load(hwnd); ok {
+		origProc := orig.(uintptr)
+		if msg == wmDpiChanged && lParam != 0 {
+			rectPtr := *(*unsafe.Pointer)(unsafe.Pointer(&lParam))
+			suggested := (*[4]int32)(rectPtr)
+			width := suggested[2] - suggested[0]
+			height := suggested[3] - suggested[1]
+			if width > 0 && height > 0 {
+				_, _, _ = procSetWindowPos.Call(
+					hwnd,
+					0,
+					uintptr(suggested[0]),
+					uintptr(suggested[1]),
+					uintptr(width),
+					uintptr(height),
+					uintptr(swpNoZOrder|swpNoActivate),
+				)
+			}
+			_, _, _ = procCallWindowProcW.Call(origProc, hwnd, msg, wParam, lParam)
+			return 0
+		}
+		if msg == wmNcDestroy {
+			win32OrigWndProcs.Delete(hwnd)
+		}
+		ret, _, _ := procCallWindowProcW.Call(origProc, hwnd, msg, wParam, lParam)
+		return ret
+	}
+	ret, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+	return ret
+}
+
+func installWin32DpiHandler(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	if _, exists := win32OrigWndProcs.Load(hwnd); exists {
+		return
+	}
+	win32SubclassOnce.Do(func() {
+		win32SubclassProcPtr = syscall.NewCallback(win32DpiWndProc)
+	})
+	if win32SubclassProcPtr == 0 {
+		return
+	}
+	const gwlpWndProc = ^uintptr(3) // -4
+	prev, _, _ := procSetWindowLongPtr.Call(hwnd, gwlpWndProc, win32SubclassProcPtr)
+	if prev != 0 && prev != win32SubclassProcPtr {
+		win32OrigWndProcs.Store(hwnd, prev)
+	}
+}
+
+// EnableProcessDPIAwareness opts the Windows process into Per-Monitor V2 DPI
+// awareness before any HWND or WebView2 controller is created so Windows and
+// high-resolution external monitors render text crisply at native physical DPI
+// without DWM bitmap scaling blur.
+func EnableProcessDPIAwareness() {
+	win32DpiAwarenessOnce.Do(func() {
+		user32 := syscall.NewLazyDLL("user32.dll")
+		// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (DPI_AWARENESS_CONTEXT)(-4)
+		if proc := user32.NewProc("SetProcessDpiAwarenessContext"); proc.Find() == nil {
+			const dpiAwarenessContextPerMonitorAwareV2 = ^uintptr(3)
+			if r, _, _ := proc.Call(dpiAwarenessContextPerMonitorAwareV2); r != 0 {
+				return
+			}
+		}
+		shcore := syscall.NewLazyDLL("shcore.dll")
+		if proc := shcore.NewProc("SetProcessDpiAwareness"); proc.Find() == nil {
+			const processPerMonitorDPIAware = 2
+			if hr, _, _ := proc.Call(processPerMonitorDPIAware); hr == 0 {
+				return
+			}
+		}
+		if proc := user32.NewProc("SetProcessDPIAware"); proc.Find() == nil {
+			_, _, _ = proc.Call()
+		}
+	})
+}
 
 // SetProcessAppUserModelID sets a dedicated Windows AppUserModelID via shell32.dll
 // so the Windows 10/11 Taskbar never groups RTX5 under a generic host icon.
@@ -105,11 +207,14 @@ func ApplyDarkTitlebarAndIcon(hwnd uintptr) {
 		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, hSmall)
 		_, _, _ = procSetClassLongPtrW.Call(hwnd, gclpHIconSm, hSmall)
 	}
+	installWin32DpiHandler(hwnd)
 }
 
 func (c *DesktopClient) runNativeWin32Window(urlStr string, profileName string, exeDir string, sigCh <-chan os.Signal) bool {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+
+	EnableProcessDPIAwareness()
 
 	appID := "RTX5.Desktop.NativeClient"
 	if kindStr := strings.TrimSpace(string(c.cfg.Kind)); kindStr != "" {
@@ -170,6 +275,7 @@ func (c *DesktopClient) applyWin32WindowIconAndMaximize(hwnd uintptr) {
 
 	// Apply PE RT_GROUP_ICON ID 1 + rtx5.ico fallback + dark titlebar
 	ApplyDarkTitlebarAndIcon(hwnd)
+	installWin32DpiHandler(hwnd)
 
 	// Maximize window (SW_MAXIMIZE = 3)
 	_, _, _ = procShowWindow.Call(hwnd, 3)

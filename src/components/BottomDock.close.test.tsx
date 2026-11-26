@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BottomDock } from './BottomDock';
 import { DockPanel } from './dock/DockPanel';
+import { SESSION_VIEW_KEYS } from '../services/sessionViewState';
 import { useBulkCloseConfirmStore } from '../store/useBulkCloseConfirmStore';
 
 const toolboxMocks = vi.hoisted(() => ({
@@ -40,7 +41,8 @@ vi.mock('../features/bottom-dock/exposure/ExposureTab', () => ({ ExposureTab: ()
 vi.mock('../features/bottom-dock/toolbox/ToolboxTab', () => ({ ToolboxTab: () => null }));
 vi.mock('./HistoryDownloader', () => ({ HistoryDownloader: () => null }));
 vi.mock('./layout/JournalTab', () => ({ JournalTab: () => null }));
-vi.mock('./layout/NewsTab', () => ({ NewsTab: () => null }));
+vi.mock('./layout/NewsTab', () => ({ NewsTab: () => <div data-testid="mock-news-tab" /> }));
+vi.mock('./layout/CompanyTab', () => ({ CompanyTab: () => <div data-testid="mock-company-tab" /> }));
 
 const TAB_LABELS = [
     'Trade',
@@ -122,17 +124,17 @@ describe('Toolbox header close control', () => {
             expect(onClose).toHaveBeenCalledTimes(sectionsClosed);
         }
 
-        expect(sectionsClosed).toBe(7);
-        expect(openSpy).toHaveBeenCalledWith('https://orrnn.com', '_blank', 'noopener,noreferrer');
+        expect(sectionsClosed).toBe(6);
+        expect(openSpy).not.toHaveBeenCalled();
         expect(onCloseBulk).not.toHaveBeenCalled();
         expect(onClosePosition).not.toHaveBeenCalled();
         expect(onModifyPosition).not.toHaveBeenCalled();
         expect(onCancelOrder).not.toHaveBeenCalled();
     });
 
-    it('removes Historical Data, Articles, Code Base, and Experts, opens orrnn.com on Company click, and unlocks News while Mailbox/Calendar/Alerts stay locked', () => {
+    it('removes Historical Data, Articles, Code Base, and Experts, opens Company in-app like News, and keeps Exposure/Mailbox/Calendar/Alerts locked', async () => {
         const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
-        render(
+        const { container } = render(
             <BottomDock
                 height={300}
                 onClosePosition={vi.fn()}
@@ -145,6 +147,7 @@ describe('Toolbox header close control', () => {
         }
 
         const lockedTabs = [
+            'Exposure',
             'Mailbox',
             'Calendar',
             'Alerts',
@@ -159,13 +162,28 @@ describe('Toolbox header close control', () => {
             fireEvent.click(tab);
         }
 
+        const contentArea = container.querySelector<HTMLElement>('.rtx-bottom-dock__content')!;
         expect(screen.getByRole('button', { name: /^News/ })).toBeEnabled();
+        expect(within(contentArea).queryByTestId('mock-company-tab')).toBeNull();
+
         const companyTab = screen.getByRole('button', { name: 'Company — Broker company information' });
         expect(companyTab).toBeEnabled();
-        fireEvent.click(companyTab);
-        expect(openSpy).toHaveBeenCalledWith('https://orrnn.com', '_blank', 'noopener,noreferrer');
+        await act(async () => { fireEvent.click(companyTab); });
 
-        expect(screen.getByRole('button', { name: 'Trade — Open positions and live account summary' })).toHaveClass('active-tab');
+        expect(openSpy).not.toHaveBeenCalled();
+        expect(companyTab).toHaveClass('active-tab');
+        const companyContent = await within(contentArea).findByTestId('mock-company-tab');
+        expect(companyContent.parentElement).not.toHaveAttribute('hidden');
+
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'News — Market news messages' }));
+        });
+        expect(screen.getByRole('button', { name: 'News — Market news messages' })).toHaveClass('active-tab');
+        expect(companyContent.parentElement).toHaveAttribute('hidden');
+        const newsContent = await within(contentArea).findByTestId('mock-news-tab');
+        expect(newsContent.parentElement).not.toHaveAttribute('hidden');
+        expect(newsContent.parentElement?.parentElement).toBe(companyContent.parentElement?.parentElement);
+
         fireEvent.click(screen.getByRole('button', { name: 'Journal — Terminal logs and connection events' }));
         expect(screen.getByRole('button', { name: 'Journal — Terminal logs and connection events' })).toHaveClass('active-tab');
 
@@ -290,6 +308,68 @@ describe('Toolbox header close control', () => {
             });
         } finally {
             fetchSpy.mockRestore();
+        }
+    });
+
+    it('embeds Company in-app (iframe pane, no new window) in both the web terminal and the desktop .exe runtime', async () => {
+        const w = window as unknown as {
+            rtx5Electron?: { isDesktop?: boolean; platform?: string };
+            electronAPI?: { isDesktop?: boolean; platform?: string };
+        };
+        const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+
+        try {
+            // 1. Web terminal (web-tcp on https://webterminal.orrnn.com): opens Company in-app, no redirect.
+            w.rtx5Electron = { isDesktop: true, platform: 'web-tcp' };
+            w.electronAPI = { isDesktop: true, platform: 'web-tcp' };
+            const webView = render(
+                <BottomDock
+                    height={300}
+                    onClosePosition={vi.fn()}
+                    onModifyPosition={vi.fn()}
+                />,
+            );
+            const webCompanyTab = screen.getByRole('button', { name: 'Company — Broker company information' });
+            await act(async () => { fireEvent.click(webCompanyTab); });
+            expect(openSpy).not.toHaveBeenCalled();
+            expect(webCompanyTab).toHaveClass('active-tab');
+            expect(await screen.findByTestId('mock-company-tab')).toBeInTheDocument();
+            webView.unmount();
+
+            // 2. Desktop .exe (clientcore platform='win32'): Company also stays in-app (iframe pane), never a new window.
+            w.rtx5Electron = { isDesktop: true, platform: 'win32' };
+            w.electronAPI = { isDesktop: true, platform: 'win32' };
+            sessionStorage.setItem(SESSION_VIEW_KEYS.bottomDockTab, 'Company');
+            const exeView = render(
+                <BottomDock
+                    height={300}
+                    onClosePosition={vi.fn()}
+                    onModifyPosition={vi.fn()}
+                />,
+            );
+            const tradeTab = screen.getByRole('button', { name: 'Trade — Open positions and live account summary' });
+            const exeCompanyTab = screen.getByRole('button', { name: 'Company — Broker company information' });
+            // A restored Company selection is kept on the desktop too.
+            expect(exeCompanyTab).toHaveClass('active-tab');
+            expect(await screen.findByTestId('mock-company-tab')).toBeInTheDocument();
+
+            await act(async () => { fireEvent.click(tradeTab); });
+            expect(tradeTab).toHaveClass('active-tab');
+
+            await act(async () => { fireEvent.click(exeCompanyTab); });
+            expect(exeCompanyTab).toHaveClass('active-tab');
+            expect(tradeTab).not.toHaveClass('active-tab');
+
+            await act(async () => { fireEvent.click(tradeTab); });
+            await act(async () => {
+                window.dispatchEvent(new CustomEvent('rtx:open-bottom-dock-tab', { detail: { tab: 'Company' } }));
+            });
+            expect(exeCompanyTab).toHaveClass('active-tab');
+            expect(openSpy).not.toHaveBeenCalled();
+            exeView.unmount();
+        } finally {
+            delete w.rtx5Electron;
+            delete w.electronAPI;
         }
     });
 });

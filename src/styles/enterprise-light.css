@@ -397,27 +397,51 @@ html.rtx-advanced-view.rtx-skin-untitled-light :is(.rtx-toolbar-action,
   .rtx-toolbar-icon-button,
   .rtx-advanced-grid-button,
   .rtx-period-separator-toggle,
-  .rtx-trade-history-overlay-button):is(:hover, :focus-visible) {
-  background: var(--rtx-light-hover) !important;
-  border-color: var(--rtx-light-border-strong) !important;
+  .rtx-trade-history-overlay-button):is(:focus, :focus-visible, :active) {
+  background: transparent !important;
+  border-color: transparent !important;
   color: var(--rtx-light-text) !important;
   box-shadow: none !important;
+  outline: none !important;
+  outline-offset: 0 !important;
+}
+
+html.rtx-advanced-view.rtx-skin-untitled-light :is(.rtx-toolbar-action,
+  .rtx-toolbar-icon-button,
+  .rtx-advanced-grid-button,
+  .rtx-period-separator-toggle,
+  .rtx-trade-history-overlay-button):hover {
+  background: var(--rtx-light-hover) !important;
+  border-color: transparent !important;
+  color: var(--rtx-light-text) !important;
+  box-shadow: none !important;
+  outline: none !important;
+  outline-offset: 0 !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light :is(.rtx-toolbar-action[aria-pressed="true"],
   .rtx-toolbar-icon-button[aria-pressed="true"],
   .rtx-toolbar-icon-button[aria-checked="true"],
   .rtx-trade-history-overlay-button[aria-expanded="true"],
-  .rtx-advanced-grid-button[aria-expanded="true"]) {
+  .rtx-advanced-grid-button[aria-expanded="true"]),
+html.rtx-advanced-view.rtx-skin-untitled-light :is(.rtx-toolbar-action[aria-pressed="true"],
+  .rtx-toolbar-icon-button[aria-pressed="true"],
+  .rtx-toolbar-icon-button[aria-checked="true"],
+  .rtx-trade-history-overlay-button[aria-expanded="true"],
+  .rtx-advanced-grid-button[aria-expanded="true"]):is(:hover, :focus, :focus-visible, :active) {
   background: var(--rtx-light-accent-soft) !important;
-  border-color: var(--rtx-light-accent-border) !important;
+  border-color: transparent !important;
   color: var(--rtx-light-accent-strong) !important;
-  box-shadow: inset 0 -2px 0 var(--rtx-light-accent) !important;
+  box-shadow: none !important;
+  outline: none !important;
+  outline-offset: 0 !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-toolbar-icon-button[role="radio"][aria-checked="true"] {
-  border-radius: 3px;
+  border-color: transparent !important;
+  border-radius: 4px;
   box-shadow: none !important;
+  outline: none !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-toolbar-icon-button[aria-pressed="true"],
@@ -426,24 +450,48 @@ html.rtx-desktop-shell-active .rtx-toolbar-icon-button[aria-pressed="true"],
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-period-separator-toggle[aria-pressed="true"],
 html.rtx-desktop-shell-active .rtx-period-separator-toggle[aria-pressed="true"],
 .rtx-period-separator-toggle[aria-pressed="true"] {
-  border-radius: 3px !important;
+  border-radius: 4px !important;
   box-shadow: none !important;
 }
 
+html.rtx-advanced-view.rtx-skin-untitled-light :is(.rtx-toolbar-icon-button[aria-pressed="true"],
+  .rtx-period-separator-toggle[aria-pressed="true"]) {
+  border-color: transparent !important;
+  outline: none !important;
+}
+
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-timeframe-strip .rtx-timeframe-option {
+  border-color: transparent !important;
   color: var(--rtx-light-text) !important;
+  outline: none !important;
 }
 
-html.rtx-advanced-view.rtx-skin-untitled-light .rtx-timeframe-strip .rtx-timeframe-option:is(:hover, :focus-visible) {
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-timeframe-strip .rtx-timeframe-option:is(:focus, :focus-visible, :active) {
+  background: transparent !important;
+  border-color: transparent !important;
+  color: var(--rtx-light-text) !important;
+  box-shadow: none !important;
+  outline: none !important;
+  outline-offset: 0 !important;
+}
+
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-timeframe-strip .rtx-timeframe-option:hover {
   background: var(--rtx-light-hover) !important;
-  border-color: var(--rtx-light-border-strong) !important;
+  border-color: transparent !important;
   color: var(--rtx-light-text) !important;
+  box-shadow: none !important;
+  outline: none !important;
+  outline-offset: 0 !important;
 }
 
-html.rtx-advanced-view.rtx-skin-untitled-light .rtx-timeframe-strip .rtx-timeframe-option[aria-checked="true"] {
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-timeframe-strip .rtx-timeframe-option[aria-checked="true"],
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-timeframe-strip .rtx-timeframe-option[aria-checked="true"]:is(:hover, :focus, :focus-visible, :active) {
   background: var(--rtx-light-accent-soft) !important;
-  border-color: var(--rtx-light-accent-border) !important;
+  border-color: transparent !important;
   color: var(--rtx-light-accent-strong) !important;
+  box-shadow: none !important;
+  outline: none !important;
+  outline-offset: 0 !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-toolbar-symbol-badge {
@@ -1260,7 +1308,7 @@ html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-order-note {
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-order-note-icon {
-  color: var(--rtx-light-accent) !important;
+  color: color-mix(in srgb, var(--rtx-light-accent) 72%, var(--rtx-light-text-muted)) !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-order-note-text {
@@ -1268,20 +1316,26 @@ html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-order-note-text {
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-badge--buy {
-  background: rgba(4, 120, 87, 0.1) !important;
-  box-shadow: inset 0 0 0 1px rgba(4, 120, 87, 0.35) !important;
-  color: var(--color-profit) !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  color: var(--rtx-light-buy, #2563eb) !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-badge--sell {
-  background: rgba(185, 28, 28, 0.1) !important;
-  box-shadow: inset 0 0 0 1px rgba(185, 28, 28, 0.35) !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
   color: var(--color-loss) !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-badge--action {
-  background: var(--rtx-light-panel-header) !important;
-  box-shadow: inset 0 0 0 1px var(--rtx-light-border-strong) !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
   color: var(--rtx-light-text-secondary) !important;
 }
 
@@ -1301,8 +1355,8 @@ html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-action--primary {
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-action--primary .rtx-auth-action__icon {
-  background: transparent !important;
-  border-color: transparent !important;
+  background: var(--rtx-light-accent-soft, #dce9fa) !important;
+  border: 1px solid color-mix(in srgb, var(--rtx-light-accent) 24%, transparent) !important;
   color: var(--rtx-light-accent) !important;
   box-shadow: none !important;
 }
@@ -1363,9 +1417,9 @@ html.rtx-advanced-view.rtx-skin-untitled-light :is(.rtx-auth-action--secondary,
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-action--secondary .rtx-auth-action__icon {
-  background: transparent !important;
-  border-color: transparent !important;
-  color: var(--rtx-light-text-muted) !important;
+  background: var(--rtx-light-panel-header) !important;
+  border: 1px solid var(--rtx-light-border) !important;
+  color: var(--rtx-light-text-secondary) !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-action--secondary .rtx-auth-action__label {
@@ -1406,6 +1460,21 @@ html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-field__hint {
   color: var(--rtx-light-text-muted) !important;
 }
 
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-password-btn {
+  background: transparent !important;
+  border: 0 !important;
+  color: var(--rtx-light-text-muted) !important;
+}
+
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-password-btn:hover:not(:disabled) {
+  background: var(--rtx-light-hover) !important;
+  color: var(--rtx-light-text) !important;
+}
+
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-password-btn.is-copied {
+  color: var(--color-profit) !important;
+}
+
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-alert {
   background: rgba(185, 28, 28, 0.08) !important;
   border-color: rgba(185, 28, 28, 0.3) !important;
@@ -1420,6 +1489,12 @@ html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-button:disabled {
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-dialog :is(button, input):focus-visible {
   outline-color: var(--rtx-light-accent) !important;
+}
+
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-auth-dialog .rtx-auth-action:focus-visible {
+  outline: none !important;
+  border-color: var(--rtx-light-accent) !important;
+  box-shadow: 0 0 0 2px var(--rtx-light-focus-ring) !important;
 }
 
 /* Data Window receives stable hooks so its inline dark fallback cannot leak. */
@@ -1833,16 +1908,16 @@ html.rtx-advanced-view.rtx-skin-untitled-light .rtx-pending-bulk-sep {
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-pending-bulk-btn--all {
-  background: #fef2f2 !important;
-  border: 1px solid #fca5a5 !important;
+  background: #ffffff !important;
+  border: 1px solid #cbd5e1 !important;
   color: #b91c1c !important;
-  box-shadow: 0 1px 2px rgba(185, 28, 28, 0.05) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-pending-bulk-btn--all:not(:disabled):hover {
-  background: var(--rtx-light-sell, #dc2626) !important;
-  border-color: var(--rtx-light-sell, #dc2626) !important;
-  color: #ffffff !important;
+  background: #f1f5f9 !important;
+  border-color: #94a3b8 !important;
+  color: #991b1b !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-pending-bulk-btn:disabled {
@@ -1867,16 +1942,16 @@ html.rtx-advanced-view.rtx-skin-untitled-light .rtx-pending-row-btn--modify:not(
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-pending-row-btn--cancel {
-  background: #fef2f2 !important;
-  border: 1px solid #fecaca !important;
+  background: #ffffff !important;
+  border: 1px solid #cbd5e1 !important;
   color: #b91c1c !important;
   box-shadow: none !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-pending-row-btn--cancel:not(:disabled):hover {
-  background: var(--rtx-light-sell, #dc2626) !important;
-  border-color: var(--rtx-light-sell, #dc2626) !important;
-  color: #ffffff !important;
+  background: #f1f5f9 !important;
+  border-color: #94a3b8 !important;
+  color: #991b1b !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-bg-image-dialog__save {
@@ -2428,23 +2503,14 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market :is(
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-spread__badge {
   color: var(--rtx-light-text) !important;
-  background: #ffffff !important;
-  border-color: var(--rtx-light-border-strong, #cbd5e1) !important;
+  background: transparent !important;
+  border: 0 !important;
+  padding: 0 !important;
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-level {
   background: var(--rtx-light-panel) !important;
   border-color: var(--rtx-light-row-border, #e2e8f0) !important;
-}
-
-html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-level--best-ask {
-  background: rgba(220, 38, 38, 0.06) !important;
-  box-shadow: inset 3px 0 0 var(--rtx-light-sell, #dc2626);
-}
-
-html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-level--best-bid {
-  background: rgba(37, 99, 235, 0.06) !important;
-  box-shadow: inset 3px 0 0 var(--rtx-light-buy, #2563eb);
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-level:hover {
@@ -2465,26 +2531,26 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market :is(
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-trade-btn--sell {
   color: var(--rtx-light-sell, #dc2626) !important;
-  background: rgba(220, 38, 38, 0.08) !important;
-  border-color: rgba(220, 38, 38, 0.24) !important;
+  background: transparent !important;
+  border-color: transparent !important;
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-trade-btn--sell:hover {
-  color: #ffffff !important;
-  background: var(--rtx-light-sell, #dc2626) !important;
-  border-color: var(--rtx-light-sell, #dc2626) !important;
+  color: var(--rtx-light-sell, #dc2626) !important;
+  background: rgba(220, 38, 38, 0.12) !important;
+  border-color: transparent !important;
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-trade-btn--buy {
   color: var(--rtx-light-buy, #2563eb) !important;
-  background: rgba(37, 99, 235, 0.08) !important;
-  border-color: rgba(37, 99, 235, 0.24) !important;
+  background: transparent !important;
+  border-color: transparent !important;
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-trade-btn--buy:hover {
-  color: #ffffff !important;
-  background: var(--rtx-light-buy, #2563eb) !important;
-  border-color: var(--rtx-light-buy, #2563eb) !important;
+  color: var(--rtx-light-buy, #2563eb) !important;
+  background: rgba(37, 99, 235, 0.12) !important;
+  border-color: transparent !important;
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market :is(

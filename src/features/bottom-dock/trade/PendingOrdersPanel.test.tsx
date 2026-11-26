@@ -88,8 +88,10 @@ describe('PendingOrdersPanel (real store + backend shapes)', () => {
 
     expect(screen.getByText('34671')).toBeTruthy();
     expect(screen.getByText('34672')).toBeTruthy();
-    expect(screen.getByText('buy_limit')).toBeTruthy();
-    expect(screen.getByText('sell_stop')).toBeTruthy();
+    expect(screen.getByText('BUY LIMIT')).toBeTruthy();
+    expect(screen.getByText('SELL STOP')).toBeTruthy();
+    expect(screen.queryByText('buy_limit')).toBeNull();
+    expect(screen.queryByText('sell_stop')).toBeNull();
 
     const row = screen.getByText('34671').closest('tr')!;
     fireEvent.click(row.querySelectorAll('button')[0]);
@@ -221,5 +223,39 @@ describe('PendingOrdersPanel (real store + backend shapes)', () => {
     expect(cancelAllBtn?.disabled).toBe(false);
 
     host.remove();
+  });
+
+  it('formats underscored pending order types with spaces for display', () => {
+    act(() => {
+      useAppStore.getState().setOrders([
+        { ...BACKEND_ROWS[0], ticket: 34673, type: 'SELL_LIMIT' },
+        { ...BACKEND_ROWS[1], ticket: 34674, type: 'SELL_STOP_LIMIT' },
+      ] as never);
+    });
+    render(<PendingOrdersPanel onModifyOrder={vi.fn()} onCancelOrder={vi.fn()} />);
+
+    expect(screen.getByText('SELL LIMIT')).toBeTruthy();
+    expect(screen.getByText('SELL STOP LIMIT')).toBeTruthy();
+    expect(screen.queryByText('SELL_LIMIT')).toBeNull();
+    expect(screen.queryByText('SELL_STOP_LIMIT')).toBeNull();
+  });
+
+  it('uses neutral button background without red fill on Cancel All and Cancel row buttons', () => {
+    render(<PendingOrdersPanel onModifyOrder={vi.fn()} onCancelOrder={vi.fn()} />);
+
+    const cancelAllBtn = document.querySelector('.rtx-pending-bulk-btn--all') as HTMLButtonElement | null;
+    const cancelRowBtn = document.querySelector('.rtx-pending-row-btn--cancel') as HTMLButtonElement | null;
+
+    expect(cancelAllBtn).not.toBeNull();
+    expect(cancelAllBtn?.className).toContain('bg-zinc-800/75');
+    expect(cancelAllBtn?.className).toContain('border-zinc-700/80');
+    expect(cancelAllBtn?.className).not.toContain('bg-[#ff5858]/15');
+    expect(cancelAllBtn?.className).not.toContain('border-[#ff5858]/50');
+
+    expect(cancelRowBtn).not.toBeNull();
+    expect(cancelRowBtn?.className).toContain('bg-zinc-800/80');
+    expect(cancelRowBtn?.className).toContain('border-zinc-600/60');
+    expect(cancelRowBtn?.className).not.toContain('bg-[#ff5858]/15');
+    expect(cancelRowBtn?.className).not.toContain('border-[#ff5858]/50');
   });
 });
