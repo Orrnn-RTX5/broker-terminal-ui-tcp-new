@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   AlertTriangle,
+  Bot,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -12,6 +13,7 @@ import {
   Copy,
   CornerDownRight,
   FileCode2,
+  FolderOpen,
   Layers,
   Maximize2,
   Minimize2,
@@ -24,19 +26,50 @@ import {
 } from 'lucide-react';
 import { ContextMenu, type ContextMenuItemConfig } from '../../components/ui/ContextMenu';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
+import { getActiveChartCommandTarget } from '../../services/chartCommandTarget';
+import {
+  getActiveChartIndicatorBridge,
+  getChartIndicatorBridge,
+  type ChartIndicatorBridge,
+  type IndicatorManager,
+} from '../../services/indicatorManager';
+import { useSettingsStore } from '../../store/useSettingsStore';
+import {
+  liveBotsService,
+  type AlgoBotInstance,
+  type LiveBotsService,
+} from '../live-bots/liveBotsService';
 import { IndicatorInputsDialog } from './IndicatorInputsDialog';
+import { localAlgoRunner, type LocalAttachedBotState } from './localAlgoRunner';
+import {
+  extractCursorTokenContext,
+  matchOrrnnAutocomplete,
+  type OrrnnApiEntry,
+} from './orrnnApiCatalog';
 import {
   OrrnnCompilerService,
   createScriptUuid,
   deriveIndicatorInstanceUuid,
   uint8ToBase64,
 } from './orrnnCompilerService';
-import type { OrrnnIndicatorHost } from './orrnnIndicatorHost';
+import type { HostedIndicatorEntry, OrrnnIndicatorHost } from './orrnnIndicatorHost';
+import {
+  LOCAL_ORRNN_CHANGED_EVENT,
+  deleteLocalOrrnnScript,
+  folderForScriptMode,
+  listLocalOrrnnScripts,
+  openLocalDataFolder,
+  saveLocalOrrnnScript,
+  type LocalOrrnnScriptEntry,
+} from './orrnnLocalStorage';
+import { signRx5PackageBytes } from './orrnnRx5Sign';
 import type {
+  BarInput,
   CompileResult,
   IndicatorScopeMode,
   IWorkspaceSyncAdapter,
   OrrnnDiagnostic,
+  OrrnnScriptMode,
   UserScriptRecord,
 } from './orrnnTypes';
 
@@ -104,10 +137,12 @@ export interface OrrnnEditorPanelProps {
   compilerService?: OrrnnCompilerService;
   indicatorHost?: OrrnnIndicatorHost | null;
   syncService?: IWorkspaceSyncAdapter | null;
+  liveBotsAdapter?: Pick<LiveBotsService, 'upsertBot'> | null;
   symbol?: string;
   timeframe?: string;
   initialScripts?: UserScriptRecord[];
   onScriptApplied?: (instanceId: string, scriptId: string) => void;
+  onBotDeployed?: (bot: AlgoBotInstance) => void;
 }
 
 interface EditorScriptItem {
@@ -117,10 +152,97 @@ interface EditorScriptItem {
   version: number;
   lastCompile: CompileResult | null;
   synced: boolean;
+  serverSynced?: boolean;
 }
 
 function makeScriptId(): string {
   return createScriptUuid();
+}
+
+function inferEditorScriptMode(source: string, fallback: OrrnnScriptMode = 'indicator'): OrrnnScriptMode {
+  if (/^\s*algo\s*\(/m.test(source)) return 'algo';
+  if (/^\s*strategy\s*\(/m.test(source)) return 'strategy';
+  if (/^\s*indicator\s*\(/m.test(source)) return 'indicator';
+  return fallback;
+}
+
+type WarmupBarLike = {
+  time: unknown;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number;
+  barIndex?: number;
+  isBarClosed?: boolean;
+};
+
+function normalizeWarmupBars(raw: readonly WarmupBarLike[] | null | undefined): BarInput[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: BarInput[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const b = raw[i];
+    const timeSec = Number(b?.time);
+    if (!Number.isFinite(timeSec)) continue;
+    out.push({
+      time: timeSec,
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: b.close,
+      volume: b.volume ?? 0,
+      barIndex: typeof b.barIndex === 'number' ? b.barIndex : i,
+      isBarClosed: b.isBarClosed ?? (i < raw.length - 1),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function extractWarmupBarsFromBridge(bridge: ChartIndicatorBridge | null): BarInput[] | undefined {
+  if (!bridge) return undefined;
+  const mgr = bridge.getIndicatorManager?.() as
+    | (IndicatorManager & { getOHLCData?: () => readonly WarmupBarLike[] })
+    | undefined;
+  const host = bridge.getOrrnnHost?.() as { getBars?: () => readonly WarmupBarLike[] } | undefined;
+  return normalizeWarmupBars(mgr?.getOHLCData?.() ?? host?.getBars?.());
+}
+
+function deriveBotMagicNumber(scriptId: string, symbol: string): number {
+  const raw = `${scriptId}:${symbol.toUpperCase()}`;
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    h = Math.imul(h ^ raw.charCodeAt(i), 16777619) >>> 0;
+  }
+  return 100000 + (h % 899999);
+}
+
+function buildStarterAlgoSource(name: string): string {
+  return `//@orrnn=1
+algo("${name}", overlay = true, max_bars_back = 500)
+
+let fast_len = input.int(9, title = "Fast EMA", min = 1, max = 200)
+let slow_len = input.int(21, title = "Slow EMA", min = 2, max = 500)
+let lots = input.float(0.01, title = "Lot Size", min = 0.01, max = 10, step = 0.01)
+
+let fast = ta.ema(close, fast_len)
+let slow = ta.ema(close, slow_len)
+
+plot(fast, title = "Fast EMA", color = color.info, linewidth = 2)
+plot(slow, title = "Slow EMA", color = color.warning, linewidth = 2)
+
+if ta.crossover(fast, slow) and position.size <= 0 {
+  if position.size < 0 {
+    trade.close_all(comment = "ReverseLong")
+  }
+  trade.buy(lots = lots, comment = "EMACrossLong")
+}
+if ta.crossunder(fast, slow) and position.size >= 0 {
+  if position.size > 0 {
+    trade.close_all(comment = "ReverseShort")
+  }
+  trade.sell(lots = lots, comment = "EMACrossShort")
+}
+`;
 }
 
 export function formatDiagnosticLine(diag: OrrnnDiagnostic): string {
@@ -177,10 +299,12 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
   compilerService,
   indicatorHost,
   syncService,
+  liveBotsAdapter,
   symbol = 'EURUSD',
   timeframe = 'M1',
   initialScripts,
   onScriptApplied,
+  onBotDeployed,
 }) => {
   const tr = useUiTranslation();
   const ownedCompilerRef = useRef<OrrnnCompilerService | null>(null);
@@ -206,6 +330,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
         version: s.version,
         lastCompile: null,
         synced: true,
+        serverSynced: true,
       }));
     }
     return DEFAULT_ORRNN_TEMPLATES.map((tpl) => ({
@@ -215,6 +340,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
       version: 1,
       lastCompile: null,
       synced: false,
+      serverSynced: false,
     }));
   });
 
@@ -222,6 +348,16 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
   const [isCompiling, setIsCompiling] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
+  const [isAttachingLocal, setIsAttachingLocal] = useState(false);
+  const [isDeployingBot, setIsDeployingBot] = useState(false);
+  const [isRemovingFromChart, setIsRemovingFromChart] = useState(false);
+  const [chartIndicators, setChartIndicators] = useState<HostedIndicatorEntry[]>(
+    () => indicatorHost?.getIndicators() ?? [],
+  );
+  const [localAttachedBots, setLocalAttachedBots] = useState<LocalAttachedBotState[]>(
+    () => localAlgoRunner.listAttachedBots(),
+  );
+  const algoTradingEnabled = useSettingsStore((state) => state.automation.enableStrategies);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [inputsDialogOpen, setInputsDialogOpen] = useState(false);
   const [inputOverridesByScript, setInputOverridesByScript] = useState<
@@ -237,11 +373,22 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
   const diagListRef = useRef<HTMLDivElement>(null);
   const copyFeedbackTimerRef = useRef<number | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  const dirtyScriptIdsRef = useRef<Set<string>>(new Set());
+  const pinnedInitialIdsRef = useRef<Set<string>>(
+    new Set((initialScripts ?? []).map((s) => s.script_id)),
+  );
 
   const [diagHeightPx, setDiagHeightPx] = useState<number>(136);
   const [diagViewMode, setDiagViewMode] = useState<'normal' | 'expanded' | 'collapsed'>('normal');
   const [selectedDiagIndex, setSelectedDiagIndex] = useState<number | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const [acOpen, setAcOpen] = useState(false);
+  const [acItems, setAcItems] = useState<OrrnnApiEntry[]>([]);
+  const [acSelectedIdx, setAcSelectedIdx] = useState(0);
+  const [acSpan, setAcSpan] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
+  const [hoverApiEntry, setHoverApiEntry] = useState<OrrnnApiEntry | null>(null);
   const [diagContextMenu, setDiagContextMenu] = useState<{
     x: number;
     y: number;
@@ -278,6 +425,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
           version: rec.version || 1,
           lastCompile: idx >= 0 && prev[idx].source === rec.source_orrnn ? prev[idx].lastCompile : null,
           synced: true,
+          serverSynced: true,
         };
         if (idx < 0) return [...prev, nextItem];
         const updated = prev.slice();
@@ -310,7 +458,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
         return;
       }
       if (delta.op === 'upsert') {
-        const payload = (delta.payload_json ?? delta.payload) as UserScriptRecord | undefined;
+        const payload = (delta.payload_json ?? delta.payload) as unknown as UserScriptRecord | undefined;
         if (payload?.script_id) {
           mergeRecord(payload);
         }
@@ -323,11 +471,127 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
     };
   }, [syncService]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const hydrateLocalScripts = () => {
+      void listLocalOrrnnScripts()
+        .then((entries: LocalOrrnnScriptEntry[]) => {
+          if (cancelled || !Array.isArray(entries) || entries.length === 0) return;
+          setScripts((prev) => {
+            const next = prev.slice();
+            let changed = false;
+            for (const local of entries) {
+              const localSource = local.sourceOrrnn ?? '';
+              const idx = next.findIndex(
+                (item) =>
+                  (local.scriptId && item.scriptId === local.scriptId) ||
+                  item.name.trim().toLowerCase() === local.name.trim().toLowerCase(),
+              );
+              if (idx >= 0) {
+                const existing = next[idx];
+                const isActiveDirty =
+                  existing.scriptId === activeIdRef.current &&
+                  dirtyScriptIdsRef.current.has(existing.scriptId);
+                const isPinnedInitial = pinnedInitialIdsRef.current.has(existing.scriptId);
+                if (!isActiveDirty && !isPinnedInitial) {
+                  const nextSource = localSource || existing.source;
+                  const nextSynced = existing.synced || Boolean(local.hasRx5 || local.rx5Sha256);
+                  if (
+                    nextSource !== existing.source ||
+                    local.name !== existing.name ||
+                    nextSynced !== existing.synced
+                  ) {
+                    next[idx] = {
+                      ...existing,
+                      name: local.name || existing.name,
+                      source: nextSource,
+                      lastCompile: nextSource !== existing.source ? null : existing.lastCompile,
+                      synced: nextSynced,
+                    };
+                    changed = true;
+                  }
+                }
+              } else if (localSource) {
+                next.push({
+                  scriptId: local.scriptId || deriveIndicatorInstanceUuid(local.folder, local.name),
+                  name: local.name,
+                  source: localSource,
+                  version: 1,
+                  lastCompile: null,
+                  synced: Boolean(local.hasRx5 || local.rx5Sha256),
+                  serverSynced: false,
+                });
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+        })
+        .catch(() => undefined);
+    };
+
+    hydrateLocalScripts();
+    if (typeof window !== 'undefined') {
+      window.addEventListener(LOCAL_ORRNN_CHANGED_EVENT, hydrateLocalScripts);
+      return () => {
+        cancelled = true;
+        window.removeEventListener(LOCAL_ORRNN_CHANGED_EVENT, hydrateLocalScripts);
+      };
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    setLocalAttachedBots(localAlgoRunner.listAttachedBots());
+    return localAlgoRunner.subscribe(() => {
+      setLocalAttachedBots(localAlgoRunner.listAttachedBots());
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!indicatorHost) {
+      setChartIndicators([]);
+      return undefined;
+    }
+    setChartIndicators(indicatorHost.getIndicators());
+    return indicatorHost.subscribe(() => {
+      setChartIndicators(indicatorHost.getIndicators());
+    });
+  }, [indicatorHost]);
+
   const activeScript = useMemo(
     () => scripts.find((s) => s.scriptId === activeId) ?? scripts[0],
     [activeId, scripts],
   );
   const activeInputOverrides = activeScript ? inputOverridesByScript[activeScript.scriptId] : undefined;
+  const activeScriptMode = useMemo<OrrnnScriptMode>(
+    () =>
+      activeScript?.lastCompile?.manifest?.mode ??
+      inferEditorScriptMode(activeScript?.source ?? '', 'indicator'),
+    [activeScript],
+  );
+  const activeLocalBot = useMemo(
+    () =>
+      activeScript
+        ? localAttachedBots.find(
+            (bot) =>
+              bot.scriptId === activeScript.scriptId ||
+              bot.name.trim().toLowerCase() === activeScript.name.trim().toLowerCase(),
+          ) ?? null
+        : null,
+    [activeScript, localAttachedBots],
+  );
+  const activeChartInstance = useMemo(() => {
+    if (!activeScript) return null;
+    const derivedId = deriveIndicatorInstanceUuid(activeScript.scriptId, symbol);
+    return (
+      chartIndicators.find(
+        (entry) => entry.scriptId === activeScript.scriptId || entry.instanceId === derivedId,
+      ) ?? null
+    );
+  }, [activeScript, chartIndicators, symbol]);
 
   const lineCount = useMemo(
     () => Math.max(1, (activeScript?.source ?? '').split('\n').length),
@@ -356,14 +620,37 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
         version: `${activeScript.version}.0.0`,
         includeSourceMap: true,
       });
-      updateActiveScript({ lastCompile: result });
-      if (result.ok && result.rx5Bytes) {
+      if (result.ok && result.rx5Bytes && result.manifest) {
+        let pkgBytes = result.rx5Bytes;
+        let pkgSha = result.rx5Sha256 ?? '';
+        if (result.manifest.mode === 'algo') {
+          const signedPkg = await signRx5PackageBytes(result.rx5Bytes);
+          pkgBytes = signedPkg.rx5Bytes;
+          pkgSha = signedPkg.rx5Sha256;
+        }
+        const compiledResult: CompileResult = {
+          ...result,
+          rx5Bytes: pkgBytes,
+          rx5Sha256: pkgSha,
+        };
+        dirtyScriptIdsRef.current.delete(activeScript.scriptId);
+        updateActiveScript({ lastCompile: compiledResult, synced: true });
+        await saveLocalOrrnnScript({
+          scriptId: activeScript.scriptId,
+          name: activeScript.name,
+          mode: result.manifest.mode,
+          sourceOrrnn: activeScript.source,
+          rx5Bytes: pkgBytes,
+          rx5Sha256: pkgSha,
+        });
+        const folder = folderForScriptMode(result.manifest.mode);
         setStatusMessage(
-          `Compiled .rx5 (${result.rx5Bytes.byteLength} B, ${result.compileTimeMs.toFixed(1)} ms)`,
+          `Compiled .rx5 & saved locally: ${folder}\\${activeScript.name}.rx5 (${pkgBytes.byteLength} B, ${result.compileTimeMs.toFixed(1)} ms)`,
         );
-      } else {
-        setStatusMessage(`Compile failed (${result.diagnostics.length} diagnostic(s))`);
+        return compiledResult;
       }
+      updateActiveScript({ lastCompile: result });
+      setStatusMessage(`Compile failed (${result.diagnostics.length} diagnostic(s))`);
       return result;
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : String(err));
@@ -382,34 +669,30 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
       if (!compiled?.ok || !compiled.rx5Bytes || !compiled.manifest || !compiled.rx5Sha256) {
         return;
       }
-      if (syncService) {
-        const rx5Base64 = uint8ToBase64(compiled.rx5Bytes);
-        const saved = await syncService.upsertScript({
-          script_id: activeScript.scriptId,
-          broker_id: '',
-          account_login: 0,
-          name: activeScript.name,
-          mode: compiled.manifest.mode,
-          source_orrnn: activeScript.source,
-          rx5_sha256: compiled.rx5Sha256,
-          rx5_base64: rx5Base64,
-          rx5_bytes_b64: rx5Base64,
-          manifest: compiled.manifest,
-          version: activeScript.version,
-          base_version: activeScript.synced ? activeScript.version : undefined,
-        });
-        updateActiveScript({ version: saved.version, synced: true });
-        setStatusMessage(`Synced '${saved.name}' (v${saved.version})`);
-      } else {
-        updateActiveScript({ synced: true });
-        setStatusMessage(`Saved '${activeScript.name}' locally (.rx5 ${compiled.rx5Sha256.slice(0, 12)})`);
-      }
+      const pkg =
+        compiled.manifest.mode === 'algo'
+          ? await signRx5PackageBytes(compiled.rx5Bytes)
+          : { rx5Bytes: compiled.rx5Bytes, rx5Sha256: compiled.rx5Sha256 };
+      await saveLocalOrrnnScript({
+        scriptId: activeScript.scriptId,
+        name: activeScript.name,
+        mode: compiled.manifest.mode,
+        sourceOrrnn: activeScript.source,
+        rx5Bytes: pkg.rx5Bytes,
+        rx5Sha256: pkg.rx5Sha256,
+      });
+      dirtyScriptIdsRef.current.delete(activeScript.scriptId);
+      updateActiveScript({ synced: true });
+      const folder = folderForScriptMode(compiled.manifest.mode);
+      setStatusMessage(
+        `Saved '${activeScript.name}' locally: ${folder}\\${activeScript.name}.orrnn + .rx5 (${pkg.rx5Sha256.slice(0, 12)})`,
+      );
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setIsSyncing(false);
     }
-  }, [activeScript, runCompile, syncService, updateActiveScript]);
+  }, [activeScript, runCompile, updateActiveScript]);
 
   const handleApplyToChart = useCallback(
     async (overrideInputs?: Record<string, number | boolean | string>, nextVisible?: boolean, nextScope?: IndicatorScopeMode) => {
@@ -421,7 +704,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
         if (!compiled?.ok || !compiled.rx5Bytes || !compiled.manifest) {
           return;
         }
-        if (syncService && !activeScript.synced) {
+        if (syncService && !activeScript.serverSynced) {
           const rx5Base64 = uint8ToBase64(compiled.rx5Bytes);
           const saved = await syncService.upsertScript({
             script_id: activeScript.scriptId,
@@ -437,7 +720,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
             version: activeScript.version,
             base_version: undefined,
           });
-          updateActiveScript({ version: saved.version, synced: true });
+          updateActiveScript({ version: saved.version, synced: true, serverSynced: true });
         }
         if (!indicatorHost) {
           setStatusMessage('Compiled .rx5 ready (no chart host connected)');
@@ -482,24 +765,222 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
   const handleCreateScript = () => {
     const num = scripts.length + 1;
     const name = `Custom Script ${num}`;
+    const scriptId = makeScriptId();
     const newItem: EditorScriptItem = {
-      scriptId: makeScriptId(),
+      scriptId,
       name,
       source: `//@orrnn=1\nindicator("${name}", overlay = true, max_bars_back = 500)\n\nlet len = input.int(14, title = "Length", min = 1, max = 500)\nlet ma = ta.sma(close, len)\nplot(ma, title = "SMA", color = color.info, linewidth = 2)\n`,
       version: 1,
       lastCompile: null,
       synced: false,
+      serverSynced: false,
     };
+    dirtyScriptIdsRef.current.add(scriptId);
     setScripts((prev) => [...prev, newItem]);
     setActiveId(newItem.scriptId);
     setStatusMessage(`Created '${name}'`);
   };
 
+  const handleCreateBot = () => {
+    const num = scripts.length + 1;
+    const name = `Custom Bot ${num}`;
+    const scriptId = makeScriptId();
+    const newItem: EditorScriptItem = {
+      scriptId,
+      name,
+      source: buildStarterAlgoSource(name),
+      version: 1,
+      lastCompile: null,
+      synced: false,
+      serverSynced: false,
+    };
+    dirtyScriptIdsRef.current.add(scriptId);
+    setScripts((prev) => [...prev, newItem]);
+    setActiveId(newItem.scriptId);
+    setStatusMessage(`Created bot script '${name}'`);
+  };
+
+  const handleRunLocalBot = useCallback(async () => {
+    if (!activeScript) return;
+    setIsAttachingLocal(true);
+    setStatusMessage(null);
+    try {
+      const compiled = activeScript.lastCompile?.ok ? activeScript.lastCompile : await runCompile();
+      if (!compiled?.ok || !compiled.rx5Bytes || !compiled.manifest) {
+        return;
+      }
+      if (compiled.manifest.mode !== 'algo') {
+        setStatusMessage(
+          'Only algo(...) scripts can run locally on chart — click "New Bot" or declare algo(...)',
+        );
+        return;
+      }
+
+      const signedPkg = await signRx5PackageBytes(compiled.rx5Bytes);
+      const target = getActiveChartCommandTarget(symbol, timeframe);
+      const bridge =
+        (target.targetContextId ? getChartIndicatorBridge(target.targetContextId) : null) ??
+        getActiveChartIndicatorBridge();
+      const contextId = target.targetContextId || bridge?.contextId || 'active-chart';
+      const targetSymbol =
+        (target.symbol || bridge?.getSymbol?.() || symbol || 'EURUSD').trim().toUpperCase() || 'EURUSD';
+      const targetTimeframe =
+        (target.timeframe || bridge?.getTimeframe?.() || timeframe || 'M1').trim() || 'M1';
+      const warmupBars = extractWarmupBarsFromBridge(bridge);
+
+      const inputs: Record<string, number | boolean | string> = {};
+      for (const inp of compiled.manifest.inputs) {
+        inputs[inp.id] = inp.defval;
+      }
+      if (activeInputOverrides) {
+        Object.assign(inputs, activeInputOverrides);
+      }
+
+      await localAlgoRunner.attachBot({
+        contextId,
+        scriptId: activeScript.scriptId,
+        name: activeScript.name,
+        symbol: targetSymbol,
+        timeframe: targetTimeframe,
+        rx5Bytes: signedPkg.rx5Bytes,
+        rx5Sha256: signedPkg.rx5Sha256,
+        inputs,
+        warmupBars,
+      });
+
+      const isAlgoOn = useSettingsStore.getState().automation.enableStrategies;
+      if (!isAlgoOn) {
+        setStatusMessage(
+          `Running '${activeScript.name}' locally on ${targetSymbol} ${targetTimeframe} (Algo Trading is OFF — click Algo Trading in Top Toolbar to enable orders)`,
+        );
+      } else {
+        setStatusMessage(
+          `Running '${activeScript.name}' locally on ${targetSymbol} ${targetTimeframe} (MT5 live execution active)`,
+        );
+      }
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsAttachingLocal(false);
+    }
+  }, [activeInputOverrides, activeScript, runCompile, symbol, timeframe]);
+
+  const handleDeployBot = useCallback(async () => {
+    if (!activeScript) return;
+    setIsDeployingBot(true);
+    setStatusMessage(null);
+    try {
+      const compiled = activeScript.lastCompile?.ok ? activeScript.lastCompile : await runCompile();
+      if (!compiled?.ok || !compiled.rx5Bytes || !compiled.manifest) {
+        return;
+      }
+      if (compiled.manifest.mode !== 'algo') {
+        setStatusMessage(
+          'Only algo(...) scripts can be deployed as live bots — click "New Bot" or declare algo(...)',
+        );
+        return;
+      }
+      if (!syncService) {
+        setStatusMessage('Sign in to a Demo account to deploy live bots');
+        return;
+      }
+
+      const signedPkg = await signRx5PackageBytes(compiled.rx5Bytes);
+      const rx5Base64 = uint8ToBase64(signedPkg.rx5Bytes);
+      const saved = await syncService.upsertScript({
+        script_id: activeScript.scriptId,
+        broker_id: '',
+        account_login: 0,
+        name: activeScript.name,
+        mode: compiled.manifest.mode,
+        source_orrnn: activeScript.source,
+        rx5_sha256: signedPkg.rx5Sha256,
+        rx5_base64: rx5Base64,
+        rx5_bytes_b64: rx5Base64,
+        manifest: compiled.manifest,
+        version: activeScript.version,
+        base_version: activeScript.serverSynced ? activeScript.version : undefined,
+      });
+      updateActiveScript({ version: saved.version, synced: true, serverSynced: true });
+
+      const inputsJson: Record<string, unknown> = {};
+      for (const inp of compiled.manifest.inputs) {
+        inputsJson[inp.id] = inp.defval;
+      }
+      if (activeInputOverrides) {
+        Object.assign(inputsJson, activeInputOverrides);
+      }
+
+      const targetSymbol = symbol.trim().toUpperCase() || 'EURUSD';
+      const targetTimeframe = timeframe.trim() || 'M1';
+      const botClient = liveBotsAdapter ?? liveBotsService;
+      const deployed = await botClient.upsertBot(createScriptUuid(), {
+        script_id: activeScript.scriptId,
+        rx5_sha256: signedPkg.rx5Sha256,
+        symbol: targetSymbol,
+        timeframe: targetTimeframe,
+        inputs_json: inputsJson,
+        risk_limits_json: {
+          max_lots: 1.0,
+          max_daily_loss_pct: 5.0,
+          max_orders_per_min: 30,
+          allowed_symbols: [targetSymbol],
+        },
+        magic_number: deriveBotMagicNumber(activeScript.scriptId, targetSymbol),
+        base_entity_rev: 0,
+      });
+
+      setStatusMessage(
+        `Deployed bot '${activeScript.name}' (${targetSymbol} ${targetTimeframe}) — click Start in Live Bots`,
+      );
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('rtx:live-bots-refresh', { detail: { botId: deployed.bot_id } }),
+        );
+      }
+      onBotDeployed?.(deployed);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsDeployingBot(false);
+    }
+  }, [
+    activeInputOverrides,
+    activeScript,
+    liveBotsAdapter,
+    onBotDeployed,
+    runCompile,
+    symbol,
+    syncService,
+    timeframe,
+    updateActiveScript,
+  ]);
+
+  const handleRemoveFromChart = useCallback(async () => {
+    if (!indicatorHost || !activeChartInstance) return;
+    setIsRemovingFromChart(true);
+    setStatusMessage(null);
+    try {
+      await indicatorHost.removeIndicator(activeChartInstance.instanceId);
+      setStatusMessage(`Removed '${activeChartInstance.title}' from chart`);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsRemovingFromChart(false);
+    }
+  }, [activeChartInstance, indicatorHost]);
+
   const handleDeleteScript = async (scriptId: string) => {
     if (scripts.length <= 1) return;
+    const target = scripts.find((item) => item.scriptId === scriptId);
+    if (target) {
+      const mode = target.lastCompile?.manifest?.mode ?? inferEditorScriptMode(target.source);
+      await deleteLocalOrrnnScript(folderForScriptMode(mode), target.name).catch(() => false);
+    }
     if (syncService) {
       await syncService.deleteScript(scriptId).catch(() => undefined);
     }
+    dirtyScriptIdsRef.current.delete(scriptId);
     setScripts((prev) => {
       const next = prev.filter((item) => item.scriptId !== scriptId);
       if (activeId === scriptId && next[0]) setActiveId(next[0].scriptId);
@@ -523,13 +1004,85 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
     [activeScript],
   );
 
+  const syncAutocompleteFromCursor = useCallback(
+    (source: string, cursorPos: number, forceOpen = false) => {
+      const ctx = extractCursorTokenContext(source, cursorPos);
+      setHoverApiEntry(ctx.callEntry);
+      const isNamespacePrefix = ctx.token.includes('.') && /^[a-z][a-z0-9_.]*$/i.test(ctx.token);
+      if (forceOpen || isNamespacePrefix) {
+        const matches = matchOrrnnAutocomplete(ctx.token, 10);
+        const exactOnly = !forceOpen && matches.length === 1 && matches[0].name === ctx.token;
+        if (matches.length > 0 && !exactOnly) {
+          setAcItems(matches);
+          setAcSelectedIdx(0);
+          setAcSpan({ start: ctx.start, end: cursorPos });
+          setAcOpen(true);
+          return;
+        }
+      }
+      setAcOpen(false);
+    },
+    [],
+  );
+
+  const applyAutocompleteItem = useCallback(
+    (entry: OrrnnApiEntry) => {
+      if (!activeScript) return;
+      const before = activeScript.source.slice(0, acSpan.start);
+      const after = activeScript.source.slice(acSpan.end);
+      const nextSource = `${before}${entry.name}${after}`;
+      const nextCursor = before.length + entry.name.length;
+      dirtyScriptIdsRef.current.add(activeScript.scriptId);
+      updateActiveScript({ source: nextSource, lastCompile: null, synced: false });
+      setAcOpen(false);
+      setHoverApiEntry(entry);
+      const el = textareaRef.current;
+      if (el) {
+        requestAnimationFrame(() => {
+          el.focus();
+          el.selectionStart = el.selectionEnd = nextCursor;
+        });
+      }
+    },
+    [acSpan.end, acSpan.start, activeScript, updateActiveScript],
+  );
+
   const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const target = e.currentTarget;
+    if ((e.ctrlKey || e.metaKey) && e.code === 'Space') {
+      e.preventDefault();
+      syncAutocompleteFromCursor(target.value, target.selectionStart, true);
+      return;
+    }
+    if (acOpen && acItems.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setAcSelectedIdx((prev) => (prev + 1) % acItems.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setAcSelectedIdx((prev) => (prev - 1 + acItems.length) % acItems.length);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setAcOpen(false);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        const item = acItems[acSelectedIdx] ?? acItems[0];
+        if (item) applyAutocompleteItem(item);
+        return;
+      }
+    }
     if (e.key === 'Tab') {
       e.preventDefault();
-      const target = e.currentTarget;
       const start = target.selectionStart;
       const end = target.selectionEnd;
       const nextSource = `${target.value.slice(0, start)}  ${target.value.slice(end)}`;
+      if (activeScript) dirtyScriptIdsRef.current.add(activeScript.scriptId);
       updateActiveScript({ source: nextSource, lastCompile: null, synced: false });
       requestAnimationFrame(() => {
         target.selectionStart = target.selectionEnd = start + 2;
@@ -795,13 +1348,31 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
             type="text"
             aria-label={tr('Script name')}
             value={activeScript?.name ?? ''}
-            onChange={(e) => updateActiveScript({ name: e.currentTarget.value, synced: false })}
+            onChange={(e) => {
+              if (activeScript) dirtyScriptIdsRef.current.add(activeScript.scriptId);
+              updateActiveScript({ name: e.currentTarget.value, synced: false });
+            }}
             className="h-7 w-48 min-w-0 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-elevated)] px-2 text-[12px] font-medium text-[var(--text-primary)] focus:border-[var(--color-info)] focus:outline-none"
           />
           {compiledManifest && (
             <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
               <Layers className="h-3 w-3" aria-hidden="true" />
               {compiledManifest.mode} · {compiledManifest.overlay ? tr('Overlay (Pane 0)') : tr('Sub-Pane')}
+            </span>
+          )}
+          {activeLocalBot && (
+            <span
+              data-testid="orrnn-local-bot-badge"
+              title={tr('Local MT5 bot attached to chart')}
+              className={`inline-flex items-center gap-1 rounded-[var(--radius-sm)] border px-2 py-0.5 text-[10px] font-medium ${
+                algoTradingEnabled
+                  ? 'border-[var(--color-profit)] bg-[var(--color-profit-dimmer)] text-[var(--color-profit)]'
+                  : 'border-[var(--color-warning)] bg-[var(--color-warning-dim)] text-[var(--color-warning)]'
+              }`}
+            >
+              <Bot className="h-3 w-3" aria-hidden="true" />
+              {activeLocalBot.symbol} {activeLocalBot.timeframe} ·{' '}
+              {algoTradingEnabled ? tr('Algo ON') : tr('Algo OFF')}
             </span>
           )}
         </div>
@@ -814,6 +1385,16 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             {tr('New')}
+          </button>
+
+          <button
+            type="button"
+            data-testid="orrnn-new-bot-btn"
+            onClick={handleCreateBot}
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-tertiary)]"
+          >
+            <Bot className="h-3.5 w-3.5 text-[var(--color-info)]" aria-hidden="true" />
+            {tr('New Bot')}
           </button>
 
           <button
@@ -832,12 +1413,33 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
 
           <button
             type="button"
+            data-testid="orrnn-save-local-btn"
+            title={tr('Compile & Save .orrnn + .rx5 locally (Ctrl+S)')}
             onClick={() => void handleSaveSync()}
             disabled={isSyncing}
             className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-tertiary)] disabled:opacity-50"
           >
             <Save className="h-3.5 w-3.5" aria-hidden="true" />
-            {tr('Save / Sync')}
+            {tr('Save Local')}
+          </button>
+
+          <button
+            type="button"
+            data-testid="orrnn-data-folder-btn"
+            title={tr('Open local Orrnn data folder')}
+            onClick={() => {
+              void openLocalDataFolder(folderForScriptMode(activeScriptMode)).then((res) => {
+                if (res?.message) {
+                  setStatusMessage(res.message);
+                } else if (res?.path) {
+                  setStatusMessage(`Local data folder: ${res.path}`);
+                }
+              });
+            }}
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-tertiary)]"
+          >
+            <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            {tr('Data Folder')}
           </button>
 
           <button
@@ -860,6 +1462,51 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
           >
             <Play className="h-3.5 w-3.5 text-[var(--color-profit)]" aria-hidden="true" />
             {tr('Apply to Chart')}
+          </button>
+
+          <button
+            type="button"
+            data-testid="orrnn-remove-chart-btn"
+            onClick={() => void handleRemoveFromChart()}
+            disabled={!activeChartInstance || isRemovingFromChart}
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-loss)] bg-[var(--color-loss-dimmer)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-quaternary)] disabled:opacity-40"
+          >
+            <Trash2 className="h-3.5 w-3.5 text-[var(--color-loss)]" aria-hidden="true" />
+            {tr('Remove from Chart')}
+          </button>
+
+          {activeScriptMode === 'algo' && (
+            <button
+              type="button"
+              data-testid="orrnn-run-local-btn"
+              title={tr('Run signed .rx5 locally on active chart (MT5 mode, zero server upload)')}
+              onClick={() => void handleRunLocalBot()}
+              disabled={isAttachingLocal}
+              className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-profit)] bg-[var(--color-profit-dimmer)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-quaternary)] disabled:opacity-50"
+            >
+              {isAttachingLocal ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--color-profit)]" aria-hidden="true" />
+              ) : (
+                <Play className="h-3.5 w-3.5 text-[var(--color-profit)]" aria-hidden="true" />
+              )}
+              {tr('Run Local (MT5)')}
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="orrnn-deploy-bot-btn"
+            title={tr('Optional: Upload signed .rx5 to 24/7 server runner (rtx5-algo)')}
+            onClick={() => void handleDeployBot()}
+            disabled={isDeployingBot}
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-warning)] bg-[var(--color-warning-dim)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-quaternary)] disabled:opacity-50"
+          >
+            {isDeployingBot ? (
+              <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--color-warning)]" aria-hidden="true" />
+            ) : (
+              <Bot className="h-3.5 w-3.5 text-[var(--color-warning)]" aria-hidden="true" />
+            )}
+            {tr('Deploy 24/7')}
           </button>
         </div>
       </div>
@@ -925,13 +1572,23 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
               aria-label={tr('Orrnn source editor')}
               spellCheck={false}
               value={activeScript?.source ?? ''}
-              onChange={(e) =>
+              onChange={(e) => {
+                const nextValue = e.currentTarget.value;
+                const cursor = e.currentTarget.selectionStart;
+                if (activeScript) dirtyScriptIdsRef.current.add(activeScript.scriptId);
                 updateActiveScript({
-                  source: e.currentTarget.value,
+                  source: nextValue,
                   lastCompile: null,
                   synced: false,
-                })
-              }
+                });
+                syncAutocompleteFromCursor(nextValue, cursor, false);
+              }}
+              onClick={(e) => syncAutocompleteFromCursor(e.currentTarget.value, e.currentTarget.selectionStart, false)}
+              onKeyUp={(e) => {
+                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || (!acOpen && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))) {
+                  syncAutocompleteFromCursor(e.currentTarget.value, e.currentTarget.selectionStart, false);
+                }
+              }}
               onKeyDown={handleEditorKeyDown}
               onScroll={(e) => {
                 if (gutterRef.current) {
@@ -941,7 +1598,52 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
               style={{ fontFamily: 'var(--font-mono)' }}
               className="h-full w-full flex-1 resize-none border-0 bg-transparent px-3 py-2 text-[12px] leading-[18px] text-[var(--text-primary)] focus:outline-none select-text"
             />
+            {acOpen && acItems.length > 0 && (
+              <div
+                role="listbox"
+                aria-label={tr('Orrnn autocomplete')}
+                data-testid="orrnn-autocomplete-popup"
+                className="absolute bottom-2 left-12 z-20 max-h-48 w-96 overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-elevated)] py-1 shadow-lg"
+              >
+                {acItems.map((item, idx) => {
+                  const isSel = idx === acSelectedIdx;
+                  return (
+                    <button
+                      key={item.name}
+                      type="button"
+                      role="option"
+                      aria-selected={isSel}
+                      onMouseDown={(ev) => {
+                        ev.preventDefault();
+                        applyAutocompleteItem(item);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 px-2.5 py-1 text-left text-[11px] ${
+                        isSel
+                          ? 'bg-[var(--bg-quaternary)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span style={{ fontFamily: 'var(--font-mono)' }} className="font-medium text-[var(--color-info)]">
+                        {item.name}
+                      </span>
+                      <span className="truncate text-[10px] text-[var(--text-tertiary)]">{item.summary}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
+          {hoverApiEntry && (
+            <div
+              data-testid="orrnn-api-hint"
+              className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-primary)] bg-[var(--bg-secondary)] px-3 py-1 text-[10px]"
+            >
+              <span style={{ fontFamily: 'var(--font-mono)' }} className="truncate font-medium text-[var(--color-info)]">
+                {hoverApiEntry.signature}
+              </span>
+              <span className="truncate text-[var(--text-secondary)]">{hoverApiEntry.summary}</span>
+            </div>
+          )}
 
           {/* Draggable Horizontal Splitter */}
           <div

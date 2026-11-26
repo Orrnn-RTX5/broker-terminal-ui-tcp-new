@@ -31,11 +31,21 @@ export {
   type RenderedPrimitiveSnapshot,
   type ResolvedOrrnnColor,
 } from './orrnnIndicatorHost';
-export { compileOrrnnSource, OBC_MAGIC, Op, MARKET_FIELDS } from './orrnnCompilerCore';
-export { OrrnnIndicatorVm } from './orrnnVmCore';
+export {
+  compileOrrnnSource,
+  OBC_MAGIC,
+  Op,
+  MARKET_FIELDS,
+  ACCOUNT_FIELDS,
+  type CompiledBytecodeProgram,
+  type CompiledFunctionMeta,
+} from './orrnnCompilerCore';
+export { OrrnnVm, OrrnnIndicatorVm, OrrnnStrategyVm, OrrnnAlgoVm, type OrrnnVmPolicy } from './orrnnVmCore';
 export {
   encodeRx5Package,
   decodeAndVerifyRx5,
+  decodeAndVerifyRx5Async,
+  ed25519VerifyAsync,
   encodeCanonicalCbor,
   decodeCanonicalCbor,
   castagnoliCrc32c,
@@ -43,5 +53,41 @@ export {
   sha256Hex,
   RX5_MAGIC,
   RX5_MAX_PACKAGE_BYTES,
+  RX5_FLAG_PROTECTED,
+  RX5_FLAG_SERVER_ONLY,
 } from './orrnnRx5Codec';
+export {
+  ORRNN_API_CATALOG,
+  extractCursorTokenContext,
+  matchOrrnnAutocomplete,
+  type OrrnnApiEntry,
+  type CursorTokenContext,
+} from './orrnnApiCatalog';
+export {
+  signRx5PackageBytes,
+  type SignedRx5Result,
+} from './orrnnRx5Sign';
+export {
+  LOCAL_ORRNN_CHANGED_EVENT,
+  folderForScriptMode,
+  notifyLocalOrrnnChanged,
+  getLocalOrrnnInfo,
+  listLocalOrrnnScripts,
+  saveLocalOrrnnScript,
+  readLocalRx5Bytes,
+  deleteLocalOrrnnScript,
+  openLocalDataFolder,
+  type LocalOrrnnFolder,
+  type LocalOrrnnScriptEntry,
+  type LocalOrrnnDataInfo,
+} from './orrnnLocalStorage';
+export {
+  LocalAlgoRunnerManager,
+  localAlgoRunner,
+  buildLocalBotKey,
+  type LocalBotLogEntry,
+  type LocalAttachedBotState,
+  type AttachLocalBotInput,
+  type LocalAlgoRunnerDeps,
+} from './localAlgoRunner';
 export * from './orrnnTypes';

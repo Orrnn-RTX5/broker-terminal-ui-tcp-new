@@ -34,7 +34,6 @@ import {
 } from '../features/orrnn-editor/orrnnCompilerService';
 import type { OrrnnIndicatorHost } from '../features/orrnn-editor/orrnnIndicatorHost';
 import type { UserScriptRecord } from '../features/orrnn-editor/orrnnTypes';
-import type { VisualReplayController } from '../features/visual-replay/VisualReplayController';
 import type {
   BulkCancelOrdersAction,
   CancelOrderAction,
@@ -94,8 +93,7 @@ const MemoJournalTab = memo(JournalTab);
 const LazyOrrnnEditorPanel = lazy(() => import('../features/orrnn-editor/OrrnnEditorPanel').then(module => ({ default: module.OrrnnEditorPanel })));
 const LazyStrategyTesterPanel = lazy(() => import('../features/strategy-tester/components/StrategyTesterPanel').then(module => ({ default: module.StrategyTesterPanel })));
 const LazyOptimizationPanel = lazy(() => import('../features/strategy-tester/optimization/OptimizationPanel').then(module => ({ default: module.OptimizationPanel })));
-const LazyVisualReplayToolbar = lazy(() => import('../features/visual-replay/VisualReplayToolbar').then(module => ({ default: module.VisualReplayToolbar })));
-const LazyVisualReplayBottomTabs = lazy(() => import('../features/visual-replay/VisualReplayBottomTabs').then(module => ({ default: module.VisualReplayBottomTabs })));
+const LazyVisualReplayDockTab = lazy(() => import('../features/strategy-tester/components/VisualReplayDockTab').then(module => ({ default: module.VisualReplayDockTab })));
 const LazyLiveBotsPanel = lazy(() => import('../features/live-bots/LiveBotsPanel').then(module => ({ default: module.LiveBotsPanel })));
 
 const HIDDEN_TAB_ROWS: never[] = [];
@@ -520,7 +518,10 @@ export function BottomDock({
                     aria-hidden={activeTab !== 'Script Editor'}
                 >
                     <RetainedLazyFeature active={activeTab === 'Script Editor'}>
-                        <ScriptEditorDockTab pendingLaunch={pendingEditorScript} />
+                        <ScriptEditorDockTab
+                            pendingLaunch={pendingEditorScript}
+                            onBotDeployed={() => setActiveTab('Live Bots')}
+                        />
                     </RetainedLazyFeature>
                 </div>
 
@@ -687,8 +688,10 @@ export { ToolboxTab };
 
 const ScriptEditorDockTab = memo(function ScriptEditorDockTab({
     pendingLaunch,
+    onBotDeployed,
 }: {
     pendingLaunch: PendingOrrnnScriptLaunch | null;
+    onBotDeployed?: () => void;
 }) {
     const [activeBridge, setActiveBridge] = useState<ChartIndicatorBridge | null>(() => getActiveChartIndicatorBridge());
     const [compilerService, setCompilerService] = useState<OrrnnCompilerService | null>(null);
@@ -821,6 +824,7 @@ const ScriptEditorDockTab = memo(function ScriptEditorDockTab({
                 symbol={symbol}
                 timeframe={timeframe}
                 initialScripts={initialScripts}
+                onBotDeployed={() => onBotDeployed?.()}
             />
         </Suspense>
     );
@@ -856,6 +860,13 @@ const StrategyTesterDockTab = memo(function StrategyTesterDockTab({
     const tr = useUiTranslation();
     const manifest = useTesterSessionStore((state) => state.manifest);
     const config = useTesterSessionStore((state) => state.config);
+    const optimizationProgress = useTesterSessionStore((state) => state.optimizationProgress);
+    const optimizationResults = useTesterSessionStore((state) => state.optimizationResults);
+    const optAbortRef = useRef<AbortController | null>(null);
+    useEffect(() => () => {
+        optAbortRef.current?.abort();
+        optAbortRef.current = null;
+    }, []);
     const marketWatchSymbols = useMemo(() => {
         const state = typeof useAppStore.getState === 'function' ? useAppStore.getState() : null;
         const keys = state?.ticks ? Object.keys(state.ticks) : [];
@@ -869,14 +880,18 @@ const StrategyTesterDockTab = memo(function StrategyTesterDockTab({
     return (
         <Suspense fallback={null}>
             <LazyStrategyTesterPanel
+                onLoadRx5File={(bytes) => {
+                    useTesterSessionStore.getState().importRx5ManifestBytes(bytes);
+                }}
                 onStartRun={(nextConfig) => {
                     const testerStore = useTesterSessionStore.getState();
                     testerStore.setStatus('running');
+                    testerStore.setReplayFrames([]);
                     testerStore.setProgress({
                         completedBars: 0,
                         totalBars: 0,
                         pct: 0,
-                        phaseLabel: 'Queued',
+                        phaseLabel: 'Compiling & loading OBC1 VM…',
                     });
                     testerStore.appendJournal({
                         timeMs: Date.now(),
@@ -888,6 +903,62 @@ const StrategyTesterDockTab = memo(function StrategyTesterDockTab({
                         testerStore.setVisualModeActive(true);
                         onSwitchToVisualReplay();
                     }
+                    void import('../features/strategy-tester/services/strategyTesterRunner')
+                        .then(({ runStrategyBacktest }) =>
+                            runStrategyBacktest({
+                                config: nextConfig,
+                                inputs: useTesterSessionStore.getState().inputs,
+                                rx5Bytes: useTesterSessionStore.getState().rx5Bytes,
+                                collectReplayFrames: nextConfig.visualMode,
+                                onProgress: (info) => {
+                                    useTesterSessionStore.getState().setProgress(info);
+                                },
+                                isCancelled: () => useTesterSessionStore.getState().status === 'cancelled',
+                            }),
+                        )
+                        .then((result) => {
+                            const st = useTesterSessionStore.getState();
+                            if (st.status === 'cancelled') return;
+                            st.updateConfig({
+                                scriptTitle: result.scriptTitle,
+                                rx5Sha256: result.rx5Sha256,
+                            });
+                            st.setResults({
+                                report: result.report,
+                                equityCurve: result.equityCurve,
+                                deals: result.deals,
+                                orders: result.orders,
+                                replayFrames: result.replayFrames,
+                            });
+                            st.setProgress({
+                                completedBars: result.report.barsCount,
+                                totalBars: result.report.barsCount,
+                                pct: 100,
+                                ticksProcessed: result.report.ticksCount,
+                                elapsedMs: result.report.elapsedMs,
+                                phaseLabel: 'Completed',
+                            });
+                            st.appendJournal({
+                                timeMs: Date.now(),
+                                level: 'trade',
+                                source: 'StrategyTester',
+                                message: `Completed "${result.scriptTitle}": ${result.report.totalTrades} trades, Net Profit ${result.report.totalNetProfit.toFixed(2)} ${result.report.depositCurrency}, PF ${result.report.profitFactor.toFixed(2)} (${result.report.elapsedMs}ms)`,
+                            });
+                            if (!nextConfig.visualMode) {
+                                st.setActiveTab('overview');
+                            }
+                        })
+                        .catch((err) => {
+                            const msg = err instanceof Error ? err.message : String(err);
+                            const st = useTesterSessionStore.getState();
+                            st.setStatus('error', msg);
+                            st.appendJournal({
+                                timeMs: Date.now(),
+                                level: 'error',
+                                source: 'StrategyTester',
+                                message: `Backtest error: ${msg}`,
+                            });
+                        });
                 }}
                 onStopRun={() => {
                     useTesterSessionStore.getState().setStatus('cancelled');
@@ -897,12 +968,85 @@ const StrategyTesterDockTab = memo(function StrategyTesterDockTab({
                         manifest={optimizationManifest}
                         dateBounds={{ from: config.dateFrom, to: config.dateTo }}
                         marketWatchSymbols={marketWatchSymbols}
+                        progress={optimizationProgress ?? undefined}
+                        results={optimizationResults}
                         onStartOptimization={(optConfig) => {
-                            useTesterSessionStore.getState().appendJournal({
+                            if (!optConfig.valid) return;
+                            optAbortRef.current?.abort();
+                            const abortController = new AbortController();
+                            optAbortRef.current = abortController;
+
+                            const testerStore = useTesterSessionStore.getState();
+                            testerStore.setOptimizationResults([]);
+                            testerStore.setOptimizationProgress({
+                                phase: 'running_cpu',
+                                completedPasses: 0,
+                                totalPasses: Math.max(1, optConfig.totalCombinations),
+                                elapsedMs: 0,
+                                dedupCacheHits: 0,
+                            });
+                            testerStore.appendJournal({
                                 timeMs: Date.now(),
                                 level: 'info',
                                 source: 'Optimization',
-                                message: `Queued ${optConfig.optimizationMode} optimization (${optConfig.computeBackend}, forward=${optConfig.forwardSplit}, passes=${optConfig.totalCombinations})`,
+                                message: `Started ${optConfig.optimizationMode} optimization (${optConfig.computeBackend}, criterion=${optConfig.fitnessCriterion}, forward=${optConfig.forwardSplit}, combos=${optConfig.totalCombinations})`,
+                            });
+
+                            void import('../features/strategy-tester/services/optimizationRunner')
+                                .then(({ runStrategyOptimization }) => {
+                                    const snapshot = useTesterSessionStore.getState();
+                                    return runStrategyOptimization({
+                                        testerConfig: snapshot.config,
+                                        optConfig,
+                                        inputs: snapshot.inputs,
+                                        rx5Bytes: snapshot.rx5Bytes,
+                                        marketWatchSymbols,
+                                        signal: abortController.signal,
+                                        onProgress: (prog, resultsSnapshot) => {
+                                            const st = useTesterSessionStore.getState();
+                                            st.setOptimizationProgress(prog);
+                                            st.setOptimizationResults(resultsSnapshot);
+                                        },
+                                    });
+                                })
+                                .then((optRes) => {
+                                    const st = useTesterSessionStore.getState();
+                                    st.setOptimizationProgress(optRes.progress);
+                                    st.setOptimizationResults(optRes.results);
+                                    st.appendJournal({
+                                        timeMs: Date.now(),
+                                        level: optRes.cancelled ? 'warn' : 'trade',
+                                        source: 'Optimization',
+                                        message: optRes.cancelled
+                                            ? `Cancelled optimization after ${optRes.results.length} passes (${optRes.progress.elapsedMs}ms)`
+                                            : `Completed ${optRes.results.length} optimization passes in ${optRes.progress.elapsedMs}ms (dedup hits: ${optRes.progress.dedupCacheHits ?? 0})`,
+                                    });
+                                })
+                                .catch((err) => {
+                                    const msg = err instanceof Error ? err.message : String(err);
+                                    const st = useTesterSessionStore.getState();
+                                    st.setOptimizationProgress({
+                                        phase: 'error',
+                                        completedPasses: st.optimizationProgress?.completedPasses ?? 0,
+                                        totalPasses: st.optimizationProgress?.totalPasses ?? 1,
+                                        elapsedMs: st.optimizationProgress?.elapsedMs ?? 0,
+                                        errorMessage: msg,
+                                    });
+                                    st.appendJournal({
+                                        timeMs: Date.now(),
+                                        level: 'error',
+                                        source: 'Optimization',
+                                        message: `Optimization error: ${msg}`,
+                                    });
+                                });
+                        }}
+                        onCancelOptimization={() => {
+                            optAbortRef.current?.abort();
+                            useTesterSessionStore.getState().appendJournal({
+                                timeMs: Date.now(),
+                                level: 'warn',
+                                source: 'Optimization',
+                                message: 'Optimization cancel requested by user',
                             });
                         }}
                         onApplyPass={(pass) => {
@@ -925,53 +1069,9 @@ const VisualReplayDockTab = memo(function VisualReplayDockTab({
 }: {
     onCloseReplay: () => void;
 }) {
-    const symbol = useTesterSessionStore((state) => state.config.symbol || 'EURUSD');
-    const timeframe = useTesterSessionStore((state) => state.config.timeframe || 'M15');
-    const [controller, setController] = useState<VisualReplayController | null>(null);
-
-    useEffect(() => {
-        let disposed = false;
-        let instance: VisualReplayController | null = null;
-        void import('../features/visual-replay/VisualReplayController').then(({ VisualReplayController: ControllerCtor }) => {
-            if (disposed) return;
-            const cfg = useTesterSessionStore.getState().config;
-            instance = new ControllerCtor({
-                symbol: cfg.symbol || 'EURUSD',
-                timeframe: cfg.timeframe || 'M15',
-            });
-            setController(instance);
-        });
-        return () => {
-            disposed = true;
-            instance?.dispose();
-            setController(null);
-        };
-    }, []);
-
-    useEffect(() => {
-        controller?.setSessionMetadata(symbol, timeframe);
-    }, [controller, symbol, timeframe]);
-
-    if (!controller) return null;
-
     return (
         <Suspense fallback={null}>
-            <div
-                className="flex h-full min-h-0 flex-col"
-                style={{ backgroundColor: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
-            >
-                <div style={{ borderBottom: '1px solid var(--border-primary)' }}>
-                    <LazyVisualReplayToolbar
-                        controller={controller}
-                        symbol={symbol}
-                        timeframe={timeframe}
-                        onClose={onCloseReplay}
-                    />
-                </div>
-                <div className="min-h-0 flex-1 overflow-hidden">
-                    <LazyVisualReplayBottomTabs controller={controller} />
-                </div>
-            </div>
+            <LazyVisualReplayDockTab onCloseReplay={onCloseReplay} />
         </Suspense>
     );
 });

@@ -32,20 +32,27 @@ import {
   type IndicatorWorkerClientPort,
 } from './orrnnIndicatorHost';
 import {
+  RX5_FLAG_SERVER_ONLY,
   RX5_MAGIC,
   RX5_MAX_PACKAGE_BYTES,
+  RX5_SIGNING_DOMAIN,
   decodeAndVerifyRx5,
+  decodeCanonicalCbor,
+  encodeCanonicalCbor,
   encodeRx5Package,
   sha256Bytes,
 } from './orrnnRx5Codec';
+import { signRx5PackageBytes } from './orrnnRx5Sign';
 import {
+  HOST_MAX_GAS_PER_BAR,
+  HOST_MAX_HEAP_BYTES,
   PermissionDeniedError,
   SignatureVerificationError,
   type BarInput,
   type Rx5Manifest,
   type WorkspaceSyncDelta,
 } from './orrnnTypes';
-import { OrrnnIndicatorVm } from './orrnnVmCore';
+import { OrrnnAlgoVm, OrrnnIndicatorVm } from './orrnnVmCore';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -708,12 +715,15 @@ plot(ta.sma(close, len))
     const ownedFiles = [
       'src/features/orrnn-editor/orrnnTypes.ts',
       'src/features/orrnn-editor/orrnnRx5Codec.ts',
+      'src/features/orrnn-editor/orrnnRx5Sign.ts',
       'src/features/orrnn-editor/orrnnCompilerCore.ts',
+      'src/features/orrnn-editor/orrnnVmBuiltins.ts',
       'src/features/orrnn-editor/orrnnVmCore.ts',
       'src/features/orrnn-editor/orrnnCompilerService.ts',
       'src/features/orrnn-editor/orrnnIndicatorHost.ts',
       'src/features/orrnn-editor/OrrnnEditorPanel.tsx',
       'src/features/orrnn-editor/IndicatorInputsDialog.tsx',
+      'src/features/orrnn-editor/orrnnApiCatalog.ts',
       'src/features/orrnn-editor/index.ts',
       'src/workers/orrnn-compiler.worker.ts',
       'src/workers/orrnn-indicator.worker.ts',
@@ -1332,5 +1342,782 @@ draw.line("ln_na", x1 = time, y1 = low, x2 = time, y2 = high, color = c_na)
 
     expect(lineToCalls).toHaveLength(1);
     expect(lineToCalls[0].x).toBe(800);
+  });
+
+  it('signs .rx5 packages with WebCrypto Ed25519 signature over RX5-PKG-V1| || ContentSHA256', async () => {
+    const compiled = compileOrrnnSource(`//@orrnn=1
+algo("Ed25519 Signed Bot", overlay = true, max_bars_back = 200)
+let fast = ta.ema(close, 9)
+let slow = ta.ema(close, 21)
+if ta.crossover(fast, slow) and position.size <= 0 {
+  trade.buy(lots = 0.01, comment = "Long")
+}
+`);
+    expect(compiled.ok && compiled.rx5Bytes).toBeTruthy();
+
+    const signedResult = await signRx5PackageBytes(compiled.rx5Bytes!);
+    expect(signedResult.signed).toBe(true);
+    const decoded = decodeAndVerifyRx5(signedResult.rx5Bytes);
+    expect(decoded.manifest.mode).toBe('algo');
+    expect(decoded.manifest.permissions.place_orders).toBe(true);
+
+    const domain = new TextEncoder().encode(RX5_SIGNING_DOMAIN);
+    const msg = new Uint8Array(domain.length + decoded.contentSha256.length);
+    msg.set(domain, 0);
+    msg.set(decoded.contentSha256, domain.length);
+
+    const importedPub = await crypto.subtle.importKey(
+      'raw',
+      new Uint8Array(decoded.authorPubKey),
+      { name: 'Ed25519' },
+      false,
+      ['verify'],
+    );
+    const verified = await crypto.subtle.verify(
+      'Ed25519',
+      importedPub,
+      new Uint8Array(decoded.authorSig),
+      msg,
+    );
+    expect(verified).toBe(true);
+  });
+
+  it('creates starter algo bots, deploys Ed25519-signed bots to workspace, and rejects non-algo scripts', async () => {
+    const compMock = createMockCompilerWorker();
+    const indMock = createMockIndicatorWorker();
+    cleanups.push(compMock.cleanup, indMock.cleanup);
+
+    const compilerSvc = new OrrnnCompilerService(() => compMock.port);
+    const host = new OrrnnIndicatorHost(() => indMock.port);
+    cleanups.push(() => compilerSvc.dispose(), () => host.dispose());
+
+    const callOrder: string[] = [];
+    const upsertScript = vi.fn(async (input: Record<string, unknown>) => {
+      callOrder.push(`script:${String(input.mode)}`);
+      return {
+        script_id: String(input.script_id),
+        broker_id: 'gamma',
+        account_login: 200007,
+        name: String(input.name),
+        mode: input.mode as 'algo',
+        source_orrnn: String(input.source_orrnn),
+        rx5_sha256: String(input.rx5_sha256),
+        version: 1,
+        updated_at: '2026-11-25T18:00:00Z',
+      };
+    });
+    const fakeSync = {
+      getSnapshot: vi.fn(async () => ({ rev: 1, scripts: [], indicators: [] })),
+      getChanges: vi.fn(async () => ({ rev: 1, changes: [] })),
+      upsertScript,
+      fetchScriptRx5: vi.fn(),
+      deleteScript: vi.fn(async () => undefined),
+      upsertIndicator: vi.fn(),
+      deleteIndicator: vi.fn(async () => undefined),
+      subscribe: vi.fn(() => () => undefined),
+    };
+    const upsertBot = vi.fn(async (botId: string, payload: Record<string, unknown>) => {
+      callOrder.push('bot');
+      return {
+        bot_id: botId,
+        broker_id: 'gamma',
+        account_login: 200007,
+        script_id: String(payload.script_id),
+        script_name: 'Custom Bot 4',
+        rx5_sha256: String(payload.rx5_sha256),
+        symbol: String(payload.symbol),
+        timeframe: String(payload.timeframe),
+        inputs_json: (payload.inputs_json ?? {}) as Record<string, unknown>,
+        risk_limits_json: (payload.risk_limits_json ?? {}) as Record<string, unknown>,
+        status: 'stopped' as const,
+        magic_number: Number(payload.magic_number),
+        runner_epoch: 1,
+        entity_rev: 1,
+        updated_at: '2026-11-25T18:00:00Z',
+      };
+    });
+    const onBotDeployed = vi.fn();
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+
+    await act(async () => {
+      root.render(
+        React.createElement(OrrnnEditorPanel, {
+          compilerService: compilerSvc,
+          indicatorHost: host,
+          syncService: fakeSync as never,
+          liveBotsAdapter: { upsertBot },
+          symbol: 'XAUUSD',
+          timeframe: 'M1',
+          onBotDeployed,
+        }),
+      );
+    });
+
+    // Default script is indicator(...) mode -> Deploy Bot must reject cleanly
+    const deployBtn = container.querySelector('[data-testid="orrnn-deploy-bot-btn"]') as HTMLButtonElement;
+    await act(async () => {
+      deployBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Only algo(...) scripts can be deployed');
+    });
+    expect(upsertBot).not.toHaveBeenCalled();
+
+    // Create a starter algo bot and deploy it
+    const newBotBtn = container.querySelector('[data-testid="orrnn-new-bot-btn"]') as HTMLButtonElement;
+    await act(async () => {
+      newBotBtn.click();
+    });
+    await act(async () => {
+      deployBtn.click();
+    });
+
+    await vi.waitFor(() => {
+      expect(upsertBot).toHaveBeenCalledTimes(1);
+    });
+    expect(callOrder).toEqual(['script:algo', 'bot']);
+    expect(onBotDeployed).toHaveBeenCalledTimes(1);
+    const [, botPayload] = upsertBot.mock.calls[0];
+    expect(botPayload.symbol).toBe('XAUUSD');
+    expect(botPayload.timeframe).toBe('M1');
+    expect(botPayload.base_entity_rev).toBe(0);
+    expect(botPayload.magic_number).toBeGreaterThanOrEqual(100000);
+    expect(container.textContent).toContain('Deployed bot');
+  });
+
+  it('removes an applied custom .orrnn indicator via Remove from Chart', async () => {
+    const compMock = createMockCompilerWorker();
+    const indMock = createMockIndicatorWorker();
+    cleanups.push(compMock.cleanup, indMock.cleanup);
+
+    const compilerSvc = new OrrnnCompilerService(() => compMock.port);
+    const host = new OrrnnIndicatorHost(() => indMock.port);
+    const { chart, baseSeries } = createMockLwcChart();
+    host.setChart(chart, baseSeries);
+    host.setBars(generateBars(50));
+    cleanups.push(() => compilerSvc.dispose(), () => host.dispose());
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+
+    await act(async () => {
+      root.render(
+        React.createElement(OrrnnEditorPanel, {
+          compilerService: compilerSvc,
+          indicatorHost: host,
+          symbol: 'EURUSD',
+          timeframe: 'M1',
+        }),
+      );
+    });
+
+    const removeBtn = container.querySelector('[data-testid="orrnn-remove-chart-btn"]') as HTMLButtonElement;
+    const applyBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Apply to Chart'),
+    )!;
+    expect(removeBtn.disabled).toBe(true);
+
+    await act(async () => {
+      applyBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(host.getIndicators()).toHaveLength(1);
+      expect(removeBtn.disabled).toBe(false);
+    });
+
+    await act(async () => {
+      removeBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(host.getIndicators()).toHaveLength(0);
+      expect(removeBtn.disabled).toBe(true);
+      expect(container.textContent).toContain('Removed');
+    });
+  });
+
+  it('executes SMC Lite with arrays, loops, dynamic boxes/lines/labels/tables, draw.delete cleanup, rollback, and browser rendering', async () => {
+    const smcSource = `//@orrnn=1
+indicator("SMC Lite (Clean-Room)", overlay = true, max_bars_back = 500)
+
+const MAX_OBS: int = 3
+const MAX_FVGS: int = 4
+
+let swingLeft = input.int(2, title = "Swing Left", min = 1, max = 20)
+let swingRight = input.int(2, title = "Swing Right", min = 1, max = 20)
+let showFvg = input.bool(true, title = "Show FVGs")
+
+state {
+    let lastSwingHigh = 0.0
+    let lastSwingLow = 0.0
+    let lastSwingHighTime = 0.0
+    let lastSwingLowTime = 0.0
+    let hasSwingHigh = false
+    let hasSwingLow = false
+    let trend = 0
+    let bosCount = 0
+    let chochCount = 0
+    let obBoxes = array.new_box()
+    let obTops = array.new_float()
+    let obBots = array.new_float()
+    let obDirs = array.new_int()
+    let fvgBoxes = array.new_box()
+    let fvgTops = array.new_float()
+    let fvgBots = array.new_float()
+    let fvgDirs = array.new_int()
+}
+
+let ph = ta.pivothigh(high, swingLeft, swingRight)
+let pl = ta.pivotlow(low, swingLeft, swingRight)
+
+if not na(ph) {
+    lastSwingHigh = ph
+    lastSwingHighTime = time[swingRight]
+    hasSwingHigh = true
+}
+if not na(pl) {
+    lastSwingLow = pl
+    lastSwingLowTime = time[swingRight]
+    hasSwingLow = true
+}
+
+if hasSwingHigh and close > lastSwingHigh {
+    let isChoch = trend < 0
+    if isChoch {
+        chochCount += 1
+        line.new(nz(lastSwingHighTime, time), lastSwingHigh, time, lastSwingHigh, "none", color.purple, "dashed", 2)
+        label.new(time, high, "CHoCH Bull", color.purple, "label_down", color.white, "small")
+        alert("SMC CHoCH Bullish", "Price broke structure above swing high")
+    } else {
+        bosCount += 1
+        line.new(nz(lastSwingHighTime, time), lastSwingHigh, time, lastSwingHigh, "none", color.green, "solid", 2)
+        label.new(time, high, "BOS Bull", color.green, "label_down", color.white, "small")
+        alert("SMC BOS Bullish", "Continuation break of structure")
+    }
+    trend = 1
+    hasSwingHigh = false
+    let obTop = nz(high[1], high)
+    let obBot = nz(low[1], low)
+    let obLeft = nz(time[1], time)
+    let ob = box.new(obLeft, obTop, time + 180, obBot, color.green, 1, "solid", "none", color.new(color.green, 82), "Bull OB")
+    array.push(obBoxes, ob)
+    array.push(obTops, obTop)
+    array.push(obBots, obBot)
+    array.push(obDirs, 1)
+    while array.size(obBoxes) > MAX_OBS {
+        let expiredOb = array.shift(obBoxes)
+        draw.delete(expiredOb)
+        array.shift(obTops)
+        array.shift(obBots)
+        array.shift(obDirs)
+    }
+}
+
+if hasSwingLow and close < lastSwingLow {
+    let isChoch = trend > 0
+    if isChoch {
+        chochCount += 1
+        line.new(nz(lastSwingLowTime, time), lastSwingLow, time, lastSwingLow, "none", color.purple, "dashed", 2)
+        label.new(time, low, "CHoCH Bear", color.purple, "label_up", color.white, "small")
+        alert("SMC CHoCH Bearish", "Price broke structure below swing low")
+    } else {
+        bosCount += 1
+        line.new(nz(lastSwingLowTime, time), lastSwingLow, time, lastSwingLow, "none", color.red, "solid", 2)
+        label.new(time, low, "BOS Bear", color.red, "label_up", color.white, "small")
+        alert("SMC BOS Bearish", "Continuation break of structure")
+    }
+    trend = -1
+    hasSwingLow = false
+    let obTop = nz(high[1], high)
+    let obBot = nz(low[1], low)
+    let obLeft = nz(time[1], time)
+    let ob = box.new(obLeft, obTop, time + 180, obBot, color.red, 1, "solid", "none", color.new(color.red, 82), "Bear OB")
+    array.push(obBoxes, ob)
+    array.push(obTops, obTop)
+    array.push(obBots, obBot)
+    array.push(obDirs, -1)
+    while array.size(obBoxes) > MAX_OBS {
+        let expiredOb = array.shift(obBoxes)
+        draw.delete(expiredOb)
+        array.shift(obTops)
+        array.shift(obBots)
+        array.shift(obDirs)
+    }
+}
+
+if showFvg and bar_index >= 2 {
+    if low > high[2] {
+        let fvg = box.new(time[2], low, time + 180, high[2], color.teal, 1, "dashed", "none", color.new(color.teal, 85), "Bull FVG")
+        array.push(fvgBoxes, fvg)
+        array.push(fvgTops, low)
+        array.push(fvgBots, high[2])
+        array.push(fvgDirs, 1)
+    } elif high < low[2] {
+        let fvg = box.new(time[2], low[2], time + 180, high, color.orange, 1, "dashed", "none", color.new(color.orange, 85), "Bear FVG")
+        array.push(fvgBoxes, fvg)
+        array.push(fvgTops, low[2])
+        array.push(fvgBots, high)
+        array.push(fvgDirs, -1)
+    }
+    while array.size(fvgBoxes) > MAX_FVGS {
+        let oldFvg = array.shift(fvgBoxes)
+        box.delete(oldFvg)
+        array.shift(fvgTops)
+        array.shift(fvgBots)
+        array.shift(fvgDirs)
+    }
+}
+
+let obIdx = array.size(obBoxes) - 1
+while obIdx >= 0 {
+    let dir = obDirs[obIdx]
+    let mitigated = (dir == 1 and low <= obBots[obIdx]) or (dir == -1 and high >= obTops[obIdx])
+    if mitigated {
+        let deadBox = array.remove(obBoxes, obIdx)
+        draw.delete(deadBox)
+        array.remove(obTops, obIdx)
+        array.remove(obBots, obIdx)
+        array.remove(obDirs, obIdx)
+    } else {
+        box.set_right(obBoxes[obIdx], time + 240)
+    }
+    obIdx -= 1
+}
+
+let fvgIdx = array.size(fvgBoxes) - 1
+while fvgIdx >= 0 {
+    let dir = fvgDirs[fvgIdx]
+    let filled = (dir == 1 and low <= fvgBots[fvgIdx]) or (dir == -1 and high >= fvgTops[fvgIdx])
+    if filled {
+        let deadFvg = array.remove(fvgBoxes, fvgIdx)
+        box.delete(deadFvg)
+        array.remove(fvgTops, fvgIdx)
+        array.remove(fvgBots, fvgIdx)
+        array.remove(fvgDirs, fvgIdx)
+    } else {
+        box.set_right(fvgBoxes[fvgIdx], time + 240)
+    }
+    fvgIdx -= 1
+}
+
+draw.table("smc_hud", "top_right", 2, 4, color.border, color.bg)
+draw.table_cell("smc_hud", 0, 0, "Bias", color.text)
+draw.table_cell("smc_hud", 1, 0, trend > 0 ? "BULLISH" : trend < 0 ? "BEARISH" : "NEUTRAL", trend > 0 ? color.green : trend < 0 ? color.red : color.gray)
+draw.table_cell("smc_hud", 0, 1, "BOS / CHoCH", color.text)
+draw.table_cell("smc_hud", 1, 1, str.format("{0} / {1}", bosCount, chochCount), color.info)
+draw.table_cell("smc_hud", 0, 2, "Active OBs", color.text)
+draw.table_cell("smc_hud", 1, 2, str.tostring(array.size(obBoxes)), color.warning)
+draw.table_cell("smc_hud", 0, 3, "Active FVGs", color.text)
+draw.table_cell("smc_hud", 1, 3, str.tostring(array.size(fvgBoxes)), color.teal)
+
+plot(hasSwingHigh ? lastSwingHigh : na, title = "SwingHigh", color = color.red)
+plot(hasSwingLow ? lastSwingLow : na, title = "SwingLow", color = color.green)
+`;
+    const smcProfile: Array<[number, number, number, number]> = [
+      [100.0, 102.0, 99.0, 101.0],
+      [101.0, 105.0, 100.5, 104.5],
+      [104.5, 108.0, 104.0, 106.0],
+      [106.0, 106.5, 103.0, 103.5],
+      [103.5, 104.0, 101.0, 101.5],
+      [101.5, 102.0, 97.0, 98.0],
+      [98.0, 101.5, 97.5, 101.0],
+      [101.0, 104.0, 100.5, 103.5],
+      [103.5, 110.5, 107.0, 109.5],
+      [109.5, 113.5, 111.0, 112.5],
+      [112.5, 114.0, 111.5, 113.0],
+      [113.0, 113.2, 110.0, 110.5],
+      [110.5, 111.0, 108.0, 108.5],
+      [108.5, 109.0, 105.0, 106.0],
+      [106.0, 107.0, 96.0, 96.2],
+      [96.2, 96.5, 92.0, 92.5],
+      [92.5, 93.0, 89.0, 90.0],
+      [90.0, 92.0, 89.5, 91.5],
+      [91.5, 94.0, 91.0, 93.5],
+      [93.5, 97.5, 93.0, 97.0],
+      [97.0, 115.0, 96.5, 114.5],
+    ];
+    const smcBars: BarInput[] = smcProfile.map(([open, high, low, close], i) => ({
+      time: 1700000000 + i * 60,
+      open,
+      high,
+      low,
+      close,
+      volume: 1000 + i * 50,
+      barIndex: i,
+      isBarClosed: true,
+      isRealtime: false,
+    }));
+
+    const compiled = compileOrrnnSource(smcSource, { scriptId: 'smc_lite' });
+    expect(compiled.ok && compiled.rx5Bytes).toBeTruthy();
+
+    const vm = new OrrnnIndicatorVm();
+    cleanups.push(() => vm.dispose());
+    vm.loadRx5Sync(compiled.rx5Bytes!);
+    for (let i = 0; i < smcBars.length - 1; i++) {
+      expect(vm.stepBar(smcBars[i]).ok).toBe(true);
+    }
+    // Unconfirmed tick rollback on last bar must not duplicate BOS/CHoCH labels or OB boxes
+    const lastBar = smcBars[smcBars.length - 1];
+    expect(vm.stepBar({ ...lastBar, close: lastBar.close + 2, high: lastBar.high + 2, isBarClosed: false }).ok).toBe(true);
+    expect(vm.stepBar(lastBar).ok).toBe(true);
+
+    const out = vm.getOutputs();
+    expect(out.labels.map((l) => l.text)).toEqual(['BOS Bull', 'CHoCH Bear', 'CHoCH Bull']);
+    expect(out.lines.length).toBeGreaterThanOrEqual(3);
+    expect(out.alerts.length).toBe(3);
+    // Old boxes mitigated & deleted via draw.delete / box.delete -> only unmitigated active zones remain
+    expect(out.boxes.length).toBeLessThanOrEqual(7);
+    expect(out.tables.find((t) => t.id === 'smc_hud')?.cells.find((c) => c.row === 0 && c.col === 1)?.text).toBe('BULLISH');
+
+    // Also host & render in OrrnnIndicatorHost + OrrnnDrawingsPrimitive
+    const indMock = createMockIndicatorWorker();
+    cleanups.push(indMock.cleanup);
+    const host = new OrrnnIndicatorHost(() => indMock.port);
+    cleanups.push(() => host.dispose());
+    const { chart, baseSeries } = createMockLwcChart();
+    host.setChart(chart, baseSeries);
+    host.setBars(smcBars);
+
+    const hosted = await host.addOrReplaceIndicator({
+      instanceId: 'smc-inst-1',
+      scriptId: 'smc_lite',
+      title: 'SMC Lite',
+      rx5Bytes: compiled.rx5Bytes!,
+    });
+    expect(hosted.outputs?.labels.map((l) => l.text)).toEqual(['BOS Bull', 'CHoCH Bear', 'CHoCH Bull']);
+    expect(hosted.outputs?.tables).toHaveLength(1);
+  });
+
+  it('renders fill, bgcolor, barcolor, polyline, and honors draw.delete_all cleanup on OrrnnDrawingsPrimitive', () => {
+    const src = `//@orrnn=1
+indicator("Visual Primitives", overlay = true)
+let p1 = plot(high, title = "Hi", color = color.profit)
+let p2 = plot(low, title = "Lo", color = color.loss)
+fill(p1, p2, color = color.new(color.info, 80))
+bgcolor(color.new(color.profit, 88))
+barcolor(close >= open ? color.profit : color.loss)
+if bar_index == 0 {
+  box.new(time, high, time + 60, low, color.info, 1, "solid", "none", color.new(color.info, 80), "Zone")
+}
+if bar_index == 2 {
+  let pts = array.from(chart.point.new(time[2], low[2]), chart.point.new(time[1], high[1]), chart.point.new(time, close))
+  polyline.new(pts, curved = true, closed = true, line_color = color.warning, fill_color = color.new(color.warning, 80), line_width = 2, line_style = "dashed")
+  draw.delete_all("box")
+}
+`;
+    const compiled = compileOrrnnSource(src, { scriptId: 'vis_prims' });
+    expect(compiled.ok && compiled.rx5Bytes).toBeTruthy();
+
+    const vm = new OrrnnIndicatorVm();
+    cleanups.push(() => vm.dispose());
+    vm.loadRx5Sync(compiled.rx5Bytes!);
+    const bars = [
+      { time: 1000, open: 100, high: 106, low: 98, close: 104, volume: 100 },
+      { time: 1060, open: 104, high: 112, low: 101, close: 108, volume: 120 },
+      { time: 1120, open: 108, high: 115, low: 103, close: 111, volume: 140 },
+    ];
+    for (const b of bars) {
+      expect(vm.stepBar(b).ok).toBe(true);
+    }
+    const outputs = vm.getOutputs();
+    expect(outputs.boxes).toHaveLength(0); // removed by draw.delete_all("box")
+    expect(outputs.fills).toHaveLength(1);
+    expect(outputs.bgColors[0]?.points).toHaveLength(3);
+    expect(outputs.barColors[0]?.points).toHaveLength(3);
+    expect(outputs.polylines).toHaveLength(1);
+    expect(outputs.polylines[0]?.points).toHaveLength(3);
+
+    const primitive = new OrrnnDrawingsPrimitive();
+    const coordByTime = new Map<number, number>([[1000, 100], [1060, 200], [1120, 300]]);
+    primitive.attached({
+      chart: {
+        timeScale: () => ({
+          timeToCoordinate: (t: number) => coordByTime.get(t) ?? null,
+          getVisibleRange: () => ({ from: 1000, to: 1120 }),
+        }),
+      } as never,
+      series: {
+        data: () => bars,
+        priceToCoordinate: (p: number) => 400 - p,
+      } as never,
+      requestUpdate: vi.fn(),
+    });
+
+    const ops = { fillRect: 0, fill: 0, stroke: 0, quad: 0 };
+    const mockCtx: Record<string, unknown> = {
+      globalAlpha: 1,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '10px sans-serif',
+      textAlign: 'start',
+      textBaseline: 'alphabetic',
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      rect: vi.fn(),
+      clip: vi.fn(),
+      scale: vi.fn(),
+      setLineDash: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: () => { ops.quad++; },
+      fill: () => { ops.fill++; },
+      stroke: () => { ops.stroke++; },
+      fillRect: () => { ops.fillRect++; },
+      strokeRect: vi.fn(),
+      measureText: () => ({ width: 20 }),
+      fillText: vi.fn(),
+    };
+
+    const plotsById: Record<string, (typeof outputs.plots)[number]> = {};
+    for (const p of outputs.plots) plotsById[p.id] = p;
+    primitive.setSnapshot({
+      paneIndex: 0,
+      boxes: outputs.boxes,
+      lines: outputs.lines,
+      labels: outputs.labels,
+      tables: outputs.tables,
+      polylines: outputs.polylines,
+      fills: outputs.fills,
+      bgColors: outputs.bgColors,
+      barColors: outputs.barColors,
+      plotsById,
+    });
+    primitive.drawToCanvas({
+      useBitmapCoordinateSpace: (cb) => cb({
+        context: mockCtx as unknown as CanvasRenderingContext2D,
+        bitmapSize: { width: 600, height: 400 },
+        horizontalPixelRatio: 1,
+        verticalPixelRatio: 1,
+      }),
+    } as never);
+
+    expect(ops.fillRect).toBeGreaterThanOrEqual(6); // 3 bgcolor cols + 3 barcolor candle bodies
+    expect(ops.fill).toBeGreaterThanOrEqual(2); // fill() polygon + closed polyline fill
+    expect(ops.quad).toBeGreaterThanOrEqual(1); // curved polyline
+    expect(ops.stroke).toBeGreaterThanOrEqual(4); // 3 barcolor wicks + polyline stroke
+
+    // After empty snapshot (draw.delete_all), zero draws happen
+    ops.fillRect = ops.fill = ops.stroke = ops.quad = 0;
+    primitive.setSnapshot({ paneIndex: 0, boxes: [], lines: [], labels: [], tables: [], polylines: [], fills: [], bgColors: [], barColors: [] });
+    primitive.drawToCanvas({
+      useBitmapCoordinateSpace: (cb) => cb({
+        context: mockCtx as unknown as CanvasRenderingContext2D,
+        bitmapSize: { width: 600, height: 400 },
+        horizontalPixelRatio: 1,
+        verticalPixelRatio: 1,
+      }),
+    } as never);
+    expect(ops).toEqual({ fillRect: 0, fill: 0, stroke: 0, quad: 0 });
+  });
+
+  it('supports M1/M2 control flow, nested input.*, tuples, collections, 54 TA builtins, and ERR-017 CBOR snapshot/restore with seriesBuffers', () => {
+    const src = `//@orrnn=1
+indicator("M1/M2 Full Sync", overlay = false)
+const SCALE: int = 2
+fn pair_sum(a: float, b: float = 5.0) -> tuple {
+    return [a + b, a * SCALE]
+}
+
+let emaFast = ta.ema(close, input.int(3, title = "Fast"))
+let [stVal, stDir] = ta.supertrend(2.0, 3)
+let [plusDi, minusDi, adxVal] = ta.dmi(3, 3)
+let lr = ta.linreg(close, 3, 0)
+
+state {
+    let arr = array.from(1, 2, 3)
+    let dict = map.new()
+    let mat = matrix.new(2, 2, 1.0)
+}
+arr[0] = 10
+let total = 0
+for item in arr {
+    if item == 2 { continue }
+    total += item
+    if total >= 13 { break }
+}
+let picked = 0
+switch total {
+    case 13:
+        picked = 100
+    default:
+        picked = 0
+}
+let [s, dbl] = pair_sum(picked)
+map.put(dict, "k", close[2])
+matrix.set(mat, 0, 1, 4.0)
+plot(nz(close[2], 0) + s + dbl + map.size(dict) + matrix.sum(mat) + nz(emaFast, 0) + nz(stDir, 0) + nz(adxVal, 0) + nz(lr, 0) + nz(plusDi, 0) + nz(minusDi, 0) + nz(stVal, 0), title = "Combined")
+`;
+    const compiled = compileOrrnnSource(src, { scriptId: 'm1_m2_full' });
+    expect(compiled.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    expect(compiled.ok && compiled.rx5Bytes).toBeTruthy();
+    expect(compiled.manifest?.inputs.some((i) => i.title === 'Fast' || i.id === 'input_0')).toBe(true);
+
+    const bars = generateBars(12);
+    const vm1 = new OrrnnIndicatorVm();
+    const vm2 = new OrrnnIndicatorVm();
+    cleanups.push(() => vm1.dispose(), () => vm2.dispose());
+
+    vm1.loadRx5Sync(compiled.rx5Bytes!);
+    vm2.loadRx5Sync(compiled.rx5Bytes!);
+
+    for (let i = 0; i < 6; i++) {
+      expect(vm1.stepBar(bars[i]).ok).toBe(true);
+    }
+    const snap = vm1.getStateSnapshot();
+    vm2.restoreStateSnapshot(snap);
+
+    for (let i = 6; i < bars.length; i++) {
+      expect(vm1.stepBar(bars[i]).ok).toBe(true);
+      expect(vm2.stepBar(bars[i]).ok).toBe(true);
+    }
+
+    const pts1 = vm1.getOutputs().plots[0]?.points ?? [];
+    const pts2 = vm2.getOutputs().plots[0]?.points ?? [];
+    expect(pts2).toEqual(pts1.slice(6));
+    expect(Number.isFinite(pts2[0].value)).toBe(true);
+
+    // Verify TA_STOCHRSI child-slot isolation (#8 / #11 parity: RSI uses st.extra while stoch ring uses st)
+    const stochSrc = `//@orrnn=1
+indicator("StochRsi Parity", overlay = false)
+let [srK, srD] = ta.stochrsi(close, 5, 5, 2, 2)
+plot(srK, title = "StochRsiK")
+plot(srD, title = "StochRsiD")
+`;
+    const stochComp = compileOrrnnSource(stochSrc, { scriptId: 'stochrsi_parity' });
+    expect(stochComp.ok && stochComp.rx5Bytes).toBeTruthy();
+    const stochVm = new OrrnnIndicatorVm();
+    cleanups.push(() => stochVm.dispose());
+    stochVm.loadRx5Sync(stochComp.rx5Bytes!);
+    const oscBars = Array.from({ length: 20 }, (_, i) => {
+      const c = 100 + Math.sin(i * 0.7) * 5 + (i % 3 === 0 ? 1.5 : -0.5);
+      return { time: 1_700_000_000 + i * 60, open: c - 0.3, high: c + 0.8, low: c - 0.8, close: c, volume: 1000 + i };
+    });
+    for (const b of oscBars) expect(stochVm.stepBar(b).ok).toBe(true);
+    const srOutputs = stochVm.getOutputs();
+    const srKPts = srOutputs.plots.find((p) => p.title === 'StochRsiK')?.points ?? [];
+    const srDPts = srOutputs.plots.find((p) => p.title === 'StochRsiD')?.points ?? [];
+    // Warmup: RSI(5) finite on bar 5, Stoch(5) on bar 9, SMA(2) K on bar 10 (10 pts), SMA(2) D on bar 11 (9 pts)
+    expect(srKPts).toHaveLength(10);
+    expect(srDPts).toHaveLength(9);
+    for (const pt of [...srKPts, ...srDPts]) {
+      expect(pt.value).toBeGreaterThanOrEqual(0);
+      expect(pt.value).toBeLessThanOrEqual(100);
+    }
+    // Verify D is exact 2-period SMA of consecutive K values (proving K and D don't alias RSI/stoch ring)
+    expect(srDPts[srDPts.length - 1].value).toBeCloseTo(
+      (srKPts[srKPts.length - 2].value + srKPts[srKPts.length - 1].value) / 2,
+      10,
+    );
+  });
+
+  it('enforces SEC-003/SEC-005 caps, FlagServerOnly client rejection, static bytecode verifier, and WebCrypto Ed25519 verifyKey', async () => {
+    const serverOnlyComp = compileOrrnnSource(`//@orrnn=1
+algo("Server Vault Bot", overlay = true)
+trade.buy(0.1)
+`, { scriptId: 'srv_bot', serverOnly: true, gasLimitPerBar: 99_999_999, maxHeapBytes: 999_999_999 });
+    expect(serverOnlyComp.ok && serverOnlyComp.rx5Bytes).toBeTruthy();
+    expect(serverOnlyComp.manifest?.gas_limit_per_bar).toBe(HOST_MAX_GAS_PER_BAR);
+    expect(serverOnlyComp.manifest?.max_heap_bytes).toBe(HOST_MAX_HEAP_BYTES);
+
+    const decSrv = decodeAndVerifyRx5(serverOnlyComp.rx5Bytes!, { rejectServerOnly: false });
+    expect((decSrv.header.flags & RX5_FLAG_SERVER_ONLY) !== 0).toBe(true);
+
+    const indVm = new OrrnnIndicatorVm();
+    const algoVm = new OrrnnAlgoVm();
+    cleanups.push(() => indVm.dispose(), () => algoVm.dispose());
+    expect(() => indVm.loadRx5Sync(serverOnlyComp.rx5Bytes!)).toThrow(PermissionDeniedError);
+    await expect(indVm.loadRx5(serverOnlyComp.rx5Bytes!)).rejects.toThrow(PermissionDeniedError);
+    expect(algoVm.loadRx5Sync(serverOnlyComp.rx5Bytes!).manifest.id).toBe('srv_bot');
+
+    // Static bytecode verifier rejects out-of-bounds register BEFORE execution
+    const indComp = compileOrrnnSource(`//@orrnn=1
+indicator("Verify Test", overlay = true)
+plot(close, title = "C")
+`);
+    const decInd = decodeAndVerifyRx5(indComp.rx5Bytes!);
+    const prog = decodeCanonicalCbor<Record<string, unknown>>(decInd.compiledPayload);
+    const badProg = { ...prog, instructions: [[1, 9999, 0, 0, 0, 0], [31, 0, 0, 0, 0, 0]] };
+    const badRx5 = encodeRx5Package({
+      manifest: decInd.manifest,
+      constPool: decInd.constPool,
+      compiledPayload: encodeCanonicalCbor(badProg),
+      visualSchema: decInd.visualSchema,
+      srcSha256: decInd.header.srcSha256,
+    });
+    expect(() => indVm.loadRx5Sync(badRx5)).toThrow(SignatureVerificationError);
+
+    // WebCrypto Ed25519 signature verification via loadRx5(bytes, verifyKey)
+    const signed = await signRx5PackageBytes(indComp.rx5Bytes!);
+    expect(signed.signed).toBe(true);
+    const signedDec = decodeAndVerifyRx5(signed.rx5Bytes);
+    const wrongKey = new Uint8Array(32).fill(7);
+    await expect(indVm.loadRx5(signed.rx5Bytes, wrongKey)).rejects.toThrow(SignatureVerificationError);
+    const loaded = await indVm.loadRx5(signed.rx5Bytes, signedDec.authorPubKey);
+    expect(loaded.id).toBeTruthy();
+  });
+
+  it('provides M1/M2 namespace autocomplete and cursor hover signature hints in OrrnnEditorPanel', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+
+    await act(async () => {
+      root.render(React.createElement(OrrnnEditorPanel, {}));
+    });
+
+    const editor = container.querySelector('textarea[aria-label="Orrnn source editor"]') as HTMLTextAreaElement;
+    expect(editor).toBeTruthy();
+
+    // Closed popup keeps standard 2-space Tab indentation
+    editor.selectionStart = editor.selectionEnd = 0;
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    });
+    expect(editor.value.startsWith('  ')).toBe(true);
+
+    // Typing "ta.super" triggers namespace autocomplete popup and selecting ta.supertrend updates hover hint
+    const nextVal = `${editor.value}\nta.super`;
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      nativeSetter.call(editor, nextVal);
+      editor.selectionStart = editor.selectionEnd = nextVal.length;
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    await vi.waitFor(() => {
+      const popup = container.querySelector('[data-testid="orrnn-autocomplete-popup"]');
+      expect(popup).toBeTruthy();
+      expect(popup!.textContent).toContain('ta.supertrend');
+    });
+
+    const supertrendOpt = Array.from(container.querySelectorAll('[data-testid="orrnn-autocomplete-popup"] [role="option"]'))
+      .find((el) => el.textContent?.includes('ta.supertrend')) as HTMLButtonElement | undefined;
+    expect(supertrendOpt).toBeTruthy();
+    await act(async () => {
+      supertrendOpt!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    });
+
+    expect(editor.value).toContain('ta.supertrend');
+    const hint = container.querySelector('[data-testid="orrnn-api-hint"]');
+    expect(hint?.textContent).toContain('ta.supertrend(factor, atr_period)');
   });
 });

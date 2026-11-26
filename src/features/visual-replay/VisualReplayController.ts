@@ -1012,6 +1012,63 @@ export class VisualReplayController {
     return this.chart !== null && this.series !== null && !this.disposed;
   }
 
+  /**
+   * Resets accumulated replay trades, markers, connectors, price lines, and bar cursor
+   * while keeping the attached chart instance intact (used for seek-backward scrubbing).
+   */
+  resetReplayState(initialAccount?: Partial<VisualReplayAccountSnapshot>, lastAppliedBarTimeSec = -1): void {
+    if (this.disposed) return;
+    if (this.rafId !== null) {
+      try {
+        this.cancelFrame(this.rafId);
+      } catch {
+        // Ignore cancel errors in test mocks.
+      }
+      this.rafId = null;
+    }
+
+    this.pendingBars.clear();
+    this.pendingBarsOrder = [];
+    this.lastAppliedBarTimeSec = lastAppliedBarTimeSec;
+    this.pendingBid = null;
+    this.pendingAsk = null;
+    this.latestPriceLevels = null;
+    this.latestPriceLineSpecs = null;
+    this.priceLinesDirty = true;
+    this.markerMap.clear();
+    this.markersDirty = true;
+    this.connectorMap.clear();
+    this.connectorsDirty = true;
+    this.positions = [];
+    this.closedPositions = [];
+    this.openPositionSnapshotByTicket.clear();
+    this.deals = [];
+    this.orders = [];
+    this.orderIndexByTicket.clear();
+    this.operations = [];
+    this.journalRing.clear();
+
+    if (initialAccount) {
+      this.account = { ...DEFAULT_ACCOUNT_SNAPSHOT, ...initialAccount };
+    } else {
+      this.account = { ...DEFAULT_ACCOUNT_SNAPSHOT, currency: this.account.currency };
+    }
+    this.playback = {
+      ...this.playback,
+      replayTimeMs: 0,
+      bid: null,
+      ask: null,
+      progress: 0,
+      status: this.playback.status === 'completed' ? 'paused' : this.playback.status,
+    };
+
+    this.flushPriceLines();
+    this.flushMarkers();
+    this.flushConnectors();
+    this.emitPlayback();
+    this.emitUiSnapshot();
+  }
+
   subscribePlayback(listener: (state: VisualReplayPlaybackState) => void): () => void {
     this.playbackListeners.add(listener);
     listener(this.playback);

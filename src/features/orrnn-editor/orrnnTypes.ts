@@ -1,17 +1,21 @@
 /* Copyright (c) 2026 Orrnn */
 
+export const HOST_MAX_GAS_PER_BAR = 2_000_000 as const;
+export const HOST_MAX_HEAP_BYTES = 16 * 1024 * 1024;
+export const MAX_TA_RING_LEN = 50_000 as const;
+export const MAX_COLLECTIONS = 4_096 as const;
+export const MAX_COLLECTION_ELEMS = 100_000 as const;
+export const MAX_BOXES = 500 as const;
+export const MAX_LINES = 500 as const;
+export const MAX_LABELS = 500 as const;
+export const MAX_POLYLINES = 100 as const;
+export const MAX_TABLES = 20 as const;
+export const MAX_MARKERS = 2_000 as const;
+export const MAX_ALERTS = 500 as const;
+
 export type OrrnnScriptMode = 'indicator' | 'strategy' | 'algo';
-
+export type OrrnnEngineKind = 'orrnn-vm-v1' | 'js-ir';
 export type OrrnnDiagnosticSeverity = 'error' | 'warning' | 'info';
-
-export interface OrrnnDiagnostic {
-  code: string;
-  severity: OrrnnDiagnosticSeverity;
-  message: string;
-  line: number;
-  column: number;
-  endColumn?: number;
-}
 
 export type Rx5InputType =
   | 'int'
@@ -51,7 +55,7 @@ export interface Rx5Manifest {
   title: string;
   version: string;
   author_id: string;
-  engine_kind: 'orrnn-vm-v1' | 'js-ir';
+  engine_kind: OrrnnEngineKind;
   mode: OrrnnScriptMode;
   overlay: boolean;
   separate_pane: boolean;
@@ -66,7 +70,7 @@ export interface Rx5Manifest {
 
 export type Rx5PlotStyle = 'line' | 'histogram' | 'columns' | 'area' | 'step' | 'circles';
 
-export interface Rx5VisualPlotDef {
+export interface Rx5PlotSchema {
   id: string;
   title: string;
   style: Rx5PlotStyle;
@@ -75,7 +79,7 @@ export interface Rx5VisualPlotDef {
   pane: number;
 }
 
-export interface Rx5VisualHLineDef {
+export interface Rx5HLineSchema {
   id: string;
   title: string;
   price: number;
@@ -84,28 +88,52 @@ export interface Rx5VisualHLineDef {
   line_width?: number;
 }
 
-export interface Rx5VisualAlertDef {
+export interface Rx5AlertSchema {
   id: string;
   title: string;
   message?: string;
 }
 
+export type Rx5VisualPlotDef = Rx5PlotSchema;
+export type Rx5VisualHLineDef = Rx5HLineSchema;
+export type Rx5VisualAlertDef = Rx5AlertSchema;
+
 export interface Rx5VisualSchema {
-  plots: Rx5VisualPlotDef[];
-  hlines: Rx5VisualHLineDef[];
+  plots: Rx5PlotSchema[];
+  hlines: Rx5HLineSchema[];
   drawings: string[];
-  alerts: Rx5VisualAlertDef[];
+  alerts: Rx5AlertSchema[];
+}
+
+export interface OrrnnDiagnostic {
+  code: string;
+  severity: OrrnnDiagnosticSeverity;
+  message: string;
+  line: number;
+  column: number;
+  endColumn?: number;
 }
 
 export interface CompileOptions {
   scriptId?: string;
-  authorId?: string;
   version?: string;
+  authorId?: string;
   includeSourceMap?: boolean;
   gpuCheck?: boolean;
   compiledUtc?: number;
+  flags?: number;
+  serverOnly?: boolean;
+  gasLimitPerBar?: number;
+  maxHeapBytes?: number;
+  /** Optional 32-byte Ed25519 public key (if signing externally or with authorPrivKey). */
   authorPubKey?: Uint8Array;
+  /** Optional 32-byte Ed25519 seed or 64-byte private key for synchronous signing. */
+  authorPrivKey?: Uint8Array;
+  /** Alias of authorPrivKey matching runtime-contract. */
+  signingPrivateKey?: Uint8Array;
+  /** Optional 64-byte Ed25519 signature over "RX5-PKG-V1|" || contentSha256. */
   authorSig?: Uint8Array;
+  /** Optional custom synchronous signer returning 64-byte Ed25519 signature over msg. */
   signFn?: (msg: Uint8Array) => Uint8Array;
 }
 
@@ -127,10 +155,10 @@ export interface BarInput {
   close: number;
   volume: number;
   barIndex?: number;
-  isBarClosed?: boolean;
-  isRealtime?: boolean;
   bid?: number;
   ask?: number;
+  isBarClosed?: boolean;
+  isRealtime?: boolean;
 }
 
 export interface TickInput {
@@ -138,6 +166,17 @@ export interface TickInput {
   bid: number;
   ask: number;
   volume?: number;
+}
+
+export interface AccountStateInput {
+  balance: number;
+  equity: number;
+  freeMargin: number;
+  margin: number;
+  positionSize: number;
+  positionAvgPrice: number;
+  positionPnl: number;
+  positionCount: number;
 }
 
 export interface PlotPoint {
@@ -151,7 +190,7 @@ export interface PlotSeriesOutput {
   title: string;
   style: Rx5PlotStyle;
   color?: string;
-  lineWidth?: number;
+  lineWidth: number;
   overlay: boolean;
   paneIndex: number;
   hasPointColors?: boolean;
@@ -173,8 +212,8 @@ export interface HLineOutput {
   title: string;
   price: number;
   color?: string;
-  lineStyle?: 'solid' | 'dashed' | 'dotted';
-  lineWidth?: number;
+  lineStyle: 'solid' | 'dashed' | 'dotted';
+  lineWidth: number;
   paneIndex: number;
 }
 
@@ -241,6 +280,53 @@ export interface TableOutput {
   paneIndex: number;
 }
 
+export interface PolylinePointOutput {
+  time: number;
+  price: number;
+}
+
+export interface PolylineOutput {
+  id: string;
+  points: PolylinePointOutput[];
+  curved?: boolean;
+  closed?: boolean;
+  lineColor?: string;
+  fillColor?: string;
+  lineWidth?: number;
+  lineStyle?: 'solid' | 'dashed' | 'dotted';
+  paneIndex: number;
+}
+
+export interface FillOutput {
+  id: string;
+  plot1Id: string;
+  plot2Id: string;
+  color?: string;
+  title?: string;
+  paneIndex: number;
+}
+
+export interface BgColorPointOutput {
+  time: number;
+  color: string;
+}
+
+export interface BgColorOutput {
+  id: string;
+  paneIndex: number;
+  points: BgColorPointOutput[];
+}
+
+export interface BarColorPointOutput {
+  time: number;
+  color: string;
+}
+
+export interface BarColorOutput {
+  id: string;
+  points: BarColorPointOutput[];
+}
+
 export interface AlertOutput {
   id: string;
   title: string;
@@ -248,19 +334,21 @@ export interface AlertOutput {
   time: number;
 }
 
-export interface AccountStateInput {
-  balance: number;
-  equity: number;
-  freeMargin: number;
-  margin: number;
-  positionSize: number;
-  positionAvgPrice: number;
-  positionPnl: number;
-  positionCount: number;
-}
+export type OrderIntentAction =
+  | 'buy'
+  | 'sell'
+  | 'buy_limit'
+  | 'sell_limit'
+  | 'buy_stop'
+  | 'sell_stop'
+  | 'modify'
+  | 'close'
+  | 'close_all'
+  | 'cancel'
+  | 'cancel_all';
 
 export interface OrderIntentOutput {
-  action: string;
+  action: OrderIntentAction;
   symbol?: string;
   volume?: number;
   price?: number;
@@ -269,8 +357,8 @@ export interface OrderIntentOutput {
   ticket?: number;
   comment?: string;
   reduceOnly?: boolean;
-  barTime?: number;
-  barIndex?: number;
+  barTime: number;
+  barIndex: number;
 }
 
 export interface RuntimeOutputs {
@@ -281,6 +369,10 @@ export interface RuntimeOutputs {
   lines: LineOutput[];
   labels: LabelOutput[];
   tables: TableOutput[];
+  polylines: PolylineOutput[];
+  fills: FillOutput[];
+  bgColors: BgColorOutput[];
+  barColors: BarColorOutput[];
   orderIntents: OrderIntentOutput[];
   alerts: AlertOutput[];
 }
@@ -299,12 +391,16 @@ export interface LoadedScriptHandle {
   visualSchema: Rx5VisualSchema;
 }
 
+export interface LoadRx5Options {
+  allowServerOnly?: boolean;
+}
+
 export interface IOrrnnCompiler {
   compileToRx5(source: string, opts?: CompileOptions): Promise<Uint8Array>;
 }
 
 export interface IOrrnnRuntime {
-  loadRx5(bytes: Uint8Array, verifyKey?: Uint8Array): Promise<LoadedScriptHandle>;
+  loadRx5(bytes: Uint8Array, verifyKey?: Uint8Array, opts?: LoadRx5Options): Promise<LoadedScriptHandle>;
   stepBar(bar: BarInput): RuntimeStepResult;
   stepTick(tick: TickInput): RuntimeStepResult;
   getOutputs(): RuntimeOutputs;
@@ -407,6 +503,7 @@ export interface WorkspaceSnapshot {
 export interface IWorkspaceSyncAdapter {
   getSnapshot(symbol?: string, timeframe?: string): Promise<WorkspaceSnapshot>;
   fetchScriptRx5?(scriptId: string): Promise<Uint8Array | null>;
+  isDeletedTombstone?(entityType: 'indicator' | 'script', id: string): boolean;
   upsertScript(script: Omit<UserScriptRecord, 'updated_at'> & { base_version?: number }): Promise<UserScriptRecord>;
   deleteScript(scriptId: string): Promise<void>;
   upsertIndicator(

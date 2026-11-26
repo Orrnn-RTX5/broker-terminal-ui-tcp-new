@@ -7,6 +7,34 @@ export { TesterEquityChart } from './components/TesterEquityChart';
 export { TesterTradesTable, TESTER_ROW_HEIGHT } from './components/TesterTradesTable';
 export { TesterJournalTab } from './components/TesterJournalTab';
 export {
+  VisualReplayDockTab,
+  type ReplayChartHostHandle,
+  type VisualReplayDockTabProps,
+} from './components/VisualReplayDockTab';
+export {
+  runStrategyBacktest,
+  buildDeterministicTesterBars,
+  buildBarTickPath,
+  computeStrategyStatistics,
+  splitMix64Next,
+  toVisualFrameDelta,
+  DEFAULT_TESTER_STRATEGY_SOURCE,
+  type StrategyBacktestInput,
+  type StrategyBacktestResult,
+  type TesterReplayFrame,
+  type TesterReplayIndicatorPoint,
+  type TesterSimTick,
+} from './services/strategyTesterRunner';
+export {
+  runStrategyOptimization,
+  enumerateParameterValues,
+  splitBarsForForward,
+  computeFitnessScore,
+  compareFitness,
+  type StrategyOptimizationInput,
+  type StrategyOptimizationResult,
+} from './services/optimizationRunner';
+export {
   parseSetFile,
   serializeSetFile,
   applySetToInputs,

@@ -15,6 +15,15 @@ import {
   type ApplySetResult,
 } from '../features/strategy-tester/services/setFileCodec';
 import type {
+  OptimizationProgress,
+} from '../features/strategy-tester/optimization/OptimizationPanel';
+import type {
+  OptimizationPassResult,
+} from '../features/strategy-tester/optimization/OptResultsTable';
+import type {
+  TesterReplayFrame,
+} from '../features/strategy-tester/services/strategyTesterRunner';
+import type {
   DesktopCacheStats,
   TesterConfig,
   TesterDealRecord,
@@ -84,6 +93,7 @@ export interface TesterSessionResultsPayload {
   readonly equityCurve: readonly TesterEquityPoint[];
   readonly deals: readonly TesterDealRecord[];
   readonly orders: readonly TesterOrderRecord[];
+  readonly replayFrames?: readonly TesterReplayFrame[];
 }
 
 export interface TesterSessionState {
@@ -91,11 +101,15 @@ export interface TesterSessionState {
   readonly activeTab: TesterSubTabId;
   readonly config: TesterConfig;
   readonly manifest: TesterScriptManifest | null;
+  readonly rx5Bytes: Uint8Array | null;
   readonly inputs: Record<string, TesterInputEntry>;
   readonly report: TesterReport | null;
   readonly equityCurve: TesterEquityPoint[];
   readonly deals: TesterDealRecord[];
   readonly orders: TesterOrderRecord[];
+  readonly replayFrames: TesterReplayFrame[];
+  readonly optimizationProgress: OptimizationProgress | null;
+  readonly optimizationResults: OptimizationPassResult[];
   readonly journal: TesterJournalEntry[];
   readonly visualModeActive: boolean;
   readonly progress: TesterProgress;
@@ -108,6 +122,7 @@ export interface TesterSessionActions {
   setActiveTab: (tab: TesterSubTabId) => void;
   updateConfig: (patch: Partial<TesterConfig>) => void;
   loadManifest: (manifest: TesterScriptManifest) => void;
+  setRx5Bytes: (bytes: Uint8Array | null) => void;
   importRx5ManifestBytes: (bytes: Uint8Array) => TesterScriptManifest;
   setInputValue: (id: string, value: TesterInputValue) => void;
   updateInputRange: (
@@ -120,6 +135,9 @@ export interface TesterSessionActions {
   setStatus: (status: TesterRunStatus, errorMessage?: string | null) => void;
   setProgress: (patch: Partial<TesterProgress>) => void;
   setVisualModeActive: (active: boolean) => void;
+  setReplayFrames: (frames: readonly TesterReplayFrame[]) => void;
+  setOptimizationProgress: (progress: OptimizationProgress | null) => void;
+  setOptimizationResults: (results: readonly OptimizationPassResult[]) => void;
   setResults: (payload: TesterSessionResultsPayload) => void;
   appendJournal: (entry: Omit<TesterJournalEntry, 'id' | 'seq'> & { id?: string }) => void;
   clearJournal: () => void;
@@ -142,11 +160,15 @@ export const useTesterSessionStore = create<TesterSessionStore>()((set, get) => 
   activeTab: 'settings',
   config: createDefaultTesterConfig(),
   manifest: null,
+  rx5Bytes: null,
   inputs: {},
   report: null,
   equityCurve: [],
   deals: [],
   orders: [],
+  replayFrames: [],
+  optimizationProgress: null,
+  optimizationResults: [],
   journal: [],
   visualModeActive: false,
   progress: createInitialTesterProgress(),
@@ -183,8 +205,11 @@ export const useTesterSessionStore = create<TesterSessionStore>()((set, get) => 
       errorMessage: null,
     })),
 
+  setRx5Bytes: (rx5Bytes) => set({ rx5Bytes }),
+
   importRx5ManifestBytes: (bytes) => {
     const manifest = parseRx5Manifest(bytes);
+    set({ rx5Bytes: bytes });
     get().loadManifest(manifest);
     get().appendJournal({
       timeMs: Date.now(),
@@ -290,16 +315,23 @@ export const useTesterSessionStore = create<TesterSessionStore>()((set, get) => 
 
   setVisualModeActive: (visualModeActive) => set({ visualModeActive }),
 
-  setResults: ({ report, equityCurve, deals, orders }) =>
-    set({
+  setReplayFrames: (frames) => set({ replayFrames: [...frames] }),
+
+  setOptimizationProgress: (optimizationProgress) => set({ optimizationProgress }),
+
+  setOptimizationResults: (results) => set({ optimizationResults: [...results] }),
+
+  setResults: ({ report, equityCurve, deals, orders, replayFrames }) =>
+    set((state) => ({
       report,
       equityCurve: [...equityCurve],
       deals: [...deals],
       orders: [...orders],
+      replayFrames: replayFrames ? [...replayFrames] : state.replayFrames,
       status: 'completed',
       visualModeActive: false,
       errorMessage: null,
-    }),
+    })),
 
   appendJournal: (entry) =>
     set((state) => {
@@ -333,6 +365,9 @@ export const useTesterSessionStore = create<TesterSessionStore>()((set, get) => 
       equityCurve: [],
       deals: [],
       orders: [],
+      replayFrames: [],
+      optimizationProgress: null,
+      optimizationResults: [],
       journal: [],
       journalSeq: 0,
       visualModeActive: false,

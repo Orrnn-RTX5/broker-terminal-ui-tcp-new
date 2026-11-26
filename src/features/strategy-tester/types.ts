@@ -158,6 +158,7 @@ export interface TesterReport {
   readonly expectedPayoff: number;
   readonly recoveryFactor: number;
   readonly sharpeRatio: number;
+  readonly sortinoRatio?: number;
   readonly ahpr: number;
   readonly ghpr: number;
   readonly lrCorrelation: number;

@@ -590,7 +590,7 @@ const JournalLogTable = React.memo(function JournalLogTable({
         scrollTop: 0,
         height: JOURNAL_FALLBACK_VIEWPORT_HEIGHT,
     });
-    const [selectedLogKey, setSelectedLogKey] = useState<string | null>(null);
+    const [selectedLogKey, setSelectedLogKey] = useState<React.Key | null>(null);
 
     useLayoutEffect(() => {
         const element = scrollViewportRef.current;

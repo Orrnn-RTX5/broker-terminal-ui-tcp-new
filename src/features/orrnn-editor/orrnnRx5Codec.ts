@@ -24,6 +24,16 @@ export const RX5_FLAG_HAS_SOURCE_MAP = 1 << 2;
 export const RX5_FLAG_HAS_LICENSE_LOCK = 1 << 3;
 export const RX5_FLAG_HAS_MARKETPLACE_CERT = 1 << 4;
 export const RX5_FLAG_SERVER_ONLY = 1 << 5;
+export const RX5_KNOWN_HEADER_FLAGS_MASK =
+  RX5_FLAG_PROTECTED |
+  RX5_FLAG_GPU_COMPATIBLE |
+  RX5_FLAG_HAS_SOURCE_MAP |
+  RX5_FLAG_HAS_LICENSE_LOCK |
+  RX5_FLAG_HAS_MARKETPLACE_CERT |
+  RX5_FLAG_SERVER_ONLY;
+
+export const MAX_CBOR_DEPTH = 32;
+export const MAX_CBOR_CONTAINER_LEN = 200_000;
 
 export const RX5_SECTION_MANIFEST = 0x01;
 export const RX5_SECTION_CONST_POOL = 0x02;
@@ -73,7 +83,14 @@ export interface EncodeRx5Input {
   compiledUtc?: number;
   flags?: number;
   authorPubKey?: Uint8Array;
+  authorPrivKey?: Uint8Array;
   authorSig?: Uint8Array;
+  signFn?: (msg: Uint8Array) => Uint8Array;
+}
+
+export interface DecodeVerifyRx5Options {
+  rejectServerOnly?: boolean;
+  verifyKey?: Uint8Array;
 }
 
 const textEncoder = new TextEncoder();
@@ -217,14 +234,145 @@ export function sha256Hex(input: Uint8Array | string): string {
   return bytesToHex(sha256Bytes(bytes));
 }
 
-// SHA-256(new Uint8Array(32)) first 8 bytes: 66687aadf862bd77...
 const ZERO_KEY32_ID8 = new Uint8Array([0x66, 0x68, 0x7a, 0xad, 0xf8, 0x62, 0xbd, 0x77]);
 
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+const ED25519_PKCS8_PREFIX = new Uint8Array([
+  0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
+  0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+]);
+
+const ED25519_SPKI_PREFIX = new Uint8Array([
+  0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65,
+  0x70, 0x03, 0x21, 0x00,
+]);
+
+interface NodeCryptoKeyObj {
+  export(options: { format: 'der'; type: 'spki' | 'pkcs8' }): Uint8Array;
+}
+
+interface NodeCryptoSyncMod {
+  createPrivateKey(input: { key: Uint8Array; format: 'der'; type: 'pkcs8' }): NodeCryptoKeyObj;
+  createPublicKey(
+    input: NodeCryptoKeyObj | { key: Uint8Array; format: 'der'; type: 'spki' },
+  ): NodeCryptoKeyObj;
+  sign(algorithm: null, data: Uint8Array, key: NodeCryptoKeyObj): Uint8Array;
+  verify(algorithm: null, data: Uint8Array, key: NodeCryptoKeyObj, signature: Uint8Array): boolean;
+}
+
+function getNodeCryptoSync(): NodeCryptoSyncMod | null {
+  const proc = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process;
+  if (typeof proc?.getBuiltinModule === 'function') {
+    const mod = proc.getBuiltinModule('node:crypto');
+    if (mod) return mod as NodeCryptoSyncMod;
+  }
+  return null;
+}
+
+function toOwnedBufferBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(new ArrayBuffer(bytes.byteLength));
+  out.set(bytes);
+  return out;
+}
+
+function buildEd25519Pkcs8Der(privKey: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (privKey.byteLength !== 32 && privKey.byteLength !== 64) {
+    throw new SignatureVerificationError(
+      `Ed25519 private key must be 32-byte seed or 64-byte key, got ${privKey.byteLength}`,
+    );
+  }
+  const out = new Uint8Array(new ArrayBuffer(ED25519_PKCS8_PREFIX.byteLength + 32));
+  out.set(ED25519_PKCS8_PREFIX, 0);
+  out.set(privKey.subarray(0, 32), ED25519_PKCS8_PREFIX.byteLength);
+  return out;
+}
+
+function buildEd25519SpkiDer(pubKey: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (pubKey.byteLength !== 32) {
+    throw new SignatureVerificationError(`Ed25519 public key must be 32 bytes, got ${pubKey.byteLength}`);
+  }
+  const out = new Uint8Array(new ArrayBuffer(ED25519_SPKI_PREFIX.byteLength + 32));
+  out.set(ED25519_SPKI_PREFIX, 0);
+  out.set(pubKey, ED25519_SPKI_PREFIX.byteLength);
+  return out;
+}
+
+export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
   return diff === 0;
+}
+
+export function deriveEd25519PublicKeySync(privKey: Uint8Array): Uint8Array {
+  const nc = getNodeCryptoSync();
+  if (!nc) {
+    throw new SignatureVerificationError('node:crypto unavailable for synchronous Ed25519 key derivation');
+  }
+  const pkcs8 = buildEd25519Pkcs8Der(privKey);
+  const privObj = nc.createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' });
+  const pubObj = nc.createPublicKey(privObj);
+  const spki = new Uint8Array(pubObj.export({ format: 'der', type: 'spki' }));
+  return spki.slice(spki.byteLength - 32);
+}
+
+export function ed25519SignSync(privKey: Uint8Array, message: Uint8Array): Uint8Array {
+  const nc = getNodeCryptoSync();
+  if (!nc) {
+    throw new SignatureVerificationError('node:crypto unavailable for synchronous Ed25519 signing');
+  }
+  const pkcs8 = buildEd25519Pkcs8Der(privKey);
+  const privObj = nc.createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' });
+  return new Uint8Array(nc.sign(null, message, privObj));
+}
+
+export function ed25519VerifySync(pubKey32: Uint8Array, message: Uint8Array, sig64: Uint8Array): boolean {
+  if (pubKey32.byteLength !== 32 || sig64.byteLength !== 64) return false;
+  const nc = getNodeCryptoSync();
+  if (!nc) return false;
+  try {
+    const spki = buildEd25519SpkiDer(pubKey32);
+    const pubObj = nc.createPublicKey({ key: spki, format: 'der', type: 'spki' });
+    return nc.verify(null, message, pubObj, sig64);
+  } catch {
+    return false;
+  }
+}
+
+export async function ed25519VerifyAsync(
+  pubKey32: Uint8Array,
+  message: Uint8Array,
+  sig64: Uint8Array,
+): Promise<boolean> {
+  if (pubKey32.byteLength !== 32 || sig64.byteLength !== 64) return false;
+  const subtle = (globalThis as { crypto?: Crypto }).crypto?.subtle;
+  if (subtle) {
+    try {
+      const key = await subtle.importKey(
+        'raw',
+        toOwnedBufferBytes(pubKey32),
+        { name: 'Ed25519' },
+        false,
+        ['verify'],
+      );
+      return await subtle.verify(
+        { name: 'Ed25519' },
+        key,
+        toOwnedBufferBytes(sig64),
+        toOwnedBufferBytes(message),
+      );
+    } catch {
+      // Fallback to node:crypto when SubtleCrypto lacks Ed25519.
+    }
+  }
+  const nc = getNodeCryptoSync();
+  if (nc) {
+    return ed25519VerifySync(pubKey32, message, sig64);
+  }
+  throw new SignatureVerificationError('No WebCrypto or node:crypto Ed25519 verifier available');
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  return constantTimeEqual(a, b);
 }
 
 function compareBytesLex(a: Uint8Array, b: Uint8Array): number {
@@ -233,6 +381,63 @@ function compareBytesLex(a: Uint8Array, b: Uint8Array): number {
     if (a[i] !== b[i]) return a[i] - b[i];
   }
   return a.length - b.length;
+}
+
+// Shortest lossless IEEE-754 float16 conversion matching RFC 8949 §4.2 & Go pkg/rx5.
+const F32_BUF = new ArrayBuffer(8);
+const F32_VIEW = new DataView(F32_BUF);
+const F32_BYTES = new Uint8Array(F32_BUF);
+
+function float32BitsToFloat16(f32Bits: number): number {
+  const sign = (f32Bits >>> 16) & 0x8000;
+  const exp = (f32Bits >>> 23) & 0xff;
+  const mant = f32Bits & 0x7fffff;
+
+  if (exp === 0xff) {
+    return mant === 0 ? (sign | 0x7c00) : 0x7e00;
+  }
+  if (exp === 0) {
+    return mant === 0 ? sign : -1;
+  }
+  const uexp = exp - 127;
+  if (uexp > 15) return -1;
+  if (uexp >= -14) {
+    if ((mant & 0x1fff) !== 0) return -1;
+    return sign | ((uexp + 15) << 10) | (mant >>> 13);
+  }
+  if (uexp >= -24) {
+    const fullMant = 0x800000 | mant;
+    const shift = -1 - uexp;
+    const mask = (1 << shift) - 1;
+    if ((fullMant & mask) !== 0) return -1;
+    return sign | (fullMant >>> shift);
+  }
+  return -1;
+}
+
+function encodeCanonicalFloat(value: number, dst: number[]): void {
+  if (Number.isNaN(value)) {
+    dst.push(0xf9, 0x7e, 0x00);
+    return;
+  }
+  const f32 = Math.fround(value);
+  if (Object.is(f32, value)) {
+    F32_VIEW.setFloat32(0, f32, false);
+    const f32Bits = F32_VIEW.getUint32(0, false);
+    const f16 = float32BitsToFloat16(f32Bits);
+    if (f16 >= 0) {
+      dst.push(0xf9, (f16 >>> 8) & 0xff, f16 & 0xff);
+      return;
+    }
+    dst.push(0xfa, F32_BYTES[0], F32_BYTES[1], F32_BYTES[2], F32_BYTES[3]);
+    return;
+  }
+  F32_VIEW.setFloat64(0, value, false);
+  dst.push(
+    0xfb,
+    F32_BYTES[0], F32_BYTES[1], F32_BYTES[2], F32_BYTES[3],
+    F32_BYTES[4], F32_BYTES[5], F32_BYTES[6], F32_BYTES[7],
+  );
 }
 
 // RFC 8949 §4.2 deterministic CBOR encoder.
@@ -288,13 +493,7 @@ function encodeCborValue(value: unknown, dst: number[], depth = 0): void {
       }
       return;
     }
-    if (Number.isNaN(value)) {
-      dst.push(0xf9, 0x7e, 0x00);
-      return;
-    }
-    const buf = new ArrayBuffer(8);
-    new DataView(buf).setFloat64(0, value, false);
-    dst.push(0xfb, ...new Uint8Array(buf));
+    encodeCanonicalFloat(value, dst);
     return;
   }
   if (typeof value === 'string') {
@@ -312,6 +511,27 @@ function encodeCborValue(value: unknown, dst: number[], depth = 0): void {
     encodeCborUint(4, value.length, dst);
     for (let i = 0; i < value.length; i++) {
       encodeCborValue(value[i], dst, depth + 1);
+    }
+    return;
+  }
+  if (value instanceof Map) {
+    const encodedPairs: Array<{ keyBytes: Uint8Array; valBytes: number[] }> = [];
+    for (const [k, v] of value.entries()) {
+      if (v === undefined) continue;
+      if (typeof k !== 'string') {
+        throw new SignatureVerificationError('CBOR map keys must be strings');
+      }
+      const kb: number[] = [];
+      encodeCborValue(k, kb, depth + 1);
+      const vb: number[] = [];
+      encodeCborValue(v, vb, depth + 1);
+      encodedPairs.push({ keyBytes: new Uint8Array(kb), valBytes: vb });
+    }
+    encodedPairs.sort((a, b) => compareBytesLex(a.keyBytes, b.keyBytes));
+    encodeCborUint(5, encodedPairs.length, dst);
+    for (const pair of encodedPairs) {
+      for (let i = 0; i < pair.keyBytes.length; i++) dst.push(pair.keyBytes[i]);
+      for (let i = 0; i < pair.valBytes.length; i++) dst.push(pair.valBytes[i]);
     }
     return;
   }
@@ -385,11 +605,12 @@ function decodeFloat16(bits: number): number {
 }
 
 function decodeCborItem(cursor: CborCursor, depth = 0): unknown {
-  if (depth > 32) throw new SignatureVerificationError('CBOR nesting depth exceeded');
+  if (depth > MAX_CBOR_DEPTH) throw new SignatureVerificationError('CBOR nesting depth exceeded');
   if (cursor.pos >= cursor.bytes.length) throw new SignatureVerificationError('Unexpected end of CBOR');
   const initial = cursor.bytes[cursor.pos++];
   const major = initial >>> 5;
   const addl = initial & 0x1f;
+  const remaining = cursor.bytes.length - cursor.pos;
 
   switch (major) {
     case 0:
@@ -398,14 +619,18 @@ function decodeCborItem(cursor: CborCursor, depth = 0): unknown {
       return -1 - readCborArg(cursor, addl);
     case 2: {
       const len = readCborArg(cursor, addl);
-      if (cursor.pos + len > cursor.bytes.length) throw new SignatureVerificationError('Truncated CBOR bytes');
+      if (len > RX5_MAX_PACKAGE_BYTES || len > cursor.bytes.length - cursor.pos) {
+        throw new SignatureVerificationError('Truncated or oversized CBOR bytes');
+      }
       const slice = cursor.bytes.slice(cursor.pos, cursor.pos + len);
       cursor.pos += len;
       return slice;
     }
     case 3: {
       const len = readCborArg(cursor, addl);
-      if (cursor.pos + len > cursor.bytes.length) throw new SignatureVerificationError('Truncated CBOR text');
+      if (len > RX5_MAX_PACKAGE_BYTES || len > cursor.bytes.length - cursor.pos) {
+        throw new SignatureVerificationError('Truncated or oversized CBOR text');
+      }
       const start = cursor.pos;
       cursor.pos = start + len;
       if (len === 0) return '';
@@ -428,6 +653,9 @@ function decodeCborItem(cursor: CborCursor, depth = 0): unknown {
     }
     case 4: {
       const len = readCborArg(cursor, addl);
+      if (len > MAX_CBOR_CONTAINER_LEN || len > remaining) {
+        throw new SignatureVerificationError(`CBOR array length ${len} exceeds security cap`);
+      }
       const arr: unknown[] = new Array(len);
       const b = cursor.bytes;
       const bLen = b.length;
@@ -452,11 +680,23 @@ function decodeCborItem(cursor: CborCursor, depth = 0): unknown {
     }
     case 5: {
       const len = readCborArg(cursor, addl);
+      if (len > MAX_CBOR_CONTAINER_LEN || len > Math.floor(remaining / 2)) {
+        throw new SignatureVerificationError(`CBOR map length ${len} exceeds security cap`);
+      }
       const obj: Record<string, unknown> = {};
       for (let i = 0; i < len; i++) {
         const key = decodeCborItem(cursor, depth + 1);
         if (typeof key !== 'string') throw new SignatureVerificationError('CBOR map key must be string');
-        obj[key] = decodeCborItem(cursor, depth + 1);
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+          throw new SignatureVerificationError(`Forbidden CBOR object key '${key}'`);
+        }
+        const val = decodeCborItem(cursor, depth + 1);
+        Object.defineProperty(obj, key, {
+          value: val,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
       }
       return obj;
     }
@@ -527,6 +767,18 @@ export function validateManifest(manifest: Rx5Manifest, headerFlags = 0): void {
   if (manifest.permissions.gpu_compute !== wantGpu) {
     throw new PermissionDeniedError('Manifest gpu_compute flag mismatch');
   }
+  if (Array.isArray(manifest.inputs)) {
+    const seen = new Set<string>();
+    for (const inp of manifest.inputs) {
+      if (!inp || typeof inp.id !== 'string' || inp.id.length === 0) {
+        throw new SignatureVerificationError('Manifest input missing valid id');
+      }
+      if (seen.has(inp.id)) {
+        throw new SignatureVerificationError(`Duplicate manifest input id '${inp.id}'`);
+      }
+      seen.add(inp.id);
+    }
+  }
 }
 
 function align8(n: number): number {
@@ -534,7 +786,13 @@ function align8(n: number): number {
 }
 
 export function encodeRx5Package(input: EncodeRx5Input): Uint8Array {
-  const flags = (input.flags ?? 0) | (input.sourceMap && input.sourceMap.length > 0 ? RX5_FLAG_HAS_SOURCE_MAP : 0);
+  const flags = ((input.flags ?? 0) | (input.sourceMap && input.sourceMap.length > 0 ? RX5_FLAG_HAS_SOURCE_MAP : 0)) >>> 0;
+  if ((flags & ~RX5_KNOWN_HEADER_FLAGS_MASK) !== 0) {
+    throw new SignatureVerificationError(`Unknown RX5 header flags 0x${flags.toString(16)}`);
+  }
+  if ((flags & RX5_FLAG_SERVER_ONLY) !== 0 && (flags & RX5_FLAG_PROTECTED) === 0) {
+    throw new SignatureVerificationError('FlagServerOnly requires FlagProtected');
+  }
   if ((flags & RX5_FLAG_PROTECTED) !== 0 && input.sourceMap && input.sourceMap.length > 0) {
     throw new SignatureVerificationError('SourceMap is forbidden when FLAG_PROTECTED is set');
   }
@@ -614,15 +872,24 @@ export function encodeRx5Package(input: EncodeRx5Input): Uint8Array {
   const contentSha256 = sha256Bytes(out.subarray(0, trailerStart));
   const authorPub = input.authorPubKey && input.authorPubKey.length === 32
     ? input.authorPubKey
-    : sha256Bytes(textEncoder.encode(`orrnn-local-author:${input.manifest.author_id}`));
+    : input.authorPrivKey
+      ? deriveEd25519PublicKeySync(input.authorPrivKey)
+      : sha256Bytes(textEncoder.encode(`orrnn-local-author:${input.manifest.author_id}`));
   const keyId = sha256Bytes(authorPub).subarray(0, 8);
   const sigInput = new Uint8Array(RX5_SIGNING_DOMAIN.length + 32);
   sigInput.set(textEncoder.encode(RX5_SIGNING_DOMAIN), 0);
   sigInput.set(contentSha256, RX5_SIGNING_DOMAIN.length);
 
   let authorSig: Uint8Array;
-  if (input.authorSig && input.authorSig.length === 64) {
+  if (input.signFn) {
+    authorSig = input.signFn(sigInput);
+    if (authorSig.length !== 64) {
+      throw new SignatureVerificationError('Custom signFn must return 64-byte signature');
+    }
+  } else if (input.authorSig && input.authorSig.length === 64) {
     authorSig = input.authorSig;
+  } else if (input.authorPrivKey) {
+    authorSig = ed25519SignSync(input.authorPrivKey, sigInput);
   } else {
     authorSig = new Uint8Array(64);
     authorSig.set(sha256Bytes(sigInput), 0);
@@ -637,7 +904,10 @@ export function encodeRx5Package(input: EncodeRx5Input): Uint8Array {
   return out;
 }
 
-export function decodeAndVerifyRx5(bytes: Uint8Array): DecodedRx5Package {
+export function decodeAndVerifyRx5(
+  bytes: Uint8Array,
+  opts: DecodeVerifyRx5Options = {},
+): DecodedRx5Package {
   if (!bytes || bytes.length < RX5_HEADER_SIZE + RX5_MIN_TRAILER_SIZE) {
     throw new SignatureVerificationError('Truncated RX5 package');
   }
@@ -660,6 +930,15 @@ export function decodeAndVerifyRx5(bytes: Uint8Array): DecodedRx5Package {
 
   if (formatVer !== RX5_FORMAT_VER_1 || minVmAbi === 0 || minVmAbi > RX5_MIN_VM_ABI_1) {
     throw new SignatureVerificationError('Unsupported RX5 format version or VM ABI');
+  }
+  if ((flags & ~RX5_KNOWN_HEADER_FLAGS_MASK) !== 0) {
+    throw new SignatureVerificationError(`Unknown RX5 header flags 0x${flags.toString(16)}`);
+  }
+  if ((flags & RX5_FLAG_SERVER_ONLY) !== 0 && (flags & RX5_FLAG_PROTECTED) === 0) {
+    throw new SignatureVerificationError('FlagServerOnly requires FlagProtected');
+  }
+  if (opts.rejectServerOnly && (flags & RX5_FLAG_SERVER_ONLY) !== 0) {
+    throw new PermissionDeniedError('FlagServerOnly package cannot execute in client runtime');
   }
   if (headerSize !== RX5_HEADER_SIZE) {
     throw new SignatureVerificationError('Invalid RX5 header size');
@@ -766,6 +1045,21 @@ export function decodeAndVerifyRx5(bytes: Uint8Array): DecodedRx5Package {
   }
   validateManifest(manifest, flags);
 
+  if (opts.verifyKey !== undefined) {
+    if (opts.verifyKey.byteLength !== 32) {
+      throw new SignatureVerificationError('verifyKey must be a 32-byte Ed25519 public key');
+    }
+    if (!constantTimeEqual(authorPubKey, opts.verifyKey)) {
+      throw new SignatureVerificationError('RX5 author public key does not match verifyKey');
+    }
+    const sigInput = new Uint8Array(RX5_SIGNING_DOMAIN.length + 32);
+    sigInput.set(textEncoder.encode(RX5_SIGNING_DOMAIN), 0);
+    sigInput.set(expectedContentSha, RX5_SIGNING_DOMAIN.length);
+    if (!ed25519VerifySync(opts.verifyKey, sigInput, authorSig)) {
+      throw new SignatureVerificationError('Ed25519 signature verification failed');
+    }
+  }
+
   return {
     header: {
       formatVer,
@@ -787,4 +1081,28 @@ export function decodeAndVerifyRx5(bytes: Uint8Array): DecodedRx5Package {
     authorPubKey,
     authorSig,
   };
+}
+
+export async function decodeAndVerifyRx5Async(
+  bytes: Uint8Array,
+  opts: DecodeVerifyRx5Options = {},
+): Promise<DecodedRx5Package> {
+  const verifyKey = opts.verifyKey;
+  const decoded = decodeAndVerifyRx5(bytes, { rejectServerOnly: opts.rejectServerOnly });
+  if (verifyKey !== undefined) {
+    if (verifyKey.byteLength !== 32) {
+      throw new SignatureVerificationError('verifyKey must be a 32-byte Ed25519 public key');
+    }
+    if (!constantTimeEqual(decoded.authorPubKey, verifyKey)) {
+      throw new SignatureVerificationError('RX5 author public key does not match verifyKey');
+    }
+    const sigInput = new Uint8Array(RX5_SIGNING_DOMAIN.length + 32);
+    sigInput.set(textEncoder.encode(RX5_SIGNING_DOMAIN), 0);
+    sigInput.set(decoded.contentSha256, RX5_SIGNING_DOMAIN.length);
+    const ok = await ed25519VerifyAsync(verifyKey, sigInput, decoded.authorSig);
+    if (!ok) {
+      throw new SignatureVerificationError('Ed25519 signature verification failed');
+    }
+  }
+  return decoded;
 }

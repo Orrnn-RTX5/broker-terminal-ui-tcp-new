@@ -29,15 +29,19 @@ import {
 } from '../../workers/orrnn-indicator.worker';
 import { decodeAndVerifyRx5 } from './orrnnRx5Codec';
 import type {
+  BarColorOutput,
   BarInput,
+  BgColorOutput,
   BoxOutput,
   ChartIndicatorInstance,
+  FillOutput,
   HLineOutput,
   IWorkspaceSyncAdapter,
   LabelOutput,
   LineOutput,
   MarkerOutput,
   PlotSeriesOutput,
+  PolylineOutput,
   RuntimeOutputs,
   Rx5Manifest,
   TableOutput,
@@ -272,6 +276,238 @@ export interface RenderedPrimitiveSnapshot {
   lines: LineOutput[];
   labels: LabelOutput[];
   tables: TableOutput[];
+  polylines?: PolylineOutput[];
+  fills?: FillOutput[];
+  bgColors?: BgColorOutput[];
+  barColors?: BarColorOutput[];
+  plotsById?: Record<string, PlotSeriesOutput>;
+}
+
+interface SeriesBarDataItem {
+  time: number;
+  open?: number;
+  high?: number;
+  low?: number;
+  close?: number;
+  value?: number;
+}
+
+function readSeriesBars(series: ISeriesApi<SeriesType, Time>): SeriesBarDataItem[] {
+  const dataFn = (series as ISeriesApi<SeriesType, Time> & { data?: () => readonly unknown[] }).data;
+  if (typeof dataFn !== 'function') return [];
+  const raw = dataFn.call(series);
+  if (!Array.isArray(raw)) return [];
+  return raw as SeriesBarDataItem[];
+}
+
+function estimateHalfBarWidth(
+  timeScale: ReturnType<IChartApi['timeScale']>,
+  bars: readonly SeriesBarDataItem[],
+): number {
+  if (bars.length < 2) return 4;
+  for (let i = bars.length - 1; i >= 1; i--) {
+    const x1 = timeScale.timeToCoordinate(bars[i].time as Time);
+    const x0 = timeScale.timeToCoordinate(bars[i - 1].time as Time);
+    if (x1 !== null && x0 !== null && Number.isFinite(x1) && Number.isFinite(x0)) {
+      const step = Math.abs(x1 - x0);
+      if (step > 0) return Math.max(2, Math.min(48, step * 0.45));
+    }
+  }
+  return 4;
+}
+
+function drawBgColorsToCanvas(
+  context: CanvasRenderingContext2D,
+  timeScale: ReturnType<IChartApi['timeScale']>,
+  series: ISeriesApi<SeriesType, Time>,
+  bgColors: readonly BgColorOutput[],
+  halfBarW: number,
+  mediaWidth: number,
+  mediaHeight: number,
+  resolveColorAlpha: (raw?: string) => ResolvedOrrnnColor,
+): void {
+  for (const bg of bgColors) {
+    for (const pt of bg.points) {
+      const col = resolveColorAlpha(pt.color);
+      if (col.alpha <= 0 || col.color === 'transparent') continue;
+      const probe = resolveTimeX(timeScale, series, pt.time, mediaWidth);
+      if (probe.x === null || probe.side !== 'inside') continue;
+      if (probe.x + halfBarW < 0 || probe.x - halfBarW > mediaWidth) continue;
+      context.save();
+      context.globalAlpha = col.hasExplicitAlpha ? col.alpha : 0.18;
+      context.fillStyle = col.color;
+      context.fillRect(probe.x - halfBarW, 0, halfBarW * 2, mediaHeight);
+      context.restore();
+    }
+  }
+}
+
+function drawFillsToCanvas(
+  context: CanvasRenderingContext2D,
+  timeScale: ReturnType<IChartApi['timeScale']>,
+  series: ISeriesApi<SeriesType, Time>,
+  fills: readonly FillOutput[],
+  plotsById: Readonly<Record<string, PlotSeriesOutput>> | undefined,
+  mediaWidth: number,
+  resolveColorAlpha: (raw?: string) => ResolvedOrrnnColor,
+): void {
+  if (!plotsById || fills.length === 0) return;
+  for (const fill of fills) {
+    const p1 = plotsById[fill.plot1Id];
+    const p2 = plotsById[fill.plot2Id];
+    if (!p1 || !p2 || p1.points.length === 0 || p2.points.length === 0) continue;
+
+    const p2Map = new Map<number, number>();
+    for (const pt of p2.points) {
+      if (Number.isFinite(pt.value)) p2Map.set(pt.time, pt.value);
+    }
+
+    const coords: Array<{ x: number; y1: number; y2: number }> = [];
+    for (const pt of p1.points) {
+      if (!Number.isFinite(pt.value)) continue;
+      const v2 = p2Map.get(pt.time);
+      if (v2 === undefined) continue;
+      const probe = resolveTimeX(timeScale, series, pt.time, mediaWidth);
+      if (probe.x === null) continue;
+      const y1 = series.priceToCoordinate(pt.value);
+      const y2 = series.priceToCoordinate(v2);
+      if (y1 === null || y2 === null || !Number.isFinite(y1) || !Number.isFinite(y2)) continue;
+      coords.push({ x: probe.x, y1, y2 });
+    }
+    if (coords.length < 2) continue;
+
+    const col = resolveColorAlpha(fill.color ?? 'token:info');
+    const fillAlpha = col.hasExplicitAlpha ? col.alpha : 0.2;
+    if (fillAlpha <= 0 || col.color === 'transparent') continue;
+
+    context.save();
+    context.globalAlpha = fillAlpha;
+    context.fillStyle = col.color;
+    context.beginPath();
+    context.moveTo(coords[0].x, coords[0].y1);
+    for (let i = 1; i < coords.length; i++) {
+      context.lineTo(coords[i].x, coords[i].y1);
+    }
+    for (let i = coords.length - 1; i >= 0; i--) {
+      context.lineTo(coords[i].x, coords[i].y2);
+    }
+    context.closePath();
+    context.fill();
+    context.restore();
+  }
+}
+
+function drawBarColorsToCanvas(
+  context: CanvasRenderingContext2D,
+  timeScale: ReturnType<IChartApi['timeScale']>,
+  series: ISeriesApi<SeriesType, Time>,
+  barColors: readonly BarColorOutput[],
+  barByTime: ReadonlyMap<number, SeriesBarDataItem>,
+  halfBarW: number,
+  mediaWidth: number,
+  mediaHeight: number,
+  resolveColorAlpha: (raw?: string) => ResolvedOrrnnColor,
+): void {
+  const bodyW = Math.max(2, halfBarW * 1.3);
+  for (const bc of barColors) {
+    for (const pt of bc.points) {
+      const col = resolveColorAlpha(pt.color);
+      if (col.alpha <= 0 || col.color === 'transparent') continue;
+      const probe = resolveTimeX(timeScale, series, pt.time, mediaWidth);
+      if (probe.x === null || probe.side !== 'inside') continue;
+      if (probe.x + bodyW < 0 || probe.x - bodyW > mediaWidth) continue;
+
+      const bar = barByTime.get(pt.time);
+      context.save();
+      context.globalAlpha = col.alpha;
+      context.fillStyle = col.color;
+      context.strokeStyle = col.color;
+
+      if (bar && bar.high !== undefined && bar.low !== undefined) {
+        const yH = series.priceToCoordinate(bar.high);
+        const yL = series.priceToCoordinate(bar.low);
+        const yO = series.priceToCoordinate(bar.open ?? bar.close ?? bar.low);
+        const yC = series.priceToCoordinate(bar.close ?? bar.open ?? bar.high);
+        if (yH !== null && yL !== null && Number.isFinite(yH) && Number.isFinite(yL)) {
+          context.lineWidth = 1;
+          context.beginPath();
+          context.moveTo(probe.x, yH);
+          context.lineTo(probe.x, yL);
+          context.stroke();
+          if (yO !== null && yC !== null && Number.isFinite(yO) && Number.isFinite(yC)) {
+            const top = Math.min(yO, yC);
+            const h = Math.max(1.5, Math.abs(yC - yO));
+            context.fillRect(probe.x - bodyW * 0.5, top, bodyW, h);
+          }
+        }
+      } else {
+        context.fillRect(probe.x - 1, 0, 2, mediaHeight);
+      }
+      context.restore();
+    }
+  }
+}
+
+function drawPolylinesToCanvas(
+  context: CanvasRenderingContext2D,
+  timeScale: ReturnType<IChartApi['timeScale']>,
+  series: ISeriesApi<SeriesType, Time>,
+  polylines: readonly PolylineOutput[],
+  mediaWidth: number,
+  resolveColorAlpha: (raw?: string) => ResolvedOrrnnColor,
+): void {
+  for (const poly of polylines) {
+    const coords: Array<{ x: number; y: number }> = [];
+    for (const pt of poly.points) {
+      const probe = resolveTimeX(timeScale, series, pt.time, mediaWidth);
+      const y = series.priceToCoordinate(pt.price);
+      if (probe.x === null || y === null || !Number.isFinite(y)) continue;
+      coords.push({ x: probe.x, y });
+    }
+    if (coords.length < 2) continue;
+
+    context.save();
+    context.beginPath();
+    context.moveTo(coords[0].x, coords[0].y);
+    if (poly.curved && coords.length >= 3) {
+      for (let i = 1; i < coords.length - 1; i++) {
+        const midX = (coords[i].x + coords[i + 1].x) * 0.5;
+        const midY = (coords[i].y + coords[i + 1].y) * 0.5;
+        context.quadraticCurveTo(coords[i].x, coords[i].y, midX, midY);
+      }
+      const last = coords[coords.length - 1];
+      context.lineTo(last.x, last.y);
+    } else {
+      for (let i = 1; i < coords.length; i++) {
+        context.lineTo(coords[i].x, coords[i].y);
+      }
+    }
+    if (poly.closed) {
+      context.closePath();
+      if (poly.fillColor) {
+        const fc = resolveColorAlpha(poly.fillColor);
+        const fillAlpha = fc.hasExplicitAlpha ? fc.alpha : 0.2;
+        if (fillAlpha > 0 && fc.color !== 'transparent') {
+          context.globalAlpha = fillAlpha;
+          context.fillStyle = fc.color;
+          context.fill();
+        }
+      }
+    }
+
+    const lineW = poly.lineWidth ?? 1;
+    const sc = resolveColorAlpha(poly.lineColor ?? 'token:info');
+    if (lineW > 0 && sc.alpha > 0 && sc.color !== 'transparent') {
+      context.globalAlpha = sc.alpha;
+      context.strokeStyle = sc.color;
+      context.lineWidth = lineW;
+      if (poly.lineStyle === 'dashed') context.setLineDash([6, 4]);
+      else if (poly.lineStyle === 'dotted') context.setLineDash([2, 3]);
+      else context.setLineDash([]);
+      context.stroke();
+    }
+    context.restore();
+  }
 }
 
 /**
@@ -310,11 +546,19 @@ export class OrrnnDrawingsPrimitive implements ISeriesPrimitive<Time> {
   drawToCanvas(target: CanvasRenderingTarget2D): void {
     if (!this.chart || !this.series) return;
     const snap = this.snapshot;
+    const polylines = snap.polylines ?? [];
+    const fills = snap.fills ?? [];
+    const bgColors = snap.bgColors ?? [];
+    const barColors = snap.barColors ?? [];
     if (
       snap.boxes.length === 0 &&
       snap.lines.length === 0 &&
       snap.labels.length === 0 &&
-      snap.tables.length === 0
+      snap.tables.length === 0 &&
+      polylines.length === 0 &&
+      fills.length === 0 &&
+      bgColors.length === 0 &&
+      barColors.length === 0
     ) {
       return;
     }
@@ -333,6 +577,42 @@ export class OrrnnDrawingsPrimitive implements ISeriesPrimitive<Time> {
       const rootComputedStyle = getSafeRootComputedStyle();
       const resolveColorAlpha = (raw?: string): ResolvedOrrnnColor =>
         resolveOrrnnColorAlphaWithStyle(raw, rootComputedStyle);
+
+      if (bgColors.length > 0 || barColors.length > 0) {
+        const seriesBars = readSeriesBars(series);
+        const halfBarW = estimateHalfBarWidth(timeScale, seriesBars);
+        if (bgColors.length > 0) {
+          drawBgColorsToCanvas(
+            context,
+            timeScale,
+            series,
+            bgColors,
+            halfBarW,
+            mediaWidth,
+            mediaHeight,
+            resolveColorAlpha,
+          );
+        }
+        if (barColors.length > 0) {
+          const barByTime = new Map<number, SeriesBarDataItem>();
+          for (const b of seriesBars) barByTime.set(Number(b.time), b);
+          drawBarColorsToCanvas(
+            context,
+            timeScale,
+            series,
+            barColors,
+            barByTime,
+            halfBarW,
+            mediaWidth,
+            mediaHeight,
+            resolveColorAlpha,
+          );
+        }
+      }
+
+      if (fills.length > 0) {
+        drawFillsToCanvas(context, timeScale, series, fills, snap.plotsById, mediaWidth, resolveColorAlpha);
+      }
 
       // Draw boxes
       for (const box of snap.boxes) {
@@ -424,6 +704,11 @@ export class OrrnnDrawingsPrimitive implements ISeriesPrimitive<Time> {
           }
         }
         context.restore();
+      }
+
+      // Draw polylines
+      if (polylines.length > 0) {
+        drawPolylinesToCanvas(context, timeScale, series, polylines, mediaWidth, resolveColorAlpha);
       }
 
       // Draw lines
@@ -1401,17 +1686,30 @@ export class OrrnnIndicatorHost {
       }
     }
 
-    // Update Per-Pane Clipped Boxes/Lines/Labels/Tables Primitive
+    // Update Per-Pane Clipped Boxes/Lines/Labels/Tables/Polylines/Fills/BgColors/BarColors Primitive
+    const polylines = outputs.polylines ?? [];
+    const fills = outputs.fills ?? [];
+    const bgColors = outputs.bgColors ?? [];
+    const barColors = outputs.barColors ?? [];
     const hasDrawings =
       outputs.boxes.length > 0 ||
       outputs.lines.length > 0 ||
       outputs.labels.length > 0 ||
-      outputs.tables.length > 0;
+      outputs.tables.length > 0 ||
+      polylines.length > 0 ||
+      fills.length > 0 ||
+      bgColors.length > 0 ||
+      barColors.length > 0;
     if (hasDrawings && !slot.drawingsPrimitive) {
       slot.drawingsPrimitive = new OrrnnDrawingsPrimitive();
       hostSeries.attachPrimitive(slot.drawingsPrimitive);
     }
     if (slot.drawingsPrimitive) {
+      let plotsById: Record<string, PlotSeriesOutput> | undefined;
+      if (slot.visible && fills.length > 0) {
+        plotsById = {};
+        for (const p of outputs.plots) plotsById[p.id] = p;
+      }
       slot.drawingsPrimitive.setSnapshot(
         slot.visible
           ? {
@@ -1420,8 +1718,23 @@ export class OrrnnIndicatorHost {
               lines: outputs.lines,
               labels: outputs.labels,
               tables: outputs.tables,
+              polylines,
+              fills,
+              bgColors,
+              barColors,
+              plotsById,
             }
-          : { paneIndex: slot.paneIndex, boxes: [], lines: [], labels: [], tables: [] },
+          : {
+              paneIndex: slot.paneIndex,
+              boxes: [],
+              lines: [],
+              labels: [],
+              tables: [],
+              polylines: [],
+              fills: [],
+              bgColors: [],
+              barColors: [],
+            },
       );
     }
   }

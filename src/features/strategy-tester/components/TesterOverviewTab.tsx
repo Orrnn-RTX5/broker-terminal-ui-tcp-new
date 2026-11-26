@@ -47,6 +47,7 @@ function buildOverviewGroups(report: TesterReport): readonly { title: string; it
         { label: 'Expected Payoff', value: fmtMoney(report.expectedPayoff) },
         { label: 'Recovery Factor', value: report.recoveryFactor.toFixed(2) },
         { label: 'Sharpe Ratio', value: report.sharpeRatio.toFixed(2) },
+        { label: 'Sortino Ratio', value: (report.sortinoRatio ?? 0).toFixed(2) },
         { label: 'AHPR', value: report.ahpr.toFixed(4) },
         { label: 'GHPR', value: report.ghpr.toFixed(4) },
       ],

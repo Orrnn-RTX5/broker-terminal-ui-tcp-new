@@ -1,62 +1,72 @@
 /* Copyright (c) 2026 Orrnn */
 
 import {
+  RX5_FLAG_PROTECTED,
+  RX5_FLAG_SERVER_ONLY,
   encodeCanonicalCbor,
   encodeRx5Package,
   sha256Bytes,
   sha256Hex,
 } from './orrnnRx5Codec';
-import type {
-  CompileOptions,
-  CompileResult,
-  OrrnnDiagnostic,
-  OrrnnScriptMode,
-  Rx5InputType,
-  Rx5Manifest,
-  Rx5ManifestInput,
-  Rx5PlotStyle,
-  Rx5VisualSchema,
+import {
+  HOST_MAX_GAS_PER_BAR,
+  HOST_MAX_HEAP_BYTES,
+  MAX_TA_RING_LEN,
+  type CompileOptions,
+  type CompileResult,
+  type OrrnnDiagnostic,
+  type OrrnnScriptMode,
+  type Rx5InputType,
+  type Rx5Manifest,
+  type Rx5ManifestInput,
+  type Rx5PlotStyle,
+  type Rx5VisualSchema,
 } from './orrnnTypes';
 
-// ── Bytecode Opcodes (OBC1) ─────────────────────────────────────────────────
+// ── Bytecode Opcodes (OBC1 v2) ──────────────────────────────────────────────
 
 export const OBC_MAGIC = 'OBC1';
 
-export const enum Op {
-  NOP = 0,
-  LOAD_CONST = 1,   // reg, constIdx
-  LOAD_INPUT = 2,   // reg, inputNameConstIdx
-  LOAD_MARKET = 3,  // reg, marketFieldId
-  LOAD_VAR = 4,     // reg, varSlot
-  STORE_VAR = 5,    // varSlot, reg
-  LOAD_STATE = 6,   // reg, stateSlot
-  STORE_STATE = 7,  // stateSlot, reg
-  SERIES_PUSH = 8,  // seriesSlot, reg
-  SERIES_REF = 9,   // reg, seriesSlot, offsetReg
-  LOAD_PROP = 10,   // reg, objReg, propConstIdx
-  ADD = 11,
-  SUB = 12,
-  MUL = 13,
-  DIV = 14,
-  MOD = 15,
-  EQ = 16,
-  NEQ = 17,
-  LT = 18,
-  LTE = 19,
-  GT = 20,
-  GTE = 21,
-  AND = 22,
-  OR = 23,
-  NEG = 24,
-  NOT = 25,
-  JMP = 26,         // targetPc
-  JMP_FALSE = 27,   // condReg, targetPc
-  CALL_BUILTIN = 28,// dstReg, builtinConstIdx, taSlot, argStartReg, argCount
-  CALL_USER = 29,   // dstReg, fnIdx, argStartReg, argCount
-  RET = 30,         // reg
-  HALT = 31,
-  MOV = 32,         // dstReg, srcReg
-}
+export const Op = {
+  NOP: 0,
+  LOAD_CONST: 1,         // reg, constIdx
+  LOAD_INPUT: 2,         // reg, inputNameConstIdx, isSourceFlag
+  LOAD_MARKET: 3,        // reg, marketFieldId
+  LOAD_VAR: 4,           // reg, varSlot
+  STORE_VAR: 5,          // varSlot, reg
+  LOAD_STATE: 6,         // reg, stateSlot
+  STORE_STATE: 7,        // stateSlot, reg
+  SERIES_PUSH: 8,        // seriesSlot, reg
+  SERIES_REF: 9,         // reg, seriesSlot, offsetReg
+  LOAD_PROP: 10,         // reg, objReg, propConstIdx
+  ADD: 11,
+  SUB: 12,
+  MUL: 13,
+  DIV: 14,
+  MOD: 15,
+  EQ: 16,
+  NEQ: 17,
+  LT: 18,
+  LTE: 19,
+  GT: 20,
+  GTE: 21,
+  AND: 22,
+  OR: 23,
+  NEG: 24,
+  NOT: 25,
+  JMP: 26,               // targetPc
+  JMP_FALSE: 27,         // condReg, targetPc
+  CALL_BUILTIN: 28,      // dstReg, builtinConstIdx, taSlot, argStartReg, argCount
+  CALL_USER: 29,         // dstReg, fnIdx, argStartReg, argCount
+  RET: 30,               // reg
+  HALT: 31,
+  MOV: 32,               // dstReg, srcReg
+  INDEX_GET: 33,         // dstReg, objReg, idxReg
+  INDEX_SET: 34,         // objReg, idxReg, valReg
+  MAKE_TUPLE: 35,        // dstReg, startReg, count
+  TUPLE_GET: 36,         // dstReg, tupleReg, idxLiteral
+  RESERVED_STORE_PROP: 37,
+} as const;
 
 export const MARKET_FIELDS: Record<string, number> = {
   open: 0,
@@ -103,11 +113,96 @@ export interface CompiledBytecodeProgram {
   initPc: number;
   barPc: number;
   tickPc: number;
+  deinitPc: number;
+  timerPc: number;
+  tradePc: number;
   seriesNames: string[];
   stateNames: string[];
   functions: CompiledFunctionMeta[];
-  code: number[]; // flat instruction stream encoded 5 ints per instruction or variable-length
+  code: number[];
   instructions: Array<[number, number, number, number, number, number]>;
+}
+
+// ── Static Type Representation ──────────────────────────────────────────────
+
+type StaticType =
+  | 'int'
+  | 'float'
+  | 'bool'
+  | 'string'
+  | 'color'
+  | 'array'
+  | 'map'
+  | 'matrix'
+  | 'tuple'
+  | 'box'
+  | 'line'
+  | 'label'
+  | 'table'
+  | 'polyline'
+  | 'plot'
+  | 'void'
+  | 'unknown';
+
+function normalizeTypeAnnot(raw: string): StaticType {
+  const base = raw.trim().toLowerCase();
+  switch (base) {
+    case 'int': return 'int';
+    case 'float':
+    case 'number':
+    case 'series': return 'float';
+    case 'bool':
+    case 'boolean': return 'bool';
+    case 'string':
+    case 'str': return 'string';
+    case 'color': return 'color';
+    case 'array': return 'array';
+    case 'map': return 'map';
+    case 'matrix': return 'matrix';
+    case 'tuple': return 'tuple';
+    case 'box': return 'box';
+    case 'line': return 'line';
+    case 'label': return 'label';
+    case 'table': return 'table';
+    case 'polyline': return 'polyline';
+    case 'plot': return 'plot';
+    case 'void': return 'void';
+    default: return 'unknown';
+  }
+}
+
+function isCollectionLikeType(t: StaticType): boolean {
+  return t === 'array' || t === 'map' || t === 'tuple' || t === 'string';
+}
+
+function isNumericType(t: StaticType): boolean {
+  return t === 'int' || t === 'float';
+}
+
+function checkTypeCompatibility(
+  expected: StaticType,
+  actual: StaticType,
+): 'ok' | 'warn' | 'error' {
+  if (expected === 'unknown' || actual === 'unknown' || expected === actual) return 'ok';
+  if (expected === 'float' && actual === 'int') return 'ok';
+  if (expected === 'int' && actual === 'float') return 'warn';
+  if (expected === 'color' && actual === 'string') return 'ok';
+  if (expected === 'string' && actual === 'color') return 'ok';
+  if ((expected === 'box' || expected === 'line' || expected === 'label' || expected === 'table' || expected === 'polyline' || expected === 'plot') && actual === 'string') {
+    return 'ok';
+  }
+  if (expected === 'bool' && (actual === 'int' || actual === 'float')) return 'warn';
+  if (expected === 'int' && actual === 'bool') return 'error';
+  if (expected === 'float' && actual === 'bool') return 'error';
+  if (isNumericType(expected) && !isNumericType(actual)) return 'error';
+  if (!isNumericType(expected) && isNumericType(actual)) return 'error';
+  if (
+    (expected === 'array' || expected === 'map' || expected === 'matrix' || expected === 'tuple' || expected === 'string' || expected === 'bool') &&
+    expected !== actual
+  ) {
+    return 'error';
+  }
+  return 'ok';
 }
 
 // ── Lexer ───────────────────────────────────────────────────────────────────
@@ -203,7 +298,6 @@ function tokenize(source: string, diagnostics: OrrnnDiagnostic[]): Token[] {
       continue;
     }
 
-    // String literal
     if (ch === 34 || ch === 39) {
       const quote = ch;
       const startLine = line;
@@ -247,7 +341,6 @@ function tokenize(source: string, diagnostics: OrrnnDiagnostic[]): Token[] {
       continue;
     }
 
-    // User-authored color literal in script source (#...)
     if (ch === 35) {
       const startCol = col;
       let end = i + 1;
@@ -259,7 +352,6 @@ function tokenize(source: string, diagnostics: OrrnnDiagnostic[]): Token[] {
       continue;
     }
 
-    // Numbers
     if (isDigit(ch) || (ch === 46 && i + 1 < n && isDigit(source.charCodeAt(i + 1)))) {
       const startCol = col;
       let end = i;
@@ -275,13 +367,20 @@ function tokenize(source: string, diagnostics: OrrnnDiagnostic[]): Token[] {
           break;
         }
       }
+      if (end < n && (source.charCodeAt(end) === 101 || source.charCodeAt(end) === 69)) {
+        const next1 = source.charCodeAt(end + 1);
+        const next2 = source.charCodeAt(end + 2);
+        if (isDigit(next1) || ((next1 === 43 || next1 === 45) && isDigit(next2))) {
+          end += isDigit(next1) ? 2 : 3;
+          while (end < n && isDigit(source.charCodeAt(end))) end++;
+        }
+      }
       tokens.push({ kind: 'number', value: source.slice(i, end), line, col: startCol });
       col += end - i;
       i = end;
       continue;
     }
 
-    // Identifiers & keywords
     if (isIdentStart(ch)) {
       const startCol = col;
       let end = i + 1;
@@ -292,12 +391,11 @@ function tokenize(source: string, diagnostics: OrrnnDiagnostic[]): Token[] {
       continue;
     }
 
-    // Two-char operators
     const two = source.slice(i, i + 2);
     if (
       two === '==' || two === '!=' || two === '<=' || two === '>=' ||
       two === '&&' || two === '||' || two === '+=' || two === '-=' ||
-      two === '*=' || two === '/='
+      two === '*=' || two === '/=' || two === '->'
     ) {
       tokens.push({ kind: 'op', value: two, line, col });
       i += 2;
@@ -337,7 +435,7 @@ function tokenize(source: string, diagnostics: OrrnnDiagnostic[]): Token[] {
 // ── AST ─────────────────────────────────────────────────────────────────────
 
 type Expr =
-  | { kind: 'lit'; value: number | string | boolean | null; line: number; col: number }
+  | { kind: 'lit'; value: number | string | boolean | null; isFloatLit?: boolean; line: number; col: number }
   | { kind: 'ident'; name: string; line: number; col: number }
   | { kind: 'member'; obj: Expr; prop: string; line: number; col: number }
   | { kind: 'index'; target: Expr; index: Expr; line: number; col: number }
@@ -347,19 +445,48 @@ type Expr =
   | { kind: 'call'; callee: Expr; args: Array<{ name?: string; value: Expr }>; line: number; col: number }
   | { kind: 'array'; items: Expr[]; line: number; col: number };
 
+interface SwitchCase {
+  values: Expr[]; // empty for default
+  isDefault: boolean;
+  body: Stmt[];
+  line: number;
+  col: number;
+}
+
 type Stmt =
-  | { kind: 'let'; name: string; names?: string[]; init: Expr; line: number; col: number }
+  | {
+      kind: 'let';
+      name: string;
+      names?: string[];
+      typeAnnot?: StaticType;
+      isConst?: boolean;
+      init: Expr;
+      line: number;
+      col: number;
+    }
   | { kind: 'assign'; name: string; op: string; value: Expr; line: number; col: number }
+  | { kind: 'index_assign'; target: Expr; index: Expr; op: string; value: Expr; line: number; col: number }
   | { kind: 'expr'; expr: Expr; line: number; col: number }
   | { kind: 'if'; cond: Expr; thenBody: Stmt[]; elseBody?: Stmt[]; line: number; col: number }
+  | { kind: 'switch'; subject?: Expr; cases: SwitchCase[]; line: number; col: number }
   | { kind: 'for'; varName: string; from: Expr; to: Expr; body: Stmt[]; line: number; col: number }
+  | { kind: 'for_in'; varName: string; iterable: Expr; body: Stmt[]; line: number; col: number }
   | { kind: 'while'; cond: Expr; body: Stmt[]; line: number; col: number }
+  | { kind: 'break'; line: number; col: number }
+  | { kind: 'continue'; line: number; col: number }
   | { kind: 'return'; expr?: Expr; line: number; col: number }
   | { kind: 'block'; body: Stmt[]; line: number; col: number };
 
+interface FnParam {
+  name: string;
+  typeAnnot?: StaticType;
+  defaultExpr?: Expr;
+}
+
 interface FnDecl {
   name: string;
-  params: string[];
+  params: FnParam[];
+  returnType?: StaticType;
   body: Stmt[];
   line: number;
   col: number;
@@ -374,6 +501,9 @@ interface ParsedProgram {
   initStmts: Stmt[];
   barStmts: Stmt[];
   tickStmts: Stmt[];
+  deinitStmts: Stmt[];
+  timerStmts: Stmt[];
+  tradeStmts: Stmt[];
   functions: FnDecl[];
 }
 
@@ -396,6 +526,8 @@ const BIN_PRECEDENCE: Record<string, number> = {
   '/': 6,
   '%': 6,
 };
+
+const HOOK_NAMES = new Set(['on_init', 'on_bar', 'on_tick', 'on_deinit', 'on_timer', 'on_trade']);
 
 class Parser {
   private pos = 0;
@@ -448,6 +580,29 @@ class Parser {
     });
   }
 
+  private parseOptionalTypeAnnot(): StaticType | undefined {
+    if (!this.match('punct', ':')) return undefined;
+    const tok = this.expect('ident', undefined, 'Expected type annotation');
+    const base = normalizeTypeAnnot(tok.value);
+    if (this.peek().kind === 'op' && this.peek().value === '<') {
+      let depth = 0;
+      while (this.peek().kind !== 'eof') {
+        const cur = this.peek();
+        if (cur.kind === 'op' && cur.value === '<') {
+          depth++;
+          this.advance();
+        } else if (cur.kind === 'op' && cur.value === '>') {
+          depth--;
+          this.advance();
+          if (depth <= 0) break;
+        } else {
+          this.advance();
+        }
+      }
+    }
+    return base;
+  }
+
   parseProgram(): ParsedProgram {
     let mode: OrrnnScriptMode = 'indicator';
     let title = 'Untitled Orrnn Script';
@@ -459,6 +614,9 @@ class Parser {
     const initStmts: Stmt[] = [];
     const barStmts: Stmt[] = [];
     const tickStmts: Stmt[] = [];
+    const deinitStmts: Stmt[] = [];
+    const timerStmts: Stmt[] = [];
+    const tradeStmts: Stmt[] = [];
     const functions: FnDecl[] = [];
     const pendingInputStmts: Array<{ name: string; stmt: Stmt; isSource: boolean }> = [];
 
@@ -485,7 +643,7 @@ class Parser {
           if (arg.name === 'overlay' && arg.value.kind === 'lit' && typeof arg.value.value === 'boolean') {
             overlay = arg.value.value;
           } else if (arg.name === 'max_bars_back' && arg.value.kind === 'lit' && typeof arg.value.value === 'number') {
-            maxBarsBack = Math.max(16, Math.min(50_000, Math.floor(arg.value.value)));
+            maxBarsBack = Math.max(16, Math.min(MAX_TA_RING_LEN, Math.floor(arg.value.value)));
           } else if (arg.name === 'title' && arg.value.kind === 'lit' && typeof arg.value.value === 'string') {
             title = arg.value.value;
           }
@@ -507,19 +665,24 @@ class Parser {
 
       if (
         t.kind === 'ident' &&
-        (t.value === 'on_init' || t.value === 'on_bar' || t.value === 'on_tick') &&
-        this.peek(1).value === '('
+        HOOK_NAMES.has(t.value) &&
+        (this.peek(1).value === '(' || this.peek(1).value === '{')
       ) {
         const hook = this.advance().value;
-        this.expect('punct', '(');
-        while (this.peek().kind !== 'eof' && this.peek().value !== ')') {
-          this.advance();
+        if (this.peek().value === '(') {
+          this.expect('punct', '(');
+          while (this.peek().kind !== 'eof' && this.peek().value !== ')') {
+            this.advance();
+          }
+          this.expect('punct', ')');
         }
-        this.expect('punct', ')');
         const body = this.parseBlock(0);
         if (hook === 'on_init') initStmts.push(...body);
         else if (hook === 'on_bar') barStmts.push(...body);
-        else tickStmts.push(...body);
+        else if (hook === 'on_tick') tickStmts.push(...body);
+        else if (hook === 'on_deinit') deinitStmts.push(...body);
+        else if (hook === 'on_timer') timerStmts.push(...body);
+        else tradeStmts.push(...body);
         continue;
       }
 
@@ -529,6 +692,8 @@ class Parser {
           const isSource = isInputSourceCall(stmt.init);
           initStmts.push(stmt);
           pendingInputStmts.push({ name: stmt.name, stmt, isSource });
+        } else if (stmt.kind === 'let' && stmt.isConst && isPureInitExpr(stmt.init)) {
+          initStmts.push(stmt);
         } else {
           barStmts.push(stmt);
         }
@@ -561,6 +726,9 @@ class Parser {
       initStmts,
       barStmts,
       tickStmts,
+      deinitStmts,
+      timerStmts,
+      tradeStmts,
       functions,
     };
   }
@@ -569,17 +737,37 @@ class Parser {
     const fnTok = this.expect('ident', 'fn');
     const nameTok = this.expect('ident', undefined, 'Expected function name');
     this.expect('punct', '(');
-    const params: string[] = [];
+    const params: FnParam[] = [];
+    const seenParamNames = new Set<string>();
+    let seenDefault = false;
     while (this.peek().kind !== 'eof' && this.peek().value !== ')') {
       const p = this.expect('ident', undefined, 'Expected parameter name');
-      params.push(p.value);
+      if (seenParamNames.has(p.value)) {
+        this.errorAt(p, 'ORR1003', `Duplicate parameter '${p.value}' in function '${nameTok.value}'`);
+      }
+      seenParamNames.add(p.value);
+      const typeAnnot = this.parseOptionalTypeAnnot();
+      let defaultExpr: Expr | undefined;
+      if (this.match('op', '=')) {
+        defaultExpr = this.parseExpr(0, depth + 1);
+        seenDefault = true;
+      } else if (seenDefault) {
+        this.errorAt(p, 'ORR1003', `Required parameter '${p.value}' cannot follow a defaulted parameter`);
+      }
+      params.push({ name: p.value, typeAnnot, defaultExpr });
       if (!this.match('punct', ',')) break;
     }
     this.expect('punct', ')');
+    let returnType: StaticType | undefined;
+    if (this.match('op', '->')) {
+      const rTok = this.expect('ident', undefined, 'Expected return type after "->"');
+      returnType = normalizeTypeAnnot(rTok.value);
+    }
     const body = this.parseBlock(depth + 1);
     return {
       name: nameTok.value,
       params,
+      returnType,
       body,
       line: fnTok.line,
       col: fnTok.col,
@@ -614,37 +802,49 @@ class Parser {
       return { kind: 'block', body: this.parseBlock(depth + 1), line: t.line, col: t.col };
     }
 
-    if (t.kind === 'ident' && t.value === 'let') {
+    if (t.kind === 'ident' && (t.value === 'let' || t.value === 'const')) {
+      const isConst = t.value === 'const';
       this.advance();
-      if (this.match('punct', '[')) {
+      if (!isConst && this.match('punct', '[')) {
         const names: string[] = [];
         while (this.peek().kind !== 'eof' && this.peek().value !== ']') {
           names.push(this.expect('ident').value);
           if (!this.match('punct', ',')) break;
         }
         this.expect('punct', ']');
+        const typeAnnot = this.parseOptionalTypeAnnot();
         this.expect('op', '=');
         const init = this.parseExpr(0, depth + 1);
         this.match('punct', ';');
-        return { kind: 'let', name: names[0] ?? '_tuple', names, init, line: t.line, col: t.col };
+        return { kind: 'let', name: names[0] ?? '_tuple', names, typeAnnot, init, line: t.line, col: t.col };
       }
       const nameTok = this.expect('ident', undefined, 'Expected variable identifier');
+      const typeAnnot = this.parseOptionalTypeAnnot();
       this.expect('op', '=');
       const init = this.parseExpr(0, depth + 1);
       this.match('punct', ';');
-      return { kind: 'let', name: nameTok.value, init, line: t.line, col: t.col };
+      return { kind: 'let', name: nameTok.value, typeAnnot, isConst, init, line: t.line, col: t.col };
     }
 
     if (t.kind === 'ident' && t.value === 'if') {
       return this.parseIf(depth + 1);
     }
 
+    if (t.kind === 'ident' && t.value === 'switch') {
+      return this.parseSwitch(depth + 1);
+    }
+
     if (t.kind === 'ident' && t.value === 'for') {
       this.advance();
       const varTok = this.expect('ident', undefined, 'Expected loop variable');
+      if (this.match('ident', 'in')) {
+        const iterable = this.parseExpr(0, depth + 1);
+        const body = this.parseBlock(depth + 1);
+        return { kind: 'for_in', varName: varTok.value, iterable, body, line: t.line, col: t.col };
+      }
       this.expect('op', '=');
       const from = this.parseExpr(0, depth + 1);
-      this.expect('ident', 'to', 'Expected "to" in for loop');
+      this.expect('ident', 'to', 'Expected "to" or "in" in for loop');
       const to = this.parseExpr(0, depth + 1);
       const body = this.parseBlock(depth + 1);
       return { kind: 'for', varName: varTok.value, from, to, body, line: t.line, col: t.col };
@@ -657,6 +857,18 @@ class Parser {
       return { kind: 'while', cond, body, line: t.line, col: t.col };
     }
 
+    if (t.kind === 'ident' && t.value === 'break') {
+      this.advance();
+      this.match('punct', ';');
+      return { kind: 'break', line: t.line, col: t.col };
+    }
+
+    if (t.kind === 'ident' && t.value === 'continue') {
+      this.advance();
+      this.match('punct', ';');
+      return { kind: 'continue', line: t.line, col: t.col };
+    }
+
     if (t.kind === 'ident' && t.value === 'return') {
       this.advance();
       const hasExpr = this.peek().kind !== 'eof' && this.peek().value !== ';' && this.peek().value !== '}';
@@ -665,25 +877,36 @@ class Parser {
       return { kind: 'return', expr, line: t.line, col: t.col };
     }
 
-    if (
-      t.kind === 'ident' &&
-      this.peek(1).kind === 'op' &&
-      ['=', '+=', '-=', '*=', '/='].includes(this.peek(1).value)
-    ) {
-      const nameTok = this.advance();
-      const opTok = this.advance();
-      const val = this.parseExpr(0, depth + 1);
+    const lhs = this.parseExpr(0, depth + 1);
+    const opTok = this.peek();
+    if (opTok.kind === 'op' && ['=', '+=', '-=', '*=', '/='].includes(opTok.value)) {
+      this.advance();
+      const value = this.parseExpr(0, depth + 1);
       this.match('punct', ';');
-      return { kind: 'assign', name: nameTok.value, op: opTok.value, value: val, line: t.line, col: t.col };
+      if (lhs.kind === 'ident') {
+        return { kind: 'assign', name: lhs.name, op: opTok.value, value, line: t.line, col: t.col };
+      }
+      if (lhs.kind === 'index') {
+        return {
+          kind: 'index_assign',
+          target: lhs.target,
+          index: lhs.index,
+          op: opTok.value,
+          value,
+          line: t.line,
+          col: t.col,
+        };
+      }
+      this.errorAt(opTok, 'ORR1003', 'Invalid assignment target');
+      return { kind: 'expr', expr: value, line: t.line, col: t.col };
     }
 
-    const expr = this.parseExpr(0, depth + 1);
     this.match('punct', ';');
-    return { kind: 'expr', expr, line: t.line, col: t.col };
+    return { kind: 'expr', expr: lhs, line: t.line, col: t.col };
   }
 
   private parseIf(depth: number): Stmt {
-    const ifTok = this.advance(); // 'if' or 'elif'
+    const ifTok = this.advance();
     const cond = this.parseExpr(0, depth + 1);
     const thenBody = this.parseBlock(depth + 1);
     let elseBody: Stmt[] | undefined;
@@ -691,9 +914,69 @@ class Parser {
       elseBody = [this.parseIf(depth + 1)];
     } else if (this.peek().kind === 'ident' && this.peek().value === 'else') {
       this.advance();
-      elseBody = this.parseBlock(depth + 1);
+      if (this.peek().kind === 'ident' && this.peek().value === 'if') {
+        elseBody = [this.parseIf(depth + 1)];
+      } else {
+        elseBody = this.parseBlock(depth + 1);
+      }
     }
     return { kind: 'if', cond, thenBody, elseBody, line: ifTok.line, col: ifTok.col };
+  }
+
+  private parseSwitch(depth: number): Stmt {
+    if (depth > MAX_AST_DEPTH) {
+      this.errorAt(this.peek(), 'ORR1003', 'Maximum AST nesting depth exceeded');
+      return { kind: 'switch', cases: [], line: this.peek().line, col: this.peek().col };
+    }
+    const swTok = this.advance();
+    let subject: Expr | undefined;
+    if (!(this.peek().kind === 'punct' && this.peek().value === '{')) {
+      subject = this.parseExpr(0, depth + 1);
+    }
+    this.expect('punct', '{');
+    const cases: SwitchCase[] = [];
+    while (this.peek().kind !== 'eof' && this.peek().value !== '}') {
+      if (this.match('punct', ';')) continue;
+      const cTok = this.peek();
+      if (cTok.kind === 'ident' && cTok.value === 'case') {
+        this.advance();
+        const values: Expr[] = [];
+        while (this.peek().kind !== 'eof' && this.peek().value !== ':') {
+          values.push(this.parseExpr(0, depth + 1));
+          if (!this.match('punct', ',')) break;
+        }
+        this.expect('punct', ':');
+        const body = this.parseSwitchArmBody(depth + 1);
+        cases.push({ values, isDefault: false, body, line: cTok.line, col: cTok.col });
+      } else if (cTok.kind === 'ident' && cTok.value === 'default') {
+        this.advance();
+        this.expect('punct', ':');
+        const body = this.parseSwitchArmBody(depth + 1);
+        cases.push({ values: [], isDefault: true, body, line: cTok.line, col: cTok.col });
+      } else {
+        this.errorAt(cTok, 'ORR1003', `Expected 'case' or 'default' in switch, got '${cTok.value || cTok.kind}'`);
+        this.advance();
+      }
+    }
+    this.expect('punct', '}');
+    return { kind: 'switch', subject, cases, line: swTok.line, col: swTok.col };
+  }
+
+  private parseSwitchArmBody(depth: number): Stmt[] {
+    if (this.peek().kind === 'punct' && this.peek().value === '{') {
+      return this.parseBlock(depth + 1);
+    }
+    const body: Stmt[] = [];
+    while (this.peek().kind !== 'eof') {
+      const p = this.peek();
+      if (p.kind === 'punct' && p.value === '}') break;
+      if (p.kind === 'ident' && (p.value === 'case' || p.value === 'default')) break;
+      if (this.match('punct', ';')) continue;
+      const st = this.parseStmt(depth + 1);
+      if (st) body.push(st);
+      else this.advance();
+    }
+    return body;
   }
 
   private parseExpr(minPrec: number, depth: number): Expr {
@@ -737,7 +1020,7 @@ class Parser {
       this.advance();
       const expr = this.parsePrefix(depth + 1);
       if (tok.value === '-' && expr.kind === 'lit' && typeof expr.value === 'number') {
-        return { kind: 'lit', value: -expr.value, line: tok.line, col: tok.col };
+        return { kind: 'lit', value: -expr.value, isFloatLit: expr.isFloatLit, line: tok.line, col: tok.col };
       }
       return { kind: 'unary', op: tok.value === 'not' ? '!' : tok.value, expr, line: tok.line, col: tok.col };
     }
@@ -756,15 +1039,6 @@ class Parser {
         this.advance();
         const idx = this.parseExpr(0, depth + 1);
         this.expect('punct', ']');
-        if (idx.kind === 'lit' && typeof idx.value === 'number' && idx.value < 0) {
-          this.diagnostics.push({
-            code: 'ORR2002',
-            severity: 'error',
-            message: `Negative lookback [${idx.value}] is forbidden; OrrnnScript is strictly causal`,
-            line: next.line,
-            column: next.col,
-          });
-        }
         expr = { kind: 'index', target: expr, index: idx, line: next.line, col: next.col };
       } else {
         break;
@@ -779,7 +1053,7 @@ class Parser {
     while (this.peek().kind !== 'eof' && this.peek().value !== ')') {
       if (this.peek().kind === 'ident' && this.peek(1).kind === 'op' && this.peek(1).value === '=') {
         const name = this.advance().value;
-        this.advance(); // '='
+        this.advance();
         const value = this.parseExpr(0, depth + 1);
         args.push({ name, value });
       } else {
@@ -795,7 +1069,8 @@ class Parser {
     const tok = this.peek();
     if (tok.kind === 'number') {
       this.advance();
-      return { kind: 'lit', value: Number(tok.value), line: tok.line, col: tok.col };
+      const isFloatLit = tok.value.includes('.') || tok.value.includes('e') || tok.value.includes('E');
+      return { kind: 'lit', value: Number(tok.value), isFloatLit, line: tok.line, col: tok.col };
     }
     if (tok.kind === 'string' || tok.kind === 'color') {
       this.advance();
@@ -805,7 +1080,9 @@ class Parser {
       this.advance();
       if (tok.value === 'true') return { kind: 'lit', value: true, line: tok.line, col: tok.col };
       if (tok.value === 'false') return { kind: 'lit', value: false, line: tok.line, col: tok.col };
-      if (tok.value === 'na') return { kind: 'lit', value: Number.NaN, line: tok.line, col: tok.col };
+      if (tok.value === 'na' && this.peek().value !== '(') {
+        return { kind: 'lit', value: Number.NaN, line: tok.line, col: tok.col };
+      }
       return { kind: 'ident', name: tok.value, line: tok.line, col: tok.col };
     }
     if (tok.kind === 'punct' && tok.value === '(') {
@@ -830,7 +1107,7 @@ class Parser {
   }
 }
 
-// ── Semantic Analysis & Bytecode Emitter ────────────────────────────────────
+// ── Semantic Helpers & Builtin Specs ────────────────────────────────────────
 
 function flattenCallee(callee: Expr): string | null {
   if (callee.kind === 'ident') return callee.name;
@@ -841,13 +1118,51 @@ function flattenCallee(callee: Expr): string | null {
   return null;
 }
 
+function isPureInitExpr(expr: Expr): boolean {
+  switch (expr.kind) {
+    case 'lit':
+      return true;
+    case 'ident':
+      return MARKET_FIELDS[expr.name] === undefined;
+    case 'member': {
+      const full = flattenCallee(expr);
+      if (full && ACCOUNT_FIELDS[full] !== undefined) return false;
+      return isPureInitExpr(expr.obj);
+    }
+    case 'unary':
+      return isPureInitExpr(expr.expr);
+    case 'binary':
+      return isPureInitExpr(expr.left) && isPureInitExpr(expr.right);
+    case 'ternary':
+      return isPureInitExpr(expr.cond) && isPureInitExpr(expr.thenExpr) && isPureInitExpr(expr.elseExpr);
+    case 'array':
+      return expr.items.every(isPureInitExpr);
+    case 'call': {
+      const name = flattenCallee(expr.callee);
+      if (!name) return false;
+      if (name === 'input.source' || name.startsWith('ta.') || name.startsWith('trade.')) return false;
+      if (name === 'plot' || name === 'plot_shape' || name === 'plotshape' || name === 'hline' || name === 'fill' || name === 'bgcolor' || name === 'barcolor' || name === 'alert' || name.startsWith('draw.') || name.startsWith('box.') || name.startsWith('line.') || name.startsWith('label.') || name.startsWith('table.') || name.startsWith('polyline.')) {
+        return false;
+      }
+      return expr.args.every((a) => isPureInitExpr(a.value));
+    }
+    case 'index':
+      return false;
+  }
+}
+
 function stmtAssignsVar(stmts: readonly Stmt[], name: string): boolean {
   for (const s of stmts) {
     if (s.kind === 'assign' && s.name === name) return true;
-    if (s.kind === 'block' || s.kind === 'for' || s.kind === 'while') {
+    if (s.kind === 'block' || s.kind === 'for' || s.kind === 'for_in' || s.kind === 'while') {
       if (stmtAssignsVar(s.body, name)) return true;
     } else if (s.kind === 'if') {
-      if (stmtAssignsVar(s.thenBody, name) || (s.elseBody && stmtAssignsVar(s.elseBody, name))) return true;
+      if (stmtAssignsVar(s.thenBody, name)) return true;
+      if (s.elseBody && stmtAssignsVar(s.elseBody, name)) return true;
+    } else if (s.kind === 'switch') {
+      for (const c of s.cases) {
+        if (stmtAssignsVar(c.body, name)) return true;
+      }
     }
   }
   return false;
@@ -857,77 +1172,9 @@ function isSimpleLeafExpr(expr: Expr): boolean {
   if (expr.kind === 'lit' || expr.kind === 'ident') return true;
   if (expr.kind === 'member') {
     const full = flattenCallee(expr);
-    return Boolean(full && KNOWN_COLOR_TOKENS[full]);
+    return Boolean(full && (KNOWN_COLOR_TOKENS[full] || ACCOUNT_FIELDS[full] !== undefined));
   }
   return false;
-}
-
-function collectIndexedExprNames(expr: Expr, out: Set<string>): void {
-  switch (expr.kind) {
-    case 'index':
-      if (expr.target.kind === 'ident') out.add(expr.target.name);
-      else collectIndexedExprNames(expr.target, out);
-      collectIndexedExprNames(expr.index, out);
-      break;
-    case 'member':
-      collectIndexedExprNames(expr.obj, out);
-      break;
-    case 'unary':
-      collectIndexedExprNames(expr.expr, out);
-      break;
-    case 'binary':
-      collectIndexedExprNames(expr.left, out);
-      collectIndexedExprNames(expr.right, out);
-      break;
-    case 'ternary':
-      collectIndexedExprNames(expr.cond, out);
-      collectIndexedExprNames(expr.thenExpr, out);
-      collectIndexedExprNames(expr.elseExpr, out);
-      break;
-    case 'array':
-      for (const item of expr.items) collectIndexedExprNames(item, out);
-      break;
-    case 'call':
-      collectIndexedExprNames(expr.callee, out);
-      for (const a of expr.args) collectIndexedExprNames(a.value, out);
-      break;
-  }
-}
-
-function collectIndexedStmtNames(stmts: readonly Stmt[], out: Set<string>): void {
-  for (const s of stmts) {
-    switch (s.kind) {
-      case 'let':
-        collectIndexedExprNames(s.init, out);
-        break;
-      case 'assign':
-        collectIndexedExprNames(s.value, out);
-        break;
-      case 'expr':
-        collectIndexedExprNames(s.expr, out);
-        break;
-      case 'return':
-        if (s.expr) collectIndexedExprNames(s.expr, out);
-        break;
-      case 'block':
-        collectIndexedStmtNames(s.body, out);
-        break;
-      case 'if':
-        collectIndexedExprNames(s.cond, out);
-        collectIndexedStmtNames(s.thenBody, out);
-        if (s.elseBody) collectIndexedStmtNames(s.elseBody, out);
-        break;
-      case 'for':
-        collectIndexedExprNames(s.from, out);
-        collectIndexedExprNames(s.to, out);
-        collectIndexedStmtNames(s.body, out);
-        break;
-      case 'while':
-        collectIndexedExprNames(s.cond, out);
-        collectIndexedStmtNames(s.body, out);
-        break;
-    }
-  }
 }
 
 function isInputCall(expr: Expr): boolean {
@@ -970,20 +1217,302 @@ const KNOWN_COLOR_TOKENS: Record<string, string> = {
   'color.olive': 'token:tv_olive',
 };
 
-const KNOWN_BUILTINS = new Set([
-  'ta.sma', 'ta.ema', 'ta.rma', 'ta.wma', 'ta.rsi', 'ta.atr', 'ta.tr',
-  'ta.macd', 'ta.bb', 'ta.stoch', 'ta.highest', 'ta.lowest',
-  'ta.crossover', 'ta.crossunder', 'ta.cross', 'ta.stdev', 'ta.vwap',
-  'math.abs', 'math.max', 'math.min', 'math.sqrt', 'math.pow', 'math.log',
-  'math.exp', 'math.round', 'math.floor', 'math.ceil', 'math.sin', 'math.cos',
-  'math.clamp', 'math.is_na', 'math.nz', 'nz', 'na',
-  'color.new', 'color.rgb',
-  'plot', 'hline', 'plot_shape', 'alert',
-  'draw.line', 'draw.box', 'draw.label', 'draw.table', 'draw.table_cell',
-  'log.info', 'log.warn', 'log.error',
-  'input.int', 'input.float', 'input.bool', 'input.string', 'input.color',
-  'input.source', 'input.timeframe', 'input.symbol', 'input.enum',
+interface BuiltinSpec {
+  minArgs: number;
+  maxArgs: number;
+  retType: StaticType;
+}
+
+const BUILTIN_SPECS: Record<string, BuiltinSpec> = {
+  // Collections: array.* (33)
+  'array.new': { minArgs: 0, maxArgs: 2, retType: 'array' },
+  'array.new_float': { minArgs: 0, maxArgs: 2, retType: 'array' },
+  'array.new_int': { minArgs: 0, maxArgs: 2, retType: 'array' },
+  'array.new_bool': { minArgs: 0, maxArgs: 2, retType: 'array' },
+  'array.new_string': { minArgs: 0, maxArgs: 2, retType: 'array' },
+  'array.new_box': { minArgs: 0, maxArgs: 2, retType: 'array' },
+  'array.new_line': { minArgs: 0, maxArgs: 2, retType: 'array' },
+  'array.new_label': { minArgs: 0, maxArgs: 2, retType: 'array' },
+  'array.from': { minArgs: 0, maxArgs: 64, retType: 'array' },
+  'array.size': { minArgs: 1, maxArgs: 1, retType: 'int' },
+  'array.get': { minArgs: 2, maxArgs: 2, retType: 'unknown' },
+  'array.set': { minArgs: 3, maxArgs: 3, retType: 'unknown' },
+  'array.push': { minArgs: 2, maxArgs: 2, retType: 'int' },
+  'array.pop': { minArgs: 1, maxArgs: 1, retType: 'unknown' },
+  'array.shift': { minArgs: 1, maxArgs: 1, retType: 'unknown' },
+  'array.unshift': { minArgs: 2, maxArgs: 2, retType: 'int' },
+  'array.insert': { minArgs: 3, maxArgs: 3, retType: 'void' },
+  'array.remove': { minArgs: 2, maxArgs: 2, retType: 'unknown' },
+  'array.resize': { minArgs: 2, maxArgs: 3, retType: 'int' },
+  'array.clear': { minArgs: 1, maxArgs: 1, retType: 'void' },
+  'array.copy': { minArgs: 1, maxArgs: 1, retType: 'array' },
+  'array.slice': { minArgs: 2, maxArgs: 3, retType: 'array' },
+  'array.reverse': { minArgs: 1, maxArgs: 1, retType: 'array' },
+  'array.sort': { minArgs: 1, maxArgs: 2, retType: 'array' },
+  'array.includes': { minArgs: 2, maxArgs: 2, retType: 'bool' },
+  'array.indexof': { minArgs: 2, maxArgs: 2, retType: 'int' },
+  'array.min': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'array.max': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'array.sum': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'array.avg': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'array.median': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'array.stdev': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'array.percentile': { minArgs: 2, maxArgs: 2, retType: 'float' },
+
+  // Collections: map.* (10)
+  'map.new': { minArgs: 0, maxArgs: 0, retType: 'map' },
+  'map.put': { minArgs: 3, maxArgs: 3, retType: 'unknown' },
+  'map.get': { minArgs: 2, maxArgs: 2, retType: 'unknown' },
+  'map.remove': { minArgs: 2, maxArgs: 2, retType: 'unknown' },
+  'map.contains': { minArgs: 2, maxArgs: 2, retType: 'bool' },
+  'map.keys': { minArgs: 1, maxArgs: 1, retType: 'array' },
+  'map.values': { minArgs: 1, maxArgs: 1, retType: 'array' },
+  'map.size': { minArgs: 1, maxArgs: 1, retType: 'int' },
+  'map.clear': { minArgs: 1, maxArgs: 1, retType: 'void' },
+  'map.copy': { minArgs: 1, maxArgs: 1, retType: 'map' },
+
+  // Collections: matrix.* (11)
+  'matrix.new': { minArgs: 0, maxArgs: 3, retType: 'matrix' },
+  'matrix.rows': { minArgs: 1, maxArgs: 1, retType: 'int' },
+  'matrix.columns': { minArgs: 1, maxArgs: 1, retType: 'int' },
+  'matrix.get': { minArgs: 3, maxArgs: 3, retType: 'float' },
+  'matrix.set': { minArgs: 4, maxArgs: 4, retType: 'float' },
+  'matrix.fill': { minArgs: 2, maxArgs: 6, retType: 'void' },
+  'matrix.copy': { minArgs: 1, maxArgs: 1, retType: 'matrix' },
+  'matrix.transpose': { minArgs: 1, maxArgs: 1, retType: 'matrix' },
+  'matrix.mult': { minArgs: 2, maxArgs: 2, retType: 'matrix' },
+  'matrix.sum': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'matrix.avg': { minArgs: 1, maxArgs: 1, retType: 'float' },
+
+  // Technical Analysis: existing 17
+  'ta.sma': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.ema': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.rma': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.wma': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.rsi': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.atr': { minArgs: 0, maxArgs: 1, retType: 'float' },
+  'ta.tr': { minArgs: 0, maxArgs: 1, retType: 'float' },
+  'ta.macd': { minArgs: 1, maxArgs: 4, retType: 'tuple' },
+  'ta.bb': { minArgs: 1, maxArgs: 3, retType: 'tuple' },
+  'ta.stoch': { minArgs: 0, maxArgs: 5, retType: 'tuple' },
+  'ta.highest': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.lowest': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.crossover': { minArgs: 2, maxArgs: 2, retType: 'bool' },
+  'ta.crossunder': { minArgs: 2, maxArgs: 2, retType: 'bool' },
+  'ta.cross': { minArgs: 2, maxArgs: 2, retType: 'bool' },
+  'ta.stdev': { minArgs: 1, maxArgs: 3, retType: 'float' },
+  'ta.vwap': { minArgs: 0, maxArgs: 1, retType: 'float' },
+
+  // Technical Analysis: 37 new (54 total)
+  'ta.pivothigh': { minArgs: 2, maxArgs: 3, retType: 'float' },
+  'ta.pivotlow': { minArgs: 2, maxArgs: 3, retType: 'float' },
+  'ta.supertrend': { minArgs: 0, maxArgs: 2, retType: 'tuple' },
+  'ta.dmi': { minArgs: 0, maxArgs: 2, retType: 'tuple' },
+  'ta.adx': { minArgs: 0, maxArgs: 1, retType: 'float' },
+  'ta.sar': { minArgs: 0, maxArgs: 3, retType: 'float' },
+  'ta.ichimoku': { minArgs: 0, maxArgs: 4, retType: 'tuple' },
+  'ta.cci': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.wpr': { minArgs: 0, maxArgs: 1, retType: 'float' },
+  'ta.mfi': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.obv': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'ta.roc': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.mom': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.hma': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.dema': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.tema': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.vwma': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.kc': { minArgs: 1, maxArgs: 4, retType: 'tuple' },
+  'ta.dc': { minArgs: 0, maxArgs: 1, retType: 'tuple' },
+  'ta.change': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.rising': { minArgs: 2, maxArgs: 2, retType: 'bool' },
+  'ta.falling': { minArgs: 2, maxArgs: 2, retType: 'bool' },
+  'ta.barssince': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'ta.valuewhen': { minArgs: 2, maxArgs: 3, retType: 'float' },
+  'ta.cum': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'ta.highestbars': { minArgs: 1, maxArgs: 2, retType: 'int' },
+  'ta.lowestbars': { minArgs: 1, maxArgs: 2, retType: 'int' },
+  'ta.linreg': { minArgs: 2, maxArgs: 3, retType: 'float' },
+  'ta.stochrsi': { minArgs: 1, maxArgs: 5, retType: 'tuple' },
+  'ta.ao': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'ta.trix': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.cmo': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  'ta.ppo': { minArgs: 1, maxArgs: 4, retType: 'tuple' },
+  'ta.cmf': { minArgs: 0, maxArgs: 1, retType: 'float' },
+  'ta.adl': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'ta.pvt': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'ta.bop': { minArgs: 0, maxArgs: 0, retType: 'float' },
+
+  // Math & NaN helpers
+  'math.abs': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'math.max': { minArgs: 1, maxArgs: 32, retType: 'float' },
+  'math.min': { minArgs: 1, maxArgs: 32, retType: 'float' },
+  'math.sqrt': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'math.pow': { minArgs: 2, maxArgs: 2, retType: 'float' },
+  'math.log': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'math.log10': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'math.exp': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'math.round': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'math.floor': { minArgs: 1, maxArgs: 1, retType: 'int' },
+  'math.ceil': { minArgs: 1, maxArgs: 1, retType: 'int' },
+  'math.sin': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'math.cos': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'math.tan': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'math.asin': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'math.acos': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'math.atan': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'math.sign': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'math.avg': { minArgs: 1, maxArgs: 32, retType: 'float' },
+  'math.sum': { minArgs: 1, maxArgs: 32, retType: 'float' },
+  'math.clamp': { minArgs: 3, maxArgs: 3, retType: 'float' },
+  'math.is_na': { minArgs: 1, maxArgs: 1, retType: 'bool' },
+  'math.nz': { minArgs: 1, maxArgs: 2, retType: 'float' },
+  na: { minArgs: 1, maxArgs: 1, retType: 'bool' },
+  nz: { minArgs: 1, maxArgs: 2, retType: 'unknown' },
+  fixnan: { minArgs: 1, maxArgs: 1, retType: 'float' },
+
+  // String
+  'str.tostring': { minArgs: 1, maxArgs: 2, retType: 'string' },
+  'str.format': { minArgs: 1, maxArgs: 16, retType: 'string' },
+  'str.length': { minArgs: 1, maxArgs: 1, retType: 'int' },
+  'str.contains': { minArgs: 2, maxArgs: 2, retType: 'bool' },
+  'str.upper': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'str.lower': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'str.split': { minArgs: 2, maxArgs: 2, retType: 'array' },
+  'str.replace': { minArgs: 3, maxArgs: 4, retType: 'string' },
+
+  // Color
+  'color.new': { minArgs: 1, maxArgs: 2, retType: 'color' },
+  'color.rgb': { minArgs: 3, maxArgs: 4, retType: 'color' },
+
+  // Visuals & Drawings
+  plot: { minArgs: 1, maxArgs: 8, retType: 'plot' },
+  hline: { minArgs: 1, maxArgs: 8, retType: 'string' },
+  plot_shape: { minArgs: 1, maxArgs: 8, retType: 'bool' },
+  plotshape: { minArgs: 1, maxArgs: 8, retType: 'bool' },
+  fill: { minArgs: 2, maxArgs: 6, retType: 'void' },
+  bgcolor: { minArgs: 1, maxArgs: 3, retType: 'void' },
+  barcolor: { minArgs: 1, maxArgs: 3, retType: 'void' },
+  alert: { minArgs: 1, maxArgs: 4, retType: 'bool' },
+
+  'draw.box': { minArgs: 0, maxArgs: 18, retType: 'box' },
+  'box.new': { minArgs: 0, maxArgs: 18, retType: 'box' },
+  'box.delete': { minArgs: 1, maxArgs: 1, retType: 'void' },
+  'box.copy': { minArgs: 1, maxArgs: 1, retType: 'box' },
+  'box.set_left': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'box.set_right': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'box.set_top': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'box.set_bottom': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'box.set_lefttop': { minArgs: 3, maxArgs: 3, retType: 'void' },
+  'box.set_rightbottom': { minArgs: 3, maxArgs: 3, retType: 'void' },
+  'box.set_bgcolor': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'box.set_border_color': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'box.set_border_width': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'box.set_border_style': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'box.set_extend': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'box.set_text': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'box.set_text_color': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'box.get_top': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'box.get_bottom': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'box.get_left': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'box.get_right': { minArgs: 1, maxArgs: 1, retType: 'float' },
+
+  'draw.line': { minArgs: 0, maxArgs: 12, retType: 'line' },
+  'line.new': { minArgs: 0, maxArgs: 12, retType: 'line' },
+  'line.delete': { minArgs: 1, maxArgs: 1, retType: 'void' },
+  'line.copy': { minArgs: 1, maxArgs: 1, retType: 'line' },
+  'line.set_xy1': { minArgs: 3, maxArgs: 3, retType: 'void' },
+  'line.set_xy2': { minArgs: 3, maxArgs: 3, retType: 'void' },
+  'line.set_x1': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'line.set_y1': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'line.set_x2': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'line.set_y2': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'line.set_color': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'line.set_width': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'line.set_style': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'line.set_extend': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'line.get_x1': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'line.get_y1': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'line.get_x2': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'line.get_y2': { minArgs: 1, maxArgs: 1, retType: 'float' },
+
+  'draw.label': { minArgs: 0, maxArgs: 12, retType: 'label' },
+  'label.new': { minArgs: 0, maxArgs: 12, retType: 'label' },
+  'label.delete': { minArgs: 1, maxArgs: 1, retType: 'void' },
+  'label.copy': { minArgs: 1, maxArgs: 1, retType: 'label' },
+  'label.set_xy': { minArgs: 3, maxArgs: 3, retType: 'void' },
+  'label.set_x': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'label.set_y': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'label.set_text': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'label.set_color': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'label.set_textcolor': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'label.set_text_color': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'label.set_style': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'label.set_size': { minArgs: 2, maxArgs: 2, retType: 'void' },
+  'label.get_x': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'label.get_y': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'label.get_text': { minArgs: 1, maxArgs: 1, retType: 'string' },
+
+  'draw.table': { minArgs: 0, maxArgs: 10, retType: 'table' },
+  'table.new': { minArgs: 0, maxArgs: 10, retType: 'table' },
+  'table.delete': { minArgs: 1, maxArgs: 1, retType: 'void' },
+  'draw.table_cell': { minArgs: 4, maxArgs: 10, retType: 'table' },
+  'table.cell': { minArgs: 4, maxArgs: 10, retType: 'table' },
+
+  'draw.polyline': { minArgs: 1, maxArgs: 10, retType: 'polyline' },
+  'polyline.new': { minArgs: 1, maxArgs: 10, retType: 'polyline' },
+  'polyline.delete': { minArgs: 1, maxArgs: 1, retType: 'void' },
+  'chart.point.new': { minArgs: 2, maxArgs: 2, retType: 'unknown' },
+  'chart.point.from_time': { minArgs: 2, maxArgs: 2, retType: 'unknown' },
+
+  'draw.delete': { minArgs: 1, maxArgs: 1, retType: 'void' },
+  'draw.delete_all': { minArgs: 0, maxArgs: 1, retType: 'void' },
+  'draw.copy': { minArgs: 1, maxArgs: 1, retType: 'unknown' },
+
+  'log.info': { minArgs: 1, maxArgs: 8, retType: 'void' },
+  'log.warn': { minArgs: 1, maxArgs: 8, retType: 'void' },
+  'log.error': { minArgs: 1, maxArgs: 8, retType: 'void' },
+};
+
+const INPUT_TYPE_TO_STATIC: Record<string, StaticType> = {
+  'input.int': 'int',
+  'input.float': 'float',
+  'input.bool': 'bool',
+  'input.string': 'string',
+  'input.color': 'color',
+  'input.source': 'float',
+  'input.timeframe': 'string',
+  'input.symbol': 'string',
+  'input.enum': 'string',
+};
+
+const KNOWN_TRADE_BUILTINS = new Set([
+  'trade.buy', 'trade.sell',
+  'trade.buy_limit', 'trade.sell_limit',
+  'trade.buy_stop', 'trade.sell_stop',
+  'trade.modify', 'trade.close', 'trade.close_all',
+  'trade.cancel', 'trade.cancel_all',
 ]);
+
+interface ControlTarget {
+  kind: 'loop' | 'switch';
+  breakJumps: number[];
+  continueJumps: number[];
+}
+
+interface DeclaredVarMeta {
+  name: string;
+  line: number;
+  col: number;
+  isConst: boolean;
+  isState: boolean;
+}
+
+function slugifyInputId(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
 
 class Emitter {
   readonly instructions: Array<[number, number, number, number, number, number]> = [];
@@ -993,9 +1522,12 @@ class Emitter {
   private nextVarSlot = 0;
   private readonly states = new Map<string, number>();
   private readonly seriesMap = new Map<string, number>();
-  private readonly userFns = new Map<string, number>();
+  private readonly userFns = new Map<string, { idx: number; decl: FnDecl }>();
   private readonly inputs: Rx5ManifestInput[] = [];
   private readonly inputSet = new Set<string>();
+  private readonly resolvedInputIds = new WeakMap<Expr, string>();
+  private anonInputCounter = 0;
+  private tempCounter = 0;
   private readonly visualSchema: Rx5VisualSchema = {
     plots: [],
     hlines: [],
@@ -1009,12 +1541,21 @@ class Emitter {
   private hlineCounter = 0;
   private alertCounter = 0;
   private readonly indexedSeriesNames = new Set<string>();
+  private readonly knownCollectionVars = new Set<string>();
+  private readonly currentFnParamVars = new Set<string>();
+  private currentFnDecl: FnDecl | null = null;
+  private readonly varTypes = new Map<string, StaticType>();
+  private readonly stateTypes = new Map<string, StaticType>();
+  private readonly constVars = new Set<string>();
+  private readonly declaredVars: DeclaredVarMeta[] = [];
+  private readonly readVars = new Set<string>();
+  private readonly controlStack: ControlTarget[] = [];
 
   constructor(
     private readonly mode: OrrnnScriptMode,
     private readonly overlay: boolean,
     private readonly diagnostics: OrrnnDiagnostic[],
-    private readonly fnNames: Set<string>,
+    private readonly fnDecls: FnDecl[],
   ) {}
 
   internConst(val: unknown): number {
@@ -1050,8 +1591,8 @@ class Emitter {
   }
 
   private getOrAllocVar(name: string): number {
-    const slot = this.vars.get(name);
-    if (slot !== undefined) return slot;
+    const existing = this.vars.get(name);
+    if (existing !== undefined) return existing;
     return this.allocFreshVarSlot(name);
   }
 
@@ -1062,6 +1603,227 @@ class Emitter {
       this.seriesMap.set(name, slot);
     }
     return slot;
+  }
+
+  private inferExprType(expr: Expr): StaticType {
+    switch (expr.kind) {
+      case 'lit': {
+        if (typeof expr.value === 'boolean') return 'bool';
+        if (typeof expr.value === 'string') return expr.value.startsWith('#') ? 'color' : 'string';
+        if (typeof expr.value === 'number') {
+          if (Number.isNaN(expr.value)) return 'float';
+          return !expr.isFloatLit && Number.isSafeInteger(expr.value) ? 'int' : 'float';
+        }
+        return 'unknown';
+      }
+      case 'ident': {
+        if (MARKET_FIELDS[expr.name] !== undefined) {
+          return expr.name === 'bar_index' || expr.name === 'time' ? 'int' : expr.name === 'is_bar_closed' || expr.name === 'is_realtime' ? 'bool' : 'float';
+        }
+        if (this.stateTypes.has(expr.name)) return this.stateTypes.get(expr.name)!;
+        if (this.varTypes.has(expr.name)) return this.varTypes.get(expr.name)!;
+        return 'unknown';
+      }
+      case 'member': {
+        const full = flattenCallee(expr);
+        if (full && KNOWN_COLOR_TOKENS[full]) return 'color';
+        if (full && ACCOUNT_FIELDS[full] !== undefined) {
+          return full === 'position.count' ? 'int' : 'float';
+        }
+        return 'unknown';
+      }
+      case 'unary':
+        return expr.op === '!' ? 'bool' : this.inferExprType(expr.expr);
+      case 'binary': {
+        if (['==', '!=', '<', '<=', '>', '>=', 'and', '&&', 'or', '||'].includes(expr.op)) return 'bool';
+        const lt = this.inferExprType(expr.left);
+        const rt = this.inferExprType(expr.right);
+        if (expr.op === '+' && (lt === 'string' || rt === 'string')) return 'string';
+        if (lt === 'int' && rt === 'int' && expr.op !== '/') return 'int';
+        if (isNumericType(lt) || isNumericType(rt)) return 'float';
+        return 'unknown';
+      }
+      case 'ternary': {
+        const tt = this.inferExprType(expr.thenExpr);
+        const et = this.inferExprType(expr.elseExpr);
+        if (tt === et) return tt;
+        if (isNumericType(tt) && isNumericType(et)) return 'float';
+        return 'unknown';
+      }
+      case 'array':
+        return 'tuple';
+      case 'index': {
+        const tt = this.inferExprType(expr.target);
+        if (tt === 'string') return 'string';
+        if (tt === 'array' || tt === 'map' || tt === 'tuple') return 'unknown';
+        return tt;
+      }
+      case 'call': {
+        const name = flattenCallee(expr.callee);
+        if (!name) return 'unknown';
+        if (INPUT_TYPE_TO_STATIC[name]) return INPUT_TYPE_TO_STATIC[name];
+        const fnEntry = this.userFns.get(name);
+        if (fnEntry?.decl.returnType) return fnEntry.decl.returnType;
+        const spec = BUILTIN_SPECS[name];
+        if (spec) return spec.retType;
+        if (KNOWN_TRADE_BUILTINS.has(name)) return 'bool';
+        return 'unknown';
+      }
+    }
+  }
+
+  private preScanVarTypes(stmts: readonly Stmt[]): void {
+    for (const s of stmts) {
+      switch (s.kind) {
+        case 'let': {
+          if (s.names && s.names.length > 0) {
+            for (const n of s.names) {
+              if (!this.varTypes.has(n)) this.varTypes.set(n, 'unknown');
+            }
+          } else {
+            const inferred = s.typeAnnot ?? this.inferExprType(s.init);
+            if (isCollectionLikeType(inferred) || inferred === 'matrix') {
+              this.knownCollectionVars.add(s.name);
+            }
+            if (!this.varTypes.has(s.name)) this.varTypes.set(s.name, inferred);
+          }
+          break;
+        }
+        case 'block':
+        case 'for':
+        case 'for_in':
+        case 'while':
+          this.preScanVarTypes(s.body);
+          break;
+        case 'if':
+          this.preScanVarTypes(s.thenBody);
+          if (s.elseBody) this.preScanVarTypes(s.elseBody);
+          break;
+        case 'switch':
+          for (const c of s.cases) this.preScanVarTypes(c.body);
+          break;
+      }
+    }
+  }
+
+  private collectIndexedExprNames(expr: Expr, out: Set<string>, paramSet: Set<string>): void {
+    switch (expr.kind) {
+      case 'index':
+        if (
+          expr.target.kind === 'ident' &&
+          !this.knownCollectionVars.has(expr.target.name) &&
+          !paramSet.has(expr.target.name)
+        ) {
+          out.add(expr.target.name);
+        }
+        this.collectIndexedExprNames(expr.target, out, paramSet);
+        this.collectIndexedExprNames(expr.index, out, paramSet);
+        break;
+      case 'member':
+        this.collectIndexedExprNames(expr.obj, out, paramSet);
+        break;
+      case 'unary':
+        this.collectIndexedExprNames(expr.expr, out, paramSet);
+        break;
+      case 'binary':
+        this.collectIndexedExprNames(expr.left, out, paramSet);
+        this.collectIndexedExprNames(expr.right, out, paramSet);
+        break;
+      case 'ternary':
+        this.collectIndexedExprNames(expr.cond, out, paramSet);
+        this.collectIndexedExprNames(expr.thenExpr, out, paramSet);
+        this.collectIndexedExprNames(expr.elseExpr, out, paramSet);
+        break;
+      case 'call':
+        this.collectIndexedExprNames(expr.callee, out, paramSet);
+        for (const a of expr.args) this.collectIndexedExprNames(a.value, out, paramSet);
+        break;
+      case 'array':
+        for (const item of expr.items) this.collectIndexedExprNames(item, out, paramSet);
+        break;
+    }
+  }
+
+  private collectIndexedStmtNames(stmts: readonly Stmt[], out: Set<string>, paramSet: Set<string>): void {
+    for (const s of stmts) {
+      switch (s.kind) {
+        case 'let':
+          this.collectIndexedExprNames(s.init, out, paramSet);
+          break;
+        case 'assign':
+          this.collectIndexedExprNames(s.value, out, paramSet);
+          break;
+        case 'index_assign':
+          this.collectIndexedExprNames(s.target, out, paramSet);
+          this.collectIndexedExprNames(s.index, out, paramSet);
+          this.collectIndexedExprNames(s.value, out, paramSet);
+          break;
+        case 'expr':
+          this.collectIndexedExprNames(s.expr, out, paramSet);
+          break;
+        case 'return':
+          if (s.expr) this.collectIndexedExprNames(s.expr, out, paramSet);
+          break;
+        case 'block':
+          this.collectIndexedStmtNames(s.body, out, paramSet);
+          break;
+        case 'if':
+          this.collectIndexedExprNames(s.cond, out, paramSet);
+          this.collectIndexedStmtNames(s.thenBody, out, paramSet);
+          if (s.elseBody) this.collectIndexedStmtNames(s.elseBody, out, paramSet);
+          break;
+        case 'switch':
+          if (s.subject) this.collectIndexedExprNames(s.subject, out, paramSet);
+          for (const c of s.cases) {
+            for (const v of c.values) this.collectIndexedExprNames(v, out, paramSet);
+            this.collectIndexedStmtNames(c.body, out, paramSet);
+          }
+          break;
+        case 'for':
+          this.collectIndexedExprNames(s.from, out, paramSet);
+          this.collectIndexedExprNames(s.to, out, paramSet);
+          this.collectIndexedStmtNames(s.body, out, paramSet);
+          break;
+        case 'for_in':
+          this.collectIndexedExprNames(s.iterable, out, paramSet);
+          this.collectIndexedStmtNames(s.body, out, paramSet);
+          break;
+        case 'while':
+          this.collectIndexedExprNames(s.cond, out, paramSet);
+          this.collectIndexedStmtNames(s.body, out, paramSet);
+          break;
+      }
+    }
+  }
+
+  private resolveInputId(
+    expr: Expr,
+    args: Array<{ name?: string; value: Expr }>,
+    preferredVarName?: string,
+  ): string {
+    const cached = this.resolvedInputIds.get(expr);
+    if (cached !== undefined) return cached;
+
+    let candidate: string | undefined;
+    const idArg = args.find((a) => a.name === 'id')?.value;
+    if (idArg?.kind === 'lit' && typeof idArg.value === 'string' && idArg.value.trim().length > 0) {
+      candidate = idArg.value.trim();
+    } else if (preferredVarName) {
+      candidate = preferredVarName;
+    } else {
+      const titleArg = args.find((a) => a.name === 'title')?.value;
+      if (titleArg?.kind === 'lit' && typeof titleArg.value === 'string') {
+        const slug = slugifyInputId(titleArg.value);
+        if (slug.length > 0) candidate = slug;
+      }
+    }
+
+    let finalId = candidate ?? `input_${++this.anonInputCounter}`;
+    while (this.inputSet.has(finalId)) {
+      finalId = `${candidate ?? 'input'}_${++this.anonInputCounter}`;
+    }
+    this.resolvedInputIds.set(expr, finalId);
+    return finalId;
   }
 
   private registerInput(
@@ -1133,14 +1895,48 @@ class Emitter {
     return defval;
   }
 
+  private emitInputExpr(
+    expr: Extract<Expr, { kind: 'call' }>,
+    callName: string,
+    dstReg: number,
+    preferredVarName?: string,
+  ): number {
+    const inputId = this.resolveInputId(expr, expr.args, preferredVarName);
+    const defval = this.registerInput(inputId, callName, expr.args);
+    const defConst = this.internConst(defval);
+    const idConst = this.internConst(inputId);
+    const isSourceFlag = callName === 'input.source' ? 1 : 0;
+    this.emit(Op.LOAD_CONST, dstReg, defConst);
+    this.emit(Op.LOAD_INPUT, dstReg, idConst, isSourceFlag);
+    return dstReg;
+  }
+
   compileAll(program: ParsedProgram): CompiledBytecodeProgram {
+    for (let idx = 0; idx < this.fnDecls.length; idx++) {
+      this.userFns.set(this.fnDecls[idx].name, { idx, decl: this.fnDecls[idx] });
+    }
+
+    // Pre-scan variable types so collection variables never accidentally bind as SERIES_REF
+    this.preScanVarTypes(program.stateStmts);
+    this.preScanVarTypes(program.initStmts);
+    this.preScanVarTypes(program.barStmts);
+    this.preScanVarTypes(program.tickStmts);
+    this.preScanVarTypes(program.deinitStmts);
+    this.preScanVarTypes(program.timerStmts);
+    this.preScanVarTypes(program.tradeStmts);
+
     this.indexedSeriesNames.clear();
-    collectIndexedStmtNames(program.stateStmts, this.indexedSeriesNames);
-    collectIndexedStmtNames(program.initStmts, this.indexedSeriesNames);
-    collectIndexedStmtNames(program.barStmts, this.indexedSeriesNames);
-    collectIndexedStmtNames(program.tickStmts, this.indexedSeriesNames);
+    const emptyParams = new Set<string>();
+    this.collectIndexedStmtNames(program.stateStmts, this.indexedSeriesNames, emptyParams);
+    this.collectIndexedStmtNames(program.initStmts, this.indexedSeriesNames, emptyParams);
+    this.collectIndexedStmtNames(program.barStmts, this.indexedSeriesNames, emptyParams);
+    this.collectIndexedStmtNames(program.tickStmts, this.indexedSeriesNames, emptyParams);
+    this.collectIndexedStmtNames(program.deinitStmts, this.indexedSeriesNames, emptyParams);
+    this.collectIndexedStmtNames(program.timerStmts, this.indexedSeriesNames, emptyParams);
+    this.collectIndexedStmtNames(program.tradeStmts, this.indexedSeriesNames, emptyParams);
     for (const fn of program.functions) {
-      collectIndexedStmtNames(fn.body, this.indexedSeriesNames);
+      const pSet = new Set(fn.params.map((p) => p.name));
+      this.collectIndexedStmtNames(fn.body, this.indexedSeriesNames, pSet);
     }
 
     // Pass 1: register state variables
@@ -1149,25 +1945,50 @@ class Emitter {
         if (!this.states.has(stmt.name)) {
           this.states.set(stmt.name, this.states.size);
         }
+        const inferred = stmt.typeAnnot ?? this.inferExprType(stmt.init);
+        this.stateTypes.set(stmt.name, inferred);
+        if (isCollectionLikeType(inferred) || inferred === 'matrix') {
+          this.knownCollectionVars.add(stmt.name);
+        }
+        if (stmt.isConst) this.constVars.add(stmt.name);
       }
     }
 
-    // Pass 2: compile functions (skipping until jumped over)
-    const functions: CompiledFunctionMeta[] = [];
-    for (let idx = 0; idx < program.functions.length; idx++) {
-      this.userFns.set(program.functions[idx].name, idx);
+    // Pass 1b: pre-register top-level constants and inputs so user functions can reference them
+    for (const stmt of program.initStmts) {
+      if (stmt.kind === 'let') {
+        this.getOrAllocVar(stmt.name);
+        const inferred =
+          stmt.typeAnnot ??
+          (isInputCall(stmt.init) && stmt.init.kind === 'call'
+            ? (INPUT_TYPE_TO_STATIC[flattenCallee(stmt.init.callee) ?? ''] ?? 'unknown')
+            : this.inferExprType(stmt.init));
+        this.varTypes.set(stmt.name, inferred);
+        if (stmt.isConst) this.constVars.add(stmt.name);
+      }
     }
 
+    // Pass 2: compile functions (binding parameter names cleanly in isolated slots)
+    const functions: CompiledFunctionMeta[] = [];
     const startJump = this.emit(Op.JMP, 0);
     for (let idx = 0; idx < program.functions.length; idx++) {
       const fn = program.functions[idx];
       const savedVars = new Map(this.vars);
+      const savedVarTypes = new Map(this.varTypes);
+      const savedParams = new Set(this.currentFnParamVars);
+      const savedFn = this.currentFnDecl;
+
+      this.currentFnDecl = fn;
+      this.currentFnParamVars.clear();
       const paramSlots: number[] = [];
       for (const p of fn.params) {
-        const slot = this.allocFreshVarSlot(`__fn_${fn.name}_${p}`);
-        this.vars.set(p, slot);
+        const slot = this.allocFreshVarSlot(`__fn_${fn.name}_${p.name}`);
+        this.vars.set(p.name, slot);
+        this.varTypes.set(p.name, p.typeAnnot ?? 'unknown');
+        this.currentFnParamVars.add(p.name);
         paramSlots.push(slot);
       }
+
       const entryPc = this.instructions.length;
       this.compileStmts(fn.body, false);
       const zeroConst = this.internConst(0);
@@ -1180,8 +2001,14 @@ class Emitter {
         paramCount: fn.params.length,
         paramSlots,
       });
+
       this.vars.clear();
       savedVars.forEach((v, k) => this.vars.set(k, v));
+      this.varTypes.clear();
+      savedVarTypes.forEach((v, k) => this.varTypes.set(k, v));
+      this.currentFnParamVars.clear();
+      savedParams.forEach((p) => this.currentFnParamVars.add(p));
+      this.currentFnDecl = savedFn;
     }
 
     const stateInitPc = this.instructions.length;
@@ -1201,6 +2028,40 @@ class Emitter {
     this.compileStmts(program.tickStmts, false);
     this.emit(Op.HALT);
 
+    let deinitPc = -1;
+    if (program.deinitStmts.length > 0) {
+      deinitPc = this.instructions.length;
+      this.compileStmts(program.deinitStmts, false);
+      this.emit(Op.HALT);
+    }
+
+    let timerPc = -1;
+    if (program.timerStmts.length > 0) {
+      timerPc = this.instructions.length;
+      this.compileStmts(program.timerStmts, false);
+      this.emit(Op.HALT);
+    }
+
+    let tradePc = -1;
+    if (program.tradeStmts.length > 0) {
+      tradePc = this.instructions.length;
+      this.compileStmts(program.tradeStmts, false);
+      this.emit(Op.HALT);
+    }
+
+    // Unused variable warnings (skip _-prefixed discards)
+    for (const decl of this.declaredVars) {
+      if (!decl.name.startsWith('_') && !this.readVars.has(decl.name)) {
+        this.diagnostics.push({
+          code: 'ORR2101',
+          severity: 'warning',
+          message: `Unused ${decl.isConst ? 'constant' : 'variable'} '${decl.name}'`,
+          line: decl.line,
+          column: decl.col,
+        });
+      }
+    }
+
     return {
       magic: OBC_MAGIC,
       registerCount: this.maxReg + 8,
@@ -1210,6 +2071,9 @@ class Emitter {
       initPc,
       barPc,
       tickPc,
+      deinitPc,
+      timerPc,
+      tradePc,
       seriesNames: Array.from(this.seriesMap.keys()),
       stateNames: Array.from(this.states.keys()),
       functions,
@@ -1226,9 +2090,53 @@ class Emitter {
     return this.visualSchema;
   }
 
+  private checkAssignedType(
+    expected: StaticType | undefined,
+    actualExpr: Expr,
+    line: number,
+    col: number,
+    contextLabel: string,
+  ): void {
+    if (!expected || expected === 'unknown') return;
+    const actual = this.inferExprType(actualExpr);
+    const compat = checkTypeCompatibility(expected, actual);
+    if (compat === 'error') {
+      this.diagnostics.push({
+        code: 'ORR2007',
+        severity: 'error',
+        message: `Type mismatch in ${contextLabel}: expected '${expected}', got '${actual}'`,
+        line,
+        column: col,
+      });
+    } else if (compat === 'warn') {
+      this.diagnostics.push({
+        code: 'ORR2103',
+        severity: 'warning',
+        message: `Implicit narrowing/conversion in ${contextLabel}: '${actual}' assigned to '${expected}'`,
+        line,
+        column: col,
+      });
+    }
+  }
+
   private compileStmts(stmts: Stmt[], isStateBlock: boolean): void {
+    let terminated = false;
+    let warnedUnreachable = false;
     for (const stmt of stmts) {
+      if (terminated && !warnedUnreachable) {
+        warnedUnreachable = true;
+        this.diagnostics.push({
+          code: 'ORR2102',
+          severity: 'warning',
+          message: 'Unreachable code after control-flow exit',
+          line: stmt.line,
+          column: stmt.col,
+        });
+      }
       this.compileStmt(stmt, isStateBlock);
+      if (stmt.kind === 'return' || stmt.kind === 'break' || stmt.kind === 'continue') {
+        terminated = true;
+      }
     }
   }
 
@@ -1242,30 +2150,47 @@ class Emitter {
       case 'let': {
         if (isInputCall(stmt.init) && stmt.init.kind === 'call') {
           const callName = flattenCallee(stmt.init.callee)!;
-          const defval = this.registerInput(stmt.name, callName, stmt.init.args);
           const slot = this.getOrAllocVar(stmt.name);
           const reg = this.allocReg();
-          const defConst = this.internConst(defval);
-          const idConst = this.internConst(stmt.name);
-          const isSourceFlag = callName === 'input.source' ? 1 : 0;
-          this.emit(Op.LOAD_CONST, reg, defConst);
-          this.emit(Op.LOAD_INPUT, reg, idConst, isSourceFlag);
+          this.emitInputExpr(stmt.init, callName, reg, stmt.name);
           this.emit(Op.STORE_VAR, slot, reg);
+          const inferred = stmt.typeAnnot ?? INPUT_TYPE_TO_STATIC[callName] ?? 'unknown';
+          this.varTypes.set(stmt.name, inferred);
+          if (stmt.isConst) this.constVars.add(stmt.name);
+          this.declaredVars.push({
+            name: stmt.name,
+            line: stmt.line,
+            col: stmt.col,
+            isConst: Boolean(stmt.isConst),
+            isState: isStateBlock,
+          });
           if (this.indexedSeriesNames.has(stmt.name)) {
             const seriesSlot = this.getOrAllocSeries(stmt.name);
             this.emit(Op.SERIES_PUSH, seriesSlot, reg);
           }
           break;
         }
+
+        if (stmt.typeAnnot) {
+          this.checkAssignedType(stmt.typeAnnot, stmt.init, stmt.line, stmt.col, `declaration of '${stmt.name}'`);
+        }
+
         const valReg = this.compileExpr(stmt.init);
         if (stmt.names && stmt.names.length > 0) {
           for (let i = 0; i < stmt.names.length; i++) {
             const name = stmt.names[i];
             const slot = this.getOrAllocVar(name);
             const propReg = this.allocReg();
-            const keyConst = this.internConst(i);
-            this.emit(Op.LOAD_PROP, propReg, valReg, keyConst);
+            this.emit(Op.TUPLE_GET, propReg, valReg, i);
             this.emit(Op.STORE_VAR, slot, propReg);
+            this.varTypes.set(name, 'unknown');
+            this.declaredVars.push({
+              name,
+              line: stmt.line,
+              col: stmt.col,
+              isConst: false,
+              isState: isStateBlock,
+            });
             if (this.indexedSeriesNames.has(name)) {
               const seriesSlot = this.getOrAllocSeries(name);
               this.emit(Op.SERIES_PUSH, seriesSlot, propReg);
@@ -1273,11 +2198,29 @@ class Emitter {
           }
           break;
         }
+
+        const resolvedType = stmt.typeAnnot ?? this.inferExprType(stmt.init);
+        if (isCollectionLikeType(resolvedType) || resolvedType === 'matrix') {
+          this.knownCollectionVars.add(stmt.name);
+        }
+        if (stmt.isConst) {
+          this.constVars.add(stmt.name);
+        }
+        this.declaredVars.push({
+          name: stmt.name,
+          line: stmt.line,
+          col: stmt.col,
+          isConst: Boolean(stmt.isConst),
+          isState: isStateBlock,
+        });
+
         if (isStateBlock) {
           const stSlot = this.states.get(stmt.name)!;
+          this.stateTypes.set(stmt.name, resolvedType);
           this.emit(Op.STORE_STATE, stSlot, valReg);
         } else {
           const slot = this.getOrAllocVar(stmt.name);
+          this.varTypes.set(stmt.name, resolvedType);
           this.emit(Op.STORE_VAR, slot, valReg);
           if (this.indexedSeriesNames.has(stmt.name)) {
             const seriesSlot = this.getOrAllocSeries(stmt.name);
@@ -1288,9 +2231,24 @@ class Emitter {
       }
 
       case 'assign': {
+        if (this.constVars.has(stmt.name)) {
+          this.diagnostics.push({
+            code: 'ORR2004',
+            severity: 'error',
+            message: `Cannot reassign constant '${stmt.name}'`,
+            line: stmt.line,
+            column: stmt.col,
+          });
+        }
+        const targetType = this.stateTypes.get(stmt.name) ?? this.varTypes.get(stmt.name);
+        if (stmt.op === '=' && targetType) {
+          this.checkAssignedType(targetType, stmt.value, stmt.line, stmt.col, `assignment to '${stmt.name}'`);
+        }
+
         let rhsReg = this.compileExpr(stmt.value);
         const stSlot = this.states.get(stmt.name);
         if (stmt.op !== '=') {
+          this.readVars.add(stmt.name);
           const lhsReg = this.allocReg();
           if (stSlot !== undefined) {
             this.emit(Op.LOAD_STATE, lhsReg, stSlot);
@@ -1309,6 +2267,10 @@ class Emitter {
         }
         if (stSlot !== undefined) {
           this.emit(Op.STORE_STATE, stSlot, rhsReg);
+          if (!isStateBlock && this.indexedSeriesNames.has(stmt.name)) {
+            const seriesSlot = this.getOrAllocSeries(stmt.name);
+            this.emit(Op.SERIES_PUSH, seriesSlot, rhsReg);
+          }
         } else {
           const varSlot = this.getOrAllocVar(stmt.name);
           this.emit(Op.STORE_VAR, varSlot, rhsReg);
@@ -1317,6 +2279,27 @@ class Emitter {
             this.emit(Op.SERIES_PUSH, seriesSlot, rhsReg);
           }
         }
+        break;
+      }
+
+      case 'index_assign': {
+        const objReg = this.compileExpr(stmt.target);
+        const idxReg = this.compileExpr(stmt.index);
+        let valReg = this.compileExpr(stmt.value);
+        if (stmt.op !== '=') {
+          const curReg = this.allocReg();
+          this.emit(Op.INDEX_GET, curReg, objReg, idxReg);
+          const outReg = this.allocReg();
+          const opMap: Record<string, number> = {
+            '+=': Op.ADD,
+            '-=': Op.SUB,
+            '*=': Op.MUL,
+            '/=': Op.DIV,
+          };
+          this.emit(opMap[stmt.op], outReg, curReg, valReg);
+          valReg = outReg;
+        }
+        this.emit(Op.INDEX_SET, objReg, idxReg, valReg);
         break;
       }
 
@@ -1339,25 +2322,146 @@ class Emitter {
         break;
       }
 
+      case 'switch': {
+        const subjReg = stmt.subject ? this.compileExpr(stmt.subject) : -1;
+        const switchCtrl: ControlTarget = { kind: 'switch', breakJumps: [], continueJumps: [] };
+        this.controlStack.push(switchCtrl);
+
+        const armBodyStartPcs: number[] = [];
+        const testJumpPcs: Array<{ jmpTrueBodyPc: number; armIdx: number }> = [];
+        let defaultArmIdx = -1;
+
+        for (let i = 0; i < stmt.cases.length; i++) {
+          const arm = stmt.cases[i];
+          if (arm.isDefault) {
+            defaultArmIdx = i;
+            continue;
+          }
+          for (const valExpr of arm.values) {
+            const vReg = this.compileExpr(valExpr);
+            let condReg = vReg;
+            if (subjReg >= 0) {
+              condReg = this.allocReg();
+              this.emit(Op.EQ, condReg, subjReg, vReg);
+            }
+            const skipNext = this.emit(Op.JMP_FALSE, condReg, 0);
+            const jumpArm = this.emit(Op.JMP, 0);
+            testJumpPcs.push({ jmpTrueBodyPc: jumpArm, armIdx: i });
+            this.patchJump(skipNext, 1, this.instructions.length);
+          }
+        }
+
+        const jumpDefaultOrEnd = this.emit(Op.JMP, 0);
+
+        const endArmJumps: number[] = [];
+        for (let i = 0; i < stmt.cases.length; i++) {
+          armBodyStartPcs[i] = this.instructions.length;
+          this.compileStmts(stmt.cases[i].body, isStateBlock);
+          endArmJumps.push(this.emit(Op.JMP, 0));
+        }
+
+        const switchEndPc = this.instructions.length;
+        for (const tj of testJumpPcs) {
+          this.patchJump(tj.jmpTrueBodyPc, 0, armBodyStartPcs[tj.armIdx]);
+        }
+        this.patchJump(
+          jumpDefaultOrEnd,
+          0,
+          defaultArmIdx >= 0 ? armBodyStartPcs[defaultArmIdx] : switchEndPc,
+        );
+        for (const ej of endArmJumps) {
+          this.patchJump(ej, 0, switchEndPc);
+        }
+        for (const bj of switchCtrl.breakJumps) {
+          this.patchJump(bj, 0, switchEndPc);
+        }
+        this.controlStack.pop();
+        break;
+      }
+
       case 'for': {
         const varSlot = this.getOrAllocVar(stmt.varName);
+        this.varTypes.set(stmt.varName, 'int');
+        this.readVars.add(stmt.varName);
         const fromReg = this.compileExpr(stmt.from);
         const toReg = this.compileExpr(stmt.to);
         this.emit(Op.STORE_VAR, varSlot, fromReg);
+
         const loopStart = this.instructions.length;
         const curReg = this.allocReg();
         const cmpReg = this.allocReg();
         this.emit(Op.LOAD_VAR, curReg, varSlot);
         this.emit(Op.LTE, cmpReg, curReg, toReg);
         const exitJmp = this.emit(Op.JMP_FALSE, cmpReg, 0);
+
+        const loopCtrl: ControlTarget = { kind: 'loop', breakJumps: [], continueJumps: [] };
+        this.controlStack.push(loopCtrl);
         this.compileStmts(stmt.body, isStateBlock);
+        this.controlStack.pop();
+
+        const stepPc = this.instructions.length;
         const oneReg = this.allocReg();
         this.emit(Op.LOAD_CONST, oneReg, this.internConst(1));
         this.emit(Op.LOAD_VAR, curReg, varSlot);
         this.emit(Op.ADD, curReg, curReg, oneReg);
         this.emit(Op.STORE_VAR, varSlot, curReg);
         this.emit(Op.JMP, loopStart);
-        this.patchJump(exitJmp, 1, this.instructions.length);
+
+        const loopEnd = this.instructions.length;
+        this.patchJump(exitJmp, 1, loopEnd);
+        for (const cj of loopCtrl.continueJumps) this.patchJump(cj, 0, stepPc);
+        for (const bj of loopCtrl.breakJumps) this.patchJump(bj, 0, loopEnd);
+        break;
+      }
+
+      case 'for_in': {
+        const iterReg = this.compileExpr(stmt.iterable);
+        const idxSlot = this.allocFreshVarSlot(`__forin_idx_${++this.tempCounter}`);
+        const zeroReg = this.allocReg();
+        this.emit(Op.LOAD_CONST, zeroReg, this.internConst(0));
+        this.emit(Op.STORE_VAR, idxSlot, zeroReg);
+
+        const sizeReg = this.allocReg();
+        const sizeArgReg = this.allocReg();
+        this.emit(Op.MOV, sizeArgReg, iterReg);
+        const sizeFnConst = this.internConst('array.size');
+        const sizeSlot = this.nextTaSlot++;
+        this.emit(Op.CALL_BUILTIN, sizeReg, sizeFnConst, sizeSlot, sizeArgReg, 1);
+
+        const itemSlot = this.getOrAllocVar(stmt.varName);
+        this.readVars.add(stmt.varName);
+        if (!this.varTypes.has(stmt.varName)) {
+          this.varTypes.set(stmt.varName, 'unknown');
+        }
+
+        const loopStart = this.instructions.length;
+        const idxReg = this.allocReg();
+        const cmpReg = this.allocReg();
+        this.emit(Op.LOAD_VAR, idxReg, idxSlot);
+        this.emit(Op.LT, cmpReg, idxReg, sizeReg);
+        const exitJmp = this.emit(Op.JMP_FALSE, cmpReg, 0);
+
+        const itemReg = this.allocReg();
+        this.emit(Op.INDEX_GET, itemReg, iterReg, idxReg);
+        this.emit(Op.STORE_VAR, itemSlot, itemReg);
+
+        const loopCtrl: ControlTarget = { kind: 'loop', breakJumps: [], continueJumps: [] };
+        this.controlStack.push(loopCtrl);
+        this.compileStmts(stmt.body, isStateBlock);
+        this.controlStack.pop();
+
+        const stepPc = this.instructions.length;
+        const oneReg = this.allocReg();
+        this.emit(Op.LOAD_CONST, oneReg, this.internConst(1));
+        this.emit(Op.LOAD_VAR, idxReg, idxSlot);
+        this.emit(Op.ADD, idxReg, idxReg, oneReg);
+        this.emit(Op.STORE_VAR, idxSlot, idxReg);
+        this.emit(Op.JMP, loopStart);
+
+        const loopEnd = this.instructions.length;
+        this.patchJump(exitJmp, 1, loopEnd);
+        for (const cj of loopCtrl.continueJumps) this.patchJump(cj, 0, stepPc);
+        for (const bj of loopCtrl.breakJumps) this.patchJump(bj, 0, loopEnd);
         break;
       }
 
@@ -1365,13 +2469,68 @@ class Emitter {
         const loopStart = this.instructions.length;
         const condReg = this.compileExpr(stmt.cond);
         const exitJmp = this.emit(Op.JMP_FALSE, condReg, 0);
+
+        const loopCtrl: ControlTarget = { kind: 'loop', breakJumps: [], continueJumps: [] };
+        this.controlStack.push(loopCtrl);
         this.compileStmts(stmt.body, isStateBlock);
+        this.controlStack.pop();
+
         this.emit(Op.JMP, loopStart);
-        this.patchJump(exitJmp, 1, this.instructions.length);
+        const loopEnd = this.instructions.length;
+        this.patchJump(exitJmp, 1, loopEnd);
+        for (const cj of loopCtrl.continueJumps) this.patchJump(cj, 0, loopStart);
+        for (const bj of loopCtrl.breakJumps) this.patchJump(bj, 0, loopEnd);
+        break;
+      }
+
+      case 'break': {
+        const target = this.controlStack.length > 0 ? this.controlStack[this.controlStack.length - 1] : undefined;
+        if (!target) {
+          this.diagnostics.push({
+            code: 'ORR2006',
+            severity: 'error',
+            message: `'break' used outside of a loop or switch statement`,
+            line: stmt.line,
+            column: stmt.col,
+          });
+          break;
+        }
+        target.breakJumps.push(this.emit(Op.JMP, 0));
+        break;
+      }
+
+      case 'continue': {
+        let loopTarget: ControlTarget | undefined;
+        for (let i = this.controlStack.length - 1; i >= 0; i--) {
+          if (this.controlStack[i].kind === 'loop') {
+            loopTarget = this.controlStack[i];
+            break;
+          }
+        }
+        if (!loopTarget) {
+          this.diagnostics.push({
+            code: 'ORR2006',
+            severity: 'error',
+            message: `'continue' used outside of a loop`,
+            line: stmt.line,
+            column: stmt.col,
+          });
+          break;
+        }
+        loopTarget.continueJumps.push(this.emit(Op.JMP, 0));
         break;
       }
 
       case 'return': {
+        if (this.currentFnDecl?.returnType && this.currentFnDecl.returnType !== 'void' && stmt.expr) {
+          this.checkAssignedType(
+            this.currentFnDecl.returnType,
+            stmt.expr,
+            stmt.line,
+            stmt.col,
+            `return value of '${this.currentFnDecl.name}'`,
+          );
+        }
         const reg = stmt.expr ? this.compileExpr(stmt.expr) : this.allocReg();
         if (!stmt.expr) this.emit(Op.LOAD_CONST, reg, this.internConst(0));
         this.emit(Op.RET, reg);
@@ -1398,10 +2557,12 @@ class Emitter {
         }
         const stSlot = this.states.get(expr.name);
         if (stSlot !== undefined) {
+          this.readVars.add(expr.name);
           this.emit(Op.LOAD_STATE, reg, stSlot);
           return reg;
         }
         if (this.vars.has(expr.name)) {
+          this.readVars.add(expr.name);
           this.emit(Op.LOAD_VAR, reg, this.vars.get(expr.name)!);
           return reg;
         }
@@ -1447,22 +2608,51 @@ class Emitter {
       }
 
       case 'index': {
-        const offReg = this.compileExpr(expr.index);
         if (expr.target.kind === 'ident') {
-          if (MARKET_FIELDS[expr.target.name] !== undefined) {
-            const sSlot = this.getOrAllocSeries(`__mkt_${expr.target.name}`);
+          const name = expr.target.name;
+          const targetType = this.stateTypes.get(name) ?? this.varTypes.get(name) ?? 'unknown';
+          const isCollectionIndex =
+            MARKET_FIELDS[name] === undefined &&
+            (isCollectionLikeType(targetType) ||
+              this.knownCollectionVars.has(name) ||
+              this.currentFnParamVars.has(name));
+
+          if (isCollectionIndex) {
+            const targetReg = this.compileExpr(expr.target);
+            const idxReg = this.compileExpr(expr.index);
+            const reg = this.allocReg();
+            this.emit(Op.INDEX_GET, reg, targetReg, idxReg);
+            return reg;
+          }
+
+          if (expr.index.kind === 'lit' && typeof expr.index.value === 'number' && expr.index.value < 0) {
+            this.diagnostics.push({
+              code: 'ORR2002',
+              severity: 'error',
+              message: `Negative lookback [${expr.index.value}] is forbidden; OrrnnScript is strictly causal`,
+              line: expr.line,
+              column: expr.col,
+            });
+          }
+
+          const offReg = this.compileExpr(expr.index);
+          if (MARKET_FIELDS[name] !== undefined) {
+            const sSlot = this.getOrAllocSeries(`__mkt_${name}`);
             const reg = this.allocReg();
             this.emit(Op.SERIES_REF, reg, sSlot, offReg);
             return reg;
           }
-          const sSlot = this.getOrAllocSeries(expr.target.name);
+          this.readVars.add(name);
+          const sSlot = this.getOrAllocSeries(name);
           const reg = this.allocReg();
           this.emit(Op.SERIES_REF, reg, sSlot, offReg);
           return reg;
         }
+
         const targetReg = this.compileExpr(expr.target);
+        const idxReg = this.compileExpr(expr.index);
         const reg = this.allocReg();
-        this.emit(Op.LOAD_PROP, reg, targetReg, offReg);
+        this.emit(Op.INDEX_GET, reg, targetReg, idxReg);
         return reg;
       }
 
@@ -1513,10 +2703,15 @@ class Emitter {
       }
 
       case 'array': {
-        const reg = this.allocReg();
-        const arr = expr.items.map((item) => (item.kind === 'lit' ? item.value : 0));
-        this.emit(Op.LOAD_CONST, reg, this.internConst(arr));
-        return reg;
+        const elemRegs = expr.items.map((item) => this.compileExpr(item));
+        const startReg = this.nextReg;
+        for (let i = 0; i < elemRegs.length; i++) {
+          const slotReg = this.allocReg();
+          this.emit(Op.MOV, slotReg, elemRegs[i]);
+        }
+        const dstReg = this.allocReg();
+        this.emit(Op.MAKE_TUPLE, dstReg, startReg, elemRegs.length);
+        return dstReg;
       }
 
       case 'call':
@@ -1539,6 +2734,11 @@ class Emitter {
       return dstReg;
     }
 
+    // ERR-001: Nested input.* calls inside ANY expression auto-register and emit Op.LOAD_INPUT
+    if (INPUT_TYPE_TO_STATIC[name]) {
+      return this.emitInputExpr(expr, name, dstReg);
+    }
+
     if (name.startsWith('trade.') && this.mode === 'indicator') {
       this.diagnostics.push({
         code: 'ORR2001',
@@ -1550,22 +2750,94 @@ class Emitter {
       return dstReg;
     }
 
-    // Record static visual metadata for Section 0x04 VisualSchema
     this.recordVisualSchemaCall(name, expr.args);
 
-    if (this.fnNames.has(name)) {
-      const fnIdx = this.userFns.get(name) ?? 0;
-      const argRegs = expr.args.map((a) => this.compileExpr(a.value));
-      const startReg = this.nextReg;
-      for (let i = 0; i < argRegs.length; i++) {
-        const slotReg = this.allocReg();
-        this.emit(Op.MOV, slotReg, argRegs[i]);
+    const userFn = this.userFns.get(name);
+    if (userFn) {
+      const { idx: fnIdx, decl } = userFn;
+      const boundExprs: Array<Expr | undefined> = new Array(decl.params.length).fill(undefined);
+      let posCursor = 0;
+      for (const arg of expr.args) {
+        if (arg.name) {
+          const pIdx = decl.params.findIndex((p) => p.name === arg.name);
+          if (pIdx < 0) {
+            this.diagnostics.push({
+              code: 'ORR2005',
+              severity: 'error',
+              message: `Unknown named argument '${arg.name}' in call to '${name}'`,
+              line: expr.line,
+              column: expr.col,
+            });
+          } else if (boundExprs[pIdx] !== undefined) {
+            this.diagnostics.push({
+              code: 'ORR2005',
+              severity: 'error',
+              message: `Duplicate argument '${arg.name}' in call to '${name}'`,
+              line: expr.line,
+              column: expr.col,
+            });
+          } else {
+            boundExprs[pIdx] = arg.value;
+          }
+        } else {
+          while (posCursor < boundExprs.length && boundExprs[posCursor] !== undefined) posCursor++;
+          if (posCursor >= boundExprs.length) {
+            this.diagnostics.push({
+              code: 'ORR2005',
+              severity: 'error',
+              message: `Function '${name}' expects at most ${decl.params.length} arguments, got ${expr.args.length}`,
+              line: expr.line,
+              column: expr.col,
+            });
+          } else {
+            boundExprs[posCursor++] = arg.value;
+          }
+        }
       }
-      this.emit(Op.CALL_USER, dstReg, fnIdx, startReg, argRegs.length);
+
+      const evalRegs: number[] = new Array(decl.params.length);
+      for (let i = 0; i < decl.params.length; i++) {
+        const param = decl.params[i];
+        const argExpr = boundExprs[i];
+        if (argExpr) {
+          if (param.typeAnnot) {
+            this.checkAssignedType(
+              param.typeAnnot,
+              argExpr,
+              expr.line,
+              expr.col,
+              `argument '${param.name}' of '${name}'`,
+            );
+          }
+          evalRegs[i] = this.compileExpr(argExpr);
+        } else if (param.defaultExpr) {
+          evalRegs[i] = this.compileExpr(param.defaultExpr);
+        } else {
+          this.diagnostics.push({
+            code: 'ORR2005',
+            severity: 'error',
+            message: `Missing required argument '${param.name}' in call to '${name}'`,
+            line: expr.line,
+            column: expr.col,
+          });
+          const nanReg = this.allocReg();
+          this.emit(Op.LOAD_CONST, nanReg, this.internConst(Number.NaN));
+          evalRegs[i] = nanReg;
+        }
+      }
+
+      const startReg = this.nextReg;
+      for (let i = 0; i < evalRegs.length; i++) {
+        const slotReg = this.allocReg();
+        this.emit(Op.MOV, slotReg, evalRegs[i]);
+      }
+      this.emit(Op.CALL_USER, dstReg, fnIdx, startReg, evalRegs.length);
       return dstReg;
     }
 
-    if (!KNOWN_BUILTINS.has(name) && !name.startsWith('trade.')) {
+    const spec = BUILTIN_SPECS[name];
+    const isTrade = KNOWN_TRADE_BUILTINS.has(name);
+    if (!spec && !isTrade) {
       this.diagnostics.push({
         code: 'ORR2003',
         severity: 'error',
@@ -1576,7 +2848,18 @@ class Emitter {
       return dstReg;
     }
 
-    // Pre-compile only non-leaf arguments first so leaf arguments emit directly into contiguous arg slots
+    if (spec) {
+      if (expr.args.length < spec.minArgs || expr.args.length > spec.maxArgs) {
+        this.diagnostics.push({
+          code: 'ORR2005',
+          severity: 'error',
+          message: `Builtin '${name}' expects ${spec.minArgs === spec.maxArgs ? spec.minArgs : `${spec.minArgs}..${spec.maxArgs}`} arguments, got ${expr.args.length}`,
+          line: expr.line,
+          column: expr.col,
+        });
+      }
+    }
+
     const preCompiledRegs = expr.args.map((arg) =>
       isSimpleLeafExpr(arg.value) ? -1 : this.compileExpr(arg.value),
     );
@@ -1653,7 +2936,19 @@ class Emitter {
         title: getLitStr('title', 0) ?? `Alert ${idx + 1}`,
         message: getLitStr('message', 1),
       });
-    } else if (name.startsWith('draw.') || name === 'plot_shape') {
+    } else if (
+      name.startsWith('draw.') ||
+      name === 'plot_shape' ||
+      name === 'plotshape' ||
+      name === 'fill' ||
+      name === 'bgcolor' ||
+      name === 'barcolor' ||
+      name.startsWith('box.') ||
+      name.startsWith('line.') ||
+      name.startsWith('label.') ||
+      name.startsWith('table.') ||
+      name.startsWith('polyline.')
+    ) {
       if (!this.visualSchema.drawings.includes(name)) {
         this.visualSchema.drawings.push(name);
       }
@@ -1687,8 +2982,7 @@ export function compileOrrnnSource(source: string, opts: CompileOptions = {}): C
   const tokens = tokenize(source, diagnostics);
   const parser = new Parser(tokens, diagnostics);
   const parsed = parser.parseProgram();
-  const fnNames = new Set(parsed.functions.map((f) => f.name));
-  const emitter = new Emitter(parsed.mode, parsed.overlay, diagnostics, fnNames);
+  const emitter = new Emitter(parsed.mode, parsed.overlay, diagnostics, parsed.functions);
   const bytecode = emitter.compileAll(parsed);
 
   const hasErrors = diagnostics.some((d) => d.severity === 'error');
@@ -1699,6 +2993,11 @@ export function compileOrrnnSource(source: string, opts: CompileOptions = {}): C
       compileTimeMs: performance.now() - startMs,
     };
   }
+
+  const requestedGas = opts.gasLimitPerBar ?? 250_000;
+  const requestedHeap = opts.maxHeapBytes ?? 4 * 1024 * 1024;
+  const gasLimitPerBar = Math.max(1, Math.min(requestedGas, HOST_MAX_GAS_PER_BAR));
+  const maxHeapBytes = Math.max(1, Math.min(requestedHeap, HOST_MAX_HEAP_BYTES));
 
   const manifest: Rx5Manifest = {
     id: opts.scriptId ?? slugifyId(parsed.title),
@@ -1722,17 +3021,23 @@ export function compileOrrnnSource(source: string, opts: CompileOptions = {}): C
       emit_alerts: true,
       gpu_compute: false,
     },
-    gas_limit_per_bar: 250_000,
-    max_heap_bytes: 4 * 1024 * 1024,
+    gas_limit_per_bar: gasLimitPerBar,
+    max_heap_bytes: maxHeapBytes,
   };
+
+  let flags = opts.flags ?? 0;
+  if (opts.serverOnly) {
+    flags |= RX5_FLAG_PROTECTED | RX5_FLAG_SERVER_ONLY;
+  }
 
   const constPool = encodeCanonicalCbor(emitter.consts);
   const compiledPayload = encodeCanonicalCbor(bytecode);
   const visualSchema = emitter.getVisualSchema();
   const srcSha256 = sha256Bytes(new TextEncoder().encode(source));
-  const sourceMap = opts.includeSourceMap
-    ? new TextEncoder().encode(JSON.stringify({ lines: source.split('\n').length }))
-    : undefined;
+  const sourceMap =
+    opts.includeSourceMap && (flags & RX5_FLAG_PROTECTED) === 0
+      ? new TextEncoder().encode(JSON.stringify({ lines: source.split('\n').length }))
+      : undefined;
 
   const rx5Bytes = encodeRx5Package({
     manifest,
@@ -1742,7 +3047,9 @@ export function compileOrrnnSource(source: string, opts: CompileOptions = {}): C
     sourceMap,
     srcSha256,
     compiledUtc: opts.compiledUtc,
+    flags,
     authorPubKey: opts.authorPubKey,
+    authorPrivKey: opts.authorPrivKey ?? opts.signingPrivateKey,
     authorSig: opts.authorSig,
     signFn: opts.signFn,
   });

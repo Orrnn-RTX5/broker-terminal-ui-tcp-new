@@ -1,5 +1,7 @@
 /* Copyright (c) 2026 Orrnn */
 
+import { OBC_MAGIC, Op } from '../features/orrnn-editor/orrnnCompilerCore';
+import { encodeCanonicalCbor, encodeRx5Package, sha256Bytes } from '../features/orrnn-editor/orrnnRx5Codec';
 import { OrrnnIndicatorVm } from '../features/orrnn-editor/orrnnVmCore';
 import type {
   BarInput,
@@ -9,6 +11,80 @@ import type {
   RuntimeStepResult,
   TickInput,
 } from '../features/orrnn-editor/orrnnTypes';
+
+let workerVmWarmed = false;
+
+/**
+ * Pre-warms RX5 decode/verify and the linear packed-bar VM path once per worker isolate
+ * so the first chart indicator avoids a cold V8 JIT stall.
+ */
+function warmWorkerVmOnce(): void {
+  if (workerVmWarmed) return;
+  workerVmWarmed = true;
+  try {
+    const srcSha = sha256Bytes(new Uint8Array(0));
+    const compiledPayload = encodeCanonicalCbor({
+      magic: OBC_MAGIC,
+      version: 2,
+      registerCount: 4,
+      varCount: 1,
+      stateCount: 0,
+      seriesNames: ['__mkt_close'],
+      functions: [],
+      stateInitPc: 0,
+      initPc: 0,
+      barPc: 1,
+      tickPc: 1,
+      instructions: [
+        [Op.HALT, 0, 0, 0, 0, 0],
+        [Op.LOAD_MARKET, 0, 3, 0, 0, 0],
+        [Op.CALL_BUILTIN, 1, 0, 0, 0, 1],
+        [Op.CALL_BUILTIN, 2, 1, 1, 1, 1],
+        [Op.HALT, 0, 0, 0, 0, 0],
+      ],
+    });
+    const rx5 = encodeRx5Package({
+      manifest: {
+        id: 'worker_warmup',
+        title: 'Warmup',
+        version: '1.0.0',
+        author_id: 'system',
+        engine_kind: 'orrnn-vm-v1',
+        mode: 'indicator',
+        overlay: true,
+        separate_pane: false,
+        inputs: [],
+        required_symbols: [],
+        required_tfs: [],
+        max_bars_back: 16,
+        permissions: {
+          place_orders: false,
+          modify_orders: false,
+          simulated_orders: false,
+          read_account: false,
+          request_history: false,
+          emit_alerts: false,
+          gpu_compute: false,
+        },
+        gas_limit_per_bar: 10_000,
+        max_heap_bytes: 256 * 1024,
+      },
+      constPool: encodeCanonicalCbor(['ta.sma', 'plot']),
+      compiledPayload,
+      visualSchema: { plots: [], hlines: [], drawings: [], alerts: [] },
+      srcSha256: srcSha,
+    });
+    const vm = new OrrnnIndicatorVm();
+    vm.loadRx5Sync(rx5);
+    const bars = new Float64Array(16);
+    bars[0] = 1_700_000_000; bars[1] = 1; bars[2] = 1; bars[3] = 1; bars[4] = 1; bars[5] = 1; bars[6] = 0; bars[7] = 1;
+    bars[8] = 1_700_000_060; bars[9] = 1; bars[10] = 1; bars[11] = 1; bars[12] = 1; bars[13] = 1; bars[14] = 1; bars[15] = 1;
+    vm.executePackedBarsForPort(bars);
+    vm.dispose();
+  } catch {
+    // Non-fatal if environment prevents synchronous warmup
+  }
+}
 
 export type IndicatorWorkerRequest =
   | {
@@ -71,6 +147,10 @@ export interface IndicatorWorkerPortLike {
 export class IndicatorWorkerRuntimeHost {
   private readonly instances = new Map<string, OrrnnIndicatorVm>();
 
+  constructor() {
+    warmWorkerVmOnce();
+  }
+
   async handle(req: IndicatorWorkerRequest): Promise<IndicatorWorkerResponse> {
     return this.handleSync(req);
   }
@@ -111,6 +191,7 @@ export class IndicatorWorkerRuntimeHost {
           let handle: LoadedScriptHandle | undefined;
           if (!vm && req.rx5Bytes) {
             vm = new OrrnnIndicatorVm();
+            if (req.inputs) vm.setInputOverrides(req.inputs);
             handle = vm.loadRx5Sync(req.rx5Bytes);
             this.instances.set(req.instanceId, vm);
           }
