@@ -34,6 +34,8 @@ import { useActiveBrokerBrand } from '../../hooks/useActiveBrokerBrand';
 import { useThemeAppearanceStore } from '../../store/useThemeAppearanceStore';
 import { DARK_THEME_PRESETS, LIGHT_THEME_PRESETS } from '../../utils/themePresets';
 import { OPEN_THEME_SETTINGS_EVENT, ThemeSettingsDialog } from '../settings/ThemeAppearanceSettings';
+import { isDesktopBackendTarget } from '../../config/backendTarget.js';
+import { openLocalDataFolder } from '../../features/orrnn-editor/orrnnLocalStorage';
 
 import { optionsFeature, symbolsFeature, loginFeature, chartPropertiesFeature, chartObjectsFeature, depthOfMarketFeature } from '../../startup/terminalFeatures';
 const OptionsDialog = optionsFeature.Component;
@@ -145,6 +147,7 @@ export const MenuBar = ({
     const pendingOrdersCount = useAppStore(state => state.orders?.filter(o => o.status === 'PENDING').length ?? 0);
     const hasUnsavedChanges = openPositionsCount > 0 || pendingOrdersCount > 0;
     const isElectronDesktop = typeof window !== 'undefined' && Boolean(window.electron?.window);
+    const canOpenDataFolder = isElectronDesktop || isDesktopBackendTarget();
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const [activeMenu, setActiveMenu] = useState<string | null>(null);
     const applicationMenuFallbackLogoSrc = toPublicAssetPath('brand/rtx5-chart-watermark.png');
@@ -1015,9 +1018,24 @@ export const MenuBar = ({
             onSaveAsPicture={() => {
                 console.log('Save as picture');
             }}
-            onOpenDataFolder={isElectronDesktop ? () => {
+            onOpenDataFolder={canOpenDataFolder ? () => {
                 console.log('[MenuBar] Open data folder triggered');
-                window.dispatchEvent(new CustomEvent('openDataFolder'));
+                if (isElectronDesktop) {
+                    window.dispatchEvent(new CustomEvent('openDataFolder'));
+                }
+                void openLocalDataFolder()
+                    .then((res) => {
+                        if (!res.opened && isElectronDesktop) return;
+                        window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
+                            detail: {
+                                message: res.opened
+                                    ? `Opened data folder: ${res.path}`
+                                    : (res.message || 'Data folder opened'),
+                                type: res.opened ? 'success' : 'info',
+                            },
+                        }));
+                    })
+                    .catch(() => undefined);
                 closeMenu();
             } : undefined}
             onPrint={async (chartData, preferences) => {

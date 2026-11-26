@@ -5,10 +5,14 @@ import { useUiTranslation } from '../hooks/useUiTranslation';
  */
 
 import { Icon } from './ui/Icon';
-import { useEffect, useId, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
 import { isIndicatorSupported } from '../utils/indicatorSupport';
 import { useDraggableSheet } from '../hooks/useDraggableSheet';
+import {
+  getChartIndicatorBridge,
+  subscribeChartIndicatorBridge,
+} from '../services/indicatorManager';
 import './IndicatorNavigator.css';
 
 export interface IndicatorInfo {
@@ -19,11 +23,19 @@ export interface IndicatorInfo {
   parameters?: Record<string, string | number>;
 }
 
+interface ActiveChartIndicatorItem {
+  id: string;
+  name: string;
+  kind: 'builtin' | 'orrnn';
+  subtitle: string;
+}
+
 interface IndicatorNavigatorProps {
   isOpen: boolean;
   onClose: () => void;
   onAddIndicator: (indicator: IndicatorInfo) => void;
   initialCategory?: string;
+  targetContextId?: string;
 }
 
 const INDICATOR_CATEGORIES: Record<string, {
@@ -159,14 +171,72 @@ const createIndicatorInstanceId = (indicatorId: string): string => (
   `${indicatorId}-${Date.now()}`
 );
 
-export function IndicatorNavigator({ isOpen, onClose, onAddIndicator, initialCategory }: IndicatorNavigatorProps) {
+const readActiveChartIndicators = (targetContextId?: string): ActiveChartIndicatorItem[] => {
+  const bridge = getChartIndicatorBridge(targetContextId);
+  if (!bridge) return [];
+
+  const builtInItems: ActiveChartIndicatorItem[] = bridge
+    .getIndicatorManager()
+    .getIndicators()
+    .map((ind) => {
+      const period = ind.parameters?.period;
+      const periodSuffix = typeof period === 'number' || typeof period === 'string' ? ` (${period})` : '';
+      return {
+        id: ind.id,
+        name: ind.name,
+        kind: 'builtin',
+        subtitle: `Built-in · ${String(ind.type).toUpperCase()}${periodSuffix}`,
+      };
+    });
+
+  const host = bridge.getOrrnnHost?.();
+  const orrnnItems: ActiveChartIndicatorItem[] = host
+    ? host.getIndicators().map((entry) => ({
+        id: entry.instanceId,
+        name: entry.title,
+        kind: 'orrnn',
+        subtitle: entry.paneIndex === 0 ? 'Orrnn Script · Overlay' : `Orrnn Script · Pane ${entry.paneIndex}`,
+      }))
+    : [];
+
+  return [...builtInItems, ...orrnnItems];
+};
+
+const sameActiveIndicatorList = (
+  a: ActiveChartIndicatorItem[],
+  b: ActiveChartIndicatorItem[],
+): boolean => (
+  a.length === b.length
+  && a.every((item, idx) => (
+    item.id === b[idx].id
+    && item.name === b[idx].name
+    && item.kind === b[idx].kind
+    && item.subtitle === b[idx].subtitle
+  ))
+);
+
+export function IndicatorNavigator({
+  isOpen,
+  onClose,
+  onAddIndicator,
+  initialCategory,
+  targetContextId,
+}: IndicatorNavigatorProps) {
   const tr = useUiTranslation();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(initialCategory ?? null);
+  const [activeIndicators, setActiveIndicators] = useState<ActiveChartIndicatorItem[]>(
+    () => (isOpen ? readActiveChartIndicators(targetContextId) : []),
+  );
   const dialogRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const { dragStyle, dragHandleProps } = useDraggableSheet({ isOpen, elementRef: dialogRef });
   const titleId = useId();
+
+  const refreshActiveIndicators = useCallback(() => {
+    const next = readActiveChartIndicators(targetContextId);
+    setActiveIndicators((prev) => (sameActiveIndicatorList(prev, next) ? prev : next));
+  }, [targetContextId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -175,9 +245,82 @@ export function IndicatorNavigator({ isOpen, onClose, onAddIndicator, initialCat
     return () => { previousFocus?.focus(); };
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    refreshActiveIndicators();
+
+    let hostUnsub: (() => void) | null = null;
+    const bindHost = () => {
+      hostUnsub?.();
+      hostUnsub = null;
+      const host = getChartIndicatorBridge(targetContextId)?.getOrrnnHost?.();
+      if (host && typeof host.subscribe === 'function') {
+        hostUnsub = host.subscribe(refreshActiveIndicators);
+      }
+    };
+    bindHost();
+
+    const unsubBridge = subscribeChartIndicatorBridge(() => {
+      bindHost();
+      refreshActiveIndicators();
+    });
+    const handleIndicatorsChanged = () => {
+      refreshActiveIndicators();
+    };
+    window.addEventListener('indicators:changed', handleIndicatorsChanged);
+
+    return () => {
+      hostUnsub?.();
+      unsubBridge();
+      window.removeEventListener('indicators:changed', handleIndicatorsChanged);
+    };
+  }, [isOpen, refreshActiveIndicators, targetContextId]);
+
   if (!isOpen) return null;
 
   const query = searchTerm.trim().toLowerCase();
+  const filteredActive = query
+    ? activeIndicators.filter(item =>
+        item.name.toLowerCase().includes(query) || item.subtitle.toLowerCase().includes(query))
+    : activeIndicators;
+
+  const handleRemoveActive = (item: ActiveChartIndicatorItem) => {
+    const bridge = getChartIndicatorBridge(targetContextId);
+    if (!bridge) return;
+    if (item.kind === 'builtin') {
+      if (bridge.removeBuiltInIndicator) {
+        bridge.removeBuiltInIndicator(item.id);
+      } else {
+        bridge.getIndicatorManager().removeIndicator(item.id);
+      }
+    } else {
+      const host = bridge.getOrrnnHost?.();
+      if (host) {
+        void host.removeIndicator(item.id).then(() => refreshActiveIndicators());
+      }
+    }
+    refreshActiveIndicators();
+  };
+
+  const handleRemoveAllActive = () => {
+    const bridge = getChartIndicatorBridge(targetContextId);
+    if (!bridge) return;
+    if (bridge.clearAllIndicators) {
+      bridge.clearAllIndicators();
+    } else {
+      for (const ind of bridge.getIndicatorManager().getIndicators()) {
+        bridge.getIndicatorManager().removeIndicator(ind.id);
+      }
+      const host = bridge.getOrrnnHost?.();
+      if (host) {
+        for (const entry of host.getIndicators()) {
+          void host.removeIndicator(entry.instanceId);
+        }
+      }
+    }
+    refreshActiveIndicators();
+  };
+
   const filteredCategories = Object.entries(INDICATOR_CATEGORIES).map(([category, data]) => {
     const filtered = data.indicators.filter(ind =>
       ind.name.toLowerCase().includes(query) ||
@@ -279,6 +422,51 @@ export function IndicatorNavigator({ isOpen, onClose, onAddIndicator, initialCat
 
         {/* Indicators List */}
         <div className="rtx-indicator-list">
+          {filteredActive.length > 0 && (
+            <section className="rtx-indicator-section" aria-label={tr("Active on Chart")}>
+              <div className="rtx-indicator-section-heading rtx-indicator-section-heading--active">
+                <h3>{tr("Active on Chart")} ({filteredActive.length})</h3>
+                {activeIndicators.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveAllActive}
+                    className="rtx-indicator-remove-all"
+                  >
+                    {tr("Remove All")}
+                  </button>
+                )}
+              </div>
+              <div className="rtx-indicator-rows">
+                {filteredActive.map((item) => (
+                  <div
+                    key={`${item.kind}-${item.id}`}
+                    aria-disabled="false"
+                    className="rtx-indicator-row"
+                  >
+                    <div className="rtx-indicator-details">
+                      <h4>{item.name}</h4>
+                      <p className="rtx-indicator-description" title={item.subtitle}>
+                        {item.subtitle}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRemoveActive(item);
+                      }}
+                      aria-label={`${tr("Remove")} ${item.name}`}
+                      className="rtx-indicator-remove"
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      {tr("Remove")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           {filteredCategories
             .map(({ category, indicators }) => (
               <section key={category} className="rtx-indicator-section" aria-label={tr(category)}>

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- RTX5 compiled Expert Advisor .rx5 (MT5 .ex5 equivalent): paper document + blue robot badge -->
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#eceff3"/></linearGradient>
+    <linearGradient id="fold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6f7f9"/><stop offset="1" stop-color="#d3d8df"/></linearGradient>
+    <linearGradient id="badge" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2f7de1"/><stop offset="1" stop-color="#1e5aa8"/></linearGradient>
+  </defs>
+  <path d="M7.5 2.5H19l6.5 6.5V28a1.5 1.5 0 0 1-1.5 1.5H7.5A1.5 1.5 0 0 1 6 28V4a1.5 1.5 0 0 1 1.5-1.5z" transform="translate(0.5 0.9)" fill="#000000" fill-opacity="0.16"/>
+  <path d="M7.5 2.5H19l6.5 6.5V28a1.5 1.5 0 0 1-1.5 1.5H7.5A1.5 1.5 0 0 1 6 28V4a1.5 1.5 0 0 1 1.5-1.5z" fill="url(#paper)" stroke="#8b939e" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M19 2.5v5a1.5 1.5 0 0 0 1.5 1.5h5z" fill="url(#fold)" stroke="#8b939e" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M9.5 8.5h7M9.5 12h12M18.5 16h4M18.5 19.5h4" fill="none" stroke="#c3c9d0" stroke-width="1.6" stroke-linecap="round"/>
+  <rect x="1.5" y="15.5" width="15" height="15" rx="3.2" fill="url(#badge)" stroke="#17457f" stroke-width="0.8"/>
+  <path d="M9 20.6v-1.8" fill="none" stroke="#ffffff" stroke-width="1.2" stroke-linecap="round"/>
+  <circle cx="9" cy="18.4" r="0.95" fill="#ffffff"/>
+  <rect x="4.2" y="22.4" width="1.3" height="2.4" rx="0.5" fill="#ffffff"/>
+  <rect x="12.5" y="22.4" width="1.3" height="2.4" rx="0.5" fill="#ffffff"/>
+  <rect x="5.4" y="20.4" width="7.2" height="6.4" rx="1.6" fill="#ffffff"/>
+  <circle cx="7.6" cy="23.2" r="0.95" fill="#1e5aa8"/>
+  <circle cx="10.4" cy="23.2" r="0.95" fill="#1e5aa8"/>
+  <path d="M7.6 25.3h2.8" fill="none" stroke="#1e5aa8" stroke-width="0.8" stroke-linecap="round"/>
+</svg>

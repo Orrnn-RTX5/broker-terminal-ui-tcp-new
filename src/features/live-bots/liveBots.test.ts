@@ -6,6 +6,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WORKSPACE_SYNC_EVENT_KIND, type DecodedWorkspaceSyncEvent, type WorkspaceSyncEventListener } from '../../services/binaryTcpMarketStream';
 import { useAppStore } from '../../store/useAppStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
+import { localAlgoRunner, type LocalAttachedBotState } from '../orrnn-editor/localAlgoRunner';
 import { AlgoConsentModal } from './AlgoConsentModal';
 import { LiveBotsPanel } from './LiveBotsPanel';
 import {
@@ -200,15 +202,15 @@ describe('LiveBots UI & e-Consent (STEP-22 & STEP-24)', () => {
         });
       }
       if (url.endsWith(`/api/v2/workspace/algos/${BOT_UUID}/start`) && method === 'POST') {
-        currentBot = { ...currentBot, status: 'running', entity_rev: 4, rev: 11 };
+        currentBot = { ...currentBot, status: 'running', entity_rev: currentBot.entity_rev + 1, rev: currentBot.rev + 1 };
         return makeJsonResponse(200, currentBot);
       }
       if (url.endsWith(`/api/v2/workspace/algos/${BOT_UUID}/stop`) && method === 'POST') {
-        currentBot = { ...currentBot, status: 'stopped', entity_rev: 5, rev: 12 };
+        currentBot = { ...currentBot, status: 'stopped', entity_rev: currentBot.entity_rev + 1, rev: currentBot.rev + 1 };
         return makeJsonResponse(200, currentBot);
       }
       if (url.endsWith(`/api/v2/workspace/algos/${BOT_UUID}/kill`) && method === 'POST') {
-        currentBot = { ...currentBot, status: 'killed', entity_rev: 6, rev: 13 };
+        currentBot = { ...currentBot, status: 'killed', entity_rev: currentBot.entity_rev + 1, rev: currentBot.rev + 1 };
         return makeJsonResponse(200, currentBot);
       }
       return makeJsonResponse(404, { message: 'not found' });
@@ -265,23 +267,33 @@ describe('LiveBots UI & e-Consent (STEP-22 & STEP-24)', () => {
       origin_client_id: 'term-test-tab-1',
     });
 
-    // Kill opens confirmation modal then sends base_entity_rev=5
+    // Stopped bots show Start again (Kill only appears while running); restart carries base_entity_rev=5
+    expect(screen.queryByTestId(`algo-kill-btn-${BOT_UUID}`)).not.toBeInTheDocument();
+    await user.click(screen.getByTestId(`algo-start-btn-${BOT_UUID}`));
+    await waitFor(() => {
+      expect(screen.getByTestId(`algo-status-badge-${BOT_UUID}`)).toHaveTextContent('running');
+    });
+
+    // Kill opens confirmation modal then sends base_entity_rev=6
     await user.click(screen.getByTestId(`algo-kill-btn-${BOT_UUID}`));
     expect(screen.getByTestId('algo-kill-confirm-dialog')).toBeInTheDocument();
     await user.click(screen.getByTestId('algo-kill-confirm-button'));
 
     await waitFor(() => {
-      expect(screen.getByTestId(`algo-status-badge-${BOT_UUID}`)).toHaveTextContent('killed');
+      expect(screen.getByTestId(`algo-status-badge-${BOT_UUID}`)).toHaveTextContent(/killed/i);
     });
     const killCall = recordedCalls.find((c) => c.url.endsWith('/kill'));
     expect(killCall?.body).toEqual({
-      base_entity_rev: 5,
+      base_entity_rev: 6,
       origin_client_id: 'term-test-tab-1',
     });
 
-    expect(screen.getByTestId(`algo-start-btn-${BOT_UUID}`)).toBeDisabled();
-    expect(screen.getByTestId(`algo-stop-btn-${BOT_UUID}`)).toBeDisabled();
-    expect(screen.getByTestId(`algo-kill-btn-${BOT_UUID}`)).toBeDisabled();
+    // Killed bots only offer Remove (no disabled Start/Stop/Kill clutter)
+    expect(screen.getByTestId(`algo-status-badge-${BOT_UUID}`)).toHaveTextContent('Killed (cannot restart)');
+    expect(screen.queryByTestId(`algo-start-btn-${BOT_UUID}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`algo-stop-btn-${BOT_UUID}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`algo-kill-btn-${BOT_UUID}`)).not.toBeInTheDocument();
+    expect(screen.getByTestId(`algo-remove-btn-${BOT_UUID}`)).toBeEnabled();
   });
 
   it('surfaces HTTP 409 optimistic CAS conflict and reloads latest server state cleanly', async () => {
@@ -523,9 +535,11 @@ describe('LiveBots UI & e-Consent (STEP-22 & STEP-24)', () => {
     );
 
     expect(screen.getByTestId('algo-investor-badge')).toBeInTheDocument();
+    // Stopped bot: only Start + Remove render, both disabled for investor sessions
     expect(screen.getByTestId(`algo-start-btn-${BOT_UUID}`)).toBeDisabled();
-    expect(screen.getByTestId(`algo-stop-btn-${BOT_UUID}`)).toBeDisabled();
-    expect(screen.getByTestId(`algo-kill-btn-${BOT_UUID}`)).toBeDisabled();
+    expect(screen.getByTestId(`algo-remove-btn-${BOT_UUID}`)).toBeDisabled();
+    expect(screen.queryByTestId(`algo-stop-btn-${BOT_UUID}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`algo-kill-btn-${BOT_UUID}`)).not.toBeInTheDocument();
   });
 
   it('parses algo_consent.go GET schema (required_waiver_version, latest_consent, live_accounts_enabled) and terminal journal provenance logs', async () => {
@@ -717,5 +731,287 @@ describe('LiveBots UI & e-Consent (STEP-22 & STEP-24)', () => {
         savedAccounts: prevSavedAccounts,
       });
     }
+  });
+
+  describe('Local (MT5) + Server (24/7) unified view', () => {
+    const LOCAL_KEY = 'chart-ctx-1::EURUSD';
+
+    function makeLocalBot(overrides: Record<string, unknown> = {}) {
+      return {
+        botKey: LOCAL_KEY,
+        contextId: 'chart-ctx-1',
+        scriptId: 'local-script-1',
+        name: 'LocalScalperEA',
+        symbol: 'EURUSD',
+        timeframe: 'M1',
+        rx5Sha256: DEMO_SHA256,
+        attachedAt: '2026-11-26T06:00:00Z',
+        algoTradingEnabled: false,
+        status: 'paused_algo_off' as const,
+        lastError: null,
+        lastOrderNote: 'BUY 0.10 blocked: algo off',
+        ordersSubmitted: 3,
+        ordersBlocked: 2,
+        barsProcessed: 120,
+        logs: [
+          { id: 'l1', timestamp: '2026-11-26T06:01:00Z', level: 'warn' as const, message: 'Order intent blocked: Algo Trading OFF' },
+        ],
+        ...overrides,
+      } as unknown as LocalAttachedBotState;
+    }
+
+    function makeServiceWithBots(algos: AlgoBotInstance[]) {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/v2/workspace/snapshot')) {
+          return makeJsonResponse(200, {
+            broker_id: 'orrnn-demo',
+            account_login: 200001,
+            rev: 5,
+            scripts: [],
+            algos,
+          });
+        }
+        if (url.endsWith('/api/v2/algo/consent')) {
+          return makeJsonResponse(200, {
+            consented: true,
+            waiver_version: DEFAULT_ALGO_WAIVER_VERSION,
+            algo_live_accounts_enabled: false,
+            account_mode: 'demo',
+          });
+        }
+        return makeJsonResponse(404, { message: 'not found' });
+      });
+      return createLiveBotsService({ fetchFn: fetchMock as unknown as typeof fetch });
+    }
+
+    function renderPanel(service: ReturnType<typeof createLiveBotsService>) {
+      return render(
+        React.createElement(LiveBotsPanel, {
+          service,
+          brokerId: 'orrnn-demo',
+          accountLogin: 200001,
+          accountMode: 'demo',
+          subscribeSyncEvents: () => () => {},
+        }),
+      );
+    }
+
+    let prevEnableStrategies = false;
+    beforeEach(() => {
+      prevEnableStrategies = useSettingsStore.getState().automation.enableStrategies;
+    });
+    afterEach(() => {
+      useSettingsStore.getState().updateAutomationSettings({ enableStrategies: prevEnableStrategies });
+    });
+
+    it('renders local MT5 bot rows with LOCAL · MT5 badge, counters, filter pills and local provenance logs', async () => {
+      useSettingsStore.getState().updateAutomationSettings({ enableStrategies: true });
+      vi.spyOn(localAlgoRunner, 'listAttachedBots').mockReturnValue([
+        makeLocalBot({ status: 'running', algoTradingEnabled: true }),
+      ]);
+      vi.spyOn(localAlgoRunner, 'subscribe').mockReturnValue(() => {});
+
+      renderPanel(makeServiceWithBots([]));
+
+      const row = await screen.findByTestId(`local-bot-row-${LOCAL_KEY}`);
+      expect(within(row).getByText('Local chart EA')).toBeInTheDocument();
+      expect(within(row).getByText('LocalScalperEA')).toBeInTheDocument();
+      expect(within(row).getByText('EURUSD / M1')).toBeInTheDocument();
+      expect(within(row).getByText('Orders: 3 · Bars: 120')).toBeInTheDocument();
+      expect(within(row).getByText(/LOCAL · MT5/)).toBeInTheDocument();
+      expect(within(row).getByTestId(`local-status-badge-${LOCAL_KEY}`)).toHaveTextContent('running');
+
+      expect(screen.getByTestId('live-bots-filter-all')).toHaveTextContent('All (1)');
+      expect(screen.getByTestId('live-bots-filter-local')).toHaveTextContent('Local · MT5 (1)');
+      expect(screen.getByTestId('live-bots-filter-server')).toHaveTextContent('Server · 24/7 (0)');
+      expect(screen.queryByTestId('local-algo-paused-banner')).not.toBeInTheDocument();
+
+      // Auto-selected (no server bots): local provenance + logs visible
+      const provenance = screen.getByTestId('local-selected-provenance');
+      expect(provenance).toHaveTextContent('mode=LOCAL_MT5');
+      expect(provenance).toHaveTextContent('chart=EURUSD/M1');
+      expect(provenance).toHaveTextContent('blocked=2');
+      expect(screen.getByTestId('algo-provenance-viewer')).toHaveTextContent('Order intent blocked: Algo Trading OFF');
+
+      // Server filter hides local rows
+      await userEvent.setup().click(screen.getByTestId('live-bots-filter-server'));
+      expect(screen.queryByTestId(`local-bot-row-${LOCAL_KEY}`)).not.toBeInTheDocument();
+    });
+
+    it('shows paused banner when Algo Trading is OFF and Enable button sets enableStrategies=true', async () => {
+      const user = userEvent.setup();
+      useSettingsStore.getState().updateAutomationSettings({ enableStrategies: false });
+      vi.spyOn(localAlgoRunner, 'listAttachedBots').mockReturnValue([makeLocalBot()]);
+      vi.spyOn(localAlgoRunner, 'subscribe').mockReturnValue(() => {});
+
+      renderPanel(makeServiceWithBots([]));
+
+      const banner = await screen.findByTestId('local-algo-paused-banner');
+      expect(banner).toHaveTextContent('Algo Trading is OFF — 1 local MT5 bot(s) are paused and cannot take trades.');
+      expect(screen.getByTestId(`local-status-badge-${LOCAL_KEY}`)).toHaveTextContent('paused (Algo OFF)');
+
+      await user.click(screen.getByTestId('live-bots-enable-algo-btn'));
+      expect(useSettingsStore.getState().automation.enableStrategies).toBe(true);
+      await waitFor(() => {
+        expect(screen.queryByTestId('local-algo-paused-banner')).not.toBeInTheDocument();
+      });
+    });
+
+    it('Stop on a local bot row calls localAlgoRunner.detachBot(botKey)', async () => {
+      const user = userEvent.setup();
+      vi.spyOn(localAlgoRunner, 'listAttachedBots').mockReturnValue([makeLocalBot()]);
+      vi.spyOn(localAlgoRunner, 'subscribe').mockReturnValue(() => {});
+      const detachSpy = vi.spyOn(localAlgoRunner, 'detachBot').mockReturnValue(true);
+
+      renderPanel(makeServiceWithBots([]));
+
+      await user.click(await screen.findByTestId(`local-stop-btn-${LOCAL_KEY}`));
+      expect(detachSpy).toHaveBeenCalledWith(LOCAL_KEY);
+    });
+
+    it('hides snapshot-loaded killed bots by default; "Show history" toggle reveals them with Remove only', async () => {
+      const user = userEvent.setup();
+      const KILLED_UUID = '44444444-4444-4444-8444-444444444444';
+      vi.spyOn(localAlgoRunner, 'listAttachedBots').mockReturnValue([]);
+      vi.spyOn(localAlgoRunner, 'subscribe').mockReturnValue(() => {});
+
+      renderPanel(makeServiceWithBots([
+        makeBot({ status: 'running' }),
+        makeBot({ bot_id: KILLED_UUID, status: 'killed', magic_number: 770099 }),
+      ]));
+
+      const liveRow = await screen.findByTestId(`algo-bot-row-${BOT_UUID}`);
+      expect(within(liveRow).getByText(/SERVER · 24\/7/)).toBeInTheDocument();
+      expect(screen.queryByTestId(`algo-bot-row-${KILLED_UUID}`)).not.toBeInTheDocument();
+
+      const toggle = screen.getByTestId('algo-toggle-killed-btn');
+      expect(toggle).toHaveTextContent('Show history (1)');
+      await user.click(toggle);
+
+      const killedRow = screen.getByTestId(`algo-bot-row-${KILLED_UUID}`);
+      expect(within(killedRow).getByTestId(`algo-status-badge-${KILLED_UUID}`)).toHaveTextContent('Killed (cannot restart)');
+      expect(within(killedRow).getByTestId(`algo-status-badge-${KILLED_UUID}`)).toHaveAttribute(
+        'title',
+        'Killed bots cannot be restarted — deploy a new bot from Automated Strategies',
+      );
+      expect(screen.getByTestId(`algo-remove-btn-${KILLED_UUID}`)).toBeEnabled();
+      expect(screen.queryByTestId(`algo-start-btn-${KILLED_UUID}`)).not.toBeInTheDocument();
+      expect(screen.queryByTestId(`algo-stop-btn-${KILLED_UUID}`)).not.toBeInTheDocument();
+      expect(screen.queryByTestId(`algo-kill-btn-${KILLED_UUID}`)).not.toBeInTheDocument();
+      expect(screen.getByTestId('algo-toggle-killed-btn')).toHaveTextContent('Hide history (1)');
+
+      await user.click(screen.getByTestId('algo-toggle-killed-btn'));
+      expect(screen.queryByTestId(`algo-bot-row-${KILLED_UUID}`)).not.toBeInTheDocument();
+      expect(screen.getByTestId(`algo-bot-row-${BOT_UUID}`)).toBeInTheDocument();
+    });
+
+    it('running server row shows only Stop + Kill; stopped row shows only Start + Remove', async () => {
+      const STOPPED_UUID = '55555555-5555-4555-8555-555555555555';
+      vi.spyOn(localAlgoRunner, 'listAttachedBots').mockReturnValue([]);
+      vi.spyOn(localAlgoRunner, 'subscribe').mockReturnValue(() => {});
+
+      renderPanel(makeServiceWithBots([
+        makeBot({ status: 'running' }),
+        makeBot({ bot_id: STOPPED_UUID, status: 'stopped', magic_number: 770055 }),
+      ]));
+
+      await screen.findByTestId(`algo-bot-row-${BOT_UUID}`);
+      expect(screen.getByTestId(`algo-stop-btn-${BOT_UUID}`)).toBeEnabled();
+      expect(screen.getByTestId(`algo-kill-btn-${BOT_UUID}`)).toBeEnabled();
+      expect(screen.queryByTestId(`algo-start-btn-${BOT_UUID}`)).not.toBeInTheDocument();
+      expect(screen.queryByTestId(`algo-remove-btn-${BOT_UUID}`)).not.toBeInTheDocument();
+
+      expect(screen.getByTestId(`algo-start-btn-${STOPPED_UUID}`)).toBeEnabled();
+      expect(screen.getByTestId(`algo-remove-btn-${STOPPED_UUID}`)).toBeEnabled();
+      expect(screen.queryByTestId(`algo-stop-btn-${STOPPED_UUID}`)).not.toBeInTheDocument();
+      expect(screen.queryByTestId(`algo-kill-btn-${STOPPED_UUID}`)).not.toBeInTheDocument();
+
+      // Friendlier columns: short Bot ID with full id in title; no raw Epoch / Rev columns
+      const idCell = screen.getByTestId(`algo-bot-id-${BOT_UUID}`);
+      expect(idCell).toHaveTextContent(BOT_UUID.slice(0, 8));
+      expect(idCell).not.toHaveTextContent(BOT_UUID);
+      expect(idCell).toHaveAttribute('title', BOT_UUID);
+      const headers = within(screen.getByTestId('live-bots-table')).getAllByRole('columnheader').map((th) => th.textContent);
+      expect(headers).not.toContain('Epoch');
+      expect(headers).not.toContain('Rev');
+      expect(screen.getByTestId('algo-selected-provenance')).toHaveTextContent('entity_rev=3');
+    });
+
+    it('a bot killed during this session stays visible with Remove, and Remove deletes it', async () => {
+      const user = userEvent.setup();
+      vi.spyOn(localAlgoRunner, 'listAttachedBots').mockReturnValue([]);
+      vi.spyOn(localAlgoRunner, 'subscribe').mockReturnValue(() => {});
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+      let currentBot = makeBot({ status: 'running', entity_rev: 4, rev: 10 });
+      const deleteCalls: string[] = [];
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url.includes('/api/v2/workspace/snapshot')) {
+          return makeJsonResponse(200, {
+            broker_id: 'orrnn-demo',
+            account_login: 200001,
+            rev: currentBot.rev,
+            scripts: [],
+            algos: [currentBot],
+          });
+        }
+        if (url.endsWith('/api/v2/algo/consent')) {
+          return makeJsonResponse(200, {
+            consented: true,
+            waiver_version: DEFAULT_ALGO_WAIVER_VERSION,
+            algo_live_accounts_enabled: false,
+            account_mode: 'demo',
+          });
+        }
+        if (url.endsWith(`/api/v2/workspace/algos/${BOT_UUID}/kill`) && method === 'POST') {
+          currentBot = { ...currentBot, status: 'killed', entity_rev: 5, rev: 11 };
+          return makeJsonResponse(200, currentBot);
+        }
+        if (url.includes(`/api/v2/workspace/algos/${BOT_UUID}`) && method === 'DELETE') {
+          deleteCalls.push(url);
+          return makeJsonResponse(200, {});
+        }
+        return makeJsonResponse(404, { message: 'not found' });
+      });
+
+      renderPanel(createLiveBotsService({ fetchFn: fetchMock as unknown as typeof fetch }));
+
+      await screen.findByTestId(`algo-bot-row-${BOT_UUID}`);
+      await user.click(screen.getByTestId(`algo-kill-btn-${BOT_UUID}`));
+      await user.click(screen.getByTestId('algo-kill-confirm-button'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId(`algo-status-badge-${BOT_UUID}`)).toHaveTextContent('Killed (cannot restart)');
+      });
+      // Still visible even though killed bots are hidden by default; no history toggle needed
+      expect(screen.getByTestId(`algo-bot-row-${BOT_UUID}`)).toBeInTheDocument();
+      expect(screen.queryByTestId('algo-toggle-killed-btn')).not.toBeInTheDocument();
+      expect(screen.queryByTestId(`algo-stop-btn-${BOT_UUID}`)).not.toBeInTheDocument();
+      expect(screen.queryByTestId(`algo-kill-btn-${BOT_UUID}`)).not.toBeInTheDocument();
+
+      await user.click(screen.getByTestId(`algo-remove-btn-${BOT_UUID}`));
+      await waitFor(() => {
+        expect(screen.queryByTestId(`algo-bot-row-${BOT_UUID}`)).not.toBeInTheDocument();
+      });
+      expect(deleteCalls).toHaveLength(1);
+      expect(deleteCalls[0]).toContain('base_entity_rev=5');
+    });
+
+    it('empty state shows one short sentence plus Run-locally and 24/7 hints', async () => {
+      vi.spyOn(localAlgoRunner, 'listAttachedBots').mockReturnValue([]);
+      vi.spyOn(localAlgoRunner, 'subscribe').mockReturnValue(() => {});
+
+      renderPanel(makeServiceWithBots([]));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('live-bots-empty-state')).toHaveTextContent('No bots running.');
+      });
+      const empty = screen.getByTestId('live-bots-empty-state');
+      expect(empty).toHaveTextContent('Run locally: double-click a bot in Navigator → Automated Strategies');
+      expect(empty).toHaveTextContent('24/7: right-click a bot → Deploy to Server');
+    });
   });
 });

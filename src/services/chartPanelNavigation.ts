@@ -72,6 +72,8 @@ export const closeChartPanelSymbolTab = (panelId: string, requestedSymbol: unkno
   const tabs = getChartSymbolTabs(panel);
   const index = tabs.findIndex(tab => normalizeExactBrokerSymbol(tab.symbol) === symbol);
   if (index < 0) return false;
+  // Lets the chart stop only this symbol tab's local bot (sibling tabs keep running).
+  window.dispatchEvent(new CustomEvent('rtx:chart-symbol-tab-closed', { detail: { panelId, symbol } }));
   if (tabs.length === 1) return store.closeActiveChart(undefined, panelId);
 
   const chartSymbolTabs = tabs.filter((_, tabIndex) => tabIndex !== index);

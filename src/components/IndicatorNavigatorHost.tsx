@@ -59,5 +59,6 @@ export const IndicatorNavigatorHost = memo(function IndicatorNavigatorHost({
   };
 
   return <IndicatorNavigator isOpen initialCategory={request.category}
+    targetContextId={request.targetContextId}
     onClose={() => setRequest(null)} onAddIndicator={addIndicator} />;
 });

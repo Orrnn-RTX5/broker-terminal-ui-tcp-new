@@ -16,6 +16,8 @@ export interface ChartIndicatorBridge {
   getTimeframe: () => string;
   getIndicatorManager: () => IndicatorManager;
   getOrrnnHost: () => OrrnnIndicatorHost;
+  removeBuiltInIndicator?: (id: string) => void;
+  clearAllIndicators?: () => void;
 }
 
 const chartIndicatorBridges = new Map<string, ChartIndicatorBridge>();
@@ -42,6 +44,13 @@ export const getActiveChartIndicatorBridge = (): ChartIndicatorBridge | null => 
   }
   const all = Array.from(chartIndicatorBridges.values());
   return all.length > 0 ? all[all.length - 1] : null;
+};
+
+export const getChartIndicatorBridge = (contextId?: string): ChartIndicatorBridge | null => {
+  if (contextId && chartIndicatorBridges.has(contextId)) {
+    return chartIndicatorBridges.get(contextId) ?? null;
+  }
+  return getActiveChartIndicatorBridge();
 };
 
 export const subscribeChartIndicatorBridge = (listener: () => void): (() => void) => {

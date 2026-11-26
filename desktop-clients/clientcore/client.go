@@ -128,6 +128,9 @@ type DesktopClient struct {
 	logoCache                map[string]*cachedBrokerLogo
 	orderFastLaneUnsupported atomic.Bool
 	cachedOrderAuthToken     atomic.Value // stores string
+	localOrrnnDirOverride    string
+	localOrrnnSkipOpenFolder bool
+	localOrrnnMu             sync.Mutex
 }
 
 // tcpNoDelayListener wraps the local 127.0.0.1 loopback net.Listener so every
@@ -386,6 +389,11 @@ func Run(cfg AppConfig) {
 	}
 	if !disableOTA {
 		dc.initOTAEngine(exePath, dc.masterPubHex)
+	}
+
+	// Per-user (HKCU) .orrnn/.rx5 Explorer icons + type names (best effort, never blocks/crashes).
+	if cfg.Kind == KindTerminal {
+		go registerRTX5FileTypes()
 	}
 
 	// Refresh Broker directory cache asynchronously on startup (never blocking UI launch on :9100 dial!)
@@ -994,6 +1002,11 @@ func (c *DesktopClient) serveFastOrderHTTP(w http.ResponseWriter, r *http.Reques
 
 func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
+
+	if strings.HasPrefix(p, "/__rtx5_local_orrnn/") {
+		c.serveLocalOrrnn(w, r)
+		return
+	}
 
 	// 1. Injected Desktop Client Helper Scripts, Native Binary Market Stream & Diagnostics
 	switch p {

@@ -3,6 +3,7 @@ import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { commandBus } from '../services/commandBus';
+import { registerChartIndicatorBridge } from '../services/indicatorManager';
 import { defaultChartProperties, useChartSettingsStore } from '../store/useChartSettingsStore';
 import type { ChartCommandTarget } from '../services/chartCommandTarget';
 import type { IndicatorInfo } from './IndicatorNavigator';
@@ -159,5 +160,60 @@ describe('indicator navigator isolated ownership', () => {
     expect(commandBus.getSubscriberCount('OPEN_INDICATOR_LIST')).toBe(before + 1);
     view.unmount();
     expect(commandBus.getSubscriberCount('OPEN_INDICATOR_LIST')).toBe(before);
+  });
+
+  it('lists active built-in and custom Orrnn indicators in dialog and removes them individually', async () => {
+    let builtInList = [
+      { id: 'ma-1', name: 'Moving Average', type: 'ma', parameters: { period: 20 }, visible: true },
+    ];
+    let orrnnList = [
+      {
+        instanceId: 'orrnn-inst-1',
+        scriptId: 's1',
+        title: 'FluidTrader - SMC Lite',
+        paneIndex: 0,
+        inputs: {},
+        style: {},
+        visible: true,
+        lastElapsedMs: 1.5,
+      },
+    ];
+    const removeBuiltInIndicator = vi.fn((id: string) => {
+      builtInList = builtInList.filter(item => item.id !== id);
+    });
+    const removeOrrnnIndicator = vi.fn(async (id: string) => {
+      orrnnList = orrnnList.filter(item => item.instanceId !== id);
+    });
+
+    const unregister = registerChartIndicatorBridge({
+      contextId: 'chart-a',
+      getSymbol: () => 'XAUUSD',
+      getTimeframe: () => 'M1',
+      getIndicatorManager: () => ({
+        getIndicators: () => builtInList,
+        removeIndicator: removeBuiltInIndicator,
+      } as never),
+      getOrrnnHost: () => ({
+        getIndicators: () => orrnnList,
+        removeIndicator: removeOrrnnIndicator,
+        subscribe: () => () => {},
+      } as never),
+      removeBuiltInIndicator,
+    });
+    releases.push(unregister);
+
+    render(<IndicatorNavigatorHost selectedSymbol="XAUUSD" timeframe="M1" />);
+    open({ targetContextId: 'chart-a', symbol: 'XAUUSD' });
+
+    expect(screen.getByRole('region', { name: 'Active on Chart' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'FluidTrader - SMC Lite' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Moving Average' }));
+    expect(removeBuiltInIndicator).toHaveBeenCalledWith('ma-1');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove FluidTrader - SMC Lite' }));
+    });
+    expect(removeOrrnnIndicator).toHaveBeenCalledWith('orrnn-inst-1');
   });
 });

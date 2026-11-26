@@ -8,16 +8,27 @@ import {
   Cpu,
   FileText,
   Hash,
+  Eye,
+  EyeOff,
   Lock,
+  Monitor,
   OctagonX,
   Play,
   RefreshCw,
+  Server,
   ShieldAlert,
   ShieldCheck,
   Square,
   Terminal,
+  Trash2,
   X,
+  Zap,
 } from 'lucide-react';
+import {
+  localAlgoRunner,
+  type LocalAttachedBotState,
+} from '../orrnn-editor/localAlgoRunner';
+import { useSettingsStore } from '../../store/useSettingsStore';
 import { useDialogFocusScope } from '../../hooks/useDialogFocusScope';
 import { useDraggableSheet } from '../../hooks/useDraggableSheet';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
@@ -101,6 +112,58 @@ const STATUS_META: Record<
     borderVar: 'var(--color-loss)',
   },
 };
+
+interface LocalBotLogEntry {
+  id: string;
+  timestamp: string;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+}
+
+/** Defensive view of a local (MT5 chart) bot; botKey/logs may be absent on older runners. */
+type LocalBotView = LocalAttachedBotState & {
+  botKey?: string;
+  logs?: LocalBotLogEntry[];
+};
+
+type BotModeFilter = 'all' | 'local' | 'server';
+
+const localBotKeyOf = (bot: LocalBotView): string => bot.botKey ?? bot.contextId;
+
+const readLocalBots = (): LocalBotView[] => {
+  try {
+    const list = localAlgoRunner.listAttachedBots() as LocalBotView[];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+};
+
+const LOCAL_STATUS_META: Record<
+  LocalAttachedBotState['status'],
+  { label: string; bgVar: string; textVar: string; borderVar: string }
+> = {
+  running: {
+    label: 'running',
+    bgVar: 'var(--color-profit-dim)',
+    textVar: 'var(--color-profit)',
+    borderVar: 'var(--color-profit)',
+  },
+  paused_algo_off: {
+    label: 'paused (Algo OFF)',
+    bgVar: 'var(--color-warning-dim)',
+    textVar: 'var(--color-warning)',
+    borderVar: 'var(--color-warning)',
+  },
+  error: {
+    label: 'error',
+    bgVar: 'var(--color-loss-dim)',
+    textVar: 'var(--color-loss)',
+    borderVar: 'var(--color-loss)',
+  },
+};
+
+const KILLED_START_TOOLTIP = 'Killed bots cannot be restarted — deploy a new bot from Automated Strategies';
 
 const formatLogTimestamp = (value: string): string => {
   const parsed = Date.parse(value);
@@ -357,6 +420,20 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
   const [consentModalOpen, setConsentModalOpen] = useState(false);
   const [pendingStartBot, setPendingStartBot] = useState<AlgoBotInstance | null>(null);
   const [killConfirmBot, setKillConfirmBot] = useState<AlgoBotInstance | null>(null);
+  const [localBots, setLocalBots] = useState<LocalBotView[]>(() => readLocalBots());
+  const [selectedLocalKey, setSelectedLocalKey] = useState<string | null>(null);
+  const [modeFilter, setModeFilter] = useState<BotModeFilter>('all');
+  /** Killed server bots are history: hidden by default unless the user opts in. */
+  const [showKilledHistory, setShowKilledHistory] = useState(false);
+  /** Bots killed during this session stay visible so the user sees the result and can Remove them. */
+  const [sessionKilledIds, setSessionKilledIds] = useState<Set<string>>(() => new Set());
+  const algoTradingEnabled = useSettingsStore((s) => s.automation.enableStrategies);
+
+  useEffect(() => {
+    const sync = () => setLocalBots(readLocalBots());
+    sync();
+    return localAlgoRunner.subscribe(sync);
+  }, []);
 
   const lastRevRef = useRef(0);
   const scriptsMapRef = useRef<Map<string, string>>(new Map());
@@ -607,6 +684,17 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
   }, [activeLogin, resolvedBrokerId, hydrateFromSnapshot]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const handleRefresh = () => {
+      void hydrateFromSnapshot();
+    };
+    window.addEventListener('rtx:live-bots-refresh', handleRefresh);
+    return () => {
+      window.removeEventListener('rtx:live-bots-refresh', handleRefresh);
+    };
+  }, [hydrateFromSnapshot]);
+
+  useEffect(() => {
     const unsubscribeStream = subscribeSyncEvents((ev) => {
       handleIncomingSyncFrame(ev);
     });
@@ -657,6 +745,14 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
         script_name: updated.script_name || bot.script_name,
       };
       setBots((prev) => prev.map((item) => (item.bot_id === nextBot.bot_id ? nextBot : item)));
+      if (action === 'kill' || nextBot.status === 'killed') {
+        setSessionKilledIds((prev) => {
+          if (prev.has(nextBot.bot_id)) return prev;
+          const next = new Set(prev);
+          next.add(nextBot.bot_id);
+          return next;
+        });
+      }
       if (nextBot.rev && nextBot.rev > lastRevRef.current) {
         lastRevRef.current = nextBot.rev;
         setLastRev(nextBot.rev);
@@ -744,6 +840,44 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
     setKillConfirmBot(null);
   }, [executeBotTransition]);
 
+  /** Permanently removes a stopped/killed 24/7 server bot from the list. */
+  const handleRemoveClick = useCallback(async (bot: AlgoBotInstance) => {
+    if (bot.status !== 'stopped' && bot.status !== 'killed') return;
+    const ok = typeof window === 'undefined' || typeof window.confirm !== 'function'
+      ? true
+      : window.confirm(tr('Remove server bot "{{name}}" ({{symbol}} / {{tf}}) permanently? This cannot be undone.', {
+        name: bot.script_name,
+        symbol: bot.symbol,
+        tf: bot.timeframe,
+      }));
+    if (!ok) return;
+    setMutatingBotId(bot.bot_id);
+    setErrorBanner(null);
+    try {
+      await service.deleteBot(bot.bot_id, bot.entity_rev);
+      setBots((prev) => prev.filter((item) => item.bot_id !== bot.bot_id));
+      setSessionKilledIds((prev) => {
+        if (!prev.has(bot.bot_id)) return prev;
+        const next = new Set(prev);
+        next.delete(bot.bot_id);
+        return next;
+      });
+      setSelectedBotId((prev) => (prev === bot.bot_id ? null : prev));
+      appendLogs([createLogEntry(bot, 'info', `Bot ${bot.bot_id} removed from server`, 'operator')]);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('rtx:live-bots-refresh', { detail: { botId: bot.bot_id } }));
+      }
+    } catch (err) {
+      if (err instanceof AlgoConflictError) {
+        setConflictState({ botId: bot.bot_id, message: err.message, currentEntityRev: err.currentEntityRev });
+      } else {
+        setErrorBanner(err instanceof Error ? err.message : tr('Failed to remove bot.'));
+      }
+    } finally {
+      setMutatingBotId(null);
+    }
+  }, [appendLogs, service, tr]);
+
   const handleConsentSuccess = useCallback((result: AlgoConsentResponse) => {
     setConsentStatus((prev) => ({
       ...prev,
@@ -783,6 +917,67 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
     return logs.filter((entry) => entry.bot_id === selectedBot.bot_id);
   }, [logScope, logs, selectedBot]);
 
+  const selectedLocalBot = useMemo<LocalBotView | null>(() => {
+    if (selectedLocalKey) {
+      const match = localBots.find((bot) => localBotKeyOf(bot) === selectedLocalKey);
+      if (match) return match;
+    }
+    if (bots.length === 0 && localBots.length > 0) return localBots[0];
+    return null;
+  }, [bots.length, localBots, selectedLocalKey]);
+
+  /** Killed bots from earlier sessions (history) — hidden unless "Show history" is on. */
+  const killedHistoryCount = useMemo(
+    () => bots.filter((bot) => bot.status === 'killed' && !sessionKilledIds.has(bot.bot_id)).length,
+    [bots, sessionKilledIds],
+  );
+
+  const showLocalRows = modeFilter !== 'server';
+  const showServerRows = modeFilter !== 'local';
+  const visibleLocalBots = showLocalRows ? localBots : [];
+  const visibleServerBots = useMemo(
+    () => (showServerRows
+      ? bots.filter((bot) => (
+        bot.status !== 'killed' || showKilledHistory || sessionKilledIds.has(bot.bot_id)
+      ))
+      : []),
+    [bots, sessionKilledIds, showKilledHistory, showServerRows],
+  );
+  const noVisibleRows = visibleLocalBots.length === 0 && visibleServerBots.length === 0;
+
+  const handleEnableAlgoTrading = useCallback(() => {
+    useSettingsStore.getState().updateAutomationSettings({ enableStrategies: true });
+  }, []);
+
+  const handleLocalStop = useCallback((key: string) => {
+    localAlgoRunner.detachBot(key);
+    setSelectedLocalKey((prev) => (prev === key ? null : prev));
+    setLocalBots(readLocalBots());
+  }, []);
+
+  const filterPill = (value: BotModeFilter, label: string, count: number) => {
+    const active = modeFilter === value;
+    return (
+      <button
+        key={value}
+        type="button"
+        data-testid={`live-bots-filter-${value}`}
+        aria-pressed={active}
+        onClick={() => setModeFilter(value)}
+        className="rounded px-2 py-0.5 text-2xs font-medium"
+        style={{
+          backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
+          color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+          borderWidth: '1px',
+          borderStyle: 'solid',
+          borderColor: active ? 'var(--border-secondary)' : 'var(--border-primary)',
+        }}
+      >
+        {label} ({count})
+      </button>
+    );
+  };
+
   const panelStyle: CSSProperties = {
     backgroundColor: 'var(--bg-secondary)',
     color: 'var(--text-primary)',
@@ -809,92 +1004,112 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
             <Bot size={15} style={{ color: 'var(--color-info)' }} aria-hidden="true" />
-            <span>{tr('Live Bots (rtx5-algo)')}</span>
+            <span>{tr('Live Bots')}</span>
           </div>
 
-          {liveAccountsDisabled && (
-            <span
-              className="badge inline-flex items-center gap-1"
-              data-testid="algo-demo-only-badge"
-              style={{
-                backgroundColor: 'var(--color-warning-dim)',
-                color: 'var(--color-warning)',
-                borderWidth: '1px',
-                borderStyle: 'solid',
-                borderColor: 'var(--color-warning)',
-              }}
-            >
-              <Lock size={11} aria-hidden="true" />
-              {tr('Demo Only — Live Accounts Disabled')}
-            </span>
-          )}
+          <div className="flex items-center gap-1" role="group" aria-label={tr('Bot mode filter')}>
+            {filterPill('all', tr('All'), localBots.length + bots.length)}
+            {filterPill('local', tr('Local · MT5'), localBots.length)}
+            {filterPill('server', tr('Server · 24/7'), bots.length)}
+          </div>
 
-          <span
-            className="badge badge-neutral font-mono"
-            data-testid="algo-account-mode-badge"
-            style={{
-              backgroundColor: 'var(--bg-quaternary)',
-              color: resolvedAccountMode === 'real' ? 'var(--color-loss)' : 'var(--color-profit)',
-              borderWidth: '1px',
-              borderStyle: 'solid',
-              borderColor: 'var(--border-primary)',
-            }}
-          >
-            {resolvedAccountMode.toUpperCase()}
-            {activeLogin ? ` · ${activeLogin}` : ''}
-          </span>
-
-          {isInvestorSession && (
-            <span
-              className="badge badge-loss inline-flex items-center gap-1"
-              data-testid="algo-investor-badge"
-              style={{
-                backgroundColor: 'var(--color-loss-dim)',
-                color: 'var(--color-loss)',
-              }}
+          {killedHistoryCount > 0 && (
+            <button
+              type="button"
+              data-testid="algo-toggle-killed-btn"
+              aria-pressed={showKilledHistory}
+              onClick={() => setShowKilledHistory((prev) => !prev)}
+              title={tr('Killed bots from earlier sessions')}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs"
+              style={{ backgroundColor: 'transparent', color: 'var(--text-tertiary)' }}
             >
-              <Lock size={11} aria-hidden="true" />
-              {tr('Investor Read-Only')}
-            </span>
+              {showKilledHistory
+                ? <EyeOff size={11} aria-hidden="true" />
+                : <Eye size={11} aria-hidden="true" />}
+              <span>
+                {showKilledHistory
+                  ? `${tr('Hide history')} (${killedHistoryCount})`
+                  : `${tr('Show history')} (${killedHistoryCount})`}
+              </span>
+            </button>
           )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            data-testid="algo-consent-status-button"
-            onClick={() => {
-              setPendingStartBot(null);
-              setConsentModalOpen(true);
-            }}
-            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium"
-            style={{
-              backgroundColor: consentStatus.consented ? 'var(--color-profit-dimmer)' : 'var(--color-warning-dim)',
-              color: consentStatus.consented ? 'var(--color-profit)' : 'var(--color-warning)',
-              borderWidth: '1px',
-              borderStyle: 'solid',
-              borderColor: consentStatus.consented ? 'var(--color-profit)' : 'var(--color-warning)',
-            }}
+          {/* Compact muted account / compliance info line */}
+          <div
+            className="flex items-center gap-1.5 font-mono text-2xs"
+            data-testid="live-bots-info-line"
+            style={{ color: 'var(--text-tertiary)' }}
           >
-            {consentStatus.consented
-              ? <ShieldCheck size={12} aria-hidden="true" />
-              : <ShieldAlert size={12} aria-hidden="true" />}
-            <span>
-              {consentStatus.consented
-                ? tr('e-Consent {{version}}', { version: consentStatus.waiver_version })
-                : tr('e-Consent Required')}
+            <span
+              data-testid="algo-account-mode-badge"
+              title={tr('Active trading account')}
+              style={{ color: resolvedAccountMode === 'real' ? 'var(--color-loss)' : 'var(--text-secondary)' }}
+            >
+              {resolvedAccountMode.toUpperCase()}
+              {activeLogin ? ` · ${activeLogin}` : ''}
             </span>
-          </button>
 
-          <span
-            className="inline-flex items-center gap-1 font-mono text-2xs"
-            data-testid="algo-sync-rev"
-            title={tr('Synced via EventKind = 8 & /api/v2/workspace/algos')}
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <Activity size={12} style={{ color: 'var(--status-connected)' }} aria-hidden="true" />
-            <span>Rev {lastRev}</span>
-          </span>
+            {isInvestorSession && (
+              <span
+                className="inline-flex items-center gap-0.5"
+                data-testid="algo-investor-badge"
+                style={{ color: 'var(--color-loss)' }}
+              >
+                <span aria-hidden="true">·</span>
+                <Lock size={10} aria-hidden="true" />
+                {tr('Investor Read-Only')}
+              </span>
+            )}
+
+            {liveAccountsDisabled && (
+              <span
+                className="inline-flex items-center gap-0.5"
+                data-testid="algo-demo-only-badge"
+                title={tr('Demo Only — Live Accounts Disabled')}
+              >
+                <span aria-hidden="true">·</span>
+                <Lock size={10} aria-hidden="true" />
+                {tr('Demo Only')}
+              </span>
+            )}
+
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              data-testid="algo-consent-status-button"
+              onClick={() => {
+                setPendingStartBot(null);
+                setConsentModalOpen(true);
+              }}
+              title={tr('Automated Trading Risk Waiver')}
+              className="inline-flex items-center gap-0.5 rounded px-0.5"
+              style={{
+                backgroundColor: 'transparent',
+                color: consentStatus.consented ? 'var(--text-tertiary)' : 'var(--color-warning)',
+              }}
+            >
+              {consentStatus.consented
+                ? <ShieldCheck size={10} aria-hidden="true" />
+                : <ShieldAlert size={10} aria-hidden="true" />}
+              <span>
+                {consentStatus.consented
+                  ? tr('e-Consent {{version}}', { version: consentStatus.waiver_version })
+                  : tr('e-Consent Required')}
+              </span>
+            </button>
+
+            <span aria-hidden="true">·</span>
+            <span
+              className="inline-flex items-center gap-0.5"
+              data-testid="algo-sync-rev"
+              title={tr('Synced via EventKind = 8 & /api/v2/workspace/algos')}
+            >
+              <Activity size={10} style={{ color: 'var(--status-connected)' }} aria-hidden="true" />
+              <span>Rev {lastRev}</span>
+            </span>
+          </div>
 
           <button
             type="button"
@@ -916,7 +1131,45 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
         </div>
       </div>
 
-      {/* Banners (Real account guard, 409 CAS Conflict, Error) */}
+      {/* Banners (Algo Trading OFF, Real account guard, 409 CAS Conflict, Error) */}
+      {localBots.length > 0 && !algoTradingEnabled && (
+        <div
+          role="status"
+          data-testid="local-algo-paused-banner"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-xs"
+          style={{
+            backgroundColor: 'var(--color-warning-dim)',
+            borderBottomWidth: '1px',
+            borderBottomStyle: 'solid',
+            borderBottomColor: 'var(--color-warning)',
+            color: 'var(--color-warning)',
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={14} style={{ flexShrink: 0 }} aria-hidden="true" />
+            <span>
+              {`Algo Trading is OFF — ${localBots.length} local MT5 bot(s) are paused and cannot take trades.`}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="live-bots-enable-algo-btn"
+            onClick={handleEnableAlgoTrading}
+            className="inline-flex items-center gap-1 rounded px-2.5 py-0.5 text-2xs font-semibold"
+            style={{
+              backgroundColor: 'var(--color-profit-dimmer)',
+              color: 'var(--color-profit)',
+              borderWidth: '1px',
+              borderStyle: 'solid',
+              borderColor: 'var(--color-profit)',
+            }}
+          >
+            <Zap size={11} aria-hidden="true" />
+            {tr('Enable Algo Trading')}
+          </button>
+        </div>
+      )}
+
       {blockedRealAccount && (
         <div
           role="status"
@@ -1034,54 +1287,55 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
             >
               <tr className="h-[30px]">
                 <th className="px-2.5 py-1 font-medium">{tr('Bot ID')}</th>
+                <th className="px-2.5 py-1 font-medium">{tr('Mode')}</th>
                 <th className="px-2.5 py-1 font-medium">{tr('Script')}</th>
                 <th className="px-2.5 py-1 font-medium">{tr('Symbol / TF')}</th>
                 <th className="px-2.5 py-1 font-medium">{tr('Magic')}</th>
                 <th className="px-2.5 py-1 font-medium">{tr('RX5 SHA-256')}</th>
-                <th className="px-2.5 py-1 font-medium">{tr('Epoch')}</th>
-                <th className="px-2.5 py-1 font-medium">{tr('Rev')}</th>
                 <th className="px-2.5 py-1 font-medium">{tr('Status')}</th>
                 <th className="px-2.5 py-1 text-right font-medium">{tr('Actions')}</th>
               </tr>
             </thead>
             <tbody>
-              {bots.length === 0 && (
+              {noVisibleRows && (
                 <tr>
                   <td
-                    colSpan={9}
-                    className="h-20 text-center text-xs"
+                    colSpan={8}
+                    className="py-6 text-center text-xs"
+                    data-testid="live-bots-empty-state"
                     style={{ color: 'var(--text-tertiary)' }}
                   >
-                    {loading
-                      ? tr('Loading server-side algo bots...')
-                      : tr('No algo bots configured for this account. Deploy a compiled .rx5 algo script from the Orrnn Editor.')}
+                    {loading && localBots.length === 0 ? (
+                      tr('Loading bots...')
+                    ) : (
+                      <div className="flex flex-col items-center gap-1.5">
+                        <span style={{ color: 'var(--text-secondary)' }}>{tr('No bots running.')}</span>
+                        <span className="inline-flex items-center gap-1 text-2xs">
+                          <Monitor size={11} aria-hidden="true" />
+                          {tr('Run locally: double-click a bot in Navigator → Automated Strategies')}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-2xs">
+                          <Server size={11} aria-hidden="true" />
+                          {tr('24/7: right-click a bot → Deploy to Server')}
+                        </span>
+                      </div>
+                    )}
                   </td>
                 </tr>
               )}
-              {bots.map((bot, idx) => {
-                const isSelected = selectedBot?.bot_id === bot.bot_id;
-                const isBusy = mutatingBotId === bot.bot_id;
-                const statusMeta = STATUS_META[bot.status];
-                const canStart = !isBusy
-                  && !isInvestorSession
-                  && !blockedRealAccount
-                  && bot.status !== 'running'
-                  && bot.status !== 'killed';
-                const canStop = !isBusy
-                  && !isInvestorSession
-                  && bot.status !== 'stopped'
-                  && bot.status !== 'killed';
-                const canKill = !isBusy
-                  && !isInvestorSession
-                  && bot.status !== 'killed';
-
+              {visibleLocalBots.map((bot) => {
+                const key = localBotKeyOf(bot);
+                const isSelected = selectedLocalBot !== null && localBotKeyOf(selectedLocalBot) === key;
+                const localStatus = !algoTradingEnabled && bot.status === 'running'
+                  ? 'paused_algo_off'
+                  : bot.status;
+                const localMeta = LOCAL_STATUS_META[localStatus] ?? LOCAL_STATUS_META.error;
                 return (
                   <tr
-                    key={bot.bot_id}
+                    key={`local-${key}`}
                     aria-selected={isSelected}
-                    data-row-parity={idx % 2 === 0 ? 'odd' : 'even'}
-                    data-testid={`algo-bot-row-${bot.bot_id}`}
-                    onClick={() => setSelectedBotId(bot.bot_id)}
+                    data-testid={`local-bot-row-${key}`}
+                    onClick={() => setSelectedLocalKey(key)}
                     className={`rtx-trade-row h-[30px] cursor-pointer transition-colors ${isSelected ? 'rtx-trade-row--selected' : ''}`}
                     style={{
                       backgroundColor: isSelected ? 'var(--bg-quaternary)' : 'var(--bg-secondary)',
@@ -1091,8 +1345,159 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
                       color: 'var(--text-primary)',
                     }}
                   >
-                    <td className="px-2.5 py-1 font-mono text-2xs whitespace-nowrap" title={bot.bot_id}>
-                      {bot.bot_id}
+                    <td className="px-2.5 py-1 text-2xs whitespace-nowrap" title={bot.contextId}>
+                      {tr('Local chart EA')}
+                    </td>
+                    <td className="px-2.5 py-1 whitespace-nowrap">
+                      <span
+                        className="badge inline-flex items-center gap-1 font-mono"
+                        data-testid={`local-mode-badge-${key}`}
+                        style={{
+                          backgroundColor: 'var(--bg-quaternary)',
+                          color: 'var(--color-info)',
+                          borderWidth: '1px',
+                          borderStyle: 'solid',
+                          borderColor: 'var(--color-info)',
+                        }}
+                      >
+                        <Monitor size={10} aria-hidden="true" />
+                        LOCAL · MT5
+                      </span>
+                    </td>
+                    <td className="px-2.5 py-1 whitespace-nowrap font-medium" title={bot.scriptId}>
+                      {bot.name}
+                    </td>
+                    <td className="px-2.5 py-1 font-mono text-2xs whitespace-nowrap">
+                      {`${bot.symbol} / ${bot.timeframe}`}
+                    </td>
+                    <td className="px-2.5 py-1 font-mono text-2xs whitespace-nowrap">
+                      {`Orders: ${bot.ordersSubmitted} · Bars: ${bot.barsProcessed}`}
+                    </td>
+                    <td
+                      className="px-2.5 py-1 font-mono text-2xs whitespace-nowrap"
+                      title={bot.rx5Sha256}
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {formatShortSha256(bot.rx5Sha256, 6)}
+                    </td>
+                    <td className="px-2.5 py-1 whitespace-nowrap">
+                      <span
+                        className="badge font-mono"
+                        data-testid={`local-status-badge-${key}`}
+                        data-status={localStatus}
+                        title={bot.lastError ?? undefined}
+                        style={{
+                          backgroundColor: localMeta.bgVar,
+                          color: localMeta.textVar,
+                          borderWidth: '1px',
+                          borderStyle: 'solid',
+                          borderColor: localMeta.borderVar,
+                        }}
+                      >
+                        {localMeta.label}
+                      </span>
+                    </td>
+                    <td
+                      className="px-2.5 py-1 text-right whitespace-nowrap"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <div className="inline-flex items-center justify-end gap-1">
+                        {!algoTradingEnabled && (
+                          <button
+                            type="button"
+                            data-testid={`local-enable-algo-btn-${key}`}
+                            onClick={handleEnableAlgoTrading}
+                            title={tr('Enable Algo Trading')}
+                            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium"
+                            style={{
+                              backgroundColor: 'var(--color-profit-dimmer)',
+                              color: 'var(--color-profit)',
+                              borderWidth: '1px',
+                              borderStyle: 'solid',
+                              borderColor: 'var(--color-profit)',
+                            }}
+                          >
+                            <Zap size={11} aria-hidden="true" />
+                            <span>{tr('Enable Algo')}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          aria-label={tr('Stop local bot {{name}}', { name: bot.name })}
+                          data-testid={`local-stop-btn-${key}`}
+                          onClick={() => handleLocalStop(key)}
+                          title={tr('Stop and detach this local chart bot')}
+                          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium"
+                          style={{
+                            backgroundColor: 'var(--color-loss-dimmer)',
+                            color: 'var(--color-loss)',
+                            borderWidth: '1px',
+                            borderStyle: 'solid',
+                            borderColor: 'var(--color-loss)',
+                          }}
+                        >
+                          <Square size={11} aria-hidden="true" />
+                          <span>{tr('Stop')}</span>
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {visibleServerBots.map((bot, idx) => {
+                const isSelected = selectedLocalBot === null && selectedBot?.bot_id === bot.bot_id;
+                const isBusy = mutatingBotId === bot.bot_id;
+                const statusMeta = STATUS_META[bot.status];
+                const isKilled = bot.status === 'killed';
+                const isStopped = bot.status === 'stopped';
+                // Only state-appropriate actions render; permission guards may still disable them.
+                const showStart = isStopped;
+                const showStopKill = !isStopped && !isKilled;
+                const showRemove = isStopped || isKilled;
+                const canStart = !isBusy && !isInvestorSession && !blockedRealAccount;
+                const canMutate = !isBusy && !isInvestorSession;
+
+                return (
+                  <tr
+                    key={bot.bot_id}
+                    aria-selected={isSelected}
+                    data-row-parity={idx % 2 === 0 ? 'odd' : 'even'}
+                    data-testid={`algo-bot-row-${bot.bot_id}`}
+                    onClick={() => {
+                      setSelectedLocalKey(null);
+                      setSelectedBotId(bot.bot_id);
+                    }}
+                    className={`rtx-trade-row h-[30px] cursor-pointer transition-colors ${isSelected ? 'rtx-trade-row--selected' : ''}`}
+                    style={{
+                      backgroundColor: isSelected ? 'var(--bg-quaternary)' : 'var(--bg-secondary)',
+                      borderBottomWidth: '1px',
+                      borderBottomStyle: 'solid',
+                      borderBottomColor: 'var(--border-primary)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <td
+                      className="px-2.5 py-1 font-mono text-2xs whitespace-nowrap"
+                      title={bot.bot_id}
+                      data-testid={`algo-bot-id-${bot.bot_id}`}
+                    >
+                      {bot.bot_id.slice(0, 8)}
+                    </td>
+                    <td className="px-2.5 py-1 whitespace-nowrap">
+                      <span
+                        className="badge inline-flex items-center gap-1 font-mono"
+                        data-testid={`algo-mode-badge-${bot.bot_id}`}
+                        style={{
+                          backgroundColor: 'var(--bg-quaternary)',
+                          color: 'var(--color-profit)',
+                          borderWidth: '1px',
+                          borderStyle: 'solid',
+                          borderColor: 'var(--color-profit)',
+                        }}
+                      >
+                        <Server size={10} aria-hidden="true" />
+                        SERVER · 24/7
+                      </span>
                     </td>
                     <td className="px-2.5 py-1 whitespace-nowrap font-medium" title={bot.script_id}>
                       {bot.script_name}
@@ -1110,17 +1515,12 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
                     >
                       {formatShortSha256(bot.rx5_sha256, 6)}
                     </td>
-                    <td className="px-2.5 py-1 font-mono text-2xs whitespace-nowrap">
-                      {bot.runner_epoch}
-                    </td>
-                    <td className="px-2.5 py-1 font-mono text-2xs whitespace-nowrap">
-                      {bot.entity_rev}
-                    </td>
                     <td className="px-2.5 py-1 whitespace-nowrap">
                       <span
                         className="badge font-mono"
                         data-testid={`algo-status-badge-${bot.bot_id}`}
                         data-status={bot.status}
+                        title={isKilled ? tr(KILLED_START_TOOLTIP) : undefined}
                         style={{
                           backgroundColor: statusMeta.bgVar,
                           color: statusMeta.textVar,
@@ -1129,7 +1529,7 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
                           borderColor: statusMeta.borderVar,
                         }}
                       >
-                        {statusMeta.label}
+                        {isKilled ? tr('Killed (cannot restart)') : statusMeta.label}
                       </span>
                     </td>
                     <td
@@ -1137,72 +1537,103 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
                       onClick={(event) => event.stopPropagation()}
                     >
                       <div className="inline-flex items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          aria-label={tr('Start bot {{botId}}', { botId: bot.bot_id })}
-                          data-testid={`algo-start-btn-${bot.bot_id}`}
-                          disabled={!canStart}
-                          onClick={() => handleStartClick(bot)}
-                          title={
-                            blockedRealAccount
-                              ? tr('Blocked on Real accounts while live algo trading is disabled')
-                              : !consentStatus.consented
-                                ? tr('Requires Automated Trading Risk Waiver e-Consent')
-                                : tr('Start bot')
-                          }
-                          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium"
-                          style={{
-                            backgroundColor: canStart ? 'var(--color-profit-dimmer)' : 'var(--bg-tertiary)',
-                            color: canStart ? 'var(--color-profit)' : 'var(--text-quaternary)',
-                            borderWidth: '1px',
-                            borderStyle: 'solid',
-                            borderColor: canStart ? 'var(--color-profit)' : 'var(--border-primary)',
-                            cursor: canStart ? 'pointer' : 'not-allowed',
-                          }}
-                        >
-                          <Play size={11} aria-hidden="true" />
-                          <span>{tr('Start')}</span>
-                        </button>
+                        {showStart && (
+                          <button
+                            type="button"
+                            aria-label={tr('Start bot {{botId}}', { botId: bot.bot_id })}
+                            data-testid={`algo-start-btn-${bot.bot_id}`}
+                            disabled={!canStart}
+                            onClick={() => handleStartClick(bot)}
+                            title={
+                              blockedRealAccount
+                                ? tr('Blocked on Real accounts while live algo trading is disabled')
+                                : !consentStatus.consented
+                                  ? tr('Requires Automated Trading Risk Waiver e-Consent')
+                                  : tr('Start bot')
+                            }
+                            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium"
+                            style={{
+                              backgroundColor: canStart ? 'var(--color-profit-dimmer)' : 'var(--bg-tertiary)',
+                              color: canStart ? 'var(--color-profit)' : 'var(--text-quaternary)',
+                              borderWidth: '1px',
+                              borderStyle: 'solid',
+                              borderColor: canStart ? 'var(--color-profit)' : 'var(--border-primary)',
+                              cursor: canStart ? 'pointer' : 'not-allowed',
+                            }}
+                          >
+                            <Play size={11} aria-hidden="true" />
+                            <span>{tr('Start')}</span>
+                          </button>
+                        )}
 
-                        <button
-                          type="button"
-                          aria-label={tr('Stop bot {{botId}}', { botId: bot.bot_id })}
-                          data-testid={`algo-stop-btn-${bot.bot_id}`}
-                          disabled={!canStop}
-                          onClick={() => handleStopClick(bot)}
-                          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium"
-                          style={{
-                            backgroundColor: canStop ? 'var(--bg-quaternary)' : 'var(--bg-tertiary)',
-                            color: canStop ? 'var(--text-primary)' : 'var(--text-quaternary)',
-                            borderWidth: '1px',
-                            borderStyle: 'solid',
-                            borderColor: canStop ? 'var(--border-secondary)' : 'var(--border-primary)',
-                            cursor: canStop ? 'pointer' : 'not-allowed',
-                          }}
-                        >
-                          <Square size={11} aria-hidden="true" />
-                          <span>{tr('Stop')}</span>
-                        </button>
+                        {showStopKill && (
+                          <button
+                            type="button"
+                            aria-label={tr('Stop bot {{botId}}', { botId: bot.bot_id })}
+                            data-testid={`algo-stop-btn-${bot.bot_id}`}
+                            disabled={!canMutate}
+                            onClick={() => handleStopClick(bot)}
+                            title={tr('Stop bot (can be started again)')}
+                            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium"
+                            style={{
+                              backgroundColor: canMutate ? 'var(--bg-quaternary)' : 'var(--bg-tertiary)',
+                              color: canMutate ? 'var(--text-primary)' : 'var(--text-quaternary)',
+                              borderWidth: '1px',
+                              borderStyle: 'solid',
+                              borderColor: canMutate ? 'var(--border-secondary)' : 'var(--border-primary)',
+                              cursor: canMutate ? 'pointer' : 'not-allowed',
+                            }}
+                          >
+                            <Square size={11} aria-hidden="true" />
+                            <span>{tr('Stop')}</span>
+                          </button>
+                        )}
 
-                        <button
-                          type="button"
-                          aria-label={tr('Kill bot {{botId}}', { botId: bot.bot_id })}
-                          data-testid={`algo-kill-btn-${bot.bot_id}`}
-                          disabled={!canKill}
-                          onClick={() => handleKillClick(bot)}
-                          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium"
-                          style={{
-                            backgroundColor: canKill ? 'var(--color-loss-dimmer)' : 'var(--bg-tertiary)',
-                            color: canKill ? 'var(--color-loss)' : 'var(--text-quaternary)',
-                            borderWidth: '1px',
-                            borderStyle: 'solid',
-                            borderColor: canKill ? 'var(--color-loss)' : 'var(--border-primary)',
-                            cursor: canKill ? 'pointer' : 'not-allowed',
-                          }}
-                        >
-                          <OctagonX size={11} aria-hidden="true" />
-                          <span>{tr('Kill')}</span>
-                        </button>
+                        {showStopKill && (
+                          <button
+                            type="button"
+                            aria-label={tr('Kill bot {{botId}}', { botId: bot.bot_id })}
+                            data-testid={`algo-kill-btn-${bot.bot_id}`}
+                            disabled={!canMutate}
+                            onClick={() => handleKillClick(bot)}
+                            title={tr('Emergency kill (permanent, cannot restart)')}
+                            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium"
+                            style={{
+                              backgroundColor: canMutate ? 'var(--color-loss-dimmer)' : 'var(--bg-tertiary)',
+                              color: canMutate ? 'var(--color-loss)' : 'var(--text-quaternary)',
+                              borderWidth: '1px',
+                              borderStyle: 'solid',
+                              borderColor: canMutate ? 'var(--color-loss)' : 'var(--border-primary)',
+                              cursor: canMutate ? 'pointer' : 'not-allowed',
+                            }}
+                          >
+                            <OctagonX size={11} aria-hidden="true" />
+                            <span>{tr('Kill')}</span>
+                          </button>
+                        )}
+
+                        {showRemove && (
+                          <button
+                            type="button"
+                            aria-label={tr('Remove bot {{botId}}', { botId: bot.bot_id })}
+                            data-testid={`algo-remove-btn-${bot.bot_id}`}
+                            disabled={!canMutate}
+                            onClick={() => void handleRemoveClick(bot)}
+                            title={tr('Remove this bot from the server list permanently')}
+                            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium"
+                            style={{
+                              backgroundColor: 'var(--bg-quaternary)',
+                              color: canMutate ? 'var(--text-primary)' : 'var(--text-quaternary)',
+                              borderWidth: '1px',
+                              borderStyle: 'solid',
+                              borderColor: 'var(--border-secondary)',
+                              cursor: canMutate ? 'pointer' : 'not-allowed',
+                            }}
+                          >
+                            <Trash2 size={11} aria-hidden="true" />
+                            <span>{tr('Remove')}</span>
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -1278,7 +1709,35 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
             </div>
           </div>
 
-          {selectedBot && (
+          {selectedLocalBot && (
+            <div
+              className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 px-3 py-1.5 font-mono text-2xs"
+              data-testid="local-selected-provenance"
+              style={{
+                backgroundColor: 'var(--bg-secondary)',
+                borderBottomWidth: '1px',
+                borderBottomStyle: 'solid',
+                borderBottomColor: 'var(--border-primary)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <span className="inline-flex items-center gap-1" style={{ color: 'var(--color-info)' }}>
+                <Monitor size={11} aria-hidden="true" />
+                <span>mode=LOCAL_MT5</span>
+              </span>
+              <span>chart={selectedLocalBot.symbol}/{selectedLocalBot.timeframe}</span>
+              <span>orders={selectedLocalBot.ordersSubmitted}</span>
+              <span>blocked={selectedLocalBot.ordersBlocked}</span>
+              <span>bars={selectedLocalBot.barsProcessed}</span>
+              <span>last={selectedLocalBot.lastError ?? selectedLocalBot.lastOrderNote ?? 'n/a'}</span>
+              <span className="inline-flex items-center gap-1">
+                <Hash size={11} aria-hidden="true" />
+                <span>rx5_sha256={selectedLocalBot.rx5Sha256 || 'n/a'}</span>
+              </span>
+            </div>
+          )}
+
+          {!selectedLocalBot && selectedBot && (
             <div
               className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 px-3 py-1.5 font-mono text-2xs"
               data-testid="algo-selected-provenance"
@@ -1302,6 +1761,7 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
                 <Cpu size={11} aria-hidden="true" />
                 <span>runner_epoch={selectedBot.runner_epoch}</span>
               </span>
+              <span>entity_rev={selectedBot.entity_rev}</span>
               <span>magic={selectedBot.magic_number}</span>
               {selectedBot.grant_id && <span>grant_id={selectedBot.grant_id}</span>}
               <span>risk_limits={JSON.stringify(selectedBot.risk_limits_json)}</span>
@@ -1309,7 +1769,48 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
           )}
 
           <div className="min-h-0 flex-1 overflow-auto px-3 py-1 font-mono text-2xs">
-            {visibleLogs.length === 0 ? (
+            {selectedLocalBot ? (
+              (selectedLocalBot.logs ?? []).length === 0 ? (
+                <div className="py-4 text-center" style={{ color: 'var(--text-tertiary)' }}>
+                  {tr('No local bot events recorded yet.')}
+                </div>
+              ) : (
+                (selectedLocalBot.logs ?? []).map((entry) => {
+                  const levelColor =
+                    entry.level === 'error'
+                      ? 'var(--color-loss)'
+                      : entry.level === 'warn'
+                        ? 'var(--color-warning)'
+                        : 'var(--color-info)';
+                  return (
+                    <div
+                      key={entry.id}
+                      data-testid="local-bot-log-entry"
+                      className="flex items-start gap-2 border-b py-1"
+                      style={{
+                        borderBottomColor: 'var(--border-primary)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <span className="inline-flex shrink-0 items-center gap-1" style={{ color: 'var(--text-tertiary)' }}>
+                        <Clock size={10} aria-hidden="true" />
+                        {formatLogTimestamp(entry.timestamp)}
+                      </span>
+                      <span
+                        className="shrink-0 uppercase font-semibold"
+                        style={{ color: levelColor, minWidth: '38px' }}
+                      >
+                        {entry.level}
+                      </span>
+                      <span className="shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                        [{selectedLocalBot.symbol}/{selectedLocalBot.timeframe}]
+                      </span>
+                      <span className="min-w-0 flex-1 break-words">{entry.message}</span>
+                    </div>
+                  );
+                })
+              )
+            ) : visibleLogs.length === 0 ? (
               <div className="py-4 text-center" style={{ color: 'var(--text-tertiary)' }}>
                 {tr('No live provenance or execution events recorded yet.')}
               </div>

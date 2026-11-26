@@ -123,6 +123,28 @@ html:root .rtx-indicator-dialog input.rtx-indicator-search:focus { border-color:
   margin-bottom: 2px;
 }
 
+.rtx-indicator-section-heading--active {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rtx-indicator-remove-all {
+  --rtx-type-size: calc(var(--rtx-ui-font-size) - 1px);
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-loss, #ef4444);
+  cursor: pointer;
+}
+
+.rtx-indicator-remove-all:hover {
+  border-color: var(--color-loss, #ef4444);
+  background: var(--bg-quaternary);
+}
+
 html:root .rtx-indicator-section-heading h3 {
   --rtx-type-size: var(--rtx-ui-font-size);
   --rtx-type-weight: 600;
@@ -185,6 +207,29 @@ html:root .rtx-indicator-details h4 {
   border-color: transparent;
   color: var(--indicator-muted);
   cursor: not-allowed;
+}
+
+.rtx-indicator-remove {
+  --rtx-type-size: calc(var(--rtx-ui-font-size) - 1px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-shrink: 0;
+  min-width: 74px;
+  min-height: 26px;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--color-loss, #ef4444) 48%, var(--border-secondary));
+  border-radius: 5px;
+  background: var(--bg-quaternary);
+  color: var(--color-loss, #ef4444);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.rtx-indicator-remove:hover {
+  background: var(--bg-elevated);
+  border-color: var(--color-loss, #ef4444);
 }
 
 .rtx-indicator-dialog button:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 3px; }

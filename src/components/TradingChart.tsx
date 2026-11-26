@@ -66,6 +66,9 @@ import { getChartCandleCountdownText } from '../utils/chartCandleCountdown';
 import type { PeriodSeparator } from '../utils/periodSeparators';
 import { IndicatorManager, registerChartIndicatorBridge, type IndicatorConfig } from '../services/indicatorManager';
 import { OrrnnWorkspaceSyncService } from '../features/orrnn-editor/orrnnCompilerService';
+import { localAlgoRunner, type LocalAttachedBotState } from '../features/orrnn-editor/localAlgoRunner';
+import { findChartPanelById } from '../services/chartPanelNavigation';
+import { useDockLayoutStore } from '../store/useDockLayoutStore';
 import { getCommittedBrokerAccountSessionScope } from '../services/brokerSession';
 import { candleCache } from '../services/candleCache';
 import { createChartHistoryBackfillDiagnostics, createSelectedTimeframeHistoryCoordinator, resolveDeferredVisibleRangeHistoryAction, type ChartHistoryBackfillDiagnostics } from '../services/chartHistoryLoader';
@@ -243,6 +246,9 @@ export const TradingChart = React.memo(function TradingChart({
     () => `trading-chart:${panelId || chartInstanceId}`,
     [chartInstanceId, panelId],
   );
+  const [attachedLocalBot, setAttachedLocalBot] = useState<LocalAttachedBotState | null>(() => (
+    localAlgoRunner.getAttachedBot(activeChartSourceId, symbol)
+  ));
   const localIndicatorManagerRef = useRef<IndicatorManager | null>(null);
   if (!localIndicatorManagerRef.current) {
     localIndicatorManagerRef.current = new IndicatorManager();
@@ -736,10 +742,22 @@ export const TradingChart = React.memo(function TradingChart({
   const latestCandleJumpPendingRef = useRef(false);
 
   const refreshCurrentIndicators = useCallback(() => {
-    const indicators = localIndicatorManager.getIndicators().map(indicator => ({
+    const builtInIndicators: IndicatorConfig[] = localIndicatorManager.getIndicators().map(indicator => ({
       ...indicator,
       parameters: { ...indicator.parameters },
     }));
+    const orrnnIndicators: IndicatorConfig[] = localIndicatorManager.getRx5Indicators().map(entry => ({
+      id: entry.instanceId,
+      name: entry.title,
+      type: 'orrnn',
+      parameters: {
+        ...entry.inputs,
+        paneIndex: entry.paneIndex,
+        scriptId: entry.scriptId,
+      },
+      visible: entry.visible,
+    }));
+    const indicators = [...builtInIndicators, ...orrnnIndicators];
     setCurrentIndicators(indicators);
     window.dispatchEvent(new CustomEvent('indicators:changed', {
       detail: { contextId: activeChartSourceId, count: indicators.length },
@@ -751,6 +769,12 @@ export const TradingChart = React.memo(function TradingChart({
       loadedIndicatorStorageScopeRef.current ?? indicatorStorageScopeRef.current
     );
   }, [localIndicatorManager]);
+
+  const removeBuiltInIndicator = useCallback((id: string) => {
+    localIndicatorManager.removeIndicator(id);
+    refreshCurrentIndicators();
+    persistCurrentIndicators();
+  }, [localIndicatorManager, persistCurrentIndicators, refreshCurrentIndicators]);
 
   const addLocalIndicator = useCallback((request: AddChartIndicatorRequest): boolean => {
     if (!chartRef.current) return false;
@@ -792,6 +816,9 @@ export const TradingChart = React.memo(function TradingChart({
   }, [localIndicatorManager, persistCurrentIndicators, refreshCurrentIndicators]);
 
   const clearLocalIndicators = useCallback(() => {
+    for (const entry of localIndicatorManager.getRx5Indicators()) {
+      void localIndicatorManager.removeRx5Indicator(entry.instanceId);
+    }
     localIndicatorManager.clearAll();
     refreshCurrentIndicators();
     persistCurrentIndicators();
@@ -819,8 +846,10 @@ export const TradingChart = React.memo(function TradingChart({
       getTimeframe: () => prevTimeframeRef.current || activeTimeframe,
       getIndicatorManager: () => localIndicatorManager,
       getOrrnnHost: () => localIndicatorManager.ensureRx5Host(),
+      removeBuiltInIndicator,
+      clearAllIndicators: clearLocalIndicators,
     });
-  }, [activeChartSourceId, activeTimeframe, localIndicatorManager]);
+  }, [activeChartSourceId, activeTimeframe, clearLocalIndicators, localIndicatorManager, removeBuiltInIndicator]);
 
   useEffect(() => {
     const scope = getCommittedBrokerAccountSessionScope();
@@ -859,6 +888,7 @@ export const TradingChart = React.memo(function TradingChart({
     let rafId: number | null = null;
     const unsub = localIndicatorManager.subscribeRx5Indicators(() => {
       localIndicatorManager.setRx5Chart(chartRef.current, seriesRef.current);
+      refreshCurrentIndicators();
       if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
         if (rafId !== null) window.cancelAnimationFrame(rafId);
         rafId = window.requestAnimationFrame(() => {
@@ -873,13 +903,48 @@ export const TradingChart = React.memo(function TradingChart({
       }
       unsub();
     };
-  }, [localIndicatorManager]);
+  }, [localIndicatorManager, refreshCurrentIndicators]);
 
   useEffect(() => {
     return () => {
       localIndicatorManager.disposeRx5Host();
     };
   }, [localIndicatorManager]);
+
+  useEffect(() => {
+    setAttachedLocalBot(localAlgoRunner.getAttachedBot(activeChartSourceId, symbol));
+    return localAlgoRunner.subscribe(() => {
+      setAttachedLocalBot(localAlgoRunner.getAttachedBot(activeChartSourceId, symbol));
+    });
+  }, [activeChartSourceId, symbol]);
+
+  // Closing a single symbol tab stops only that tab's local bot.
+  useEffect(() => {
+    if (!panelId) return undefined;
+    const onTabClosed = (event: Event) => {
+      const detail = (event as CustomEvent<{ panelId?: string; symbol?: string }>).detail;
+      if (detail?.panelId === panelId && detail.symbol) {
+        localAlgoRunner.detachBot(activeChartSourceId, detail.symbol);
+      }
+    };
+    window.addEventListener('rtx:chart-symbol-tab-closed', onTabClosed);
+    return () => window.removeEventListener('rtx:chart-symbol-tab-closed', onTabClosed);
+  }, [activeChartSourceId, panelId]);
+
+  // Only stop the panel's bots when the chart panel is really closed (not on re-mounts / tab switches).
+  useEffect(() => () => {
+    let stillOpen = false;
+    if (panelId) {
+      try {
+        stillOpen = Boolean(findChartPanelById(useDockLayoutStore.getState().layout, panelId));
+      } catch {
+        stillOpen = false;
+      }
+    }
+    if (!stillOpen) {
+      localAlgoRunner.detachBotsForPanel(activeChartSourceId);
+    }
+  }, [activeChartSourceId, panelId]);
 
   // Broker/source time remains authoritative across timeframe changes. A symbol
   // switch must wait for that instrument's own first source timestamp before
@@ -3675,93 +3740,137 @@ useTradingChartTradeRuntime({
     timeframe,
   });
 
+  const localBotStatusDotClass = attachedLocalBot?.status === 'running'
+    ? 'bg-emerald-500'
+    : attachedLocalBot?.status === 'error'
+      ? 'bg-red-500'
+      : 'bg-amber-400';
+
+  const localBotTooltip = attachedLocalBot
+    ? `${attachedLocalBot.symbol} ${attachedLocalBot.timeframe} • Orders: ${attachedLocalBot.ordersSubmitted} • ${
+        attachedLocalBot.status === 'running'
+          ? 'Algo ON'
+          : attachedLocalBot.status === 'error'
+            ? `Error: ${attachedLocalBot.lastError || 'Stopped'}`
+            : 'Algo OFF — click Algo Trading in top toolbar'
+      }`
+    : undefined;
+
   // ── Render ─────────────────────────────────────────────────────────────────
-return (
-    <TradingChartView
-      activeChartSourceId={activeChartSourceId}
-      activeTimeframe={activeTimeframe}
-      addLocalIndicator={addLocalIndicator}
-      backgroundImageDialogOpen={backgroundImageDialogOpen}
-      bindDrawingManagerToChart={bindDrawingManagerToChart}
-      centerRef={centerRef}
-      chartSettings={chartSettings}
-      chartTheme={chartTheme}
-      closeCtxMenu={closeCtxMenu}
-      containerRef={containerRef}
-      ctxAutoScroll={ctxAutoScroll}
-      ctxChartShift={ctxChartShift}
-      ctxMenu={ctxMenu}
-      ctxShowTradeHistory={ctxShowTradeHistory}
-      ctxShowTradeHistoryLine={ctxShowTradeHistoryLine}
-      ctxShowTradeLevels={ctxShowTradeLevels}
-      currentIndicators={currentIndicators}
-      drawingRuntimeContextRef={drawingRuntimeContextRef}
-      handleContextMenu={handleContextMenu}
-      handleCtxChartTypeChange={handleCtxChartTypeChange}
-      handleCtxGridTypeChange={handleCtxGridTypeChange}
-      handleCtxGridLineStyleChange={handleCtxGridLineStyleChange}
-      handleCtxDeleteIndicators={handleCtxDeleteIndicators}
-      handleCtxOpenBackgroundImage={handleCtxOpenBackgroundImage}
-      handleCtxOpenDOM={handleCtxOpenDOM}
-      handleCtxOpenNewOrder={handleCtxOpenNewOrder}
-      handleCtxOpenProperties={handleCtxOpenProperties}
-      handleCtxRefresh={handleCtxRefresh}
-      handleCtxSaveAsPicture={handleCtxSaveAsPicture}
-      handleCtxTimeframeChange={handleCtxTimeframeChange}
-      handleCtxToggleAutoScroll={handleCtxToggleAutoScroll}
-      handleCtxToggleBackgroundLogo={handleCtxToggleBackgroundLogo}
-      handleCtxToggleChartShift={handleCtxToggleChartShift}
-      handleCtxToggleGrid={handleCtxToggleGrid}
-      handleCtxToggleOHLC={handleCtxToggleOHLC}
-      handleCtxToggleTradeHistory={handleCtxToggleTradeHistory}
-      handleCtxToggleTradeHistoryLine={handleCtxToggleTradeHistoryLine}
-      handleCtxToggleTradeLevels={handleCtxToggleTradeLevels}
-      handleCtxToggleVolumes={handleCtxToggleVolumes}
-      handleCtxZoomIn={handleCtxZoomIn}
-      handleCtxZoomOut={handleCtxZoomOut}
-      handleLoadTemplate={handleLoadTemplate}
-      handleOpenTemplateDialog={handleOpenTemplateDialog}
-      horizLineRef={horizLineRef}
-      initialLivePriceOverlayColors={initialLivePriceOverlayColors}
-      isAdvancedUntitledLight={isAdvancedUntitledLight}
-      livePriceBadgeRef={livePriceBadgeRef}
-      livePriceCountdownRef={livePriceCountdownRef}
-      livePriceLineRef={livePriceLineRef}
-      livePriceValueRef={livePriceValueRef}
-      loadingMessageIdx={loadingMessageIdx}
-      loadingMessages={loadingMessages}
-      retainedPublicChartSurface={retainedPublicChartSurface}
-      loadingPhase={loadingPhase}
-      localChartType={localChartType}
-      marketStatus={marketStatus}
-      maxVolume={maxVolume}
-      minVolume={minVolume}
-      ohlcCloseRef={ohlcCloseRef}
-      ohlcHighRef={ohlcHighRef}
-      ohlcLowRef={ohlcLowRef}
-      ohlcOpenRef={ohlcOpenRef}
-      overlayRef={overlayRef}
-      panelId={panelId}
-      priceDigits={resolvedPriceDigits ?? undefined}
-      priceLabelRef={priceLabelRef}
-      setBackgroundImageDialogOpen={setBackgroundImageDialogOpen}
-      setTemplateDialogOpen={setTemplateDialogOpen}
-      setTextInputOverlay={setTextInputOverlay}
-      setTextInputValue={setTextInputValue}
-      showOneClick={showOneClick}
-      symbol={symbol}
-      templateDialogMode={templateDialogMode}
-      templateDialogOpen={templateDialogOpen}
-      textInputOverlay={textInputOverlay}
-      textInputValue={textInputValue}
-      timeframe={timeframe}
-      timeLabelRef={timeLabelRef}
-      toggleOneClickTrading={toggleOneClickTrading}
-      tradeAllowed={tradeAllowed}
-      tr={tr}
-      useEnterpriseLightChartPalette={useEnterpriseLightChartPalette}
-      vertLineRef={vertLineRef}
-      volumeStep={volumeStep}
-    />
+  return (
+    <div className="relative w-full h-full">
+      <TradingChartView
+        activeChartSourceId={activeChartSourceId}
+        activeTimeframe={activeTimeframe}
+        addLocalIndicator={addLocalIndicator}
+        backgroundImageDialogOpen={backgroundImageDialogOpen}
+        bindDrawingManagerToChart={bindDrawingManagerToChart}
+        centerRef={centerRef}
+        chartSettings={chartSettings}
+        chartTheme={chartTheme}
+        closeCtxMenu={closeCtxMenu}
+        containerRef={containerRef}
+        ctxAutoScroll={ctxAutoScroll}
+        ctxChartShift={ctxChartShift}
+        ctxMenu={ctxMenu}
+        ctxShowTradeHistory={ctxShowTradeHistory}
+        ctxShowTradeHistoryLine={ctxShowTradeHistoryLine}
+        ctxShowTradeLevels={ctxShowTradeLevels}
+        currentIndicators={currentIndicators}
+        drawingRuntimeContextRef={drawingRuntimeContextRef}
+        handleContextMenu={handleContextMenu}
+        handleCtxChartTypeChange={handleCtxChartTypeChange}
+        handleCtxGridTypeChange={handleCtxGridTypeChange}
+        handleCtxGridLineStyleChange={handleCtxGridLineStyleChange}
+        handleCtxDeleteIndicators={handleCtxDeleteIndicators}
+        handleCtxOpenBackgroundImage={handleCtxOpenBackgroundImage}
+        handleCtxOpenDOM={handleCtxOpenDOM}
+        handleCtxOpenNewOrder={handleCtxOpenNewOrder}
+        handleCtxOpenProperties={handleCtxOpenProperties}
+        handleCtxRefresh={handleCtxRefresh}
+        handleCtxSaveAsPicture={handleCtxSaveAsPicture}
+        handleCtxTimeframeChange={handleCtxTimeframeChange}
+        handleCtxToggleAutoScroll={handleCtxToggleAutoScroll}
+        handleCtxToggleBackgroundLogo={handleCtxToggleBackgroundLogo}
+        handleCtxToggleChartShift={handleCtxToggleChartShift}
+        handleCtxToggleGrid={handleCtxToggleGrid}
+        handleCtxToggleOHLC={handleCtxToggleOHLC}
+        handleCtxToggleTradeHistory={handleCtxToggleTradeHistory}
+        handleCtxToggleTradeHistoryLine={handleCtxToggleTradeHistoryLine}
+        handleCtxToggleTradeLevels={handleCtxToggleTradeLevels}
+        handleCtxToggleVolumes={handleCtxToggleVolumes}
+        handleCtxZoomIn={handleCtxZoomIn}
+        handleCtxZoomOut={handleCtxZoomOut}
+        handleLoadTemplate={handleLoadTemplate}
+        handleOpenTemplateDialog={handleOpenTemplateDialog}
+        horizLineRef={horizLineRef}
+        initialLivePriceOverlayColors={initialLivePriceOverlayColors}
+        isAdvancedUntitledLight={isAdvancedUntitledLight}
+        livePriceBadgeRef={livePriceBadgeRef}
+        livePriceCountdownRef={livePriceCountdownRef}
+        livePriceLineRef={livePriceLineRef}
+        livePriceValueRef={livePriceValueRef}
+        loadingMessageIdx={loadingMessageIdx}
+        loadingMessages={loadingMessages}
+        retainedPublicChartSurface={retainedPublicChartSurface}
+        loadingPhase={loadingPhase}
+        localChartType={localChartType}
+        marketStatus={marketStatus}
+        maxVolume={maxVolume}
+        minVolume={minVolume}
+        ohlcCloseRef={ohlcCloseRef}
+        ohlcHighRef={ohlcHighRef}
+        ohlcLowRef={ohlcLowRef}
+        ohlcOpenRef={ohlcOpenRef}
+        overlayRef={overlayRef}
+        panelId={panelId}
+        priceDigits={resolvedPriceDigits ?? undefined}
+        priceLabelRef={priceLabelRef}
+        setBackgroundImageDialogOpen={setBackgroundImageDialogOpen}
+        setTemplateDialogOpen={setTemplateDialogOpen}
+        setTextInputOverlay={setTextInputOverlay}
+        setTextInputValue={setTextInputValue}
+        showOneClick={showOneClick}
+        symbol={symbol}
+        templateDialogMode={templateDialogMode}
+        templateDialogOpen={templateDialogOpen}
+        textInputOverlay={textInputOverlay}
+        textInputValue={textInputValue}
+        timeframe={timeframe}
+        timeLabelRef={timeLabelRef}
+        toggleOneClickTrading={toggleOneClickTrading}
+        tradeAllowed={tradeAllowed}
+        tr={tr}
+        useEnterpriseLightChartPalette={useEnterpriseLightChartPalette}
+        vertLineRef={vertLineRef}
+        volumeStep={volumeStep}
+      />
+      {attachedLocalBot && (
+        <div
+          className="pointer-events-auto absolute top-2 right-[76px] z-[29] inline-flex max-w-[240px] items-center gap-1.5 rounded-full border border-[var(--border-primary)] bg-[var(--bg-secondary)]/95 px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] shadow-md backdrop-blur-sm"
+          title={localBotTooltip}
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <span
+            aria-hidden="true"
+            className={`h-2 w-2 shrink-0 rounded-full ${localBotStatusDotClass}`}
+          />
+          <span className="truncate">{attachedLocalBot.name}</span>
+          <button
+            type="button"
+            title="Remove Local Bot from Chart"
+            aria-label="Remove Local Bot from Chart"
+            onClick={(event) => {
+              event.stopPropagation();
+              localAlgoRunner.detachBot(activeChartSourceId, symbol);
+            }}
+            className="ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[12px] leading-none text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-quaternary)] hover:text-[var(--text-primary)]"
+          >
+            ×
+          </button>
+        </div>
+      )}
+    </div>
   );
 });

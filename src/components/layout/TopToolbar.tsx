@@ -33,6 +33,9 @@ import { useDockLayoutStore } from '../../store/useDockLayoutStore';
 import type { DesktopFeedSnapshot } from './desktopToolbarStatus';
 import { TopToolbarSearch } from './TopToolbarSearch';
 import { toPublicAssetPath } from '../welcomeHeroAssets';
+import { useSettingsStore } from '../../store/useSettingsStore';
+import { useSystemJournalStore } from '../../store/useSystemJournalStore';
+import { localAlgoRunner } from '../../features/orrnn-editor/localAlgoRunner';
 
 interface TopToolbarProps {
     chartType: ChartType;
@@ -462,6 +465,12 @@ const MainToolbar = ({
     const lastSymbolPanelVisible = useLastSymbolStore((state) => state.panelVisible);
     const timeframesVisible = useTerminalBarsStore(state => state.timeframesVisible);
     const toggleLastSymbolPanel = useLastSymbolStore((state) => state.togglePanel);
+    const algoTradingEnabled = useSettingsStore((state) => state.automation.enableStrategies);
+    const [localBotCount, setLocalBotCount] = useState(() => localAlgoRunner.listAttachedBots().length);
+
+    useEffect(() => localAlgoRunner.subscribe(() => {
+        setLocalBotCount(localAlgoRunner.listAttachedBots().length);
+    }), []);
     const activeSavedAccount = savedAccounts.find((account) => String(account.login) === accountId);
     const savedAccountCount = new Set(savedAccounts.map((account) => account.login)).size;
     const activeChartTarget = getActiveChartCommandTarget(symbol, timeframe);
@@ -906,6 +915,56 @@ const MainToolbar = ({
                                 {lastSymbol && (
                                     <span className="rtx-toolbar-symbol-badge" aria-hidden="true">
                                         {lastSymbol}
+                                    </span>
+                                )}
+                            </button>
+
+                            {/* MT5 Algo Trading Toggle */}
+                            <button
+                                type="button"
+                                className={`rtx-toolbar-action rtx-toolbar-action--algo-trading text-[13px] font-normal font-segoe ${
+                                    algoTradingEnabled
+                                        ? 'border-emerald-500/40 text-emerald-500'
+                                        : 'border-red-500/30 text-red-400'
+                                }`}
+                                aria-pressed={algoTradingEnabled}
+                                aria-label="Algo Trading"
+                                title={algoTradingEnabled
+                                    ? 'Algo Trading ON — click to disable automated trading (Ctrl+O → Automated strategies)'
+                                    : 'Algo Trading OFF — click to allow local Expert Advisors to place trades'}
+                                onClick={() => {
+                                    const next = !algoTradingEnabled;
+                                    useSettingsStore.getState().updateAutomationSettings({ enableStrategies: next });
+                                    const feedbackMessage = next
+                                        ? 'Algo Trading ENABLED — local bots allowed to trade.'
+                                        : 'Algo Trading DISABLED — local bots paused.';
+                                    useSystemJournalStore.getState().addLog('System', feedbackMessage, 'AlgoTrading');
+                                    window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
+                                        detail: {
+                                            message: feedbackMessage,
+                                            type: next ? 'success' : 'info',
+                                        },
+                                    }));
+                                }}
+                            >
+                                <span
+                                    aria-hidden="true"
+                                    className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border text-[9px] leading-none ${
+                                        algoTradingEnabled
+                                            ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-500'
+                                            : 'border-red-500/50 bg-red-500/20 text-red-500'
+                                    }`}
+                                >
+                                    {algoTradingEnabled ? '▶' : '■'}
+                                </span>
+                                <span>Algo Trading</span>
+                                {localBotCount > 0 && (
+                                    <span
+                                        className="rtx-toolbar-symbol-badge"
+                                        style={{ minWidth: 18, padding: '0 4px' }}
+                                        aria-hidden="true"
+                                    >
+                                        {localBotCount}
                                     </span>
                                 )}
                             </button>
