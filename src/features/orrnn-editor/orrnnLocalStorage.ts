@@ -116,6 +116,9 @@ function cacheKey(folder: LocalOrrnnFolder, name: string): string {
 }
 
 function normalizeFolder(value: unknown, fallbackMode?: OrrnnScriptMode): LocalOrrnnFolder {
+  if (value === 'Algos') {
+    return 'Experts';
+  }
   if (value === 'Indicators' || value === 'Experts' || value === 'Strategies') {
     return value;
   }
