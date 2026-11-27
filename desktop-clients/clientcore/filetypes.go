@@ -12,11 +12,13 @@ const (
 	rtx5OrrnnProgID = "RTX5.OrrnnSource"
 	rtx5Rx5ProgID   = "RTX5.Rx5Program"
 
-	rtx5OrrnnTypeName = "RTX5 Orrnn Source"
-	rtx5Rx5TypeName   = "RTX5 Compiled Program (.rx5)"
+	rtx5OrrnnTypeName = "RTX5 Source"
+	rtx5Rx5TypeName   = "RTX5 Program"
 
-	rtx5OrrnnIconFile = "orrnn.ico"
-	rtx5Rx5IconFile   = "rx5.ico"
+	// Versioned filenames bust the Windows Explorer icon cache whenever the
+	// embedded shield artwork changes so SHChangeNotify refreshes immediately.
+	rtx5OrrnnIconFile = "orrnn-v2.ico"
+	rtx5Rx5IconFile   = "rx5-v2.ico"
 )
 
 // fileTypeRegValue is a single string value to write under HKCU\<Key>.
@@ -34,7 +36,7 @@ func rtx5IconsDir(userConfigDir string) string {
 
 // buildFileTypeRegistrationPlan returns the ordered list of HKCU registry string
 // values required to associate .orrnn / .rx5 with RTX5 ProgIDs + icons.
-// iconsDir is the directory holding orrnn.ico and rx5.ico.
+// iconsDir is the directory holding orrnn-v2.ico and rx5-v2.ico.
 func buildFileTypeRegistrationPlan(iconsDir string) []fileTypeRegValue {
 	const classes = `Software\Classes\`
 	orrnnIcon := filepath.Join(iconsDir, rtx5OrrnnIconFile)

@@ -325,16 +325,23 @@ describe('Navigator locked placeholder sections and .rx5 section split', () => {
     });
     expect(dispatchSpy.mock.calls.some(([ev]) => (ev as Event).type === 'rtx:open-orrnn-script')).toBe(false);
 
-    // Right-click exposes local MT5 run, optional 24/7 server deploy, and data folder before attaching
+    // Right-click exposes local run, Properties..., optional 24/7 server deploy, and data folder before attaching
     fireEvent.contextMenu(botRow);
-    expect(screen.getByRole('menuitem', { name: 'Run Locally on Chart (MT5)' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Run Locally on Chart' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Properties...' })).toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: 'Deploy to Server (24/7)' })).toBeInTheDocument();
     const openFolderItem = screen.getByRole('menuitem', { name: 'Open Data Folder' });
     fireEvent.click(openFolderItem);
     expect(openFolderSpy).toHaveBeenCalledWith('Experts');
 
-    // Double-clicking an Expert in Automated Strategies attaches locally via localAlgoRunner (zero server deploy!)
+    // Double-clicking an Algo in Automated Strategies opens Algo Properties first;
+    // clicking OK attaches locally via localAlgoRunner (zero server deploy!)
     fireEvent.doubleClick(botRow);
+    const propsDialog = await screen.findByTestId('strategy-properties-dialog');
+    expect(propsDialog).toBeInTheDocument();
+    expect(attachSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(within(propsDialog).getByTestId('strategy-props-ok'));
     await waitFor(() => {
       expect(attachSpy).toHaveBeenCalledWith(expect.objectContaining({
         contextId: 'chart-xau',
@@ -342,19 +349,22 @@ describe('Navigator locked placeholder sections and .rx5 section split', () => {
         name: 'Trend Hunter',
         symbol: 'XAUUSD',
         timeframe: 'M1',
+        allowLiveTrading: true,
+        visible: true,
       }));
     });
     expect(upsertBotSpy).not.toHaveBeenCalled();
-    expect(await screen.findByText('Trend Hunter (XAUUSD M1 · Local · MT5)')).toBeInTheDocument();
-    expect(screen.getByTestId('rx5-mode-tag-local')).toHaveTextContent('MT5');
+    expect(await screen.findByText('Trend Hunter (XAUUSD M1 · Local · Chart)')).toBeInTheDocument();
+    expect(screen.getByTestId('rx5-mode-tag-local')).toHaveTextContent('LOCAL');
     expect(dispatchSpy.mock.calls.some(([ev]) => (ev as Event).type === 'rtx:open-orrnn-script')).toBe(false);
     expect(dispatchSpy.mock.calls.some(([ev]) => (
       (ev as CustomEvent<{ tab?: string }>).type === 'rtx:open-bottom-dock-tab'
       && (ev as CustomEvent<{ tab?: string }>).detail?.tab === 'Live Bots'
     ))).toBe(false);
 
-    // Context menu now offers Stop Local Bot on Chart + optional Deploy to Server (24/7)
+    // Context menu now offers Properties..., Stop Local Bot on Chart, and optional Deploy to Server (24/7)
     fireEvent.contextMenu(botRow);
+    expect(screen.getByRole('menuitem', { name: 'Properties...' })).toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: 'Stop Local Bot on Chart' })).toBeInTheDocument();
     const deployServerItem = screen.getByRole('menuitem', { name: 'Deploy to Server (24/7)' });
     fireEvent.click(deployServerItem);

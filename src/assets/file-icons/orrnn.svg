@@ -1,14 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <!-- RTX5 .orrnn source file (MT5 .mq5 equivalent): paper document + code lines + amber </> badge -->
+  <!-- RTX5 .orrnn source file (MT5 .mq5 equivalent): standalone amber-gold metallic shield + </> glyph -->
   <defs>
-    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#eceff3"/></linearGradient>
-    <linearGradient id="fold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6f7f9"/><stop offset="1" stop-color="#d3d8df"/></linearGradient>
-    <linearGradient id="badge" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f7b733"/><stop offset="1" stop-color="#e08a00"/></linearGradient>
+    <linearGradient id="shield" x1="0.12" y1="0.06" x2="0.88" y2="0.96">
+      <stop offset="0" stop-color="#fbbf24"/>
+      <stop offset="0.52" stop-color="#f59e0b"/>
+      <stop offset="1" stop-color="#d97706"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.29"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.02"/>
+    </linearGradient>
   </defs>
-  <path d="M7.5 2.5H19l6.5 6.5V28a1.5 1.5 0 0 1-1.5 1.5H7.5A1.5 1.5 0 0 1 6 28V4a1.5 1.5 0 0 1 1.5-1.5z" transform="translate(0.5 0.9)" fill="#000000" fill-opacity="0.16"/>
-  <path d="M7.5 2.5H19l6.5 6.5V28a1.5 1.5 0 0 1-1.5 1.5H7.5A1.5 1.5 0 0 1 6 28V4a1.5 1.5 0 0 1 1.5-1.5z" fill="url(#paper)" stroke="#8b939e" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M19 2.5v5a1.5 1.5 0 0 0 1.5 1.5h5z" fill="url(#fold)" stroke="#8b939e" stroke-width="1" stroke-linejoin="round"/>
-  <path d="M9.5 8.5h7M9.5 12h12M18.5 16h4M18.5 19.5h3.5M18.5 23h4.5" fill="none" stroke="#9aa3ad" stroke-width="1.6" stroke-linecap="round"/>
-  <rect x="1.5" y="15.5" width="15" height="15" rx="3.2" fill="url(#badge)" stroke="#b06a00" stroke-width="0.8"/>
-  <path d="M6.5 19.8 4.6 23l1.9 3.2M11.5 19.8l1.9 3.2-1.9 3.2M9.9 19.4l-1.8 7.2" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M16 1.8C20.8 1.8 25.4 3.1 28 4.7c.8.5 1.2 1.2 1.2 2.1V15c0 7.6-6.2 12.5-12.4 15-.5.2-1.1.2-1.6 0C9 27.5 2.8 22.6 2.8 15V6.8c0-.9.4-1.6 1.2-2.1C6.6 3.1 11.2 1.8 16 1.8Z" transform="translate(0 0.85)" fill="#000000" fill-opacity="0.24"/>
+  <path d="M16 1.8C20.8 1.8 25.4 3.1 28 4.7c.8.5 1.2 1.2 1.2 2.1V15c0 7.6-6.2 12.5-12.4 15-.5.2-1.1.2-1.6 0C9 27.5 2.8 22.6 2.8 15V6.8c0-.9.4-1.6 1.2-2.1C6.6 3.1 11.2 1.8 16 1.8Z" fill="url(#shield)" stroke="#92400e" stroke-width="1.15" stroke-linejoin="round"/>
+  <path d="M16 3.4c4 0 8 1.1 10.4 2.5.5.3.9.8 1 1.4v4.2c-4.8 2.3-14.4 3.7-22.8 2.7V7.3c.1-.6.5-1.1 1-1.4C8 4.5 12 3.4 16 3.4Z" fill="url(#gloss)"/>
+  <path d="M16 3.3c4.2 0 8.4 1.1 10.8 2.6.6.3.9.9.9 1.5v7.5c0 6.7-5.5 11.1-11.2 13.5-.3.1-.7.1-1 0C9.8 26 4.3 21.6 4.3 14.9V7.4c0-.6.3-1.2.9-1.5C7.6 4.4 11.8 3.3 16 3.3Z" fill="none" stroke="#fde68a" stroke-opacity="0.8" stroke-width="0.95" stroke-linejoin="round"/>
+  <path d="M11.6 11.9 7.8 15.9l3.8 4M20.4 11.9l3.8 4-3.8 4M17.5 10.7l-3 10.4" fill="none" stroke="#78350f" stroke-opacity="0.37" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M11.6 11.2 7.8 15.2l3.8 4M20.4 11.2l3.8 4-3.8 4M17.5 10l-3 10.4" fill="none" stroke="#ffffff" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

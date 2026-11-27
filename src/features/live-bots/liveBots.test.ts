@@ -733,7 +733,7 @@ describe('LiveBots UI & e-Consent (STEP-22 & STEP-24)', () => {
     }
   });
 
-  describe('Local (MT5) + Server (24/7) unified view', () => {
+  describe('Local (Chart) + Server (24/7) unified view', () => {
     const LOCAL_KEY = 'chart-ctx-1::EURUSD';
 
     function makeLocalBot(overrides: Record<string, unknown> = {}) {
@@ -752,6 +752,8 @@ describe('LiveBots UI & e-Consent (STEP-22 & STEP-24)', () => {
         lastOrderNote: 'BUY 0.10 blocked: algo off',
         ordersSubmitted: 3,
         ordersBlocked: 2,
+        ordersRejected: 0,
+        lastRejectionReason: null,
         barsProcessed: 120,
         logs: [
           { id: 'l1', timestamp: '2026-11-26T06:01:00Z', level: 'warn' as const, message: 'Order intent blocked: Algo Trading OFF' },
@@ -805,7 +807,7 @@ describe('LiveBots UI & e-Consent (STEP-22 & STEP-24)', () => {
       useSettingsStore.getState().updateAutomationSettings({ enableStrategies: prevEnableStrategies });
     });
 
-    it('renders local MT5 bot rows with LOCAL · MT5 badge, counters, filter pills and local provenance logs', async () => {
+    it('renders local chart bot rows with LOCAL · CHART badge, counters, filter pills and local provenance logs', async () => {
       useSettingsStore.getState().updateAutomationSettings({ enableStrategies: true });
       vi.spyOn(localAlgoRunner, 'listAttachedBots').mockReturnValue([
         makeLocalBot({ status: 'running', algoTradingEnabled: true }),
@@ -815,21 +817,21 @@ describe('LiveBots UI & e-Consent (STEP-22 & STEP-24)', () => {
       renderPanel(makeServiceWithBots([]));
 
       const row = await screen.findByTestId(`local-bot-row-${LOCAL_KEY}`);
-      expect(within(row).getByText('Local chart EA')).toBeInTheDocument();
+      expect(within(row).getByText('Local · Chart Algo')).toBeInTheDocument();
       expect(within(row).getByText('LocalScalperEA')).toBeInTheDocument();
       expect(within(row).getByText('EURUSD / M1')).toBeInTheDocument();
       expect(within(row).getByText('Orders: 3 · Bars: 120')).toBeInTheDocument();
-      expect(within(row).getByText(/LOCAL · MT5/)).toBeInTheDocument();
+      expect(within(row).getByText(/LOCAL · CHART/)).toBeInTheDocument();
       expect(within(row).getByTestId(`local-status-badge-${LOCAL_KEY}`)).toHaveTextContent('running');
 
       expect(screen.getByTestId('live-bots-filter-all')).toHaveTextContent('All (1)');
-      expect(screen.getByTestId('live-bots-filter-local')).toHaveTextContent('Local · MT5 (1)');
+      expect(screen.getByTestId('live-bots-filter-local')).toHaveTextContent('Local · Chart (1)');
       expect(screen.getByTestId('live-bots-filter-server')).toHaveTextContent('Server · 24/7 (0)');
       expect(screen.queryByTestId('local-algo-paused-banner')).not.toBeInTheDocument();
 
       // Auto-selected (no server bots): local provenance + logs visible
       const provenance = screen.getByTestId('local-selected-provenance');
-      expect(provenance).toHaveTextContent('mode=LOCAL_MT5');
+      expect(provenance).toHaveTextContent('mode=LOCAL_CHART');
       expect(provenance).toHaveTextContent('chart=EURUSD/M1');
       expect(provenance).toHaveTextContent('blocked=2');
       expect(screen.getByTestId('algo-provenance-viewer')).toHaveTextContent('Order intent blocked: Algo Trading OFF');
@@ -848,7 +850,7 @@ describe('LiveBots UI & e-Consent (STEP-22 & STEP-24)', () => {
       renderPanel(makeServiceWithBots([]));
 
       const banner = await screen.findByTestId('local-algo-paused-banner');
-      expect(banner).toHaveTextContent('Algo Trading is OFF — 1 local MT5 bot(s) are paused and cannot take trades.');
+      expect(banner).toHaveTextContent('Algo Trading is OFF — 1 local chart bot(s) are paused and cannot take trades.');
       expect(screen.getByTestId(`local-status-badge-${LOCAL_KEY}`)).toHaveTextContent('paused (Algo OFF)');
 
       await user.click(screen.getByTestId('live-bots-enable-algo-btn'));
@@ -1012,6 +1014,213 @@ describe('LiveBots UI & e-Consent (STEP-22 & STEP-24)', () => {
       const empty = screen.getByTestId('live-bots-empty-state');
       expect(empty).toHaveTextContent('Run locally: double-click a bot in Navigator → Automated Strategies');
       expect(empty).toHaveTextContent('24/7: right-click a bot → Deploy to Server');
+    });
+
+    it('surfaces gateway rejection count (Rej: 1) and lastRejectionReason in local row and local-selected-provenance', async () => {
+      const rejectionReason = 'instrument quote source/version differs from approved quote policy for XAUUSD';
+      useSettingsStore.getState().updateAutomationSettings({ enableStrategies: true });
+      vi.spyOn(localAlgoRunner, 'listAttachedBots').mockReturnValue([
+        makeLocalBot({
+          botKey: 'chart-xau::XAUUSD',
+          contextId: 'chart-xau',
+          name: 'YoForex Private EA v3.16',
+          symbol: 'XAUUSD',
+          timeframe: 'M1',
+          status: 'running',
+          algoTradingEnabled: true,
+          ordersSubmitted: 0,
+          ordersBlocked: 0,
+          ordersRejected: 1,
+          barsProcessed: 42,
+          lastError: rejectionReason,
+          lastRejectionReason: rejectionReason,
+          lastOrderNote: `REJECTED (BUY): ${rejectionReason}`,
+          logs: [
+            {
+              id: 'rej-1',
+              timestamp: '2026-11-26T06:05:00Z',
+              level: 'error' as const,
+              message: `EA "YoForex Private EA v3.16" (XAUUSD): REJECTED (BUY): ${rejectionReason}`,
+            },
+          ],
+        }),
+      ]);
+      vi.spyOn(localAlgoRunner, 'subscribe').mockReturnValue(() => {});
+
+      renderPanel(makeServiceWithBots([]));
+
+      const row = await screen.findByTestId('local-bot-row-chart-xau::XAUUSD');
+      expect(within(row).getByText('Orders: 0 · Rej: 1 · Bars: 42')).toBeInTheDocument();
+      expect(within(row).getByTestId('local-rejection-indicator-chart-xau::XAUUSD')).toBeInTheDocument();
+
+      const provenance = screen.getByTestId('local-selected-provenance');
+      expect(provenance).toHaveTextContent('rejected=1');
+      expect(provenance).toHaveTextContent(`rejection=${rejectionReason}`);
+      expect(screen.getByTestId('local-selected-rejection').style.color).toBe('var(--color-loss)');
+    });
+
+    it('opens StrategyPropertiesDialog from local-properties-<key> with manifest title & current inputs and calls updateBotInputs on OK', async () => {
+      const user = userEvent.setup();
+      useSettingsStore.getState().updateAutomationSettings({ enableStrategies: true });
+      const localBot = makeLocalBot({
+        manifestTitle: 'Grid Master EA',
+        status: 'running',
+        algoTradingEnabled: true,
+        allowLiveTrading: true,
+        visible: true,
+        inputs: { fast_len: 9, lots: 0.1 },
+      });
+      vi.spyOn(localAlgoRunner, 'listAttachedBots').mockReturnValue([localBot]);
+      vi.spyOn(localAlgoRunner, 'subscribe').mockReturnValue(() => {});
+      vi.spyOn(localAlgoRunner, 'getBotManifest').mockReturnValue({
+        id: 'local-script-1',
+        title: 'Grid Master EA',
+        version: '1.0.0',
+        author_id: '',
+        engine_kind: 'orrnn-vm-v1',
+        mode: 'algo',
+        overlay: true,
+        separate_pane: false,
+        inputs: [
+          { id: 'fast_len', title: 'Fast EMA', type: 'int', defval: 9, min: 1, max: 200, optimizable: true },
+          { id: 'lots', title: 'Lot Size', type: 'float', defval: 0.1, min: 0.01, max: 10, step: 0.01, optimizable: true },
+        ],
+        required_symbols: [],
+        required_tfs: [],
+        max_bars_back: 500,
+        permissions: {
+          place_orders: true,
+          modify_orders: true,
+          simulated_orders: false,
+          read_account: true,
+          request_history: true,
+          emit_alerts: true,
+          gpu_compute: false,
+        },
+        gas_limit_per_bar: 2_000_000,
+        max_heap_bytes: 16 * 1024 * 1024,
+      });
+      vi.spyOn(localAlgoRunner, 'getBotInputs').mockReturnValue({ fast_len: 9, lots: 0.1 });
+      const updateSpy = vi.spyOn(localAlgoRunner, 'updateBotInputs').mockResolvedValue({
+        ok: true,
+        state: { ...localBot, inputs: { fast_len: 15, lots: 0.1 } },
+      });
+
+      renderPanel(makeServiceWithBots([]));
+
+      const row = await screen.findByTestId(`local-bot-row-${LOCAL_KEY}`);
+      expect(within(row).getByText('Grid Master EA')).toBeInTheDocument();
+
+      await user.click(screen.getByTestId(`local-properties-${LOCAL_KEY}`));
+
+      expect(await screen.findByTestId('strategy-properties-dialog')).toBeInTheDocument();
+      expect(screen.getByTestId('strategy-props-title')).toHaveTextContent('Grid Master EA (EURUSD,M1)');
+      const fastInput = screen.getByTestId('input-control-fast_len') as HTMLInputElement;
+      expect(fastInput.value).toBe('9');
+
+      await user.clear(fastInput);
+      await user.type(fastInput, '15');
+      await user.click(screen.getByTestId('strategy-props-ok'));
+
+      await waitFor(() => {
+        expect(updateSpy).toHaveBeenCalledWith(
+          LOCAL_KEY,
+          { fast_len: 15, lots: 0.1 },
+          expect.objectContaining({
+            symbol: 'EURUSD',
+            allowLiveTrading: true,
+            visible: true,
+          }),
+        );
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId('strategy-properties-dialog')).not.toBeInTheDocument();
+      });
+    });
+
+    it('opens StrategyPropertiesDialog from algo-properties-<bot_id> on a server bot and calls patchBotInputs on OK', async () => {
+      const user = userEvent.setup();
+      vi.spyOn(localAlgoRunner, 'listAttachedBots').mockReturnValue([]);
+      vi.spyOn(localAlgoRunner, 'subscribe').mockReturnValue(() => {});
+
+      let currentBot = makeBot({
+        status: 'running',
+        entity_rev: 3,
+        rev: 10,
+        inputs_json: { period: 14, lots: 0.1 },
+      });
+      const patchCalls: Array<{ url: string; method: string; body: unknown }> = [];
+
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url.includes('/api/v2/workspace/snapshot') && method === 'GET') {
+          return makeJsonResponse(200, {
+            broker_id: 'orrnn-demo',
+            account_login: 200001,
+            rev: currentBot.rev,
+            scripts: [],
+            algos: [currentBot],
+          });
+        }
+        if (url.endsWith('/api/v2/algo/consent') && method === 'GET') {
+          return makeJsonResponse(200, {
+            consented: true,
+            waiver_version: DEFAULT_ALGO_WAIVER_VERSION,
+            algo_live_accounts_enabled: false,
+            account_mode: 'demo',
+          });
+        }
+        if (url.endsWith(`/api/v2/workspace/algos/${BOT_UUID}/inputs`) && method === 'PATCH') {
+          const parsedBody = init?.body ? JSON.parse(String(init.body)) : {};
+          patchCalls.push({ url, method, body: parsedBody });
+          currentBot = {
+            ...currentBot,
+            inputs_json: parsedBody.inputs_json,
+            entity_rev: currentBot.entity_rev + 1,
+            rev: (currentBot.rev ?? 10) + 1,
+          };
+          return makeJsonResponse(200, currentBot);
+        }
+        return makeJsonResponse(404, { message: 'not found' });
+      });
+
+      const service = createLiveBotsService({
+        fetchFn: fetchMock as unknown as typeof fetch,
+        originClientId: 'term-props-test',
+      });
+      const patchSpy = vi.spyOn(service, 'patchBotInputs');
+
+      renderPanel(service);
+
+      await screen.findByTestId(`algo-bot-row-${BOT_UUID}`);
+      await user.click(screen.getByTestId(`algo-properties-${BOT_UUID}`));
+
+      expect(await screen.findByTestId('strategy-properties-dialog')).toBeInTheDocument();
+      expect(screen.getByTestId('strategy-props-title')).toHaveTextContent('MeanReversionM5 (EURUSD,M5)');
+      const periodInput = screen.getByTestId('input-control-period') as HTMLInputElement;
+      expect(periodInput.value).toBe('14');
+
+      await user.clear(periodInput);
+      await user.type(periodInput, '21');
+      await user.click(screen.getByTestId('strategy-props-ok'));
+
+      await waitFor(() => {
+        expect(patchSpy).toHaveBeenCalledWith(BOT_UUID, {
+          inputs_json: { period: 21, lots: 0.1 },
+          base_entity_rev: 3,
+        });
+      });
+      expect(patchCalls).toHaveLength(1);
+      expect(patchCalls[0].method).toBe('PATCH');
+      expect(patchCalls[0].body).toEqual({
+        inputs_json: { period: 21, lots: 0.1 },
+        base_entity_rev: 3,
+        origin_client_id: 'term-props-test',
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId('strategy-properties-dialog')).not.toBeInTheDocument();
+      });
     });
   });
 });

@@ -38,6 +38,9 @@ export interface Rx5ManifestInput {
   step?: number;
   options?: string[];
   optimizable: boolean;
+  group?: string;
+  tooltip?: string;
+  unit?: string;
 }
 
 export interface Rx5ManifestPermissions {

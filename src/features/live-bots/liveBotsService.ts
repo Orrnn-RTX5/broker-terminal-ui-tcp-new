@@ -157,9 +157,16 @@ export interface UpsertAlgoBotInput {
   origin_client_id?: string;
 }
 
+export interface PatchAlgoBotInputsPayload {
+  inputs_json: Record<string, unknown>;
+  risk_limits_json?: Record<string, unknown>;
+  base_entity_rev?: number;
+  reason?: string;
+}
+
 export interface LiveBotsHttpClient {
   request<T>(
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     body?: unknown,
     signal?: AbortSignal,
@@ -407,7 +414,7 @@ export const createDefaultLiveBotsHttpClient = (
 
   return {
     async request<T>(
-      method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+      method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
       path: string,
       body?: unknown,
       signal?: AbortSignal,
@@ -426,6 +433,8 @@ export const createDefaultLiveBotsHttpClient = (
               return await apiClient.post<T>(path, body ?? {}, requestOpts);
             case 'PUT':
               return await apiClient.put<T>(path, body ?? {}, requestOpts);
+            case 'PATCH':
+              return await apiClient.patch<T>(path, body ?? {}, requestOpts);
             case 'DELETE':
               return await apiClient.delete<T>(path, requestOpts, body);
           }
@@ -673,6 +682,95 @@ export function createLiveBotsService(options: LiveBotsServiceOptions = {}) {
         signal,
       );
       return normalizeAlgoBotInstance(raw);
+    },
+
+    async patchBotInputs(
+      botId: string,
+      payload: PatchAlgoBotInputsPayload,
+      options?: {
+        signal?: AbortSignal;
+        fallbackBot?: Pick<
+          AlgoBotInstance,
+          'script_id' | 'rx5_sha256' | 'symbol' | 'timeframe' | 'risk_limits_json' | 'magic_number' | 'entity_rev'
+        >;
+      },
+    ): Promise<AlgoBotInstance> {
+      const signal = options?.signal;
+      const body: Record<string, unknown> = {
+        inputs_json: payload.inputs_json,
+        origin_client_id: originClientId,
+      };
+      if (payload.risk_limits_json !== undefined) {
+        body.risk_limits_json = payload.risk_limits_json;
+      }
+      if (payload.base_entity_rev !== undefined) {
+        body.base_entity_rev = payload.base_entity_rev;
+      }
+      if (payload.reason !== undefined) {
+        body.reason = payload.reason;
+      }
+
+      try {
+        const raw = await client.request<unknown>(
+          'PATCH',
+          `/api/v2/workspace/algos/${encodeURIComponent(botId)}/inputs`,
+          body,
+          signal,
+        );
+        const record = asRecord(raw);
+        return normalizeAlgoBotInstance(record?.bot ?? record?.algo ?? raw);
+      } catch (err) {
+        if (err instanceof AlgoApiError && (err.status === 404 || err.status === 405)) {
+          const fb = options?.fallbackBot;
+          if (fb && fb.script_id && fb.symbol && fb.timeframe) {
+            return this.upsertBot(
+              botId,
+              {
+                script_id: fb.script_id,
+                rx5_sha256: fb.rx5_sha256,
+                symbol: fb.symbol,
+                timeframe: fb.timeframe,
+                inputs_json: payload.inputs_json,
+                risk_limits_json: (payload.risk_limits_json as AlgoBotRiskLimits | undefined) ?? fb.risk_limits_json,
+                magic_number: fb.magic_number,
+                base_entity_rev: payload.base_entity_rev ?? fb.entity_rev,
+                origin_client_id: originClientId,
+              },
+              signal,
+            );
+          }
+          throw new AlgoApiError(
+            err.status,
+            'PATCH_INPUTS_UNSUPPORTED',
+            'Server does not support PATCH /api/v2/workspace/algos/:botId/inputs and full bot fields were not available for fallback update.',
+            err.data,
+          );
+        }
+        throw err;
+      }
+    },
+
+    async getBotRevisions(
+      botId: string,
+      signal?: AbortSignal,
+    ): Promise<Array<Record<string, unknown>>> {
+      const raw = await client.request<unknown>(
+        'GET',
+        `/api/v2/workspace/algos/${encodeURIComponent(botId)}/revisions`,
+        undefined,
+        signal,
+      );
+      const record = asRecord(raw);
+      const list = Array.isArray(raw)
+        ? raw
+        : Array.isArray(record?.revisions)
+          ? (record.revisions as unknown[])
+          : Array.isArray(record?.data)
+            ? (record.data as unknown[])
+            : [];
+      return list
+        .map((item) => asRecord(item))
+        .filter((item): item is Record<string, unknown> => item !== null);
     },
 
     async transitionBot(

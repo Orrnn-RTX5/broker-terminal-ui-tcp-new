@@ -1010,6 +1010,7 @@ export class OrrnnIndicatorHost {
     { resolve: (res: IndicatorWorkerResponse) => void; reject: (err: Error) => void }
   >();
   private readonly slots = new Map<string, InternalIndicatorSlot>();
+  private readonly externalSlots = new Map<string, InternalIndicatorSlot>();
   private readonly listeners = new Set<() => void>();
   private syncAdapter: IWorkspaceSyncAdapter | null = null;
   private unsubSync: (() => void) | null = null;
@@ -1020,8 +1021,50 @@ export class OrrnnIndicatorHost {
   constructor(private readonly workerFactory?: () => IndicatorWorkerClientPort) {}
 
   setChart(chart: IChartApi | null, pane0BaseSeries?: ISeriesApi<SeriesType, Time> | null): void {
+    const nextBaseSeries = pane0BaseSeries ?? null;
+    const chartChanged = this.chart !== chart;
+    const baseSeriesChanged = this.pane0BaseSeries !== nextBaseSeries;
+    if (!chartChanged && !baseSeriesChanged) {
+      return;
+    }
+
+    const oldBaseSeries = this.pane0BaseSeries;
+    for (const slot of this.slots.values()) {
+      if (chartChanged || (baseSeriesChanged && slot.manifest.overlay && slot.hostSeriesRef === oldBaseSeries)) {
+        this.clearSlotChartArtifacts(slot);
+      }
+    }
+    for (const slot of this.externalSlots.values()) {
+      if (chartChanged || (baseSeriesChanged && slot.manifest.overlay && slot.hostSeriesRef === oldBaseSeries)) {
+        this.clearSlotChartArtifacts(slot);
+      }
+    }
+
     this.chart = chart;
-    this.pane0BaseSeries = pane0BaseSeries ?? null;
+    this.pane0BaseSeries = nextBaseSeries;
+
+    if (this.chart || this.pane0BaseSeries) {
+      for (const slot of this.slots.values()) {
+        if (chartChanged && !slot.manifest.overlay) {
+          if (this.chart && typeof this.chart.addPane === 'function') {
+            slot.paneApi = this.chart.addPane(true);
+            slot.paneIndex = slot.paneApi.paneIndex();
+            slot.paneApi.setStretchFactor?.(0.3);
+          } else {
+            slot.paneApi = null;
+            slot.paneIndex = 1;
+          }
+        }
+        if (slot.lastOutputs && (chartChanged || !slot.hostSeriesRef)) {
+          this.renderSlotOutputs(slot, slot.lastOutputs);
+        }
+      }
+      for (const slot of this.externalSlots.values()) {
+        if (slot.lastOutputs && (chartChanged || !slot.hostSeriesRef)) {
+          this.renderSlotOutputs(slot, slot.lastOutputs);
+        }
+      }
+    }
   }
 
   setMarketContext(symbol: string, timeframe: string): void {
@@ -1447,6 +1490,94 @@ export class OrrnnIndicatorHost {
     this.notify();
   }
 
+  upsertExternalOutputs(
+    instanceId: string,
+    meta: {
+      scriptId: string;
+      title: string;
+      overlay?: boolean;
+      visible?: boolean;
+      symbol?: string;
+      timeframe?: string;
+    },
+    outputs: RuntimeOutputs,
+  ): void {
+    const overlay = meta.overlay ?? true;
+    const visible = meta.visible ?? true;
+    let slot = this.externalSlots.get(instanceId);
+    if (!slot) {
+      const syntheticManifest: Rx5Manifest = {
+        id: meta.scriptId,
+        title: meta.title,
+        version: '1.0.0',
+        author_id: '',
+        engine_kind: 'orrnn-vm-v1',
+        mode: 'algo',
+        overlay,
+        separate_pane: !overlay,
+        inputs: [],
+        required_symbols: [],
+        required_tfs: [],
+        max_bars_back: 0,
+        permissions: {
+          place_orders: true,
+          modify_orders: true,
+          simulated_orders: false,
+          read_account: true,
+          request_history: false,
+          emit_alerts: true,
+          gpu_compute: false,
+        },
+        gas_limit_per_bar: 0,
+        max_heap_bytes: 0,
+      };
+      slot = {
+        instanceId,
+        scriptId: meta.scriptId,
+        rx5Bytes: new Uint8Array(0),
+        manifest: syntheticManifest,
+        inputs: {},
+        visible,
+        paneApi: null,
+        paneIndex: 0,
+        seriesList: [],
+        hostSeriesRef: null,
+        plotSeriesMap: new Map(),
+        priceLines: [],
+        markersPlugin: null,
+        drawingsPrimitive: null,
+        lastOutputs: outputs,
+        lastElapsedMs: 0,
+        entityRev: 1,
+        symbol: meta.symbol ?? this.currentSymbol,
+        timeframe: meta.timeframe ?? this.currentTimeframe,
+        scopeMode: 'symbol_all_tf',
+      };
+      this.externalSlots.set(instanceId, slot);
+    } else {
+      if (slot.scriptId !== meta.scriptId) {
+        this.clearSlotChartArtifacts(slot);
+      }
+      slot.scriptId = meta.scriptId;
+      slot.manifest.id = meta.scriptId;
+      slot.manifest.title = meta.title;
+      slot.manifest.overlay = overlay;
+      slot.manifest.separate_pane = !overlay;
+      slot.visible = visible;
+      if (meta.symbol !== undefined) slot.symbol = meta.symbol;
+      if (meta.timeframe !== undefined) slot.timeframe = meta.timeframe;
+      slot.lastOutputs = outputs;
+    }
+    this.renderSlotOutputs(slot, outputs);
+  }
+
+  removeExternalOutputs(instanceId: string): void {
+    const slot = this.externalSlots.get(instanceId);
+    if (!slot) return;
+    this.clearSlotChartArtifacts(slot);
+    this.externalSlots.delete(instanceId);
+  }
+
   getIndicators(): HostedIndicatorEntry[] {
     return Array.from(this.slots.values()).map((slot) => this.toEntry(slot));
   }
@@ -1457,7 +1588,8 @@ export class OrrnnIndicatorHost {
   }
 
   getLastPrimitiveSnapshot(instanceId: string): RenderedPrimitiveSnapshot | null {
-    return this.slots.get(instanceId)?.drawingsPrimitive?.getSnapshot() ?? null;
+    const slot = this.slots.get(instanceId) ?? this.externalSlots.get(instanceId);
+    return slot?.drawingsPrimitive?.getSnapshot() ?? null;
   }
 
   dispose(): void {
@@ -1465,6 +1597,10 @@ export class OrrnnIndicatorHost {
       this.clearSlotChartArtifacts(slot);
     }
     this.slots.clear();
+    for (const slot of this.externalSlots.values()) {
+      this.clearSlotChartArtifacts(slot);
+    }
+    this.externalSlots.clear();
     this.pending.forEach((w) => w.reject(new Error('Indicator host disposed')));
     this.pending.clear();
     this.cleanupPort?.();
@@ -1638,8 +1774,36 @@ export class OrrnnIndicatorHost {
       }
     }
 
-    const hostSeries = slot.seriesList[0] ?? (slot.manifest.overlay ? this.pane0BaseSeries : null);
+    const hostSeries = (slot.manifest.overlay ? this.pane0BaseSeries : null) ?? slot.seriesList[0] ?? null;
     if (!hostSeries) return;
+    if (slot.hostSeriesRef && slot.hostSeriesRef !== hostSeries) {
+      const prevHost = slot.hostSeriesRef;
+      if (slot.markersPlugin) {
+        try {
+          slot.markersPlugin.setMarkers([]);
+          slot.markersPlugin.detach();
+        } catch {
+          // Ignore detached markers
+        }
+        slot.markersPlugin = null;
+      }
+      for (const pl of slot.priceLines) {
+        try {
+          prevHost.removePriceLine(pl);
+        } catch {
+          // Ignore removed price line
+        }
+      }
+      slot.priceLines = [];
+      if (slot.drawingsPrimitive) {
+        try {
+          prevHost.detachPrimitive(slot.drawingsPrimitive);
+        } catch {
+          // Ignore detached primitive
+        }
+        slot.drawingsPrimitive = null;
+      }
+    }
     slot.hostSeriesRef = hostSeries;
 
     // Update HLines

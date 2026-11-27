@@ -44,8 +44,9 @@ func setLocalOrrnnPathHidden(path string) {
 	_ = windows.SetFileAttributes(p, attrs|windows.FILE_ATTRIBUTE_HIDDEN)
 }
 
-// registerRTX5FileTypes writes embedded icons to %APPDATA%\RTX5-Terminal\icons and
-// registers .orrnn/.rx5 per-user (HKCU, no admin). Never panics; logs failures.
+// registerRTX5FileTypes writes embedded shield icons (orrnn-v2.ico / rx5-v2.ico) to
+// %APPDATA%\RTX5-Terminal\icons and registers .orrnn/.rx5 per-user (HKCU, no admin).
+// Never panics; logs failures.
 func registerRTX5FileTypes() {
 	defer func() {
 		if r := recover(); r != nil {
@@ -93,6 +94,10 @@ func writeRTX5FileIcons(iconsDir string) (bool, error) {
 			return changed, fmt.Errorf("write %s: %w", name, err)
 		}
 		changed = true
+	}
+	// Best-effort cleanup of legacy v1 icon filenames so iconsDir stays tidy.
+	for _, legacy := range []string{"orrnn.ico", "rx5.ico"} {
+		_ = os.Remove(filepath.Join(iconsDir, legacy))
 	}
 	return changed, nil
 }

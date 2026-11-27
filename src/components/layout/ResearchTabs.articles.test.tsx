@@ -73,7 +73,7 @@ describe('ExpertsTab', () => {
       'Price',
     ]);
     expect(screen.getByText('Scalper Pro')).toBeInTheDocument();
-    expect(screen.getAllByText('Advisor').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Algo').length).toBeGreaterThan(0);
     expect(container.querySelectorAll('.rtx-research-rating')).toHaveLength(5);
     expect(container.querySelector('.rtx-experts-price--paid')).toHaveTextContent('$199');
     expect(container.querySelectorAll('.rtx-experts-price--free').length).toBeGreaterThan(0);

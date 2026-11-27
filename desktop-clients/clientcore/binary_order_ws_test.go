@@ -24,6 +24,8 @@ type wsOrderTestHarness struct {
 	fastWSURL    string
 	lastTokenMu  sync.Mutex
 	lastToken    string
+	lastComment  string
+	lastMagic    int64
 	cleanup      func()
 }
 
@@ -91,6 +93,8 @@ func startWSOrderTestHarness(tb testing.TB) *wsOrderTestHarness {
 					} else {
 						h.lastTokenMu.Lock()
 						h.lastToken = req.AuthToken
+						h.lastComment = req.Comment
+						h.lastMagic = req.Magic
 						h.lastTokenMu.Unlock()
 
 						ticket := req.Ticket
@@ -477,6 +481,252 @@ func TestPersistentBinaryOrderWSProtocol(t *testing.T) {
 	decHTTP, err := rtx5tcp.DecodeBinaryOrderFastResp(httpBody)
 	if err != nil || decHTTP.Status != 200 || decHTTP.OrderTicket != 900001 {
 		t.Fatalf("HTTP fallback unexpected response: err=%v resp=%+v", err, decHTTP)
+	}
+}
+
+func TestBinaryOrderBridgePreservesCommentAndMagicExtras(t *testing.T) {
+	h := startWSOrderTestHarness(t)
+	defer h.cleanup()
+
+	dialer := websocket.Dialer{
+		ReadBufferSize:  16 * 1024,
+		WriteBufferSize: 16 * 1024,
+	}
+	wsConn, _, err := dialer.Dial(h.fastWSURL, nil)
+	if err != nil {
+		t.Fatalf("WS dial failed: %v", err)
+	}
+	defer wsConn.Close()
+
+	// Bind token for Mode A
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, buildWSTokenSyncFrame("jwt-bot-mode-a")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. WS Mode A with comment + magic extras ([4 reqId][128 header (HAS_EXTRAS)][u16 extrasLen][TLV])
+	modeAReq := rtx5tcp.BinaryOrderFastReq{
+		Action:        rtx5tcp.BinaryOrderActionPlaceMarket,
+		Side:          rtx5tcp.BinaryOrderSideBuy,
+		AccountLogin:  200007,
+		Ticket:        910001,
+		Volume:        0.01,
+		Symbol:        rtx5tcp.PackBinarySymbol("XAUUSD"),
+		ClientOrderID: rtx5tcp.PackBinaryClientOrderID("11111111-1111-4111-8111-111111111111"),
+		Comment:       "YoForex Private EA BUY",
+		Magic:         412345,
+	}
+	encodedNoTok := rtx5tcp.EncodeBinaryOrderFastReq(modeAReq) // [128 hdr][u16 tokLen=0][u16 extrasLen][TLV]
+	extrasBlockA := encodedNoTok[rtx5tcp.BinaryOrderFastReqHeaderSize+2:]
+	modeAFrame := make([]byte, 4+rtx5tcp.BinaryOrderFastReqHeaderSize+len(extrasBlockA))
+	binary.LittleEndian.PutUint32(modeAFrame[0:4], 101)
+	copy(modeAFrame[4:132], encodedNoTok[:rtx5tcp.BinaryOrderFastReqHeaderSize])
+	copy(modeAFrame[132:], extrasBlockA)
+
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, modeAFrame); err != nil {
+		t.Fatal(err)
+	}
+	_, rawRespA, err := wsConn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIDA, respA := decodeWSOrderResponse(t, rawRespA)
+	if gotIDA != 101 || respA.Status != 200 || respA.OrderTicket != 910001 {
+		t.Fatalf("Mode A extras order failed: reqId=%d resp=%+v", gotIDA, respA)
+	}
+	h.lastTokenMu.Lock()
+	gotTokA, gotCommentA, gotMagicA := h.lastToken, h.lastComment, h.lastMagic
+	h.lastTokenMu.Unlock()
+	if gotTokA != "jwt-bot-mode-a" || gotCommentA != "YoForex Private EA BUY" || gotMagicA != 412345 {
+		t.Fatalf("Mode A extras mismatch: token=%q comment=%q magic=%d", gotTokA, gotCommentA, gotMagicA)
+	}
+
+	// 2. WS Mode B with inline token + comment + magic extras ([4 reqId][128 header (HAS_EXTRAS)][u16 tokLen][tok][u16 extrasLen][TLV])
+	modeBReq := modeAReq
+	modeBReq.Side = rtx5tcp.BinaryOrderSideSell
+	modeBReq.Ticket = 910002
+	modeBReq.AuthToken = "jwt-bot-mode-b"
+	modeBReq.Comment = "YoForex Private EA SELL"
+	modeBReq.Magic = 512345
+	encodedModeB := rtx5tcp.EncodeBinaryOrderFastReq(modeBReq)
+	modeBFrame := make([]byte, 4+len(encodedModeB))
+	binary.LittleEndian.PutUint32(modeBFrame[0:4], 102)
+	copy(modeBFrame[4:], encodedModeB)
+
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, modeBFrame); err != nil {
+		t.Fatal(err)
+	}
+	_, rawRespB, err := wsConn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIDB, respB := decodeWSOrderResponse(t, rawRespB)
+	if gotIDB != 102 || respB.Status != 200 || respB.OrderTicket != 910002 {
+		t.Fatalf("Mode B extras order failed: reqId=%d resp=%+v", gotIDB, respB)
+	}
+	h.lastTokenMu.Lock()
+	gotTokB, gotCommentB, gotMagicB := h.lastToken, h.lastComment, h.lastMagic
+	h.lastTokenMu.Unlock()
+	if gotTokB != "jwt-bot-mode-b" || gotCommentB != "YoForex Private EA SELL" || gotMagicB != 512345 {
+		t.Fatalf("Mode B extras mismatch: token=%q comment=%q magic=%d", gotTokB, gotCommentB, gotMagicB)
+	}
+
+	// 3. HTTP POST /__rtx5_binary_order with comment + magic extras
+	httpReq := modeAReq
+	httpReq.Ticket = 910003
+	httpReq.AuthToken = "jwt-bot-http"
+	httpReq.Comment = "YoForex HTTP Extras"
+	httpReq.Magic = 612345
+	httpResp, err := http.Post(h.fastOrderURL, "application/octet-stream", bytes.NewReader(rtx5tcp.EncodeBinaryOrderFastReq(httpReq)))
+	if err != nil {
+		t.Fatalf("HTTP extras POST failed: %v", err)
+	}
+	httpBody, _ := io.ReadAll(httpResp.Body)
+	_ = httpResp.Body.Close()
+	decHTTP, err := rtx5tcp.DecodeBinaryOrderFastResp(httpBody)
+	if err != nil || decHTTP.Status != 200 || decHTTP.OrderTicket != 910003 {
+		t.Fatalf("HTTP extras order failed: err=%v resp=%+v", err, decHTTP)
+	}
+	h.lastTokenMu.Lock()
+	gotTokH, gotCommentH, gotMagicH := h.lastToken, h.lastComment, h.lastMagic
+	h.lastTokenMu.Unlock()
+	if gotTokH != "jwt-bot-http" || gotCommentH != "YoForex HTTP Extras" || gotMagicH != 612345 {
+		t.Fatalf("HTTP extras mismatch: token=%q comment=%q magic=%d", gotTokH, gotCommentH, gotMagicH)
+	}
+
+	// 4. Bot BUY with comment only + SL/TP, Bot SELL with magic only, and Manual SELL without metadata
+	cases := []struct {
+		name    string
+		reqID   uint32
+		req     rtx5tcp.BinaryOrderFastReq
+		wantCom string
+		wantMag int64
+	}{
+		{
+			name:  "bot_buy_comment_only_with_sl_tp",
+			reqID: 103,
+			req: rtx5tcp.BinaryOrderFastReq{
+				Action:        rtx5tcp.BinaryOrderActionPlaceMarket,
+				Side:          rtx5tcp.BinaryOrderSideBuy,
+				Flags:         rtx5tcp.BinaryOrderFlagHasSL | rtx5tcp.BinaryOrderFlagHasTP,
+				AccountLogin:  200007,
+				Ticket:        910004,
+				Volume:        0.01,
+				SL:            3550.00,
+				TP:            3600.00,
+				Symbol:        rtx5tcp.PackBinarySymbol("XAUUSD"),
+				ClientOrderID: rtx5tcp.PackBinaryClientOrderID("22222222-2222-4222-8222-222222222222"),
+				Comment:       "YoForex Comment Only",
+			},
+			wantCom: "YoForex Comment Only",
+			wantMag: 0,
+		},
+		{
+			name:  "bot_sell_magic_only",
+			reqID: 104,
+			req: rtx5tcp.BinaryOrderFastReq{
+				Action:        rtx5tcp.BinaryOrderActionPlaceMarket,
+				Side:          rtx5tcp.BinaryOrderSideSell,
+				AccountLogin:  200007,
+				Ticket:        910005,
+				Volume:        0.02,
+				Symbol:        rtx5tcp.PackBinarySymbol("XAUUSD"),
+				ClientOrderID: rtx5tcp.PackBinaryClientOrderID("33333333-3333-4333-8333-333333333333"),
+				Magic:         777888,
+			},
+			wantCom: "",
+			wantMag: 777888,
+		},
+		{
+			name:  "manual_sell_no_metadata",
+			reqID: 105,
+			req: rtx5tcp.BinaryOrderFastReq{
+				Action:        rtx5tcp.BinaryOrderActionPlaceMarket,
+				Side:          rtx5tcp.BinaryOrderSideSell,
+				AccountLogin:  200007,
+				Ticket:        910006,
+				Volume:        0.01,
+				Symbol:        rtx5tcp.PackBinarySymbol("XAUUSD"),
+				ClientOrderID: rtx5tcp.PackBinaryClientOrderID("44444444-4444-4444-8444-444444444444"),
+			},
+			wantCom: "",
+			wantMag: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		enc := rtx5tcp.EncodeBinaryOrderFastReq(tc.req)
+		var frame []byte
+		if (tc.req.Comment != "" || tc.req.Magic != 0) {
+			extras := enc[rtx5tcp.BinaryOrderFastReqHeaderSize+2:]
+			frame = make([]byte, 4+rtx5tcp.BinaryOrderFastReqHeaderSize+len(extras))
+			binary.LittleEndian.PutUint32(frame[0:4], tc.reqID)
+			copy(frame[4:132], enc[:rtx5tcp.BinaryOrderFastReqHeaderSize])
+			copy(frame[132:], extras)
+		} else {
+			frame = buildWSModeAFrame(tc.reqID, tc.req)
+		}
+		if err := wsConn.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+			t.Fatalf("%s write failed: %v", tc.name, err)
+		}
+		_, rawResp, err := wsConn.ReadMessage()
+		if err != nil {
+			t.Fatalf("%s read failed: %v", tc.name, err)
+		}
+		gotID, resp := decodeWSOrderResponse(t, rawResp)
+		if gotID != tc.reqID || resp.Status != 200 || resp.OrderTicket != tc.req.Ticket {
+			t.Fatalf("%s failed: reqId=%d resp=%+v", tc.name, gotID, resp)
+		}
+		h.lastTokenMu.Lock()
+		gotC, gotM := h.lastComment, h.lastMagic
+		h.lastTokenMu.Unlock()
+		if gotC != tc.wantCom || gotM != tc.wantMag {
+			t.Fatalf("%s metadata mismatch: comment=%q (want %q) magic=%d (want %d)", tc.name, gotC, tc.wantCom, gotM, tc.wantMag)
+		}
+	}
+
+	// 5. Malformed TLV frame must be rejected AND must NOT overwrite cached auth token
+	badReq := modeAReq
+	badReq.Ticket = 910007
+	badEnc := rtx5tcp.EncodeBinaryOrderFastReq(badReq)
+	badFrame := make([]byte, 4+rtx5tcp.BinaryOrderFastReqHeaderSize+5)
+	binary.LittleEndian.PutUint32(badFrame[0:4], 106)
+	copy(badFrame[4:132], badEnc[:rtx5tcp.BinaryOrderFastReqHeaderSize])
+	binary.LittleEndian.PutUint16(badFrame[132:134], 3) // claims 3 bytes of TLV
+	badFrame[134] = 0x02                               // magic tag (< 0x20)
+	badFrame[135] = 8                                  // claims 8 bytes, truncated!
+	badFrame[136] = 0x01
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, badFrame); err != nil {
+		t.Fatal(err)
+	}
+	_, rawBadResp, err := wsConn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotBadID, badResp := decodeWSOrderResponse(t, rawBadResp)
+	if gotBadID != 106 || badResp.Status != rtx5tcp.BinaryOrderStatusBadRequest || badResp.ErrorCode != "INVALID_BINARY_ORDER" {
+		t.Fatalf("expected malformed TLV rejection, got reqId=%d resp=%+v", gotBadID, badResp)
+	}
+
+	// Verify cached auth token was NOT corrupted by the malformed TLV frame (next valid manual order succeeds)
+	afterBad := rtx5tcp.BinaryOrderFastReq{
+		Action:        rtx5tcp.BinaryOrderActionPlaceMarket,
+		Side:          rtx5tcp.BinaryOrderSideBuy,
+		AccountLogin:  200007,
+		Ticket:        910008,
+		Volume:        0.01,
+		Symbol:        rtx5tcp.PackBinarySymbol("XAUUSD"),
+		ClientOrderID: rtx5tcp.PackBinaryClientOrderID("55555555-5555-4555-8555-555555555555"),
+	}
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, buildWSModeAFrame(107, afterBad)); err != nil {
+		t.Fatal(err)
+	}
+	_, rawAfterResp, err := wsConn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotAfterID, afterResp := decodeWSOrderResponse(t, rawAfterResp)
+	if gotAfterID != 107 || afterResp.Status != 200 || afterResp.OrderTicket != 910008 {
+		t.Fatalf("auth token corrupted after malformed TLV: reqId=%d resp=%+v", gotAfterID, afterResp)
 	}
 }
 

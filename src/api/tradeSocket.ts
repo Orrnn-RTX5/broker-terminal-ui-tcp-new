@@ -80,6 +80,8 @@ export interface TradeSocketPlaceOrderPayload {
   tp?: number;
   price_sl?: number;
   price_tp?: number;
+  comment?: string;
+  magic?: number;
 }
 
 export interface TradeSocketOrderFillData {
@@ -207,6 +209,8 @@ export interface TradeSocketPlacePendingOrderPayload {
   expiry?: number | null;
   expiryType?: number | null;
   expiry_type?: number | null;
+  comment?: string;
+  magic?: number;
   client_order_id?: string;
   clientOrderId?: string;
   authToken?: string | null;
@@ -1013,6 +1017,10 @@ export class TradeWebSocketClient {
     const tp = rawTp === undefined ? 0 : rawTp;
     const symbol = String(payload.symbol || '').trim().toUpperCase();
     const side = String(payload.side || '').trim().toLowerCase();
+    const comment = readNonEmptyString(payload.comment);
+    const magic = typeof payload.magic === 'number' && Number.isSafeInteger(payload.magic) && payload.magic !== 0
+      ? payload.magic
+      : undefined;
     const normalizedClientOrderId = String(clientOrderId || '').trim() || createTradeOrderUuid();
     const requestId = createTradeOrderUuid();
 
@@ -1062,6 +1070,8 @@ export class TradeWebSocketClient {
         volume,
         sl,
         tp,
+        ...(comment !== undefined ? { comment } : {}),
+        ...(magic !== undefined ? { magic } : {}),
         requestId,
         clientOrderId: normalizedClientOrderId,
         sessionScope,
@@ -1090,6 +1100,8 @@ export class TradeWebSocketClient {
     // the deployed-validator compatibility behavior documented above.
     if (sl > 0) orderMessage.sl = sl;
     if (tp > 0) orderMessage.tp = tp;
+    if (comment !== undefined) orderMessage.comment = comment;
+    if (magic !== undefined) orderMessage.magic = magic;
     const serializationStartedAtMs = tradeOrderNow();
     const serializedOrder = JSON.stringify(orderMessage);
     const serializationMs = tradeOrderNow() - serializationStartedAtMs;
@@ -1523,6 +1535,10 @@ export class TradeWebSocketClient {
     if (tp > 0) flags |= BINARY_ORDER_FLAG_HAS_TP;
     if (expiration > 0) flags |= BINARY_ORDER_FLAG_HAS_EXPIRATION;
     const expiryType = resolvePlacePendingExpiryType(payload.expiryType, payload.expiry_type);
+    const comment = readNonEmptyString(payload.comment);
+    const magic = typeof payload.magic === 'number' && Number.isSafeInteger(payload.magic) && payload.magic !== 0
+      ? payload.magic
+      : undefined;
 
     try {
       const resp = await sendBinaryTcpOrder({
@@ -1539,6 +1555,8 @@ export class TradeWebSocketClient {
         ...(tp > 0 ? { tp } : {}),
         ...(expiration > 0 ? { expiration } : {}),
         ...(expiryType !== undefined ? { expiryType } : {}),
+        ...(comment !== undefined ? { comment } : {}),
+        ...(magic !== undefined ? { magic } : {}),
         clientOrderId,
         authToken: payload.authToken !== undefined ? payload.authToken : this.resolveActiveAuthToken(),
         ...(payload.signal ? { signal: payload.signal } : {}),
@@ -1882,6 +1900,8 @@ export class TradeWebSocketClient {
     volume: number;
     sl: number;
     tp: number;
+    comment?: string;
+    magic?: number;
     requestId: string;
     clientOrderId: string;
     sessionScope: string;
@@ -1895,6 +1915,8 @@ export class TradeWebSocketClient {
       volume,
       sl,
       tp,
+      comment,
+      magic,
       requestId,
       clientOrderId,
       sessionScope,
@@ -1916,6 +1938,8 @@ export class TradeWebSocketClient {
       volume,
       ...(sl > 0 ? { sl } : {}),
       ...(tp > 0 ? { tp } : {}),
+      ...(comment !== undefined ? { comment } : {}),
+      ...(magic !== undefined ? { magic } : {}),
       clientOrderId,
       authToken: this.resolveActiveAuthToken(),
       timeoutMs: this.options.orderTimeoutMs,

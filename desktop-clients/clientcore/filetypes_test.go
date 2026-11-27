@@ -11,7 +11,7 @@ import (
 
 func TestLocalOrrnnStore_LegacyMetaMigratesToHiddenDir(t *testing.T) {
 	dc, baseDir := newTestLocalOrrnnClient(t)
-	expDir := filepath.Join(baseDir, "Experts")
+	expDir := filepath.Join(baseDir, "Algos")
 	if err := os.MkdirAll(expDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestLocalOrrnnStore_LegacyMetaMigratesToHiddenDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	saveBody, _ := json.Marshal(map[string]any{
-		"name": "trading bot", "folder": "Experts", "sourceOrrnn": "//@version=1\n// v2\n", "scriptId": "scr-new-2",
+		"name": "trading bot", "folder": "Algos", "sourceOrrnn": "//@version=1\n// v2\n", "scriptId": "scr-new-2",
 	})
 	saveRec := doLocalOrrnnReq(t, dc, http.MethodPost, "/__rtx5_local_orrnn/save", saveBody)
 	if saveRec.Code != http.StatusOK {
@@ -79,7 +79,7 @@ func TestLocalOrrnnStore_LegacyMetaMigratesToHiddenDir(t *testing.T) {
 	}
 
 	// Delete removes the new location.
-	delRec := doLocalOrrnnReq(t, dc, http.MethodDelete, "/__rtx5_local_orrnn/delete?folder=Experts&name=trading%20bot", nil)
+	delRec := doLocalOrrnnReq(t, dc, http.MethodDelete, "/__rtx5_local_orrnn/delete?folder=Algos&name=trading%20bot", nil)
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("DELETE status = %d, body = %s", delRec.Code, delRec.Body.String())
 	}
@@ -102,13 +102,13 @@ func TestFileTypeRegistrationPlan(t *testing.T) {
 		`Software\Classes\.orrnn|`:                           "RTX5.OrrnnSource",
 		`Software\Classes\.orrnn|PerceivedType`:              "text",
 		`Software\Classes\.orrnn|Content Type`:               "text/plain",
-		`Software\Classes\RTX5.OrrnnSource|`:                 "RTX5 Orrnn Source",
-		`Software\Classes\RTX5.OrrnnSource|FriendlyTypeName`: "RTX5 Orrnn Source",
-		`Software\Classes\RTX5.OrrnnSource\DefaultIcon|`:     filepath.Join(iconsDir, "orrnn.ico") + ",0",
+		`Software\Classes\RTX5.OrrnnSource|`:                 "RTX5 Source",
+		`Software\Classes\RTX5.OrrnnSource|FriendlyTypeName`: "RTX5 Source",
+		`Software\Classes\RTX5.OrrnnSource\DefaultIcon|`:     filepath.Join(iconsDir, "orrnn-v2.ico") + ",0",
 		`Software\Classes\.rx5|`:                             "RTX5.Rx5Program",
-		`Software\Classes\RTX5.Rx5Program|`:                  "RTX5 Compiled Program (.rx5)",
-		`Software\Classes\RTX5.Rx5Program|FriendlyTypeName`:  "RTX5 Compiled Program (.rx5)",
-		`Software\Classes\RTX5.Rx5Program\DefaultIcon|`:      filepath.Join(iconsDir, "rx5.ico") + ",0",
+		`Software\Classes\RTX5.Rx5Program|`:                  "RTX5 Program",
+		`Software\Classes\RTX5.Rx5Program|FriendlyTypeName`:  "RTX5 Program",
+		`Software\Classes\RTX5.Rx5Program\DefaultIcon|`:      filepath.Join(iconsDir, "rx5-v2.ico") + ",0",
 	}
 	for k, v := range want {
 		if got[k] != v {

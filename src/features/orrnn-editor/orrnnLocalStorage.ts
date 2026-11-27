@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 Orrnn */
 
 import { base64ToUint8, createScriptUuid, uint8ToBase64 } from './orrnnCompilerService';
-import { sha256Hex } from './orrnnRx5Codec';
+import { decodeAndVerifyRx5Async, sha256Hex } from './orrnnRx5Codec';
 import type { OrrnnScriptMode } from './orrnnTypes';
 
 export type LocalOrrnnFolder = 'Indicators' | 'Experts' | 'Strategies';
@@ -34,10 +34,22 @@ export interface LocalOrrnnDataInfo {
 export const LOCAL_ORRNN_CHANGED_EVENT = 'rtx:local-orrnn-changed';
 
 const BROWSER_STORAGE_KEY = 'rtx5.local.orrnn.scripts.v1';
+const BOT_SETTINGS_STORAGE_KEY = 'rtx5.local.orrnn.botSettings.v1';
 const LOCAL_ORRNN_ENDPOINT_BASE = '/__rtx5_local_orrnn';
 const WEB_DATA_DIR_LABEL = 'browser://localStorage';
 const OPEN_FOLDER_WEB_MESSAGE =
   'Local disk folder opening is available in RTX5 Desktop Terminal (files are stored in browser local storage here).';
+
+export interface PersistedLocalBotSettings {
+  scriptId: string;
+  symbol: string;
+  timeframe: string;
+  inputs: Record<string, number | boolean | string>;
+  allowLiveTrading: boolean;
+  visible: boolean;
+  allowedTimeframes?: string[]; // undefined or empty = all timeframes
+  updatedAt: string;
+}
 
 interface StoredBrowserOrrnnRecord {
   id: string;
@@ -68,6 +80,14 @@ export function folderForScriptMode(mode: OrrnnScriptMode): LocalOrrnnFolder {
     default:
       return 'Indicators';
   }
+}
+
+/**
+ * User-facing label for a local storage folder. The on-disk/persisted folder
+ * identifiers are kept unchanged for compatibility; only the label differs.
+ */
+export function localFolderDisplayName(folder: LocalOrrnnFolder): string {
+  return folder === 'Experts' ? 'Algos' : folder;
 }
 
 function modeForFolder(folder: LocalOrrnnFolder): OrrnnScriptMode {
@@ -489,5 +509,174 @@ export async function openLocalDataFolder(
       opened: false,
       message: err instanceof Error ? err.message : 'Failed to open local data folder',
     };
+  }
+}
+
+let botSettingsMemoryFallback: Record<string, PersistedLocalBotSettings> = {};
+
+function normalizeBotSettingsSymbol(symbol?: string): string {
+  return String(symbol || '').trim().toUpperCase();
+}
+
+function normalizeBotSettingsTimeframes(allowedTimeframes?: string[]): string[] | undefined {
+  if (!Array.isArray(allowedTimeframes) || allowedTimeframes.length === 0) return undefined;
+  const cleaned = allowedTimeframes
+    .map((tf) => String(tf || '').trim().toUpperCase())
+    .filter((tf) => tf.length > 0);
+  if (cleaned.length === 0) return undefined;
+  return Array.from(new Set(cleaned));
+}
+
+function clonePersistedBotSettings(entry: PersistedLocalBotSettings): PersistedLocalBotSettings {
+  const inputs: Record<string, number | boolean | string> = {};
+  if (entry.inputs && typeof entry.inputs === 'object') {
+    for (const [k, v] of Object.entries(entry.inputs)) {
+      if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') {
+        inputs[k] = v;
+      }
+    }
+  }
+  const allowedTimeframes = normalizeBotSettingsTimeframes(entry.allowedTimeframes);
+  return {
+    scriptId: String(entry.scriptId || '').trim(),
+    symbol: normalizeBotSettingsSymbol(entry.symbol),
+    timeframe: String(entry.timeframe || 'M1').trim().toUpperCase() || 'M1',
+    inputs,
+    allowLiveTrading: entry.allowLiveTrading !== false,
+    visible: entry.visible !== false,
+    ...(allowedTimeframes ? { allowedTimeframes } : {}),
+    updatedAt: typeof entry.updatedAt === 'string' && entry.updatedAt ? entry.updatedAt : new Date().toISOString(),
+  };
+}
+
+function isValidPersistedBotSettings(value: unknown): value is PersistedLocalBotSettings {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  return (
+    typeof rec.scriptId === 'string'
+    && rec.scriptId.trim().length > 0
+    && typeof rec.inputs === 'object'
+    && rec.inputs !== null
+    && !Array.isArray(rec.inputs)
+  );
+}
+
+function readBotSettingsMap(): Record<string, PersistedLocalBotSettings> {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(BOT_SETTINGS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const out: Record<string, PersistedLocalBotSettings> = {};
+      for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+        if (isValidPersistedBotSettings(val)) {
+          out[key] = clonePersistedBotSettings(val);
+        }
+      }
+      return out;
+    }
+  } catch {
+    // Fall back to in-memory map when localStorage is blocked or corrupted.
+  }
+  const copy: Record<string, PersistedLocalBotSettings> = {};
+  for (const [key, val] of Object.entries(botSettingsMemoryFallback)) {
+    copy[key] = clonePersistedBotSettings(val);
+  }
+  return copy;
+}
+
+function writeBotSettingsMap(map: Record<string, PersistedLocalBotSettings>): void {
+  const copy: Record<string, PersistedLocalBotSettings> = {};
+  for (const [key, val] of Object.entries(map)) {
+    copy[key] = clonePersistedBotSettings(val);
+  }
+  botSettingsMemoryFallback = copy;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(BOT_SETTINGS_STORAGE_KEY, JSON.stringify(copy));
+    }
+  } catch {
+    // Ignore quota or storage restriction errors; in-memory fallback remains intact.
+  }
+}
+
+export function loadPersistedBotSettings(
+  scriptId: string,
+  symbol?: string,
+): PersistedLocalBotSettings | null {
+  const sid = String(scriptId || '').trim();
+  if (!sid) return null;
+  const map = readBotSettingsMap();
+  const sym = normalizeBotSettingsSymbol(symbol);
+  if (sym) {
+    const exact = map[`${sid}::${sym}`];
+    if (exact) return clonePersistedBotSettings(exact);
+  }
+  const fallback = map[sid];
+  return fallback ? clonePersistedBotSettings(fallback) : null;
+}
+
+export function savePersistedBotSettings(settings: PersistedLocalBotSettings): void {
+  const sid = String(settings.scriptId || '').trim();
+  if (!sid) return;
+  const sym = normalizeBotSettingsSymbol(settings.symbol);
+  const key = sym ? `${sid}::${sym}` : sid;
+  const normalized = clonePersistedBotSettings({
+    ...settings,
+    scriptId: sid,
+    symbol: sym,
+    updatedAt: settings.updatedAt || new Date().toISOString(),
+  });
+  const map = readBotSettingsMap();
+  map[key] = normalized;
+  writeBotSettingsMap(map);
+}
+
+export function listPersistedBotSettings(): PersistedLocalBotSettings[] {
+  const map = readBotSettingsMap();
+  return Object.values(map)
+    .map(clonePersistedBotSettings)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function deletePersistedBotSettings(scriptId: string, symbol?: string): void {
+  const sid = String(scriptId || '').trim();
+  if (!sid) return;
+  const map = readBotSettingsMap();
+  const sym = normalizeBotSettingsSymbol(symbol);
+  let changed = false;
+  if (sym) {
+    const key = `${sid}::${sym}`;
+    if (Object.prototype.hasOwnProperty.call(map, key)) {
+      delete map[key];
+      changed = true;
+    }
+  } else {
+    if (Object.prototype.hasOwnProperty.call(map, sid)) {
+      delete map[sid];
+      changed = true;
+    }
+    const prefix = `${sid}::`;
+    for (const key of Object.keys(map)) {
+      if (key.startsWith(prefix)) {
+        delete map[key];
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    writeBotSettingsMap(map);
+  }
+}
+
+export async function decodeLocalRx5ManifestTitle(rx5Bytes: Uint8Array): Promise<string | null> {
+  if (!rx5Bytes || rx5Bytes.byteLength === 0) return null;
+  try {
+    const decoded = await decodeAndVerifyRx5Async(rx5Bytes, { rejectServerOnly: false });
+    const title = typeof decoded.manifest?.title === 'string' ? decoded.manifest.title.trim() : '';
+    return title || null;
+  } catch {
+    return null;
   }
 }

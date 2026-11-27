@@ -11,6 +11,11 @@ export {
   type IndicatorInputsDialogProps,
 } from './IndicatorInputsDialog';
 export {
+  StrategyPropertiesDialog,
+  type StrategyPropertiesDialogProps,
+  type StrategyPropertiesResult,
+} from './StrategyPropertiesDialog';
+export {
   OrrnnCompilerService,
   OrrnnWorkspaceSyncService,
   base64ToUint8,
@@ -77,9 +82,15 @@ export {
   readLocalRx5Bytes,
   deleteLocalOrrnnScript,
   openLocalDataFolder,
+  loadPersistedBotSettings,
+  savePersistedBotSettings,
+  listPersistedBotSettings,
+  deletePersistedBotSettings,
+  decodeLocalRx5ManifestTitle,
   type LocalOrrnnFolder,
   type LocalOrrnnScriptEntry,
   type LocalOrrnnDataInfo,
+  type PersistedLocalBotSettings,
 } from './orrnnLocalStorage';
 export {
   LocalAlgoRunnerManager,

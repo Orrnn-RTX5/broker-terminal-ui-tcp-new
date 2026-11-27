@@ -148,7 +148,7 @@ export const TesterOverviewTab: React.FC = () => {
   if (!report) {
     return (
       <div className="h-full flex items-center justify-center bg-[var(--bg-secondary)] p-4 text-[12px] text-[var(--text-tertiary)] italic">
-        Run a strategy backtest to view the MT5 performance overview and 30+ metrics.
+        Run a strategy backtest to view the performance overview and 30+ metrics.
       </div>
     );
   }

@@ -94,7 +94,7 @@ export const FITNESS_CRITERIA: readonly FitnessCriterionOption[] = [
   {
     value: 'complex_criterion_max',
     label: 'Complex Criterion max',
-    description: 'MT5 composite score combining profit, payoff, recovery, drawdown, and trade count.',
+    description: 'Composite score combining profit, payoff, recovery, drawdown, and trade count.',
   },
 ] as const;
 

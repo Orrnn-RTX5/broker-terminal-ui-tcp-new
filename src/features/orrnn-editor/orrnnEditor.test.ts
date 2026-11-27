@@ -53,6 +53,11 @@ import {
   type WorkspaceSyncDelta,
 } from './orrnnTypes';
 import { OrrnnAlgoVm, OrrnnIndicatorVm } from './orrnnVmCore';
+import {
+  parseRx5Manifest,
+  parseSetFileForManifestInputs,
+  serializeManifestInputsToSetFile,
+} from '../strategy-tester/services/setFileCodec';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -2119,5 +2124,127 @@ plot(close, title = "C")
     expect(editor.value).toContain('ta.supertrend');
     const hint = container.querySelector('[data-testid="orrnn-api-hint"]');
     expect(hint?.textContent).toContain('ta.supertrend(factor, atr_period)');
+  });
+
+  it('preserves input group/tooltip/unit metadata and minval/maxval/description aliases through RX5 CBOR and .set round-trip', () => {
+    const richSource = `//@orrnn=1
+algo("EA Input Metadata Parity", overlay = true)
+let start_lot = input.float(0.01, title = "Starting Lot", group = "Core Trading", tooltip = "Initial order volume", unit = "lots", min = 0.01, max = 5.0, step = 0.01)
+let pip_offset = input.float(0.00020, title = "Pip Offset", group = "Execution", description = "Offset in price units", unit = "price", minval = 0.00001, maxval = 0.05000, step = 0.00001)
+let tp_dist = input.float(0.00200, title = "Take Profit Distance", group = "Execution", unit = "price", min = 0.00005, max = 0.50000, step = 0.00005)
+let enable_trail = input.bool(true, title = "Enable Trailing", group = "Risk")
+let mode = input.enum("EMA", title = "MA Mode", options = ["SMA", "EMA", "LWMA"], group = "Indicators")
+let line_clr = input.color(color.blue, title = "Signal Color", group = "Visuals")
+let src = input.source(close, title = "Price Source", group = "Indicators")
+let label_note = input.string("London Session", title = "Order Comment", group = "Core Trading")
+plot(src, title = "Src", color = line_clr)
+`;
+    const compiled = compileOrrnnSource(richSource, { scriptId: 'ea_input_meta_parity' });
+    expect(compiled.ok).toBe(true);
+    expect(compiled.rx5Bytes).toBeDefined();
+    expect(compiled.manifest).toBeDefined();
+
+    // Verify through canonical RX5 CBOR decode
+    const decoded = decodeAndVerifyRx5(compiled.rx5Bytes!);
+    const lotInput = decoded.manifest.inputs.find((inp) => inp.id === 'start_lot');
+    expect(lotInput).toEqual({
+      id: 'start_lot',
+      title: 'Starting Lot',
+      type: 'float',
+      defval: 0.01,
+      min: 0.01,
+      max: 5.0,
+      step: 0.01,
+      optimizable: true,
+      group: 'Core Trading',
+      tooltip: 'Initial order volume',
+      unit: 'lots',
+    });
+
+    // Verify description -> tooltip and minval/maxval -> min/max aliases
+    const offsetInput = decoded.manifest.inputs.find((inp) => inp.id === 'pip_offset');
+    expect(offsetInput).toEqual({
+      id: 'pip_offset',
+      title: 'Pip Offset',
+      type: 'float',
+      defval: 0.0002,
+      min: 0.00001,
+      max: 0.05,
+      step: 0.00001,
+      optimizable: true,
+      group: 'Execution',
+      tooltip: 'Offset in price units',
+      unit: 'price',
+    });
+
+    // Verify Strategy Tester parseRx5Manifest also preserves group/tooltip/unit and source type
+    const testerManifest = parseRx5Manifest(compiled.rx5Bytes!);
+    const testerLot = testerManifest.inputs.find((inp) => inp.id === 'start_lot');
+    expect(testerLot?.group).toBe('Core Trading');
+    expect(testerLot?.tooltip).toBe('Initial order volume');
+    expect(testerLot?.unit).toBe('lots');
+    const testerSrc = testerManifest.inputs.find((inp) => inp.id === 'src');
+    expect(testerSrc?.type).toBe('source');
+    expect(testerSrc?.group).toBe('Indicators');
+
+    // Verify backward compatibility: script without group/tooltip/unit omits all three keys
+    const legacySource = `//@orrnn=1
+indicator("Legacy Inputs", overlay = true)
+let len = input.int(14, title = "Length", min = 2, max = 200, step = 1)
+plot(ta.sma(close, len), title = "SMA")
+`;
+    const legacyComp = compileOrrnnSource(legacySource, { scriptId: 'legacy_inputs' });
+    expect(legacyComp.ok && legacyComp.rx5Bytes).toBeTruthy();
+    const legacyDecoded = decodeAndVerifyRx5(legacyComp.rx5Bytes!);
+    const legacyLen = legacyDecoded.manifest.inputs[0];
+    expect(legacyLen.id).toBe('len');
+    expect('group' in legacyLen).toBe(false);
+    expect('tooltip' in legacyLen).toBe(false);
+    expect('unit' in legacyLen).toBe(false);
+
+    // Verify .set round-trip via serializeManifestInputsToSetFile + parseSetFileForManifestInputs
+    const initialValues: Record<string, number | boolean | string> = {
+      start_lot: 0.25,
+      pip_offset: 0.00020,
+      tp_dist: 0.00200,
+      enable_trail: false,
+      mode: 'LWMA',
+      line_clr: 'var(--info)',
+      src: 'hlc3',
+      label_note: 'NY Open Scalper',
+    };
+    const setText = serializeManifestInputsToSetFile(decoded.manifest.inputs, initialValues, {
+      title: 'EA Input Metadata Parity',
+      symbol: 'EURUSD',
+      timeframe: 'M15',
+      headerComment: 'RTX5 EA Properties Preset',
+    });
+    expect(setText).toContain('; RTX5 EA Properties Preset');
+    expect(setText).not.toContain('||');
+    expect(setText).toContain('pip_offset=0.0002');
+    expect(setText).toContain('tp_dist=0.002');
+    expect(setText).toContain('enable_trail=false');
+    expect(setText).toContain('mode=LWMA');
+    expect(setText).toContain('line_clr=var(--info)');
+    expect(setText).toContain('label_note=NY Open Scalper');
+
+    // Parse back with an extra unknown key and 5-decimal trailing-zero input
+    const parsedBack = parseSetFileForManifestInputs(
+      decoded.manifest.inputs,
+      `${setText}UnknownExtra=42\n`,
+    );
+    expect(parsedBack.appliedCount).toBe(8);
+    expect(parsedBack.unknownKeys).toEqual(['UnknownExtra']);
+    expect(parsedBack.warnings).toHaveLength(1);
+    expect(parsedBack.values).toEqual({
+      start_lot: 0.25,
+      pip_offset: 0.0002,
+      tp_dist: 0.002,
+      enable_trail: false,
+      mode: 'LWMA',
+      line_clr: 'var(--info)',
+      src: 'hlc3',
+      label_note: 'NY Open Scalper',
+    });
   });
 });

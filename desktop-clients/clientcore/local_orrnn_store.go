@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -26,13 +28,22 @@ const (
 	localOrrnnMaxOpenBytes = 1 << 20  // 1 MiB
 )
 
+const (
+	// localOrrnnAlgosFolder is the on-disk folder that holds automated bots (Algos).
+	localOrrnnAlgosFolder = "Algos"
+	// localOrrnnLegacyAlgosFolder is the pre-rename on-disk name of the bot folder.
+	// It is only used to migrate old installs and as a backwards-compatible wire
+	// alias for the folder query/body parameter; it is never created.
+	localOrrnnLegacyAlgosFolder = "Experts"
+)
+
 var allowedFolders = map[string]bool{
-	"Indicators": true,
-	"Experts":    true,
-	"Strategies": true,
+	"Indicators":          true,
+	localOrrnnAlgosFolder: true,
+	"Strategies":          true,
 }
 
-var localOrrnnFolderOrder = []string{"Indicators", "Experts", "Strategies"}
+var localOrrnnFolderOrder = []string{"Indicators", localOrrnnAlgosFolder, "Strategies"}
 
 type localOrrnnMeta struct {
 	ScriptID  string `json:"scriptId"`
@@ -73,7 +84,7 @@ func defaultLocalOrrnnMode(folder string) string {
 	switch folder {
 	case "Indicators":
 		return "indicator"
-	case "Experts":
+	case localOrrnnAlgosFolder:
 		return "algo"
 	case "Strategies":
 		return "strategy"
@@ -104,6 +115,10 @@ func (c *DesktopClient) ensureLocalOrrnnDirs() (string, error) {
 	if err := os.MkdirAll(baseDir, 0o755); err != nil {
 		return "", fmt.Errorf("create local orrnn base dir: %w", err)
 	}
+	// One-time (per process, per base dir) migration of the legacy bot folder
+	// into Algos. Must run before Algos is created so a legacy-only install is a
+	// cheap directory rename rather than a per-file merge.
+	ensureLocalOrrnnLegacyAlgosMigrated(baseDir)
 	for _, folder := range localOrrnnFolderOrder {
 		subDir := filepath.Join(baseDir, folder)
 		if err := os.MkdirAll(subDir, 0o755); err != nil {
@@ -115,10 +130,322 @@ func (c *DesktopClient) ensureLocalOrrnnDirs() (string, error) {
 
 func validateLocalOrrnnFolder(folder string) (string, error) {
 	f := strings.TrimSpace(folder)
+	if f == localOrrnnLegacyAlgosFolder {
+		// Backwards-compatible wire alias: older UI builds still send the legacy
+		// folder name. It always resolves to the Algos folder on disk.
+		f = localOrrnnAlgosFolder
+	}
 	if !allowedFolders[f] {
-		return "", fmt.Errorf("invalid folder %q: allowed folders are Indicators, Experts, Strategies", folder)
+		return "", fmt.Errorf("invalid folder %q: allowed folders are Indicators, Algos, Strategies", folder)
 	}
 	return f, nil
+}
+
+// localOrrnnLegacyAlgosMigration reports what migrateLocalOrrnnLegacyAlgosDir did.
+// Paths are relative to the legacy / Algos folder (e.g. "Bot.orrnn", ".meta/Bot.json").
+type localOrrnnLegacyAlgosMigration struct {
+	Renamed       bool     // legacy folder was renamed to Algos in one step
+	Moved         []string // entries moved into Algos during a merge
+	Conflicts     []string // entries left in the legacy folder (name already taken in Algos)
+	LegacyRemoved bool     // legacy folder no longer exists
+}
+
+var (
+	localOrrnnMigrateMu   sync.Mutex
+	localOrrnnMigratedDir = map[string]bool{}
+)
+
+// ensureLocalOrrnnLegacyAlgosMigrated runs the legacy bot folder migration at
+// most once per process for baseDir (retried on the next call if it errored).
+func ensureLocalOrrnnLegacyAlgosMigrated(baseDir string) {
+	key := filepath.Clean(baseDir)
+	localOrrnnMigrateMu.Lock()
+	defer localOrrnnMigrateMu.Unlock()
+	if localOrrnnMigratedDir[key] {
+		return
+	}
+	rep, err := migrateLocalOrrnnLegacyAlgosDir(key)
+	algosDir := filepath.Join(key, localOrrnnAlgosFolder)
+	legacyDir := filepath.Join(key, localOrrnnLegacyAlgosFolder)
+	if err != nil {
+		log.Printf("local orrnn: Algos folder migration failed (%s -> %s): %v", legacyDir, algosDir, err)
+		return
+	}
+	localOrrnnMigratedDir[key] = true
+	switch {
+	case rep.Renamed:
+		log.Printf("local orrnn: renamed legacy bot folder %s -> %s", legacyDir, algosDir)
+	case len(rep.Moved) > 0 || len(rep.Conflicts) > 0:
+		log.Printf("local orrnn: merged legacy bot folder into %s (%d moved, %d kept)", algosDir, len(rep.Moved), len(rep.Conflicts))
+	}
+	for _, rel := range rep.Conflicts {
+		log.Printf("local orrnn: kept %q in %s because a file with that name already exists in %s (not overwritten)", rel, legacyDir, algosDir)
+	}
+}
+
+// migrateLocalOrrnnLegacyAlgosDir moves <baseDir>/<legacy> into <baseDir>/Algos
+// without ever overwriting or deleting user data:
+//   - legacy missing                → no-op (idempotent).
+//   - legacy present, Algos missing → rename legacy → Algos (hidden .meta goes along).
+//   - both present                  → merge: each script (Name.orrnn, Name.rx5,
+//     Name.meta.json, .meta/Name.json) moves as a unit only if none of those names
+//     exist in Algos, so metadata stays paired with its source/binary. Other files
+//     move only when the destination name is free. Conflicts stay in legacy.
+//   - legacy (and its .meta) are removed only if they end up empty.
+func migrateLocalOrrnnLegacyAlgosDir(baseDir string) (localOrrnnLegacyAlgosMigration, error) {
+	var rep localOrrnnLegacyAlgosMigration
+	legacyDir := filepath.Join(baseDir, localOrrnnLegacyAlgosFolder)
+	algosDir := filepath.Join(baseDir, localOrrnnAlgosFolder)
+
+	lst, err := os.Lstat(legacyDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			rep.LegacyRemoved = true
+			return rep, nil
+		}
+		return rep, err
+	}
+	if !lst.IsDir() {
+		return rep, fmt.Errorf("legacy bot path %s is not a directory; left untouched", legacyDir)
+	}
+
+	ast, aerr := os.Lstat(algosDir)
+	switch {
+	case aerr != nil && os.IsNotExist(aerr):
+		if rerr := os.Rename(legacyDir, algosDir); rerr == nil {
+			rep.Renamed = true
+			rep.LegacyRemoved = true
+			return rep, nil
+		}
+		// Rename can fail if a file inside is open; fall back to a per-file merge.
+		if merr := os.MkdirAll(algosDir, 0o755); merr != nil {
+			return rep, merr
+		}
+	case aerr != nil:
+		return rep, aerr
+	case !ast.IsDir():
+		return rep, fmt.Errorf("%s exists and is not a directory", algosDir)
+	}
+
+	if err := mergeLocalOrrnnLegacyAlgosDir(legacyDir, algosDir, &rep); err != nil {
+		return rep, err
+	}
+	// os.Remove refuses to delete non-empty directories, so nothing is lost.
+	_ = os.Remove(filepath.Join(legacyDir, localOrrnnMetaDirName))
+	if rerr := os.Remove(legacyDir); rerr == nil {
+		rep.LegacyRemoved = true
+	}
+	return rep, nil
+}
+
+// localOrrnnScriptBaseFromFile returns the script base name for a script-related
+// file in a folder root (Name.orrnn, Name.rx5, Name.meta.json).
+func localOrrnnScriptBaseFromFile(name string) (string, bool) {
+	lower := strings.ToLower(name)
+	for _, suffix := range []string{localOrrnnLegacyMetaSuffix, ".orrnn", ".rx5"} {
+		if strings.HasSuffix(lower, suffix) && len(name) > len(suffix) {
+			return name[:len(name)-len(suffix)], true
+		}
+	}
+	return "", false
+}
+
+func localOrrnnPathExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
+// moveLocalOrrnnFileNoOverwrite moves a regular file only if dst does not exist.
+// It prefers hard-link + remove (atomic no-clobber); falls back to a checked rename.
+func moveLocalOrrnnFileNoOverwrite(src, dst string) (moved bool, err error) {
+	if localOrrnnPathExists(dst) {
+		return false, nil
+	}
+	if lerr := os.Link(src, dst); lerr == nil {
+		if rerr := os.Remove(src); rerr != nil {
+			// Both names now point at the same data; drop the new link so the
+			// original stays authoritative.
+			_ = os.Remove(dst)
+			return false, rerr
+		}
+		return true, nil
+	} else if os.IsExist(lerr) {
+		return false, nil
+	}
+	if localOrrnnPathExists(dst) {
+		return false, nil
+	}
+	if err := os.Rename(src, dst); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// moveLocalOrrnnEntryNoOverwrite moves a file or directory from src to dst
+// without overwriting. Directories that already exist at dst are merged
+// recursively; anything that collides is recorded as a conflict.
+func moveLocalOrrnnEntryNoOverwrite(src, dst, rel string, rep *localOrrnnLegacyAlgosMigration) error {
+	sst, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	dst2, derr := os.Lstat(dst)
+	if derr != nil && !os.IsNotExist(derr) {
+		return derr
+	}
+	if derr == nil {
+		if sst.IsDir() && dst2.IsDir() {
+			entries, rerr := os.ReadDir(src)
+			if rerr != nil {
+				return rerr
+			}
+			for _, e := range entries {
+				if err := moveLocalOrrnnEntryNoOverwrite(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name()), filepath.ToSlash(filepath.Join(rel, e.Name())), rep); err != nil {
+					return err
+				}
+			}
+			_ = os.Remove(src) // only succeeds when empty
+			return nil
+		}
+		rep.Conflicts = append(rep.Conflicts, rel)
+		return nil
+	}
+	if sst.IsDir() {
+		if err := os.Rename(src, dst); err != nil {
+			return err
+		}
+		rep.Moved = append(rep.Moved, rel)
+		return nil
+	}
+	moved, err := moveLocalOrrnnFileNoOverwrite(src, dst)
+	if err != nil {
+		return err
+	}
+	if moved {
+		rep.Moved = append(rep.Moved, rel)
+	} else {
+		rep.Conflicts = append(rep.Conflicts, rel)
+	}
+	return nil
+}
+
+func mergeLocalOrrnnLegacyAlgosDir(srcDir, dstDir string, rep *localOrrnnLegacyAlgosMigration) error {
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return err
+	}
+	srcMeta := filepath.Join(srcDir, localOrrnnMetaDirName)
+	dstMeta := filepath.Join(dstDir, localOrrnnMetaDirName)
+
+	// Group script-related files (root Name.orrnn / Name.rx5 / Name.meta.json and
+	// .meta/Name.json) by case-folded base name, using the real on-disk names.
+	type scriptGroup struct {
+		bases map[string]bool // distinct real-case base names
+		rels  []string        // real relative paths in srcDir
+	}
+	groups := make(map[string]*scriptGroup)
+	addToGroup := func(base, rel string) {
+		key := strings.ToLower(base)
+		g := groups[key]
+		if g == nil {
+			g = &scriptGroup{bases: make(map[string]bool)}
+			groups[key] = g
+		}
+		g.bases[base] = true
+		g.rels = append(g.rels, rel)
+	}
+
+	others := make([]string, 0)
+	for _, e := range entries {
+		name := e.Name()
+		if name == localOrrnnMetaDirName && e.IsDir() {
+			continue
+		}
+		if !e.IsDir() {
+			if base, ok := localOrrnnScriptBaseFromFile(name); ok {
+				addToGroup(base, name)
+				continue
+			}
+		}
+		others = append(others, name)
+	}
+	metaOthers := make([]string, 0)
+	if metaEntries, merr := os.ReadDir(srcMeta); merr == nil {
+		for _, e := range metaEntries {
+			name := e.Name()
+			if !e.IsDir() && strings.HasSuffix(strings.ToLower(name), ".json") && len(name) > len(".json") {
+				addToGroup(name[:len(name)-len(".json")], filepath.Join(localOrrnnMetaDirName, name))
+				continue
+			}
+			metaOthers = append(metaOthers, name)
+		}
+	} else if !os.IsNotExist(merr) {
+		return merr
+	}
+
+	keys := make([]string, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, key := range keys {
+		g := groups[key]
+		sort.Strings(g.rels)
+		// A script moves as a unit only if none of its names (any extension,
+		// including metadata) are already taken in Algos; otherwise metadata
+		// could end up paired with a different script.
+		conflict := false
+		for _, rel := range g.rels {
+			if localOrrnnPathExists(filepath.Join(dstDir, rel)) {
+				conflict = true
+			}
+		}
+		for base := range g.bases {
+			for _, rel := range []string{
+				base + ".orrnn",
+				base + ".rx5",
+				base + localOrrnnLegacyMetaSuffix,
+				filepath.Join(localOrrnnMetaDirName, base+".json"),
+			} {
+				if localOrrnnPathExists(filepath.Join(dstDir, rel)) {
+					conflict = true
+				}
+			}
+		}
+		if conflict {
+			for _, rel := range g.rels {
+				rep.Conflicts = append(rep.Conflicts, filepath.ToSlash(rel))
+			}
+			continue
+		}
+		for _, rel := range g.rels {
+			if strings.HasPrefix(rel, localOrrnnMetaDirName+string(filepath.Separator)) {
+				if err := ensureLocalOrrnnMetaDir(dstMeta); err != nil {
+					return err
+				}
+			}
+			if err := moveLocalOrrnnEntryNoOverwrite(filepath.Join(srcDir, rel), filepath.Join(dstDir, rel), filepath.ToSlash(rel), rep); err != nil {
+				return err
+			}
+		}
+	}
+
+	for _, name := range metaOthers {
+		if err := ensureLocalOrrnnMetaDir(dstMeta); err != nil {
+			return err
+		}
+		rel := filepath.Join(localOrrnnMetaDirName, name)
+		if err := moveLocalOrrnnEntryNoOverwrite(filepath.Join(srcDir, rel), filepath.Join(dstDir, rel), filepath.ToSlash(rel), rep); err != nil {
+			return err
+		}
+	}
+	for _, name := range others {
+		if err := moveLocalOrrnnEntryNoOverwrite(filepath.Join(srcDir, name), filepath.Join(dstDir, name), name, rep); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateLocalOrrnnNameChars(s string) error {
@@ -440,11 +767,14 @@ func (c *DesktopClient) handleLocalOrrnnInfo(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	algosDir := filepath.Join(baseDir, localOrrnnAlgosFolder)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"desktop":       true,
 		"dataDir":       baseDir,
 		"indicatorsDir": filepath.Join(baseDir, "Indicators"),
-		"expertsDir":    filepath.Join(baseDir, "Experts"),
+		"algosDir":      algosDir,
+		// expertsDir: legacy key kept for older UI builds; points at Algos.
+		"expertsDir":    algosDir,
 		"strategiesDir": filepath.Join(baseDir, "Strategies"),
 	})
 }
@@ -700,7 +1030,7 @@ func (c *DesktopClient) handleLocalOrrnnRx5(w http.ResponseWriter, r *http.Reque
 	c.localOrrnnMu.Lock()
 	defer c.localOrrnnMu.Unlock()
 
-	baseDir, err := c.resolveLocalOrrnnBaseDir()
+	baseDir, err := c.ensureLocalOrrnnDirs()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -753,7 +1083,7 @@ func (c *DesktopClient) handleLocalOrrnnDelete(w http.ResponseWriter, r *http.Re
 	c.localOrrnnMu.Lock()
 	defer c.localOrrnnMu.Unlock()
 
-	baseDir, err := c.resolveLocalOrrnnBaseDir()
+	baseDir, err := c.ensureLocalOrrnnDirs()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

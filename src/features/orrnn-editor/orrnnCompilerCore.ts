@@ -1843,16 +1843,32 @@ class Emitter {
       'input.enum': 'enum',
     };
     const inputType = typeMap[callName] ?? 'float';
+    const extractNumLit = (e: Expr): number | undefined => {
+      if (e.kind === 'lit' && typeof e.value === 'number' && !Number.isNaN(e.value)) {
+        return e.value;
+      }
+      if (e.kind === 'unary' && e.expr.kind === 'lit' && typeof e.expr.value === 'number' && !Number.isNaN(e.expr.value)) {
+        if (e.op === '-') return -e.expr.value;
+        if (e.op === '+') return e.expr.value;
+      }
+      return undefined;
+    };
+
     const defArg = args.find((a) => !a.name || a.name === 'defval')?.value;
     let defval: number | boolean | string = inputType === 'bool' ? false : inputType === 'int' || inputType === 'float' ? 0 : '';
     if (defArg?.kind === 'lit' && defArg.value !== null && !Number.isNaN(defArg.value)) {
       defval = defArg.value as number | boolean | string;
-    } else if (defArg?.kind === 'ident') {
-      defval = defArg.name;
     } else if (defArg) {
-      const colorToken = flattenCallee(defArg);
-      if (colorToken && KNOWN_COLOR_TOKENS[colorToken]) {
-        defval = KNOWN_COLOR_TOKENS[colorToken];
+      const numLit = extractNumLit(defArg);
+      if (numLit !== undefined) {
+        defval = numLit;
+      } else if (defArg.kind === 'ident') {
+        defval = defArg.name;
+      } else {
+        const colorToken = flattenCallee(defArg);
+        if (colorToken && KNOWN_COLOR_TOKENS[colorToken]) {
+          defval = KNOWN_COLOR_TOKENS[colorToken];
+        }
       }
     }
 
@@ -1861,26 +1877,44 @@ class Emitter {
     let max: number | undefined;
     let step: number | undefined;
     let options: string[] | undefined;
+    let group: string | undefined;
+    let tooltip: string | undefined;
+    let unit: string | undefined;
 
     for (const arg of args) {
       if (arg.name === 'title' && arg.value.kind === 'lit' && typeof arg.value.value === 'string') {
         title = arg.value.value;
-      } else if (arg.name === 'min' && arg.value.kind === 'lit' && typeof arg.value.value === 'number') {
-        min = arg.value.value;
-      } else if (arg.name === 'max' && arg.value.kind === 'lit' && typeof arg.value.value === 'number') {
-        max = arg.value.value;
-      } else if (arg.name === 'step' && arg.value.kind === 'lit' && typeof arg.value.value === 'number') {
-        step = arg.value.value;
+      } else if (arg.name === 'min' || arg.name === 'minval') {
+        const n = extractNumLit(arg.value);
+        if (n !== undefined) min = n;
+      } else if (arg.name === 'max' || arg.name === 'maxval') {
+        const n = extractNumLit(arg.value);
+        if (n !== undefined) max = n;
+      } else if (arg.name === 'step') {
+        const n = extractNumLit(arg.value);
+        if (n !== undefined) step = n;
       } else if (arg.name === 'options' && arg.value.kind === 'array') {
         options = arg.value.items
           .filter((item): item is Extract<Expr, { kind: 'lit' }> => item.kind === 'lit')
           .map((item) => String(item.value));
+      } else if (arg.name === 'group' && arg.value.kind === 'lit' && typeof arg.value.value === 'string') {
+        const trimmed = arg.value.value.trim();
+        if (trimmed.length > 0) group = trimmed;
+      } else if (arg.name === 'tooltip' && arg.value.kind === 'lit' && typeof arg.value.value === 'string') {
+        const trimmed = arg.value.value.trim();
+        if (trimmed.length > 0) tooltip = trimmed;
+      } else if (arg.name === 'description' && arg.value.kind === 'lit' && typeof arg.value.value === 'string') {
+        const trimmed = arg.value.value.trim();
+        if (trimmed.length > 0 && tooltip === undefined) tooltip = trimmed;
+      } else if (arg.name === 'unit' && arg.value.kind === 'lit' && typeof arg.value.value === 'string') {
+        const trimmed = arg.value.value.trim();
+        if (trimmed.length > 0) unit = trimmed;
       }
     }
 
     if (!this.inputSet.has(id)) {
       this.inputSet.add(id);
-      this.inputs.push({
+      const entry: Rx5ManifestInput = {
         id,
         title,
         type: inputType,
@@ -1890,7 +1924,11 @@ class Emitter {
         step,
         options,
         optimizable: inputType === 'int' || inputType === 'float',
-      });
+      };
+      if (group !== undefined) entry.group = group;
+      if (tooltip !== undefined) entry.tooltip = tooltip;
+      if (unit !== undefined) entry.unit = unit;
+      this.inputs.push(entry);
     }
     return defval;
   }

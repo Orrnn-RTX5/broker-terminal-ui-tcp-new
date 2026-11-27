@@ -35,7 +35,7 @@ interface ExpertItem {
 const CODE_BASE_DATA: CodeBaseItem[] = [
     { id: '1', name: 'Trend Master', category: 'Trend Indicators', date: '2025.12.10', author: 'TrendLab', description: 'Advanced trend following indicator for major pairs.' },
     { id: '2', name: 'Institutional Volume', category: 'Oscillators', date: '2025.11.28', author: 'PropDev', description: 'Volume analysis tool for detecting institutional flow.' },
-    { id: '3', name: 'Grid Manager Pro', category: 'Expert Advisors', date: '2025.11.15', author: 'AlgoTrader', description: 'Robust grid management system with risk controls.' },
+    { id: '3', name: 'Grid Manager Pro', category: 'Orrnn Algos', date: '2025.11.15', author: 'AlgoTrader', description: 'Robust grid management system with risk controls.' },
     { id: '4', name: 'News Filter API', category: 'Libraries', date: '2025.10.30', author: 'CoreDev', description: 'Integration library for economic calendar events.' },
     { id: '5', name: 'Fibonacci Auto-Plot', category: 'Scripts', date: '2025.10.12', author: 'ChartWizard', description: 'Automatically plots fib levels on current timeframe.' },
 ];
@@ -48,7 +48,7 @@ const ARTICLES_DATA: ArticleItem[] = [
 ];
 
 const EXPERTS_DATA: ExpertItem[] = [
-    { id: '1', name: 'Scalper Pro', description: 'High frequency scalping EA for EURUSD.', type: 'Advisor', rating: 4, date: '2026.01.05', price: '$199' },
+    { id: '1', name: 'Scalper Pro', description: 'High frequency scalping Algo for EURUSD.', type: 'Algo', rating: 4, date: '2026.01.05', price: '$199' },
     { id: '2', name: 'Golden Zone Indicator', description: 'Highlights premium and discount zones automatically.', type: 'Indicator', rating: 5, date: '2026.01.12', price: 'Free' },
     { id: '3', name: 'Trade Copier Local', description: 'Fast trade copying between RTX5 instances.', type: 'Service', rating: 5, date: '2025.12.20', price: '$49/mo' },
     { id: '4', name: 'Close All Orders', description: 'Utility script to close all open positions instantly.', type: 'Script', rating: 3, date: '2025.11.10', price: 'Free' },

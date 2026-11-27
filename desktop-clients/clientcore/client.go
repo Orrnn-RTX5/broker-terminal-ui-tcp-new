@@ -394,6 +394,13 @@ func Run(cfg AppConfig) {
 	// Per-user (HKCU) .orrnn/.rx5 Explorer icons + type names (best effort, never blocks/crashes).
 	if cfg.Kind == KindTerminal {
 		go registerRTX5FileTypes()
+		// Initialise the local Orrnn store at startup so the one-time legacy
+		// bot folder -> Algos migration runs before the UI lists scripts.
+		go func() {
+			if _, err := dc.ensureLocalOrrnnDirs(); err != nil {
+				log.Printf("local orrnn: store init failed: %v", err)
+			}
+		}()
 	}
 
 	// Refresh Broker directory cache asynchronously on startup (never blocking UI launch on :9100 dial!)

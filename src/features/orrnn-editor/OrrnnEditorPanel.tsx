@@ -33,6 +33,7 @@ import {
   type ChartIndicatorBridge,
   type IndicatorManager,
 } from '../../services/indicatorManager';
+import { useAppStore } from '../../store/useAppStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import {
   liveBotsService,
@@ -40,6 +41,10 @@ import {
   type LiveBotsService,
 } from '../live-bots/liveBotsService';
 import { IndicatorInputsDialog } from './IndicatorInputsDialog';
+import {
+  StrategyPropertiesDialog,
+  type StrategyPropertiesResult,
+} from './StrategyPropertiesDialog';
 import { localAlgoRunner, type LocalAttachedBotState } from './localAlgoRunner';
 import {
   extractCursorTokenContext,
@@ -58,8 +63,11 @@ import {
   deleteLocalOrrnnScript,
   folderForScriptMode,
   listLocalOrrnnScripts,
+  loadPersistedBotSettings,
+  localFolderDisplayName,
   openLocalDataFolder,
   saveLocalOrrnnScript,
+  savePersistedBotSettings,
   type LocalOrrnnScriptEntry,
 } from './orrnnLocalStorage';
 import { signRx5PackageBytes } from './orrnnRx5Sign';
@@ -358,8 +366,14 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
     () => localAlgoRunner.listAttachedBots(),
   );
   const algoTradingEnabled = useSettingsStore((state) => state.automation.enableStrategies);
+  const storePositions = useAppStore((state) => state.positions);
+  const storeTicks = useAppStore((state) => state.ticks);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [inputsDialogOpen, setInputsDialogOpen] = useState(false);
+  const [strategyPropsOpen, setStrategyPropsOpen] = useState(false);
+  const [strategyPropsSubmitting, setStrategyPropsSubmitting] = useState(false);
+  const [strategyPropsUnsafeWarning, setStrategyPropsUnsafeWarning] = useState<string | null>(null);
+  const [strategyPropsForceKey, setStrategyPropsForceKey] = useState<string | null>(null);
   const [inputOverridesByScript, setInputOverridesByScript] = useState<
     Record<string, Record<string, number | boolean | string>>
   >({});
@@ -645,7 +659,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
         });
         const folder = folderForScriptMode(result.manifest.mode);
         setStatusMessage(
-          `Compiled .rx5 & saved locally: ${folder}\\${activeScript.name}.rx5 (${pkgBytes.byteLength} B, ${result.compileTimeMs.toFixed(1)} ms)`,
+          `Compiled .rx5 & saved locally: ${localFolderDisplayName(folder)}\\${activeScript.name}.rx5 (${pkgBytes.byteLength} B, ${result.compileTimeMs.toFixed(1)} ms)`,
         );
         return compiledResult;
       }
@@ -685,7 +699,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
       updateActiveScript({ synced: true });
       const folder = folderForScriptMode(compiled.manifest.mode);
       setStatusMessage(
-        `Saved '${activeScript.name}' locally: ${folder}\\${activeScript.name}.orrnn + .rx5 (${pkg.rx5Sha256.slice(0, 12)})`,
+        `Saved '${activeScript.name}' locally: ${localFolderDisplayName(folder)}\\${activeScript.name}.orrnn + .rx5 (${pkg.rx5Sha256.slice(0, 12)})`,
       );
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : String(err));
@@ -832,6 +846,10 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
       for (const inp of compiled.manifest.inputs) {
         inputs[inp.id] = inp.defval;
       }
+      const persisted = loadPersistedBotSettings(activeScript.scriptId, targetSymbol);
+      if (persisted?.inputs) {
+        Object.assign(inputs, persisted.inputs);
+      }
       if (activeInputOverrides) {
         Object.assign(inputs, activeInputOverrides);
       }
@@ -855,7 +873,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
         );
       } else {
         setStatusMessage(
-          `Running '${activeScript.name}' locally on ${targetSymbol} ${targetTimeframe} (MT5 live execution active)`,
+          `Running '${activeScript.name}' locally on ${targetSymbol} ${targetTimeframe} (chart live execution active)`,
         );
       }
     } catch (err) {
@@ -1332,6 +1350,150 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
     toggleDiagExpanded,
   ]);
 
+  const activeChartTarget = useMemo(() => {
+    const target = getActiveChartCommandTarget(symbol, timeframe);
+    const bridge =
+      (target.targetContextId ? getChartIndicatorBridge(target.targetContextId) : null) ??
+      getActiveChartIndicatorBridge();
+    const activeContextId = target.targetContextId || bridge?.contextId || 'active-chart';
+    const activeSymbol =
+      (target.symbol || bridge?.getSymbol?.() || symbol || 'EURUSD').trim().toUpperCase() || 'EURUSD';
+    const activeTimeframe =
+      (target.timeframe || bridge?.getTimeframe?.() || timeframe || 'M1').trim() || 'M1';
+    return { activeContextId, activeSymbol, activeTimeframe };
+  }, [symbol, timeframe, strategyPropsOpen]);
+
+  const strategyOpenPositionsCount = useMemo(() => {
+    const sym = activeChartTarget.activeSymbol;
+    return storePositions.filter((pos) => String(pos.symbol || '').trim().toUpperCase() === sym).length;
+  }, [activeChartTarget.activeSymbol, storePositions]);
+
+  const strategyAvailableSymbols = useMemo(() => {
+    const keys = Object.keys(storeTicks || {});
+    return keys.length > 0 ? keys : undefined;
+  }, [storeTicks]);
+
+  const strategyPersistedSettings = useMemo(() => {
+    if (!activeScript || !strategyPropsOpen) return null;
+    return loadPersistedBotSettings(activeScript.scriptId, activeChartTarget.activeSymbol);
+  }, [activeChartTarget.activeSymbol, activeScript, strategyPropsOpen]);
+
+  const strategyAttachedBot = useMemo(() => {
+    if (!activeScript || !strategyPropsOpen) return null;
+    const byChart = localAlgoRunner.getAttachedBot(
+      activeChartTarget.activeContextId,
+      activeChartTarget.activeSymbol,
+    );
+    if (byChart && byChart.scriptId === activeScript.scriptId) return byChart;
+    const byContext = localAlgoRunner.getAttachedBot(activeChartTarget.activeContextId);
+    if (byContext && byContext.scriptId === activeScript.scriptId) return byContext;
+    return null;
+  }, [
+    activeChartTarget.activeContextId,
+    activeChartTarget.activeSymbol,
+    activeScript,
+    localAttachedBots,
+    strategyPropsOpen,
+  ]);
+
+  const strategyInitialValues = useMemo(() => {
+    const merged: Record<string, number | boolean | string> = {};
+    if (compiledManifest) {
+      for (const inp of compiledManifest.inputs) {
+        merged[inp.id] = inp.defval;
+      }
+    }
+    if (strategyPersistedSettings?.inputs) {
+      Object.assign(merged, strategyPersistedSettings.inputs);
+    }
+    if (strategyAttachedBot?.inputs) {
+      Object.assign(merged, strategyAttachedBot.inputs);
+    }
+    if (activeInputOverrides) {
+      Object.assign(merged, activeInputOverrides);
+    }
+    return merged;
+  }, [activeInputOverrides, compiledManifest, strategyAttachedBot, strategyPersistedSettings]);
+
+  const handleStrategyPropertiesConfirm = useCallback(
+    async (payload: StrategyPropertiesResult) => {
+      if (!activeScript) return;
+      setStrategyPropsSubmitting(true);
+      try {
+        const target = getActiveChartCommandTarget(symbol, timeframe);
+        const bridge =
+          (target.targetContextId ? getChartIndicatorBridge(target.targetContextId) : null) ??
+          getActiveChartIndicatorBridge();
+        const activeContextId = target.targetContextId || bridge?.contextId || 'active-chart';
+        const activeSymbol =
+          (target.symbol || bridge?.getSymbol?.() || symbol || 'EURUSD').trim().toUpperCase() || 'EURUSD';
+        const activeTimeframe =
+          (target.timeframe || bridge?.getTimeframe?.() || timeframe || 'M1').trim() || 'M1';
+
+        const attachedOnChart =
+          localAlgoRunner.getAttachedBot(activeContextId, activeSymbol) ??
+          localAlgoRunner.getAttachedBot(activeContextId);
+        const isSameScriptAttached = attachedOnChart?.scriptId === activeScript.scriptId;
+
+        if (isSameScriptAttached && attachedOnChart) {
+          const submissionKey = JSON.stringify(payload.inputs);
+          const forceApply = strategyPropsForceKey === submissionKey;
+          const updateRes = await localAlgoRunner.updateBotInputs(
+            attachedOnChart.botKey,
+            payload.inputs,
+            {
+              symbol: activeSymbol,
+              allowLiveTrading: payload.allowLiveTrading,
+              visible: payload.visible,
+              allowedTimeframes: payload.allowedTimeframes,
+              forceApplyWithOpenPositions: forceApply,
+            },
+          );
+          if (!updateRes.ok) {
+            if (updateRes.unsafeReasons && updateRes.unsafeReasons.length > 0 && !forceApply) {
+              setStrategyPropsForceKey(submissionKey);
+              setStrategyPropsUnsafeWarning(
+                `${updateRes.unsafeReasons.join('; ')} — Click OK again to confirm and apply.`,
+              );
+              return;
+            }
+            setStatusMessage(updateRes.error ?? 'Failed to update local bot inputs');
+            return;
+          }
+        }
+
+        setInputOverridesByScript((prev) => ({
+          ...prev,
+          [activeScript.scriptId]: payload.inputs,
+        }));
+        setVisibleOnChart(payload.visible);
+        savePersistedBotSettings({
+          scriptId: activeScript.scriptId,
+          symbol: activeSymbol,
+          timeframe: activeTimeframe,
+          inputs: payload.inputs,
+          allowLiveTrading: payload.allowLiveTrading,
+          visible: payload.visible,
+          ...(payload.allowedTimeframes.length > 0
+            ? { allowedTimeframes: payload.allowedTimeframes }
+            : {}),
+          updatedAt: new Date().toISOString(),
+        });
+        setStatusMessage(
+          isSameScriptAttached
+            ? `Updated running strategy inputs for '${activeScript.name}' (${activeSymbol} ${activeTimeframe})`
+            : `Saved strategy inputs for '${activeScript.name}' (${activeSymbol} ${activeTimeframe})`,
+        );
+        setStrategyPropsUnsafeWarning(null);
+        setStrategyPropsForceKey(null);
+        setStrategyPropsOpen(false);
+      } finally {
+        setStrategyPropsSubmitting(false);
+      }
+    },
+    [activeScript, strategyPropsForceKey, symbol, timeframe],
+  );
+
   return (
     <div
       data-testid="orrnn-editor-panel"
@@ -1363,7 +1525,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
           {activeLocalBot && (
             <span
               data-testid="orrnn-local-bot-badge"
-              title={tr('Local MT5 bot attached to chart')}
+              title={tr('Local chart bot attached to chart')}
               className={`inline-flex items-center gap-1 rounded-[var(--radius-sm)] border px-2 py-0.5 text-[10px] font-medium ${
                 algoTradingEnabled
                   ? 'border-[var(--color-profit)] bg-[var(--color-profit-dimmer)] text-[var(--color-profit)]'
@@ -1446,7 +1608,15 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
             type="button"
             onClick={async () => {
               const res = activeScript?.lastCompile?.ok ? activeScript.lastCompile : await runCompile();
-              if (res?.ok && res.manifest) setInputsDialogOpen(true);
+              if (res?.ok && res.manifest) {
+                if (res.manifest.mode === 'algo' || activeScriptMode === 'algo') {
+                  setStrategyPropsUnsafeWarning(null);
+                  setStrategyPropsForceKey(null);
+                  setStrategyPropsOpen(true);
+                } else {
+                  setInputsDialogOpen(true);
+                }
+              }
             }}
             className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-tertiary)]"
           >
@@ -1479,7 +1649,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
             <button
               type="button"
               data-testid="orrnn-run-local-btn"
-              title={tr('Run signed .rx5 locally on active chart (MT5 mode, zero server upload)')}
+              title={tr('Run signed .rx5 locally on active chart (chart mode, zero server upload)')}
               onClick={() => void handleRunLocalBot()}
               disabled={isAttachingLocal}
               className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-profit)] bg-[var(--color-profit-dimmer)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-quaternary)] disabled:opacity-50"
@@ -1489,7 +1659,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
               ) : (
                 <Play className="h-3.5 w-3.5 text-[var(--color-profit)]" aria-hidden="true" />
               )}
-              {tr('Run Local (MT5)')}
+              {tr('Run Local (Chart)')}
             </button>
           )}
 
@@ -1862,6 +2032,40 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
           void handleApplyToChart(inputs, visible, nextScope);
         }}
         onClose={() => setInputsDialogOpen(false)}
+      />
+
+      <StrategyPropertiesDialog
+        isOpen={strategyPropsOpen}
+        manifest={compiledManifest}
+        scriptName={activeScript?.name}
+        symbol={activeChartTarget.activeSymbol}
+        timeframe={activeChartTarget.activeTimeframe}
+        mode={strategyAttachedBot ? 'edit' : 'attach'}
+        initialValues={strategyInitialValues}
+        initialAllowLiveTrading={
+          strategyAttachedBot?.allowLiveTrading ??
+          strategyPersistedSettings?.allowLiveTrading ??
+          true
+        }
+        initialVisible={
+          strategyAttachedBot?.visible ??
+          strategyPersistedSettings?.visible ??
+          visibleOnChart
+        }
+        initialAllowedTimeframes={
+          strategyAttachedBot?.allowedTimeframes ??
+          strategyPersistedSettings?.allowedTimeframes
+        }
+        openPositionsCount={strategyOpenPositionsCount}
+        availableSymbols={strategyAvailableSymbols}
+        unsafeChangeWarning={strategyPropsUnsafeWarning}
+        isSubmitting={strategyPropsSubmitting}
+        onConfirm={handleStrategyPropertiesConfirm}
+        onClose={() => {
+          setStrategyPropsOpen(false);
+          setStrategyPropsUnsafeWarning(null);
+          setStrategyPropsForceKey(null);
+        }}
       />
     </div>
   );

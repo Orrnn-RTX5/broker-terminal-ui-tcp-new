@@ -1,5 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
   Download,
   FolderOpen,
   RotateCcw,
@@ -11,6 +13,49 @@ import type { TesterInputEntry, TesterInputValue } from '../types';
 
 export interface TesterInputsTabProps {
   onDownloadSet?: (content: string, filename: string) => void;
+}
+
+type TesterInputSection =
+  | { kind: 'single'; entry: TesterInputEntry }
+  | { kind: 'group'; groupName: string; entries: TesterInputEntry[] };
+
+function resolveEntryGroup(entry: TesterInputEntry): string | undefined {
+  const raw = (entry.group ?? entry.def.group ?? '').trim();
+  return raw || undefined;
+}
+
+function resolveEntryTooltip(entry: TesterInputEntry): string | undefined {
+  const raw = (entry.tooltip ?? entry.def.tooltip ?? '').trim();
+  return raw || undefined;
+}
+
+function resolveEntryUnit(entry: TesterInputEntry): string | undefined {
+  const raw = (entry.unit ?? entry.def.unit ?? '').trim();
+  return raw || undefined;
+}
+
+function buildTesterInputSections(entries: readonly TesterInputEntry[]): TesterInputSection[] {
+  const sections: TesterInputSection[] = [];
+  const groupIdxByName = new Map<string, number>();
+
+  for (const entry of entries) {
+    const groupName = resolveEntryGroup(entry);
+    if (!groupName) {
+      sections.push({ kind: 'single', entry });
+      continue;
+    }
+    const existingIdx = groupIdxByName.get(groupName);
+    if (existingIdx !== undefined) {
+      const section = sections[existingIdx];
+      if (section.kind === 'group') {
+        section.entries.push(entry);
+      }
+    } else {
+      groupIdxByName.set(groupName, sections.length);
+      sections.push({ kind: 'group', groupName, entries: [entry] });
+    }
+  }
+  return sections;
 }
 
 export const TesterInputsTab: React.FC<TesterInputsTabProps> = ({ onDownloadSet }) => {
@@ -27,6 +72,7 @@ export const TesterInputsTab: React.FC<TesterInputsTabProps> = ({ onDownloadSet 
 
   const [query, setQuery] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const setFileRef = useRef<HTMLInputElement>(null);
   const rx5FileRef = useRef<HTMLInputElement>(null);
 
@@ -38,9 +84,12 @@ export const TesterInputsTab: React.FC<TesterInputsTabProps> = ({ onDownloadSet 
     if (!q) return list;
     return list.filter((entry) => {
       const title = (entry.def.title ?? '').toLowerCase();
-      return entry.def.id.toLowerCase().includes(q) || title.includes(q);
+      const group = (resolveEntryGroup(entry) ?? '').toLowerCase();
+      return entry.def.id.toLowerCase().includes(q) || title.includes(q) || group.includes(q);
     });
   }, [inputs, query]);
+
+  const sections = useMemo(() => buildTesterInputSections(entries), [entries]);
 
   const handleImportSet = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -91,11 +140,13 @@ export const TesterInputsTab: React.FC<TesterInputsTabProps> = ({ onDownloadSet 
 
   const renderValueControl = (entry: TesterInputEntry) => {
     const { def, value } = entry;
+    const unit = resolveEntryUnit(entry);
     const baseInputCls =
-      'h-6 w-full rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-primary)] px-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--color-info)] disabled:opacity-50';
+      'h-6 w-full min-w-0 flex-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-primary)] px-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--color-info)] disabled:opacity-50';
 
+    let control: React.ReactNode;
     if (def.type === 'bool') {
-      return (
+      control = (
         <input
           type="checkbox"
           aria-label={def.title ?? def.id}
@@ -105,10 +156,8 @@ export const TesterInputsTab: React.FC<TesterInputsTabProps> = ({ onDownloadSet 
           className="h-3.5 w-3.5 accent-[var(--color-info)]"
         />
       );
-    }
-
-    if (def.type === 'enum' && def.options && def.options.length > 0) {
-      return (
+    } else if (def.type === 'enum' && def.options && def.options.length > 0) {
+      control = (
         <select
           aria-label={def.title ?? def.id}
           value={String(value)}
@@ -123,10 +172,8 @@ export const TesterInputsTab: React.FC<TesterInputsTabProps> = ({ onDownloadSet 
           ))}
         </select>
       );
-    }
-
-    if (def.type === 'int' || def.type === 'float') {
-      return (
+    } else if (def.type === 'int' || def.type === 'float') {
+      control = (
         <input
           type="number"
           aria-label={def.title ?? def.id}
@@ -144,17 +191,30 @@ export const TesterInputsTab: React.FC<TesterInputsTabProps> = ({ onDownloadSet 
           className={`${baseInputCls} font-mono text-center`}
         />
       );
+    } else {
+      control = (
+        <input
+          type="text"
+          aria-label={def.title ?? def.id}
+          value={String(value)}
+          disabled={isRunning}
+          onChange={(e) => setInputValue(def.id, e.target.value)}
+          className={`${baseInputCls} font-mono`}
+        />
+      );
     }
 
+    if (!unit) return control;
     return (
-      <input
-        type="text"
-        aria-label={def.title ?? def.id}
-        value={String(value)}
-        disabled={isRunning}
-        onChange={(e) => setInputValue(def.id, e.target.value)}
-        className={`${baseInputCls} font-mono`}
-      />
+      <div className="flex items-center justify-center gap-1">
+        {control}
+        <span
+          data-testid={`tester-input-unit-${def.id}`}
+          className="shrink-0 text-[11px] text-[var(--text-tertiary)]"
+        >
+          {unit}
+        </span>
+      </div>
     );
   };
 
@@ -293,46 +353,93 @@ export const TesterInputsTab: React.FC<TesterInputsTabProps> = ({ onDownloadSet 
                 </td>
               </tr>
             ) : (
-              entries.map((entry, idx) => {
-                const canOpt =
-                  entry.def.optimizable &&
-                  (entry.def.type === 'int' || entry.def.type === 'float');
-                return (
-                  <tr
-                    key={entry.def.id}
-                    data-row-parity={idx % 2 === 0 ? 'odd' : 'even'}
-                    className="rtx-trade-row h-[30px]"
-                  >
-                    <td className="px-2">
-                      <input
-                        type="checkbox"
-                        aria-label={`Optimize ${entry.def.id}`}
-                        checked={entry.optimize}
-                        disabled={!canOpt || isRunning}
-                        onChange={(e) =>
-                          updateInputRange(entry.def.id, { optimize: e.target.checked })
-                        }
-                        className="h-3.5 w-3.5 accent-[var(--color-info)] disabled:opacity-40"
-                      />
-                    </td>
-                    <td className="px-3 text-left font-medium text-[var(--text-primary)]">
-                      <div>{entry.def.title || entry.def.id}</div>
-                      {entry.def.title && entry.def.title !== entry.def.id && (
-                        <div className="text-[10px] font-mono text-[var(--text-tertiary)]">
-                          {entry.def.id}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-2 font-mono text-[11px] text-[var(--text-secondary)]">
-                      {entry.def.type}
-                    </td>
-                    <td className="px-2">{renderValueControl(entry)}</td>
-                    <td className="px-2">{renderRangeCell(entry, 'start')}</td>
-                    <td className="px-2">{renderRangeCell(entry, 'step')}</td>
-                    <td className="px-2">{renderRangeCell(entry, 'stop')}</td>
-                  </tr>
-                );
-              })
+              (() => {
+                let rowIdx = 0;
+                const renderEntryRow = (entry: TesterInputEntry, indented: boolean) => {
+                  const idx = rowIdx++;
+                  const canOpt =
+                    entry.def.optimizable &&
+                    (entry.def.type === 'int' || entry.def.type === 'float');
+                  const tooltip = resolveEntryTooltip(entry);
+                  return (
+                    <tr
+                      key={entry.def.id}
+                      data-row-parity={idx % 2 === 0 ? 'odd' : 'even'}
+                      className="rtx-trade-row h-[30px]"
+                    >
+                      <td className="px-2">
+                        <input
+                          type="checkbox"
+                          aria-label={`Optimize ${entry.def.id}`}
+                          checked={entry.optimize}
+                          disabled={!canOpt || isRunning}
+                          onChange={(e) =>
+                            updateInputRange(entry.def.id, { optimize: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 accent-[var(--color-info)] disabled:opacity-40"
+                        />
+                      </td>
+                      <td
+                        title={tooltip}
+                        className={`${indented ? 'pl-6 pr-3' : 'px-3'} text-left font-medium text-[var(--text-primary)]`}
+                      >
+                        <div title={tooltip}>{entry.def.title || entry.def.id}</div>
+                        {entry.def.title && entry.def.title !== entry.def.id && (
+                          <div className="text-[10px] font-mono text-[var(--text-tertiary)]">
+                            {entry.def.id}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-2 font-mono text-[11px] text-[var(--text-secondary)]">
+                        {entry.def.type}
+                      </td>
+                      <td className="px-2">{renderValueControl(entry)}</td>
+                      <td className="px-2">{renderRangeCell(entry, 'start')}</td>
+                      <td className="px-2">{renderRangeCell(entry, 'step')}</td>
+                      <td className="px-2">{renderRangeCell(entry, 'stop')}</td>
+                    </tr>
+                  );
+                };
+
+                return sections.map((section) => {
+                  if (section.kind === 'single') {
+                    return renderEntryRow(section.entry, false);
+                  }
+                  const isCollapsed = Boolean(collapsedGroups[section.groupName]);
+                  return (
+                    <React.Fragment key={`group-${section.groupName}`}>
+                      <tr
+                        data-testid={`tester-input-group-row-${section.groupName}`}
+                        className="border-b border-[var(--border-primary)] bg-[var(--bg-tertiary)]"
+                      >
+                        <td colSpan={7} className="p-0 text-left">
+                          <button
+                            type="button"
+                            aria-expanded={!isCollapsed}
+                            data-testid={`tester-input-group-toggle-${section.groupName}`}
+                            onClick={() =>
+                              setCollapsedGroups((prev) => ({
+                                ...prev,
+                                [section.groupName]: !prev[section.groupName],
+                              }))
+                            }
+                            className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)] hover:bg-[var(--bg-quaternary)] hover:text-[var(--text-primary)]"
+                          >
+                            {isCollapsed ? (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            )}
+                            <span>{section.groupName}</span>
+                          </button>
+                        </td>
+                      </tr>
+                      {!isCollapsed &&
+                        section.entries.map((entry) => renderEntryRow(entry, true))}
+                    </React.Fragment>
+                  );
+                });
+              })()
             )}
           </tbody>
         </table>

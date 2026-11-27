@@ -40,6 +40,32 @@ export interface ApplySetResult {
   readonly warnings: readonly string[];
 }
 
+export interface SerializeSetFileMeta {
+  scriptTitle?: string;
+  symbol?: string;
+  timeframe?: string;
+  headerComment?: string;
+  includeOptimizationRanges?: boolean;
+}
+
+export type ManifestInputLike = Omit<TesterInputDef, 'optimizable'> & {
+  readonly optimizable?: boolean;
+};
+
+export interface ManifestSetSerializeMeta {
+  title?: string;
+  symbol?: string;
+  timeframe?: string;
+  headerComment?: string;
+}
+
+export interface ParsedManifestSetResult {
+  readonly values: Record<string, number | boolean | string>;
+  readonly appliedCount: number;
+  readonly unknownKeys: string[];
+  readonly warnings: string[];
+}
+
 const RX5_MAGIC_0 = 0x52; // 'R'
 const RX5_MAGIC_1 = 0x58; // 'X'
 const RX5_MAGIC_2 = 0x35; // '5'
@@ -68,6 +94,9 @@ export function createDefaultInputEntry(def: TesterInputDef): TesterInputEntry {
     ...(step !== undefined ? { step } : {}),
     ...(stop !== undefined ? { stop } : {}),
     optimize: false,
+    ...(def.group !== undefined ? { group: def.group } : {}),
+    ...(def.tooltip !== undefined ? { tooltip: def.tooltip } : {}),
+    ...(def.unit !== undefined ? { unit: def.unit } : {}),
   };
 }
 
@@ -198,6 +227,7 @@ export function coerceInputValue(def: TesterInputDef, raw: TesterInputValue): Te
     case 'string':
     case 'symbol':
     case 'timeframe':
+    case 'source':
     case 'color':
     default:
       return String(raw);
@@ -239,35 +269,115 @@ export function applySetToInputs(
   return { nextInputs, appliedCount, unknownKeys, warnings };
 }
 
+function formatSetNumericValue(value: number): string {
+  if (!Number.isFinite(value) || Object.is(value, -0)) return '0';
+  const asStr = String(value);
+  if (!asStr.includes('e') && !asStr.includes('E')) {
+    return asStr;
+  }
+  const abs = Math.abs(value);
+  if (abs > 0 && abs < 1e-6 && abs >= 1e-12) {
+    return value.toFixed(12).replace(/0+$/, '').replace(/\.$/, '');
+  }
+  return asStr;
+}
+
 export function serializeSetFile(
   inputs: Record<string, TesterInputEntry>,
-  meta?: { scriptTitle?: string; symbol?: string; timeframe?: string },
+  meta?: SerializeSetFileMeta,
 ): string {
-  const lines: string[] = [
-    '; RTX5 Orrnn Strategy Tester Parameter Set',
-  ];
+  const rawHeader = meta?.headerComment?.trim() || 'RTX5 Orrnn Strategy Tester Parameter Set';
+  const headerLine = rawHeader.startsWith(';') || rawHeader.startsWith('#') ? rawHeader : `; ${rawHeader}`;
+  const lines: string[] = [headerLine];
   if (meta?.scriptTitle) lines.push(`; Script: ${meta.scriptTitle}`);
   if (meta?.symbol || meta?.timeframe) {
     lines.push(`; Market: ${[meta.symbol, meta.timeframe].filter(Boolean).join(' ')}`);
   }
 
+  const includeOptimizationRanges = meta?.includeOptimizationRanges ?? true;
   const keys = Object.keys(inputs);
   for (const key of keys) {
     const entry = inputs[key];
     if (!entry) continue;
     const isNumeric = entry.def.type === 'int' || entry.def.type === 'float';
-    if (isNumeric && (entry.def.optimizable || entry.start !== undefined || entry.step !== undefined || entry.stop !== undefined || entry.optimize)) {
-      const start = entry.start ?? entry.value;
+    const formattedValue =
+      typeof entry.value === 'number' ? formatSetNumericValue(entry.value) : String(entry.value);
+    if (
+      includeOptimizationRanges &&
+      isNumeric &&
+      (entry.def.optimizable ||
+        entry.start !== undefined ||
+        entry.step !== undefined ||
+        entry.stop !== undefined ||
+        entry.optimize)
+    ) {
+      const start = entry.start ?? (typeof entry.value === 'number' ? entry.value : Number(entry.value));
       const step = entry.step ?? (entry.def.type === 'int' ? 1 : 0.01);
-      const stop = entry.stop ?? entry.value;
+      const stop = entry.stop ?? (typeof entry.value === 'number' ? entry.value : Number(entry.value));
       const optFlag = entry.optimize ? 'Y' : 'N';
-      lines.push(`${key}=${String(entry.value)}||${String(start)}||${String(step)}||${String(stop)}||${optFlag}`);
+      lines.push(
+        `${key}=${formattedValue}||${formatSetNumericValue(start)}||${formatSetNumericValue(step)}||${formatSetNumericValue(stop)}||${optFlag}`,
+      );
     } else {
-      lines.push(`${key}=${String(entry.value)}`);
+      lines.push(`${key}=${formattedValue}`);
     }
   }
 
   return lines.join('\n') + '\n';
+}
+
+export function serializeManifestInputsToSetFile(
+  manifestInputs: readonly ManifestInputLike[],
+  values: Readonly<Record<string, number | boolean | string>>,
+  meta?: ManifestSetSerializeMeta,
+): string {
+  const entries: Record<string, TesterInputEntry> = {};
+  for (const input of manifestInputs) {
+    const def: TesterInputDef = {
+      ...input,
+      optimizable: Boolean(input.optimizable),
+    };
+    const rawVal = Object.prototype.hasOwnProperty.call(values, def.id) ? values[def.id] : def.defval;
+    const coerced = coerceInputValue(def, rawVal);
+    entries[def.id] = {
+      ...createDefaultInputEntry(def),
+      value: coerced,
+    };
+  }
+  return serializeSetFile(entries, {
+    scriptTitle: meta?.title,
+    symbol: meta?.symbol,
+    timeframe: meta?.timeframe,
+    headerComment: meta?.headerComment ?? 'RTX5 Orrnn Script Parameter Set',
+    includeOptimizationRanges: false,
+  });
+}
+
+export function parseSetFileForManifestInputs(
+  manifestInputs: readonly ManifestInputLike[],
+  rawText: string,
+): ParsedManifestSetResult {
+  const baseEntries: Record<string, TesterInputEntry> = {};
+  for (const input of manifestInputs) {
+    const def: TesterInputDef = {
+      ...input,
+      optimizable: Boolean(input.optimizable),
+    };
+    baseEntries[def.id] = createDefaultInputEntry(def);
+  }
+  const parsed = parseSetFile(rawText);
+  const applied = applySetToInputs(baseEntries, parsed);
+  const values: Record<string, number | boolean | string> = {};
+  for (const input of manifestInputs) {
+    const entry = applied.nextInputs[input.id];
+    values[input.id] = entry ? entry.value : input.defval;
+  }
+  return {
+    values,
+    appliedCount: applied.appliedCount,
+    unknownKeys: [...applied.unknownKeys],
+    warnings: [...applied.warnings],
+  };
 }
 
 function readFloat16(bits: number): number {
@@ -414,6 +524,7 @@ const VALID_INPUT_TYPES = new Set<TesterInputFieldType>([
   'enum',
   'symbol',
   'timeframe',
+  'source',
   'color',
 ]);
 
@@ -431,6 +542,9 @@ function normalizeManifestInput(raw: unknown): TesterInputDef | null {
   const max = typeof r.max === 'number' && Number.isFinite(r.max) ? r.max : undefined;
   const step = typeof r.step === 'number' && Number.isFinite(r.step) ? r.step : undefined;
   const options = Array.isArray(r.options) ? r.options.map((opt) => String(opt)) : undefined;
+  const group = typeof r.group === 'string' && r.group.trim() ? r.group.trim() : undefined;
+  const tooltip = typeof r.tooltip === 'string' && r.tooltip.trim() ? r.tooltip.trim() : undefined;
+  const unit = typeof r.unit === 'string' && r.unit.trim() ? r.unit.trim() : undefined;
 
   return {
     id,
@@ -442,6 +556,9 @@ function normalizeManifestInput(raw: unknown): TesterInputDef | null {
     ...(step !== undefined ? { step } : {}),
     ...(options && options.length > 0 ? { options } : {}),
     optimizable: Boolean(r.optimizable),
+    ...(group !== undefined ? { group } : {}),
+    ...(tooltip !== undefined ? { tooltip } : {}),
+    ...(unit !== undefined ? { unit } : {}),
   };
 }
 

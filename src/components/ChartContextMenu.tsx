@@ -14,11 +14,13 @@ import { useTemplates, useTemplateStore } from '../store/useTemplateStore';
 import type { ChartTemplate } from '../store/useTemplateStore';
 import type { ChartGridLineStyle, ChartGridType } from '../store/useChartSettingsStore';
 import { stripFloatPrecisionNoise } from '../utils/symbolUtils';
+import { localAlgoRunner } from '../features/orrnn-editor/localAlgoRunner';
+import { OPEN_CHART_STRATEGY_PROPERTIES_EVENT } from '../features/trading-chart/runtime/useTradingChartContextMenu';
 import {
     CandlestickChart, BarChart2, LineChart, AreaChart, ZoomIn, ZoomOut,
     Grid3X3, RefreshCw, Camera, Settings, ChevronRight,
     Activity, AlignJustify, Volume2, Layers,
-    Trash2, FileText, TrendingUp,
+    Trash2, FileText, TrendingUp, SlidersHorizontal,
     ArrowUp, ArrowDown, ArrowUpDown, PlusSquare, Type, Shapes, MoveHorizontal, MoveVertical,
     Eye, EyeOff, Image as ImageIcon,
 } from 'lucide-react';
@@ -136,6 +138,9 @@ interface ChartContextMenuProps {
     onOpenTemplateDialog: (mode: 'save' | 'load') => void;
     onClose: () => void;
     onLoadTemplate?: (template: ChartTemplate) => void;
+    attachedStrategyName?: string | null;
+    onOpenStrategyProperties?: () => void;
+    onRemoveStrategy?: () => void;
     currentIndicators?: IndicatorConfig[];
     currentDrawingTools?: any[];
 }
@@ -532,6 +537,9 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
     onOpenTemplateDialog,
     onClose,
     onLoadTemplate,
+    attachedStrategyName,
+    onOpenStrategyProperties,
+    onRemoveStrategy,
     currentIndicators = [],
 }) => {
     const tr = useUiTranslation();
@@ -594,6 +602,29 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
     }, [visible, onClose]);
 
     if (!visible) return null;
+
+    const attachedBot = localAlgoRunner.getAttachedBot(targetContextId, symbol);
+    const resolvedStrategyName = attachedStrategyName !== undefined
+        ? attachedStrategyName
+        : (attachedBot ? (attachedBot.manifestTitle || attachedBot.name) : null);
+
+    const handleOpenStrategyProperties = () => {
+        if (onOpenStrategyProperties) {
+            onOpenStrategyProperties();
+            return;
+        }
+        window.dispatchEvent(new CustomEvent(OPEN_CHART_STRATEGY_PROPERTIES_EVENT, {
+            detail: { targetContextId, symbol },
+        }));
+    };
+
+    const handleRemoveStrategy = () => {
+        if (onRemoveStrategy) {
+            onRemoveStrategy();
+            return;
+        }
+        localAlgoRunner.detachBot(targetContextId, symbol);
+    };
 
     const timeframes: Timeframe[] = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN'];
 
@@ -924,6 +955,22 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
                     />
                 ))}
             </Submenu>
+
+            {resolvedStrategyName && (
+                <>
+                    <MenuSeparator />
+                    <MenuItem
+                        icon={<SlidersHorizontal size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-blue)' }} />}
+                        label={`${tr("Algo Properties")} (F7) — ${resolvedStrategyName}`}
+                        onClick={() => closeThen(() => { handleOpenStrategyProperties(); })}
+                    />
+                    <MenuItem
+                        icon={<Trash2 size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-red)' }} />}
+                        label={`${tr("Remove Algo")} — ${resolvedStrategyName}`}
+                        onClick={() => closeThen(() => { handleRemoveStrategy(); })}
+                    />
+                </>
+            )}
 
             <MenuSeparator />
 

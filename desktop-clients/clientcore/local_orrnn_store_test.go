@@ -79,7 +79,8 @@ func TestLocalOrrnnStore_InfoCreatesSubdirsAndOptions(t *testing.T) {
 		Desktop       bool   `json:"desktop"`
 		DataDir       string `json:"dataDir"`
 		IndicatorsDir string `json:"indicatorsDir"`
-		ExpertsDir    string `json:"expertsDir"`
+		AlgosDir      string `json:"algosDir"`
+		LegacyBotDir  string `json:"expertsDir"`
 		StrategiesDir string `json:"strategiesDir"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
@@ -91,13 +92,19 @@ func TestLocalOrrnnStore_InfoCreatesSubdirsAndOptions(t *testing.T) {
 	if payload.DataDir != baseDir {
 		t.Fatalf("dataDir = %q, want %q", payload.DataDir, baseDir)
 	}
+	if want := filepath.Join(baseDir, "Algos"); payload.LegacyBotDir != want {
+		t.Fatalf("legacy expertsDir key = %q, want Algos path %q", payload.LegacyBotDir, want)
+	}
+	if _, err := os.Stat(filepath.Join(baseDir, localOrrnnLegacyAlgosFolder)); !os.IsNotExist(err) {
+		t.Fatalf("legacy bot folder must not be created on fresh install, stat err = %v", err)
+	}
 
 	for _, pair := range []struct {
 		name string
 		dir  string
 	}{
 		{"Indicators", payload.IndicatorsDir},
-		{"Experts", payload.ExpertsDir},
+		{"Algos", payload.AlgosDir},
 		{"Strategies", payload.StrategiesDir},
 	} {
 		wantDir := filepath.Join(baseDir, pair.name)
@@ -255,10 +262,10 @@ func TestLocalOrrnnStore_SaveListRx5AndDelete(t *testing.T) {
 func TestLocalOrrnnStore_ManualDropInfersModeAndSha256AndSortOrder(t *testing.T) {
 	dc, baseDir := newTestLocalOrrnnClient(t)
 
-	expertsDir := filepath.Join(baseDir, "Experts")
+	expertsDir := filepath.Join(baseDir, "Algos")
 	strategiesDir := filepath.Join(baseDir, "Strategies")
 	if err := os.MkdirAll(expertsDir, 0o755); err != nil {
-		t.Fatalf("mkdir Experts: %v", err)
+		t.Fatalf("mkdir Algos: %v", err)
 	}
 	if err := os.MkdirAll(strategiesDir, 0o755); err != nil {
 		t.Fatalf("mkdir Strategies: %v", err)
@@ -301,14 +308,14 @@ func TestLocalOrrnnStore_ManualDropInfersModeAndSha256AndSortOrder(t *testing.T)
 		t.Fatalf("first script = %+v, want BreakoutStrat with mode=strategy", payload.Scripts[0])
 	}
 	expertItem := payload.Scripts[1]
-	if expertItem.Name != "AlphaGridBot" || expertItem.Folder != "Experts" {
-		t.Fatalf("second script = %+v, want AlphaGridBot in Experts", expertItem)
+	if expertItem.Name != "AlphaGridBot" || expertItem.Folder != "Algos" {
+		t.Fatalf("second script = %+v, want AlphaGridBot in Algos", expertItem)
 	}
 	if expertItem.Mode != "algo" {
 		t.Fatalf("inferred mode = %q, want %q", expertItem.Mode, "algo")
 	}
-	if expertItem.ScriptID != "local:Experts/AlphaGridBot" {
-		t.Fatalf("inferred scriptId = %q, want %q", expertItem.ScriptID, "local:Experts/AlphaGridBot")
+	if expertItem.ScriptID != "local:Algos/AlphaGridBot" {
+		t.Fatalf("inferred scriptId = %q, want %q", expertItem.ScriptID, "local:Algos/AlphaGridBot")
 	}
 	if expertItem.Rx5Sha256 != wantManualSha {
 		t.Fatalf("computed rx5Sha256 = %q, want %q", expertItem.Rx5Sha256, wantManualSha)
@@ -443,7 +450,7 @@ func TestLocalOrrnnStore_EdgeCases(t *testing.T) {
 	rx5 := []byte{1, 2, 3, 4}
 	binBody, _ := json.Marshal(map[string]any{
 		"name":      "CaseBot.RX5",
-		"folder":    "Experts",
+		"folder":    "Algos",
 		"rx5Base64": base64.StdEncoding.EncodeToString(rx5),
 	})
 	recBin := doLocalOrrnnReq(t, dc, http.MethodPost, "/__rtx5_local_orrnn/save", binBody)
@@ -463,7 +470,7 @@ func TestLocalOrrnnStore_EdgeCases(t *testing.T) {
 	}
 
 	// Direct target path containment check.
-	if _, err := resolveLocalOrrnnTargetPath(filepath.Join(baseDir, "Experts"), "../escape.rx5"); err == nil {
+	if _, err := resolveLocalOrrnnTargetPath(filepath.Join(baseDir, "Algos"), "../escape.rx5"); err == nil {
 		t.Fatalf("expected resolveLocalOrrnnTargetPath to reject traversal")
 	}
 

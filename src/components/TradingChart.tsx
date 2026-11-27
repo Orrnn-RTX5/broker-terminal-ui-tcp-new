@@ -12,6 +12,7 @@ import i18n from '../i18n';
  */
 
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, useId } from 'react';
+import { SlidersHorizontal } from 'lucide-react';
 import { createChartRuler, rulerMetrics } from '../drawing-tools/chartRuler';
 import { ColorType, TickMarkType, MismatchDirection, CandlestickSeries, LineSeries, BarSeries, AreaSeries } from 'lightweight-charts';
 import type { IChartApi, IPriceLine, ISeriesApi, Logical, SeriesType, Time } from 'lightweight-charts';
@@ -67,6 +68,10 @@ import type { PeriodSeparator } from '../utils/periodSeparators';
 import { IndicatorManager, registerChartIndicatorBridge, type IndicatorConfig } from '../services/indicatorManager';
 import { OrrnnWorkspaceSyncService } from '../features/orrnn-editor/orrnnCompilerService';
 import { localAlgoRunner, type LocalAttachedBotState } from '../features/orrnn-editor/localAlgoRunner';
+import {
+  StrategyPropertiesDialog,
+  type StrategyPropertiesResult,
+} from '../features/orrnn-editor/StrategyPropertiesDialog';
 import { findChartPanelById } from '../services/chartPanelNavigation';
 import { useDockLayoutStore } from '../store/useDockLayoutStore';
 import { getCommittedBrokerAccountSessionScope } from '../services/brokerSession';
@@ -249,6 +254,10 @@ export const TradingChart = React.memo(function TradingChart({
   const [attachedLocalBot, setAttachedLocalBot] = useState<LocalAttachedBotState | null>(() => (
     localAlgoRunner.getAttachedBot(activeChartSourceId, symbol)
   ));
+  const [strategyPropsOpen, setStrategyPropsOpen] = useState(false);
+  const [strategyPropsUnsafeWarning, setStrategyPropsUnsafeWarning] = useState<string | null>(null);
+  const [strategyPropsConfirmedSignature, setStrategyPropsConfirmedSignature] = useState<string | null>(null);
+  const [strategyPropsSubmitting, setStrategyPropsSubmitting] = useState(false);
   const localIndicatorManagerRef = useRef<IndicatorManager | null>(null);
   if (!localIndicatorManagerRef.current) {
     localIndicatorManagerRef.current = new IndicatorManager();
@@ -926,12 +935,52 @@ export const TradingChart = React.memo(function TradingChart({
     };
   }, [localIndicatorManager]);
 
+  const syncLocalBotChartOutputs = useCallback(() => {
+    const eaOverlayId = `local-ea:${activeChartSourceId}`;
+    const bot = localAlgoRunner.getAttachedBot(activeChartSourceId, symbol);
+    const outputs = bot ? localAlgoRunner.getBotOutputs(activeChartSourceId, symbol) : null;
+    if (bot && outputs) {
+      const host = localIndicatorManager.ensureRx5Host();
+      localIndicatorManager.setRx5Chart(chartRef.current, seriesRef.current);
+      const manifest = localAlgoRunner.getBotManifest(activeChartSourceId, symbol);
+      host.upsertExternalOutputs(
+        eaOverlayId,
+        {
+          scriptId: bot.scriptId,
+          title: bot.manifestTitle || bot.name,
+          overlay: manifest?.overlay ?? true,
+          visible: bot.visible,
+          symbol,
+          timeframe: activeTimeframe,
+        },
+        outputs,
+      );
+    } else {
+      localIndicatorManager.ensureRx5Host().removeExternalOutputs(eaOverlayId);
+    }
+  }, [activeChartSourceId, activeTimeframe, localIndicatorManager, symbol]);
+
+  const syncLocalBotChartOutputsRef = useRef(syncLocalBotChartOutputs);
+  syncLocalBotChartOutputsRef.current = syncLocalBotChartOutputs;
+
   useEffect(() => {
     setAttachedLocalBot(localAlgoRunner.getAttachedBot(activeChartSourceId, symbol));
     return localAlgoRunner.subscribe(() => {
       setAttachedLocalBot(localAlgoRunner.getAttachedBot(activeChartSourceId, symbol));
+      syncLocalBotChartOutputs();
     });
-  }, [activeChartSourceId, symbol]);
+  }, [activeChartSourceId, symbol, syncLocalBotChartOutputs]);
+
+  useEffect(() => {
+    syncLocalBotChartOutputs();
+  }, [activeChartSourceId, symbol, attachedLocalBot, candlesLoadedRev, localChartType, syncLocalBotChartOutputs]);
+
+  useEffect(() => {
+    const eaOverlayId = `local-ea:${activeChartSourceId}`;
+    return () => {
+      localIndicatorManager.ensureRx5Host().removeExternalOutputs(eaOverlayId);
+    };
+  }, [activeChartSourceId, symbol, localIndicatorManager]);
 
   // Closing a single symbol tab stops only that tab's local bot.
   useEffect(() => {
@@ -2005,6 +2054,7 @@ export const TradingChart = React.memo(function TradingChart({
         close: c.close,
         volume: c.volume
       })));
+      syncLocalBotChartOutputsRef.current();
       renderedPriceReferenceRef.current = createRenderedPriceReference(candlesForRender);
       lastRenderedCandlesRef.current = sortedCandles;
       firstRenderedCandleTimeRef.current = sortedCandles[0]?.time ?? null;
@@ -3769,6 +3819,152 @@ useTradingChartTradeRuntime({
     timeframe,
   });
 
+  const openStrategyPropertiesDialog = useCallback(() => {
+    if (!localAlgoRunner.getAttachedBot(activeChartSourceId, symbol)) return;
+    setStrategyPropsUnsafeWarning(null);
+    setStrategyPropsConfirmedSignature(null);
+    setStrategyPropsOpen(true);
+  }, [activeChartSourceId, symbol]);
+
+  useEffect(() => {
+    if (!attachedLocalBot && strategyPropsOpen) {
+      setStrategyPropsOpen(false);
+      setStrategyPropsUnsafeWarning(null);
+      setStrategyPropsConfirmedSignature(null);
+    }
+  }, [attachedLocalBot, strategyPropsOpen]);
+
+  useEffect(() => {
+    const handleOpenStrategyPropertiesEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ targetContextId?: string; symbol?: string }>).detail;
+      if (!detail) return;
+      if (detail.targetContextId && detail.targetContextId !== activeChartSourceId) return;
+      if (detail.symbol && detail.symbol.trim().toUpperCase() !== symbol.trim().toUpperCase()) return;
+      openStrategyPropertiesDialog();
+    };
+
+    const handleStrategyPropertiesShortcut = (event: KeyboardEvent) => {
+      if (!isActiveRef.current) return;
+      if (
+        event.key !== 'F7'
+        || event.ctrlKey
+        || event.altKey
+        || event.shiftKey
+        || event.metaKey
+      ) {
+        return;
+      }
+      const inChartContextMenu = event.target instanceof Element && Boolean(event.target.closest('.rtx-chart-context-menu'));
+      if (
+        shouldIgnoreShortcutEvent(event)
+        || isShortcutInput(event)
+        || isShortcutLocalScope(event)
+        || (isShortcutOverlay(event) && !inChartContextMenu)
+      ) {
+        return;
+      }
+      const activeSourceId = getActiveChartSource()?.id;
+      if (activeSourceId && activeSourceId !== drawingRuntimeContextRef.current.contextId) {
+        return;
+      }
+      if (!localAlgoRunner.getAttachedBot(activeChartSourceId, symbol)) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      setCtxMenu((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      openStrategyPropertiesDialog();
+    };
+
+    window.addEventListener('rtx:open-chart-strategy-properties', handleOpenStrategyPropertiesEvent);
+    document.addEventListener('keydown', handleStrategyPropertiesShortcut, true);
+    return () => {
+      window.removeEventListener('rtx:open-chart-strategy-properties', handleOpenStrategyPropertiesEvent);
+      document.removeEventListener('keydown', handleStrategyPropertiesShortcut, true);
+    };
+  }, [activeChartSourceId, openStrategyPropertiesDialog, setCtxMenu, symbol]);
+
+  const handleConfirmStrategyProperties = useCallback(async (payload: StrategyPropertiesResult) => {
+    if (!attachedLocalBot) return;
+    setStrategyPropsSubmitting(true);
+    try {
+      const payloadSig = JSON.stringify({
+        inputs: payload.inputs,
+        allowLiveTrading: payload.allowLiveTrading,
+        visible: payload.visible,
+        allowedTimeframes: payload.allowedTimeframes,
+      });
+      const confirmedUnsafe = strategyPropsConfirmedSignature === payloadSig;
+      const res = await localAlgoRunner.updateBotInputs(activeChartSourceId, payload.inputs, {
+        symbol,
+        allowLiveTrading: payload.allowLiveTrading,
+        visible: payload.visible,
+        allowedTimeframes: payload.allowedTimeframes,
+        forceApplyWithOpenPositions: confirmedUnsafe,
+      });
+      if (!res.ok) {
+        if (res.unsafeReasons && res.unsafeReasons.length > 0) {
+          setStrategyPropsConfirmedSignature(payloadSig);
+          setStrategyPropsUnsafeWarning(
+            `${res.unsafeReasons.join(' • ')} — Click OK again to confirm and apply anyway.`,
+          );
+          return;
+        }
+        setStrategyPropsUnsafeWarning(res.error || 'Failed to update Algo properties.');
+        return;
+      }
+      setStrategyPropsUnsafeWarning(null);
+      setStrategyPropsConfirmedSignature(null);
+      setStrategyPropsOpen(false);
+      syncLocalBotChartOutputs();
+    } catch (err) {
+      setStrategyPropsUnsafeWarning(
+        err instanceof Error ? err.message : 'Failed to update Algo properties.',
+      );
+    } finally {
+      setStrategyPropsSubmitting(false);
+    }
+  }, [
+    activeChartSourceId,
+    attachedLocalBot,
+    strategyPropsConfirmedSignature,
+    symbol,
+    syncLocalBotChartOutputs,
+  ]);
+
+  const strategyPropsManifest = strategyPropsOpen && attachedLocalBot
+    ? localAlgoRunner.getBotManifest(activeChartSourceId, symbol)
+    : null;
+  const strategyPropsInitialValues = strategyPropsOpen && attachedLocalBot
+    ? (localAlgoRunner.getBotInputs(activeChartSourceId, symbol) ?? attachedLocalBot.inputs)
+    : undefined;
+  const strategyPropsOpenPositionsCount = strategyPropsOpen && attachedLocalBot
+    ? (() => {
+      const target = symbol.trim().toUpperCase();
+      const positions = useAppStore.getState().positions;
+      return Array.isArray(positions)
+        ? positions.filter((pos) => String(pos?.symbol ?? '').trim().toUpperCase() === target).length
+        : 0;
+    })()
+    : 0;
+  const strategyPropsAvailableSymbols = strategyPropsOpen && attachedLocalBot
+    ? (() => {
+      const storeState = useAppStore.getState();
+      const maybeSymbols = (storeState as unknown as { symbols?: unknown }).symbols;
+      const fromSymbols = Array.isArray(maybeSymbols)
+        ? maybeSymbols
+          .map((entry) => (typeof entry === 'string' ? entry : String((entry as { symbol?: string })?.symbol ?? '')))
+          .filter(Boolean)
+        : [];
+      const fromTicks = storeState.ticks ? Object.keys(storeState.ticks) : [];
+      return Array.from(new Set([...fromSymbols, ...fromTicks].map((s) => s.trim()).filter(Boolean)));
+    })()
+    : undefined;
+
+  const attachedLocalBotDisplayName = attachedLocalBot
+    ? (attachedLocalBot.manifestTitle || attachedLocalBot.name)
+    : '';
+
   const localBotStatusDotClass = attachedLocalBot?.status === 'running'
     ? 'bg-emerald-500'
     : attachedLocalBot?.status === 'error'
@@ -3776,13 +3972,13 @@ useTradingChartTradeRuntime({
       : 'bg-amber-400';
 
   const localBotTooltip = attachedLocalBot
-    ? `${attachedLocalBot.symbol} ${attachedLocalBot.timeframe} • Orders: ${attachedLocalBot.ordersSubmitted} • ${
+    ? `${attachedLocalBotDisplayName} • ${attachedLocalBot.symbol} ${attachedLocalBot.timeframe} • Orders: ${attachedLocalBot.ordersSubmitted} • ${
         attachedLocalBot.status === 'running'
           ? 'Algo ON'
           : attachedLocalBot.status === 'error'
             ? `Error: ${attachedLocalBot.lastError || 'Stopped'}`
             : 'Algo OFF — click Algo Trading in top toolbar'
-      }`
+      } • Click or press F7 for Properties`
     : undefined;
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -3876,7 +4072,7 @@ useTradingChartTradeRuntime({
       />
       {attachedLocalBot && (
         <div
-          className="pointer-events-auto absolute top-2 right-[76px] z-[29] inline-flex max-w-[240px] items-center gap-1.5 rounded-full border border-[var(--border-primary)] bg-[var(--bg-secondary)]/95 px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] shadow-md backdrop-blur-sm"
+          className="pointer-events-auto absolute top-2 right-[76px] z-[29] inline-flex max-w-[260px] items-center gap-1.5 rounded-full border border-[var(--border-primary)] bg-[var(--bg-secondary)]/95 px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] shadow-md backdrop-blur-sm"
           title={localBotTooltip}
           onPointerDown={(event) => event.stopPropagation()}
           onMouseDown={(event) => event.stopPropagation()}
@@ -3885,11 +4081,39 @@ useTradingChartTradeRuntime({
             aria-hidden="true"
             className={`h-2 w-2 shrink-0 rounded-full ${localBotStatusDotClass}`}
           />
-          <span className="truncate">{attachedLocalBot.name}</span>
           <button
             type="button"
-            title="Remove Local Bot from Chart"
-            aria-label="Remove Local Bot from Chart"
+            data-testid="chart-local-bot-name-btn"
+            title={`${attachedLocalBotDisplayName} — Algo Properties (F7)`}
+            onClick={(event) => {
+              event.stopPropagation();
+              openStrategyPropertiesDialog();
+            }}
+            onDoubleClick={(event) => {
+              event.stopPropagation();
+              openStrategyPropertiesDialog();
+            }}
+            className="min-w-0 truncate bg-transparent p-0 text-left text-[11px] font-medium text-[var(--text-primary)] hover:underline"
+          >
+            {attachedLocalBotDisplayName}
+          </button>
+          <button
+            type="button"
+            data-testid="chart-local-bot-props-btn"
+            title="Algo Properties (F7)"
+            aria-label="Algo Properties (F7)"
+            onClick={(event) => {
+              event.stopPropagation();
+              openStrategyPropertiesDialog();
+            }}
+            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-quaternary)] hover:text-[var(--text-primary)]"
+          >
+            <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            title="Remove Algo from Chart"
+            aria-label="Remove Algo from Chart"
             onClick={(event) => {
               event.stopPropagation();
               localAlgoRunner.detachBot(activeChartSourceId, symbol);
@@ -3900,6 +4124,28 @@ useTradingChartTradeRuntime({
           </button>
         </div>
       )}
+      <StrategyPropertiesDialog
+        isOpen={strategyPropsOpen && Boolean(attachedLocalBot)}
+        manifest={strategyPropsManifest}
+        scriptName={attachedLocalBotDisplayName}
+        symbol={symbol}
+        timeframe={activeTimeframe}
+        mode="edit"
+        initialValues={strategyPropsInitialValues}
+        initialAllowLiveTrading={attachedLocalBot?.allowLiveTrading ?? true}
+        initialVisible={attachedLocalBot?.visible ?? true}
+        initialAllowedTimeframes={attachedLocalBot?.allowedTimeframes}
+        openPositionsCount={strategyPropsOpenPositionsCount}
+        availableSymbols={strategyPropsAvailableSymbols}
+        unsafeChangeWarning={strategyPropsUnsafeWarning}
+        isSubmitting={strategyPropsSubmitting}
+        onConfirm={handleConfirmStrategyProperties}
+        onClose={() => {
+          setStrategyPropsOpen(false);
+          setStrategyPropsUnsafeWarning(null);
+          setStrategyPropsConfirmedSignature(null);
+        }}
+      />
     </div>
   );
 });

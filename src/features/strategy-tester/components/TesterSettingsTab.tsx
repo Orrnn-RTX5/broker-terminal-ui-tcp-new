@@ -165,7 +165,7 @@ export const TesterSettingsTab: React.FC<TesterSettingsTabProps> = ({ onLoadRx5F
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div className="sm:col-span-2">
               <label htmlFor="tester-script-title" className={labelCls}>
-                Expert / Strategy (.rx5)
+                Algo / Strategy (.rx5)
               </label>
               <input
                 id="tester-script-title"

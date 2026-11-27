@@ -4,7 +4,7 @@ import { useBrokerAccountSessionScope } from '../../hooks/useBrokerAccountSessio
 import { Icon } from '../ui/Icon';
 import React, { lazy, useState, useEffect, useCallback, useMemo, useRef, useId } from 'react';
 import { useAppStore, type SavedAccount } from '../../store/useAppStore';
-import { Activity, ArrowDownToLine, ArrowUpFromLine, Bot, Code2, Download, FileCode, FolderOpen, Play, Square, Trash2 } from 'lucide-react';
+import { Activity, ArrowDownToLine, ArrowUpFromLine, Bot, Code2, Download, FileCode, FolderOpen, Play, SlidersHorizontal, Square, Trash2 } from 'lucide-react';
 import { openBottomDockTab, type BottomDockNavigationTab } from '../../services/bottomDockNavigation';
 import { commandBus } from '../../services/commandBus';
 import { getActiveChartCommandTarget } from '../../services/chartCommandTarget';
@@ -26,16 +26,24 @@ import {
 } from '../../features/orrnn-editor/orrnnCompilerService';
 import {
     LOCAL_ORRNN_CHANGED_EVENT,
+    decodeLocalRx5ManifestTitle,
     deleteLocalOrrnnScript,
     folderForScriptMode,
     listLocalOrrnnScripts,
+    loadPersistedBotSettings,
     openLocalDataFolder,
     readLocalRx5Bytes,
     type LocalOrrnnScriptEntry,
 } from '../../features/orrnn-editor/orrnnLocalStorage';
 import { localAlgoRunner, type LocalAttachedBotState } from '../../features/orrnn-editor/localAlgoRunner';
+import { decodeAndVerifyRx5Async } from '../../features/orrnn-editor/orrnnRx5Codec';
 import { signRx5PackageBytes } from '../../features/orrnn-editor/orrnnRx5Sign';
-import type { BarInput, OrrnnScriptMode, UserScriptRecord } from '../../features/orrnn-editor/orrnnTypes';
+import {
+    StrategyPropertiesDialog,
+    type StrategyManifestLike,
+    type StrategyPropertiesResult,
+} from '../../features/orrnn-editor/StrategyPropertiesDialog';
+import type { BarInput, OrrnnScriptMode, Rx5Manifest, UserScriptRecord } from '../../features/orrnn-editor/orrnnTypes';
 import { liveBotsService, parseWorkspaceSyncPayload, type AlgoBotInstance } from '../../features/live-bots/liveBotsService';
 import { ContextMenu, type ContextMenuItemConfig } from '../ui/ContextMenu';
 import { RetainedLazyFeature } from '../../startup/RetainedLazyFeature';
@@ -362,99 +370,98 @@ function Rx5IconRoot({ kind, variant, children }: Rx5IconRootProps) {
     );
 }
 
-/** Shared paper-document geometry (mirrors src/assets/file-icons/*.svg and the Windows .ico generator). */
-const RX5_PAPER_PATH = 'M7.5 2.5H19l6.5 6.5V28a1.5 1.5 0 0 1-1.5 1.5H7.5A1.5 1.5 0 0 1 6 28V4a1.5 1.5 0 0 1 1.5-1.5z';
-const RX5_FOLD_PATH = 'M19 2.5v5a1.5 1.5 0 0 0 1.5 1.5h5z';
-const RX5_BADGE_PALETTE = {
-    source: { top: '#f7b733', bottom: '#e08a00', border: '#b06a00' },
-    expert: { top: '#2f7de1', bottom: '#1e5aa8', border: '#17457f' },
-    indicator: { top: '#1fb5a3', bottom: '#0d7f73', border: '#0a5f56' },
-    strategy: { top: '#9a6bf0', bottom: '#6a3fc8', border: '#4f2d99' },
-} as const;
-type Rx5BadgeStyle = keyof typeof RX5_BADGE_PALETTE;
+/** Shared standalone heraldic shield geometry (mirrors src/assets/file-icons/*.svg and the Windows .ico generator). */
+const RX5_SHIELD_OUTER_PATH =
+    'M16 1.8C20.8 1.8 25.4 3.1 28 4.7c.8.5 1.2 1.2 1.2 2.1V15c0 7.6-6.2 12.5-12.4 15-.5.2-1.1.2-1.6 0C9 27.5 2.8 22.6 2.8 15V6.8c0-.9.4-1.6 1.2-2.1C6.6 3.1 11.2 1.8 16 1.8Z';
+const RX5_SHIELD_INNER_PATH =
+    'M16 3.3c4.2 0 8.4 1.1 10.8 2.6.6.3.9.9.9 1.5v7.5c0 6.7-5.5 11.1-11.2 13.5-.3.1-.7.1-1 0C9.8 26 4.3 21.6 4.3 14.9V7.4c0-.6.3-1.2.9-1.5C7.6 4.4 11.8 3.3 16 3.3Z';
+const RX5_SHIELD_GLOSS_PATH =
+    'M16 3.4c4 0 8 1.1 10.4 2.5.5.3.9.8 1 1.4v4.2c-4.8 2.3-14.4 3.7-22.8 2.7V7.3c.1-.6.5-1.1 1-1.4C8 4.5 12 3.4 16 3.4Z';
+const RX5_GEAR_RING_PATH =
+    'M22.02 14L24.01 14.3V16.7L22.02 17A6.2 6.2 0 0 1 20.31 19.96L21.04 21.84 18.97 23.04 17.71 21.46A6.2 6.2 0 0 1 14.29 21.46L13.03 23.04 10.96 21.84 11.69 19.96A6.2 6.2 0 0 1 9.98 17L7.99 16.7V14.3L9.98 14A6.2 6.2 0 0 1 11.69 11.04L10.96 9.16 13.03 7.96 14.29 9.54A6.2 6.2 0 0 1 17.71 9.54L18.97 7.96 21.04 9.16 20.31 11.04A6.2 6.2 0 0 1 22.02 14ZM20.3 15.5a4.3 4.3 0 1 0-8.6 0 4.3 4.3 0 1 0 8.6 0Z';
+const RX5_LIGHTNING_PATH = 'M17.5 7.2 10.8 16.2h4.6L13.8 24l7.4-9.7h-4.7Z';
 
-function Rx5BadgeGlyph({ style }: { style: Rx5BadgeStyle }) {
-    const glyph = { stroke: '#ffffff', strokeWidth: 1.6, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, fill: 'none' };
+const RX5_SHIELD_PALETTE = {
+    source: { top: '#fbbf24', mid: '#f59e0b', bottom: '#d97706', rim: '#fde68a', border: '#92400e', shadow: '#78350f' },
+    expert: { top: '#22c55e', mid: '#16a34a', bottom: '#15803d', rim: '#4ade80', border: '#0f5132', shadow: '#052e16' },
+    indicator: { top: '#2dd4bf', mid: '#14b8a6', bottom: '#0f766e', rim: '#99f6e4', border: '#115e59', shadow: '#0f4c45' },
+    strategy: { top: '#a78bfa', mid: '#8b5cf6', bottom: '#6d28d9', rim: '#ddd6fe', border: '#4c1d95', shadow: '#3b0764' },
+} as const;
+type Rx5ShieldStyle = keyof typeof RX5_SHIELD_PALETTE;
+
+function Rx5ShieldGlyph({ style }: { style: Rx5ShieldStyle }) {
+    const palette = RX5_SHIELD_PALETTE[style];
+    const stroke = { strokeWidth: 2.5, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, fill: 'none' };
     if (style === 'source') {
-        return <path d="M6.5 19.8 4.6 23l1.9 3.2M11.5 19.8l1.9 3.2-1.9 3.2M9.9 19.4l-1.8 7.2" {...glyph} />;
+        return (
+            <>
+                <path d="M11.6 11.9 7.8 15.9l3.8 4M20.4 11.9l3.8 4-3.8 4M17.5 10.7l-3 10.4" stroke={palette.shadow} strokeOpacity={0.37} {...stroke} />
+                <path d="M11.6 11.2 7.8 15.2l3.8 4M20.4 11.2l3.8 4-3.8 4M17.5 10l-3 10.4" stroke="#ffffff" {...stroke} />
+            </>
+        );
     }
     if (style === 'indicator') {
         return (
             <>
-                <path d="M4.4 18.6v8.6h9.4" fill="none" stroke="#ffffff" strokeOpacity={0.6} strokeWidth={1} strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M5.6 25.2l2.4-3.2 2.2 1.8 3.2-4.4" {...glyph} />
+                <path d="M7.8 16h16.4" fill="none" stroke="#ffffff" strokeOpacity={0.37} strokeWidth={1.2} strokeLinecap="round" />
+                <path d="M7.8 18.8l3.9-6 3.6 7.3 4.4-8.9 4.5 4.5" stroke={palette.shadow} strokeOpacity={0.37} {...stroke} />
+                <path d="M7.8 18.1l3.9-6 3.6 7.3 4.4-8.9 4.5 4.5" stroke="#ffffff" {...stroke} />
             </>
         );
     }
     if (style === 'strategy') {
         return (
             <>
-                <path d="M4.6 26.6l3.6-3.7 2 2 3.4-4.2" {...glyph} />
-                <path d="M10.6 20.3h3.2v3.2" {...glyph} />
+                <path d="M8.2 21.1l5.2-5.4 3.2 3 6.4-7.2M18 11.1h5.4v5.4" stroke={palette.shadow} strokeOpacity={0.37} {...stroke} />
+                <path d="M8.2 20.4l5.2-5.4 3.2 3 6.4-7.2M18 10.4h5.4v5.4" stroke="#ffffff" {...stroke} />
             </>
         );
     }
-    const eye = RX5_BADGE_PALETTE.expert.bottom;
     return (
         <>
-            <path d="M9 20.6v-1.8" fill="none" stroke="#ffffff" strokeWidth={1.2} strokeLinecap="round" />
-            <circle cx="9" cy="18.4" r="0.95" fill="#ffffff" />
-            <rect x="4.2" y="22.4" width="1.3" height="2.4" rx="0.5" fill="#ffffff" />
-            <rect x="12.5" y="22.4" width="1.3" height="2.4" rx="0.5" fill="#ffffff" />
-            <rect x="5.4" y="20.4" width="7.2" height="6.4" rx="1.6" fill="#ffffff" />
-            <circle cx="7.6" cy="23.2" r="0.95" fill={eye} />
-            <circle cx="10.4" cy="23.2" r="0.95" fill={eye} />
-            <path d="M7.6 25.3h2.8" fill="none" stroke={eye} strokeWidth={0.8} strokeLinecap="round" />
+            <path d={RX5_GEAR_RING_PATH} transform="translate(0 0.7)" fill={palette.shadow} fillOpacity={0.37} fillRule="evenodd" />
+            <path d={RX5_GEAR_RING_PATH} fill="#ffffff" fillOpacity={0.8} fillRule="evenodd" />
+            <path d={RX5_LIGHTNING_PATH} transform="translate(0 0.7)" fill={palette.shadow} fillOpacity={0.37} />
+            <path d={RX5_LIGHTNING_PATH} fill="#ffffff" stroke={palette.bottom} strokeWidth={1.4} strokeLinejoin="round" paintOrder="stroke fill" />
         </>
     );
 }
 
 /**
- * MT5-style Windows document icons for .orrnn sources (amber </> badge) and compiled .rx5 binaries
- * (blue robot = Expert, teal chart = Indicator, purple rising arrow = Strategy). Glyphs only, no text.
+ * Standalone MT5-style metallic shield icons for .orrnn sources (amber </> shield) and compiled .rx5 binaries
+ * (emerald lightning-gear = Expert, cyan-teal wave = Indicator, royal-violet trend arrow = Strategy). Glyphs only, no text.
  */
 function Rx5FileIcon({ kind, compiled }: { kind: OrrnnScriptMode; compiled: boolean }) {
     const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-    const paperId = `rx5-paper-${uid}`;
-    const foldId = `rx5-fold-${uid}`;
-    const badgeId = `rx5-badge-${uid}`;
-    const style: Rx5BadgeStyle = !compiled
+    const shieldId = `rx5-shield-${uid}`;
+    const glossId = `rx5-gloss-${uid}`;
+    const style: Rx5ShieldStyle = !compiled
         ? 'source'
         : kind === 'indicator'
             ? 'indicator'
             : kind === 'strategy'
                 ? 'strategy'
                 : 'expert';
-    const palette = RX5_BADGE_PALETTE[style];
+    const palette = RX5_SHIELD_PALETTE[style];
 
     return (
         <Rx5IconRoot kind={kind} variant={compiled ? 'compiled' : 'source'}>
             <defs>
-                <linearGradient id={paperId} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0" stopColor="#ffffff" />
-                    <stop offset="1" stopColor="#eceff3" />
-                </linearGradient>
-                <linearGradient id={foldId} x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0" stopColor="#f6f7f9" />
-                    <stop offset="1" stopColor="#d3d8df" />
-                </linearGradient>
-                <linearGradient id={badgeId} x1="0" y1="0" x2="0" y2="1">
+                <linearGradient id={shieldId} x1="0.12" y1="0.06" x2="0.88" y2="0.96">
                     <stop offset="0" stopColor={palette.top} />
+                    <stop offset="0.52" stopColor={palette.mid} />
                     <stop offset="1" stopColor={palette.bottom} />
                 </linearGradient>
+                <linearGradient id={glossId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0" stopColor="#ffffff" stopOpacity={0.29} />
+                    <stop offset="1" stopColor="#ffffff" stopOpacity={0.02} />
+                </linearGradient>
             </defs>
-            <path d={RX5_PAPER_PATH} transform="translate(0.5 0.9)" fill="#000000" fillOpacity={0.16} />
-            <path d={RX5_PAPER_PATH} fill={`url(#${paperId})`} stroke="#8b939e" strokeWidth={1.4} strokeLinejoin="round" />
-            <path d={RX5_FOLD_PATH} fill={`url(#${foldId})`} stroke="#8b939e" strokeWidth={1.4} strokeLinejoin="round" />
-            <path
-                d={compiled ? 'M9.5 8.5h7M9.5 12h12M18.5 16h4M18.5 19.5h4' : 'M9.5 8.5h7M9.5 12h12M18.5 16h4M18.5 19.5h3.5M18.5 23h4.5'}
-                fill="none"
-                stroke={compiled ? '#c3c9d0' : '#9aa3ad'}
-                strokeWidth={1.6}
-                strokeLinecap="round"
-            />
-            <rect x="1.5" y="15.5" width="15" height="15" rx="3.2" fill={`url(#${badgeId})`} stroke={palette.border} strokeWidth={0.8} />
-            <Rx5BadgeGlyph style={style} />
+            <path d={RX5_SHIELD_OUTER_PATH} transform="translate(0 0.85)" fill="#000000" fillOpacity={0.24} />
+            <path d={RX5_SHIELD_OUTER_PATH} fill={`url(#${shieldId})`} stroke={palette.border} strokeWidth={1.25} strokeLinejoin="round" />
+            <path d={RX5_SHIELD_GLOSS_PATH} fill={`url(#${glossId})`} />
+            <path d={RX5_SHIELD_INNER_PATH} fill="none" stroke={palette.rim} strokeOpacity={0.8} strokeWidth={0.95} strokeLinejoin="round" />
+            <Rx5ShieldGlyph style={style} />
         </Rx5IconRoot>
     );
 }
@@ -467,7 +474,7 @@ function Rx5ModeTag({ mode }: { mode: 'local' | 'server' }) {
             className="inline-flex items-center rounded-sm px-[3px] text-[9px] font-semibold leading-[12px] tracking-tight"
             style={{ color, border: `1px solid ${color}`, fontFamily: 'var(--font-mono, monospace)' }}
         >
-            {mode === 'local' ? 'MT5' : '24/7'}
+            {mode === 'local' ? 'LOCAL' : '24/7'}
         </span>
     );
 }
@@ -482,9 +489,113 @@ const getLocalBotKey = (bot: LocalAttachedBotState): string => (
     (bot as LocalAttachedBotState & { botKey?: string }).botKey || bot.contextId
 );
 
-const formatScriptTreeLabel = (script: WorkspaceScriptEntry): string => (
-    script.hasRx5 || (script.synced && script.rx5Sha256) ? `${script.name}.rx5` : `${script.name}.orrnn`
-);
+const formatScriptTreeLabel = (script: WorkspaceScriptEntry, manifestTitle?: string): string => {
+    const isCompiled = Boolean(script.hasRx5 || (script.synced && script.rx5Sha256));
+    const cleanTitle = (manifestTitle || '').trim().replace(/\.rx5$/i, '').trim();
+    const baseName = isCompiled && cleanTitle ? cleanTitle : script.name;
+    return isCompiled ? `${baseName}.rx5` : `${script.name}.orrnn`;
+};
+
+const buildFallbackRx5Manifest = (
+    scriptId: string,
+    title: string,
+    mode: OrrnnScriptMode,
+    version = '1.0.0',
+): Rx5Manifest => ({
+    schema_version: 1,
+    script_id: scriptId,
+    title: title || 'Strategy',
+    mode,
+    overlay: true,
+    version,
+    inputs: [],
+    plots: [],
+    permissions: {
+        place_orders: mode === 'algo',
+        modify_orders: mode === 'algo',
+        simulated_orders: mode === 'strategy',
+        read_account: mode === 'algo',
+        request_history: false,
+        emit_alerts: true,
+        gpu_compute: false,
+    },
+    capabilities: [],
+});
+
+const getNavigatorAvailableSymbols = (): string[] => {
+    try {
+        const storeState = typeof useAppStore.getState === 'function' ? useAppStore.getState() : null;
+        const maybeSymbols = (storeState as { symbols?: unknown } | null)?.symbols;
+        const fromSymbols = Array.isArray(maybeSymbols)
+            ? maybeSymbols
+                .map((entry) => (typeof entry === 'string' ? entry : String((entry as { symbol?: string })?.symbol ?? '')))
+                .filter(Boolean)
+            : [];
+        const fromTicks = storeState?.ticks && typeof storeState.ticks === 'object'
+            ? Object.keys(storeState.ticks)
+            : [];
+        return Array.from(new Set([...fromSymbols, ...fromTicks].map((sym) => sym.trim()).filter(Boolean)));
+    } catch {
+        return [];
+    }
+};
+
+const getNavigatorOpenPositionsCount = (symbol: string): number => {
+    try {
+        const target = symbol.trim().toUpperCase();
+        if (!target) return 0;
+        const storeState = typeof useAppStore.getState === 'function' ? useAppStore.getState() : null;
+        const positions = Array.isArray(storeState?.positions) ? storeState.positions : [];
+        return positions.filter((pos) => String(pos?.symbol ?? '').trim().toUpperCase() === target).length;
+    } catch {
+        return 0;
+    }
+};
+
+type StrategyPropsModalState =
+    | {
+        kind: 'attach-bot';
+        script: WorkspaceScriptEntry;
+        manifest: StrategyManifestLike;
+        rx5Bytes: Uint8Array;
+        rx5Sha256: string;
+        contextId: string;
+        symbol: string;
+        timeframe: string;
+        executionTarget: 'local' | 'server';
+        initialValues?: Record<string, number | boolean | string>;
+        initialAllowLiveTrading: boolean;
+        initialVisible: boolean;
+        initialAllowedTimeframes?: string[];
+        openPositionsCount: number;
+        availableSymbols: string[];
+        warmupBars?: BarInput[];
+    }
+    | {
+        kind: 'edit-local-bot';
+        botKey: string;
+        bot: LocalAttachedBotState;
+        manifest: StrategyManifestLike;
+        symbol: string;
+        timeframe: string;
+        initialValues: Record<string, number | boolean | string>;
+        initialAllowLiveTrading: boolean;
+        initialVisible: boolean;
+        initialAllowedTimeframes?: string[];
+        openPositionsCount: number;
+        availableSymbols: string[];
+    }
+    | {
+        kind: 'attach-indicator';
+        script: WorkspaceScriptEntry;
+        manifest: StrategyManifestLike;
+        rx5Bytes: Uint8Array;
+        symbol: string;
+        timeframe: string;
+        initialValues?: Record<string, number | boolean | string>;
+        initialVisible: boolean;
+        availableSymbols: string[];
+    };
 
 export const NavigatorPanel: React.FC = () => {
     const tr = useUiTranslation();
@@ -571,6 +682,12 @@ export const NavigatorPanel: React.FC = () => {
         items: ContextMenuItemConfig[];
         scopeKey: string;
     } | null>(null);
+    const [manifestTitlesByScriptId, setManifestTitlesByScriptId] = useState<Record<string, string>>({});
+    const [strategyPropsModal, setStrategyPropsModal] = useState<StrategyPropsModalState | null>(null);
+    const [strategyPropsWarning, setStrategyPropsWarning] = useState<string | null>(null);
+    const [strategyPropsConfirmedSignature, setStrategyPropsConfirmedSignature] = useState<string | null>(null);
+    const [strategyPropsSubmitting, setStrategyPropsSubmitting] = useState(false);
+    const decodedTitleCacheKeysRef = useRef<Map<string, string>>(new Map());
     const syncClientRef = useRef<OrrnnWorkspaceSyncService | null>(null);
 
     const workspaceScripts = useMemo<WorkspaceScriptEntry[]>(() => {
@@ -671,6 +788,49 @@ export const NavigatorPanel: React.FC = () => {
             window.removeEventListener(LOCAL_ORRNN_CHANGED_EVENT, refreshLocalScripts);
         };
     }, []);
+
+    useEffect(() => {
+        let cancelled = false;
+        const candidates = workspaceScripts.filter((script) => script.hasRx5 && Boolean(script.localFolder));
+        if (candidates.length === 0) return undefined;
+
+        void Promise.all(
+            candidates.map(async (script) => {
+                const folder = script.localFolder ?? folderForScriptMode(script.mode);
+                const sig = `${folder}:${script.name}:${script.rx5Sha256 || ''}`;
+                if (decodedTitleCacheKeysRef.current.get(script.scriptId) === sig) {
+                    return null;
+                }
+                const bytes = await readLocalRx5Bytes(folder, script.name).catch(() => null);
+                if (!bytes || bytes.byteLength === 0) {
+                    return null;
+                }
+                const decodedTitle = await decodeLocalRx5ManifestTitle(bytes).catch(() => null);
+                decodedTitleCacheKeysRef.current.set(script.scriptId, sig);
+                if (!decodedTitle) return null;
+                return [script.scriptId, decodedTitle] as const;
+            }),
+        ).then((results) => {
+            if (cancelled) return;
+            const updates = results.filter((entry): entry is readonly [string, string] => Boolean(entry));
+            if (updates.length === 0) return;
+            setManifestTitlesByScriptId((prev) => {
+                let changed = false;
+                const next = { ...prev };
+                for (const [id, title] of updates) {
+                    if (next[id] !== title) {
+                        next[id] = title;
+                        changed = true;
+                    }
+                }
+                return changed ? next : prev;
+            });
+        });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [workspaceScripts]);
 
     useEffect(() => {
         setLocalAttachedBots(localAlgoRunner.listAttachedBots());
@@ -1286,14 +1446,21 @@ export const NavigatorPanel: React.FC = () => {
         return compiled.rx5Bytes;
     }, []);
 
-    const attachIndicatorFast = useCallback(async (script: WorkspaceScriptEntry) => {
+    const attachIndicatorFast = useCallback(async (
+        script: WorkspaceScriptEntry,
+        options?: {
+            inputs?: Record<string, number | boolean | string>;
+            visible?: boolean;
+            rx5Bytes?: Uint8Array;
+        },
+    ) => {
         const bridge = getActiveChartIndicatorBridge();
         if (!bridge) {
             openScriptInEditor(script, true);
             return;
         }
         try {
-            const rx5Bytes = await resolveScriptRx5Bytes(script);
+            const rx5Bytes = options?.rx5Bytes ?? await resolveScriptRx5Bytes(script);
             if (!rx5Bytes) {
                 openScriptInEditor(script);
                 return;
@@ -1307,6 +1474,8 @@ export const NavigatorPanel: React.FC = () => {
                 rx5Bytes,
                 symbol: targetSymbol,
                 timeframe: targetTimeframe,
+                ...(options?.inputs ? { inputs: options.inputs } : {}),
+                ...(options?.visible !== undefined ? { visible: options.visible } : {}),
             });
         } catch (err) {
             window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
@@ -1317,6 +1486,62 @@ export const NavigatorPanel: React.FC = () => {
             }));
         }
     }, [openScriptInEditor, resolveScriptRx5Bytes]);
+
+    const openIndicatorProperties = useCallback(async (script: WorkspaceScriptEntry) => {
+        try {
+            const rx5Bytes = await resolveScriptRx5Bytes(script);
+            if (!rx5Bytes || rx5Bytes.byteLength === 0) {
+                openScriptInEditor(script);
+                return;
+            }
+            let manifest: StrategyManifestLike;
+            try {
+                const decoded = await decodeAndVerifyRx5Async(rx5Bytes, { rejectServerOnly: false });
+                manifest = decoded.manifest;
+                const decodedTitle = decoded.manifest.title?.trim();
+                if (decodedTitle) {
+                    setManifestTitlesByScriptId((prev) => (
+                        prev[script.scriptId] === decodedTitle ? prev : { ...prev, [script.scriptId]: decodedTitle }
+                    ));
+                }
+            } catch {
+                manifest = buildFallbackRx5Manifest(
+                    script.scriptId,
+                    manifestTitlesByScriptId[script.scriptId] || script.name,
+                    'indicator',
+                    `${script.version}.0.0`,
+                );
+            }
+            const bridge = getActiveChartIndicatorBridge();
+            const target = getActiveChartCommandTarget();
+            const targetSymbol = (target.symbol || bridge?.getSymbol?.() || 'EURUSD').trim().toUpperCase() || 'EURUSD';
+            const targetTimeframe = (target.timeframe || bridge?.getTimeframe?.() || 'M1').trim() || 'M1';
+            const derivedId = deriveIndicatorInstanceUuid(script.scriptId, targetSymbol);
+            const existing = bridge?.getOrrnnHost?.().getIndicators().find(
+                (entry) => entry.scriptId === script.scriptId || entry.instanceId === derivedId,
+            );
+            setStrategyPropsWarning(null);
+            setStrategyPropsConfirmedSignature(null);
+            setStrategyPropsModal({
+                kind: 'attach-indicator',
+                script,
+                manifest,
+                rx5Bytes,
+                symbol: targetSymbol,
+                timeframe: targetTimeframe,
+                initialValues: existing?.inputs,
+                initialVisible: existing?.visible ?? true,
+                availableSymbols: getNavigatorAvailableSymbols(),
+            });
+        } catch (err) {
+            window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
+                detail: {
+                    message: err instanceof Error ? err.message : 'Failed to open indicator properties.',
+                    type: 'error',
+                },
+            }));
+        }
+    }, [manifestTitlesByScriptId, openScriptInEditor, resolveScriptRx5Bytes]);
 
     const handleRemoveCustomIndicator = useCallback(async (script: WorkspaceScriptEntry) => {
         const bridge = getActiveChartIndicatorBridge();
@@ -1332,7 +1557,10 @@ export const NavigatorPanel: React.FC = () => {
         }
     }, []);
 
-    const runScriptLocallyOnChart = useCallback(async (script: WorkspaceScriptEntry) => {
+    const openBotProperties = useCallback(async (
+        script: WorkspaceScriptEntry,
+        defaultTarget: 'local' | 'server' = 'local',
+    ) => {
         if (script.mode !== 'algo') {
             openScriptInEditor(script);
             return;
@@ -1340,6 +1568,7 @@ export const NavigatorPanel: React.FC = () => {
         try {
             let rx5Bytes = await readLocalRx5Bytes(folderForScriptMode('algo'), script.name).catch(() => null);
             let rx5Sha256 = script.rx5Sha256;
+            let compiledManifest: Rx5Manifest | null = null;
             if (!rx5Bytes || rx5Bytes.byteLength === 0) {
                 if (script.source.trim()) {
                     const { compileOrrnnSource } = await import('../../features/orrnn-editor/orrnnCompilerCore');
@@ -1351,6 +1580,7 @@ export const NavigatorPanel: React.FC = () => {
                         openScriptInEditor(script);
                         return;
                     }
+                    compiledManifest = compiled.manifest ?? null;
                     const signedPkg = await signRx5PackageBytes(compiled.rx5Bytes);
                     rx5Bytes = signedPkg.rx5Bytes;
                     rx5Sha256 = signedPkg.rx5Sha256;
@@ -1363,6 +1593,25 @@ export const NavigatorPanel: React.FC = () => {
                 return;
             }
 
+            let manifest: StrategyManifestLike;
+            try {
+                const decoded = await decodeAndVerifyRx5Async(rx5Bytes, { rejectServerOnly: false });
+                manifest = decoded.manifest;
+                const decodedTitle = decoded.manifest.title?.trim();
+                if (decodedTitle) {
+                    setManifestTitlesByScriptId((prev) => (
+                        prev[script.scriptId] === decodedTitle ? prev : { ...prev, [script.scriptId]: decodedTitle }
+                    ));
+                }
+            } catch {
+                manifest = compiledManifest ?? buildFallbackRx5Manifest(
+                    script.scriptId,
+                    manifestTitlesByScriptId[script.scriptId] || script.name,
+                    script.mode,
+                    `${script.version}.0.0`,
+                );
+            }
+
             const target = getActiveChartCommandTarget();
             const bridge = (target.targetContextId ? getChartIndicatorBridge(target.targetContextId) : null)
                 ?? getActiveChartIndicatorBridge();
@@ -1370,38 +1619,69 @@ export const NavigatorPanel: React.FC = () => {
             const targetSymbol = (target.symbol || bridge?.getSymbol?.() || 'EURUSD').trim().toUpperCase() || 'EURUSD';
             const targetTimeframe = (target.timeframe || bridge?.getTimeframe?.() || 'M1').trim() || 'M1';
             const warmupBars = extractNavigatorWarmupBars(bridge);
+            const persisted = loadPersistedBotSettings(script.scriptId, targetSymbol);
 
-            await localAlgoRunner.attachBot({
+            setStrategyPropsWarning(null);
+            setStrategyPropsConfirmedSignature(null);
+            setStrategyPropsModal({
+                kind: 'attach-bot',
+                script,
+                manifest,
+                rx5Bytes,
+                rx5Sha256,
                 contextId,
-                scriptId: script.scriptId,
-                name: script.name,
                 symbol: targetSymbol,
                 timeframe: targetTimeframe,
-                rx5Bytes,
-                rx5Sha256: rx5Sha256 || undefined,
+                executionTarget: defaultTarget,
+                initialValues: persisted?.inputs,
+                initialAllowLiveTrading: persisted?.allowLiveTrading ?? true,
+                initialVisible: persisted?.visible ?? true,
+                initialAllowedTimeframes: persisted?.allowedTimeframes,
+                openPositionsCount: getNavigatorOpenPositionsCount(targetSymbol),
+                availableSymbols: getNavigatorAvailableSymbols(),
                 warmupBars,
             });
-
-            const algoEnabled = useSettingsStore.getState().automation.enableStrategies;
-            window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
-                detail: {
-                    message: algoEnabled
-                        ? `Running '${script.name}' locally on ${targetSymbol} ${targetTimeframe} (MT5).`
-                        : `Running '${script.name}' locally on ${targetSymbol} ${targetTimeframe} (Algo Trading is OFF — click Algo Trading in Top Toolbar to enable orders).`,
-                    type: algoEnabled ? 'success' : 'info',
-                },
-            }));
         } catch (err) {
             window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
                 detail: {
-                    message: err instanceof Error ? err.message : 'Failed to run local bot on chart.',
+                    message: err instanceof Error ? err.message : 'Failed to open Algo properties.',
                     type: 'error',
                 },
             }));
         }
-    }, [openScriptInEditor]);
+    }, [manifestTitlesByScriptId, openScriptInEditor]);
 
-    const handleDeployScriptAsBot = useCallback(async (script: WorkspaceScriptEntry) => {
+    const openEditLocalBotProperties = useCallback((localBot: LocalAttachedBotState) => {
+        const botKey = getLocalBotKey(localBot);
+        const manifest = localAlgoRunner.getBotManifest(botKey)
+            ?? localAlgoRunner.getBotManifest(localBot.contextId, localBot.symbol)
+            ?? buildFallbackRx5Manifest(localBot.scriptId, localBot.manifestTitle || localBot.name, 'algo');
+        const currentInputs = localAlgoRunner.getBotInputs(botKey)
+            ?? localAlgoRunner.getBotInputs(localBot.contextId, localBot.symbol)
+            ?? localBot.inputs
+            ?? {};
+        setStrategyPropsWarning(null);
+        setStrategyPropsConfirmedSignature(null);
+        setStrategyPropsModal({
+            kind: 'edit-local-bot',
+            botKey,
+            bot: localBot,
+            manifest,
+            symbol: localBot.symbol,
+            timeframe: localBot.timeframe,
+            initialValues: currentInputs,
+            initialAllowLiveTrading: localBot.allowLiveTrading,
+            initialVisible: localBot.visible,
+            initialAllowedTimeframes: localBot.allowedTimeframes,
+            openPositionsCount: getNavigatorOpenPositionsCount(localBot.symbol),
+            availableSymbols: getNavigatorAvailableSymbols(),
+        });
+    }, []);
+
+    const handleDeployScriptAsBot = useCallback(async (
+        script: WorkspaceScriptEntry,
+        inputs?: Record<string, number | boolean | string>,
+    ) => {
         if (script.mode !== 'algo') {
             openScriptInEditor(script);
             return;
@@ -1449,7 +1729,7 @@ export const NavigatorPanel: React.FC = () => {
                 rx5_sha256: rx5Sha256,
                 symbol: targetSymbol,
                 timeframe: targetTimeframe,
-                inputs_json: {},
+                inputs_json: inputs ?? {},
                 risk_limits_json: {
                     max_lots: 1.0,
                     max_daily_loss_pct: 5.0,
@@ -1470,6 +1750,97 @@ export const NavigatorPanel: React.FC = () => {
             }));
         }
     }, [openScriptInEditor]);
+
+    const handleConfirmStrategyProperties = useCallback(async (payload: StrategyPropertiesResult) => {
+        if (!strategyPropsModal) return;
+        setStrategyPropsSubmitting(true);
+        try {
+            if (strategyPropsModal.kind === 'attach-bot') {
+                if (payload.executionTarget === 'server') {
+                    await handleDeployScriptAsBot(strategyPropsModal.script, payload.inputs);
+                    setStrategyPropsModal(null);
+                    setStrategyPropsWarning(null);
+                    setStrategyPropsConfirmedSignature(null);
+                    return;
+                }
+                const displayName = strategyPropsModal.manifest.title?.trim() || strategyPropsModal.script.name;
+                await localAlgoRunner.attachBot({
+                    contextId: strategyPropsModal.contextId,
+                    scriptId: strategyPropsModal.script.scriptId,
+                    name: displayName,
+                    symbol: strategyPropsModal.symbol,
+                    timeframe: strategyPropsModal.timeframe,
+                    rx5Bytes: strategyPropsModal.rx5Bytes,
+                    rx5Sha256: strategyPropsModal.rx5Sha256 || undefined,
+                    inputs: payload.inputs,
+                    allowLiveTrading: payload.allowLiveTrading,
+                    visible: payload.visible,
+                    allowedTimeframes: payload.allowedTimeframes,
+                    warmupBars: strategyPropsModal.warmupBars,
+                });
+                const algoEnabled = useSettingsStore.getState().automation.enableStrategies;
+                window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
+                    detail: {
+                        message: algoEnabled
+                            ? `Running '${displayName}' locally on ${strategyPropsModal.symbol} ${strategyPropsModal.timeframe} (Local · Chart).`
+                            : `Running '${displayName}' locally on ${strategyPropsModal.symbol} ${strategyPropsModal.timeframe} (Algo Trading is OFF — click Algo Trading in Top Toolbar to enable orders).`,
+                        type: algoEnabled ? 'success' : 'info',
+                    },
+                }));
+                setStrategyPropsModal(null);
+                setStrategyPropsWarning(null);
+                setStrategyPropsConfirmedSignature(null);
+                return;
+            }
+
+            if (strategyPropsModal.kind === 'edit-local-bot') {
+                const payloadSig = JSON.stringify({
+                    inputs: payload.inputs,
+                    allowLiveTrading: payload.allowLiveTrading,
+                    visible: payload.visible,
+                    allowedTimeframes: payload.allowedTimeframes,
+                });
+                const confirmedUnsafe = strategyPropsConfirmedSignature === payloadSig;
+                const result = await localAlgoRunner.updateBotInputs(strategyPropsModal.botKey, payload.inputs, {
+                    symbol: strategyPropsModal.symbol,
+                    allowLiveTrading: payload.allowLiveTrading,
+                    visible: payload.visible,
+                    allowedTimeframes: payload.allowedTimeframes,
+                    forceApplyWithOpenPositions: confirmedUnsafe,
+                });
+                if (!result.ok) {
+                    if (result.unsafeReasons && result.unsafeReasons.length > 0) {
+                        setStrategyPropsConfirmedSignature(payloadSig);
+                        setStrategyPropsWarning(
+                            `${result.unsafeReasons.join(' • ')} — Click OK again to confirm and apply anyway.`,
+                        );
+                        return;
+                    }
+                    setStrategyPropsWarning(result.error || 'Failed to update Algo properties.');
+                    return;
+                }
+                setStrategyPropsModal(null);
+                setStrategyPropsWarning(null);
+                setStrategyPropsConfirmedSignature(null);
+                return;
+            }
+
+            if (strategyPropsModal.kind === 'attach-indicator') {
+                await attachIndicatorFast(strategyPropsModal.script, {
+                    inputs: payload.inputs,
+                    visible: payload.visible,
+                    rx5Bytes: strategyPropsModal.rx5Bytes,
+                });
+                setStrategyPropsModal(null);
+                setStrategyPropsWarning(null);
+                setStrategyPropsConfirmedSignature(null);
+            }
+        } catch (err) {
+            setStrategyPropsWarning(err instanceof Error ? err.message : 'Failed to apply Algo properties.');
+        } finally {
+            setStrategyPropsSubmitting(false);
+        }
+    }, [attachIndicatorFast, handleDeployScriptAsBot, strategyPropsConfirmedSignature, strategyPropsModal]);
 
     const handleDeleteLocalScript = useCallback(async (script: WorkspaceScriptEntry) => {
         const folder = script.localFolder ?? folderForScriptMode(script.mode);
@@ -1525,6 +1896,11 @@ export const NavigatorPanel: React.FC = () => {
                 action: () => void attachIndicatorFast(script),
             },
             {
+                label: 'Properties...',
+                icon: <SlidersHorizontal size={12} />,
+                action: () => void openIndicatorProperties(script),
+            },
+            {
                 label: 'Remove from Chart',
                 icon: <Trash2 size={12} />,
                 disabled: !isAttached,
@@ -1554,7 +1930,7 @@ export const NavigatorPanel: React.FC = () => {
                 }]
                 : []),
         ];
-    }, [attachIndicatorFast, handleDeleteLocalScript, handleDownloadRx5, handleRemoveCustomIndicator, openScriptInEditor]);
+    }, [attachIndicatorFast, handleDeleteLocalScript, handleDownloadRx5, handleRemoveCustomIndicator, openIndicatorProperties, openScriptInEditor]);
 
     const buildBotScriptContextItems = useCallback((script: WorkspaceScriptEntry): ContextMenuItemConfig[] => {
         const activeTarget = getActiveChartCommandTarget();
@@ -1582,19 +1958,33 @@ export const NavigatorPanel: React.FC = () => {
         return [
             ...(script.mode === 'algo'
                 ? [
-                    isAttachedOnChart
-                        ? {
-                            label: 'Stop Local Bot on Chart',
-                            icon: <Square size={12} />,
-                            action: () => {
-                                runnerLookup.detachBot(activeContextId, targetSymbol || undefined);
+                    ...(isAttachedOnChart && attachedOnChart
+                        ? [
+                            {
+                                label: 'Properties...',
+                                icon: <SlidersHorizontal size={12} />,
+                                action: () => openEditLocalBotProperties(attachedOnChart),
                             },
-                        }
-                        : {
-                            label: 'Run Locally on Chart (MT5)',
-                            icon: <Play size={12} />,
-                            action: () => void runScriptLocallyOnChart(script),
-                        },
+                            {
+                                label: 'Stop Local Bot on Chart',
+                                icon: <Square size={12} />,
+                                action: () => {
+                                    runnerLookup.detachBot(activeContextId, targetSymbol || undefined);
+                                },
+                            },
+                        ]
+                        : [
+                            {
+                                label: 'Run Locally on Chart',
+                                icon: <Play size={12} />,
+                                action: () => void openBotProperties(script, 'local'),
+                            },
+                            {
+                                label: 'Properties...',
+                                icon: <SlidersHorizontal size={12} />,
+                                action: () => void openBotProperties(script, 'local'),
+                            },
+                        ]),
                     {
                         label: 'Deploy to Server (24/7)',
                         icon: <Bot size={12} />,
@@ -1626,7 +2016,7 @@ export const NavigatorPanel: React.FC = () => {
                 }]
                 : []),
         ];
-    }, [handleDeleteLocalScript, handleDeployScriptAsBot, handleDownloadRx5, localAttachedBots, openScriptInEditor, runScriptLocallyOnChart]);
+    }, [handleDeleteLocalScript, handleDeployScriptAsBot, handleDownloadRx5, localAttachedBots, openBotProperties, openEditLocalBotProperties, openScriptInEditor]);
 
     const placeholderLogoTarget = getLogoTarget(placeholderServer);
     const placeholderLogoInfo = logoFor(placeholderServer);
@@ -1803,12 +2193,12 @@ export const NavigatorPanel: React.FC = () => {
                             return (
                                 <TreeItem
                                     key={script.scriptId}
-                                    label={formatScriptTreeLabel(script)}
+                                    label={formatScriptTreeLabel(script, manifestTitlesByScriptId[script.scriptId])}
                                     icon={<Rx5FileIcon kind="indicator" compiled={isCompiled} />}
                                     badge={undefined}
                                     isLast={idx === indicatorScripts.length - 1}
                                     tooltip={isCompiled
-                                        ? 'Compiled .rx5 indicator — double-click to attach to chart · right-click for options'
+                                        ? 'Compiled .rx5 indicator — double-click to attach to chart · right-click for Properties & options'
                                         : 'Starter template — double-click to compile & attach'}
                                     onItemDoubleClick={() => void attachIndicatorFast(script)}
                                     onContextMenu={(event) => openScriptContextMenu(event, buildIndicatorContextItems(script))}
@@ -1834,14 +2224,14 @@ export const NavigatorPanel: React.FC = () => {
                             return (
                                 <TreeItem
                                     key={script.scriptId}
-                                    label={formatScriptTreeLabel(script)}
+                                    label={formatScriptTreeLabel(script, manifestTitlesByScriptId[script.scriptId])}
                                     icon={<Rx5FileIcon kind={script.mode} compiled={isCompiled} />}
                                     badge={undefined}
                                     isLast={idx === strategyAndBotScripts.length - 1}
                                     tooltip={isCompiled
-                                        ? 'Compiled .rx5 bot — double-click to run locally on chart (MT5) · right-click for options'
-                                        : 'Algo script — double-click to compile & run locally on chart (MT5)'}
-                                    onItemDoubleClick={() => void runScriptLocallyOnChart(script)}
+                                        ? 'Compiled .rx5 Algo — double-click to open Algo Properties & run locally on chart · right-click for options'
+                                        : 'Algo script — double-click to compile, configure & run locally on chart'}
+                                    onItemDoubleClick={() => void openBotProperties(script, 'local')}
                                     onContextMenu={(event) => openScriptContextMenu(event, buildBotScriptContextItems(script))}
                                 />
                             );
@@ -1884,7 +2274,7 @@ export const NavigatorPanel: React.FC = () => {
                             {localAttachedBots.map((localBot, idx) => (
                                 <TreeItem
                                     key={`local-${getLocalBotKey(localBot)}-${localBot.scriptId}`}
-                                    label={`${localBot.name} (${localBot.symbol} ${localBot.timeframe} · Local · MT5)`}
+                                    label={`${localBot.manifestTitle || localBot.name} (${localBot.symbol} ${localBot.timeframe} · Local · Chart)`}
                                     icon={(
                                         <Bot
                                             size={14}
@@ -1897,8 +2287,14 @@ export const NavigatorPanel: React.FC = () => {
                                     )}
                                     badge={<Rx5ModeTag mode="local" />}
                                     isLast={idx === localAttachedBots.length - 1 && liveAlgoBots.length === 0}
-                                    tooltip={`${localBot.symbol} ${localBot.timeframe} · Local · MT5 (${algoTradingEnabled ? 'Algo Trading ON' : 'Algo Trading OFF'}) — right-click to stop`}
+                                    tooltip={`${localBot.symbol} ${localBot.timeframe} · Local · Chart (${algoTradingEnabled ? 'Algo Trading ON' : 'Algo Trading OFF'}) — double-click for Properties · right-click for options`}
+                                    onItemDoubleClick={() => openEditLocalBotProperties(localBot)}
                                     onContextMenu={(event) => openScriptContextMenu(event, [
+                                        {
+                                            label: 'Properties...',
+                                            icon: <SlidersHorizontal size={12} />,
+                                            action: () => openEditLocalBotProperties(localBot),
+                                        },
                                         {
                                             label: 'Stop Local Bot',
                                             icon: <Square size={12} />,
@@ -2042,6 +2438,47 @@ export const NavigatorPanel: React.FC = () => {
                     if (isAccountActive(target)) {
                         api.auth.logout();
                     }
+                }}
+            />
+
+            <StrategyPropertiesDialog
+                isOpen={Boolean(strategyPropsModal)}
+                manifest={strategyPropsModal?.manifest ?? null}
+                scriptName={
+                    strategyPropsModal?.kind === 'edit-local-bot'
+                        ? (strategyPropsModal.bot.manifestTitle || strategyPropsModal.bot.name)
+                        : strategyPropsModal?.script.name
+                }
+                symbol={strategyPropsModal?.symbol ?? 'EURUSD'}
+                timeframe={strategyPropsModal?.timeframe ?? 'M1'}
+                mode={strategyPropsModal?.kind === 'edit-local-bot' ? 'edit' : 'attach'}
+                executionTarget={strategyPropsModal?.kind === 'attach-bot' ? strategyPropsModal.executionTarget : 'local'}
+                showExecutionTargetSelector={strategyPropsModal?.kind === 'attach-bot'}
+                initialValues={strategyPropsModal?.initialValues}
+                initialAllowLiveTrading={
+                    strategyPropsModal?.kind === 'attach-indicator'
+                        ? true
+                        : (strategyPropsModal?.initialAllowLiveTrading ?? true)
+                }
+                initialVisible={strategyPropsModal?.initialVisible ?? true}
+                initialAllowedTimeframes={
+                    strategyPropsModal?.kind === 'attach-indicator'
+                        ? undefined
+                        : strategyPropsModal?.initialAllowedTimeframes
+                }
+                openPositionsCount={
+                    strategyPropsModal?.kind === 'attach-indicator'
+                        ? 0
+                        : (strategyPropsModal?.openPositionsCount ?? 0)
+                }
+                availableSymbols={strategyPropsModal?.availableSymbols}
+                unsafeChangeWarning={strategyPropsWarning}
+                isSubmitting={strategyPropsSubmitting}
+                onConfirm={handleConfirmStrategyProperties}
+                onClose={() => {
+                    setStrategyPropsModal(null);
+                    setStrategyPropsWarning(null);
+                    setStrategyPropsConfirmedSignature(null);
                 }}
             />
         </div>

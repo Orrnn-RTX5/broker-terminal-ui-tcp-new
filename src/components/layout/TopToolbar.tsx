@@ -931,7 +931,7 @@ const MainToolbar = ({
                                 aria-label="Algo Trading"
                                 title={algoTradingEnabled
                                     ? 'Algo Trading ON — click to disable automated trading (Ctrl+O → Automated strategies)'
-                                    : 'Algo Trading OFF — click to allow local Expert Advisors to place trades'}
+                                    : 'Algo Trading OFF — click to allow local Algos to place trades'}
                                 onClick={() => {
                                     const next = !algoTradingEnabled;
                                     useSettingsStore.getState().updateAutomationSettings({ enableStrategies: next });

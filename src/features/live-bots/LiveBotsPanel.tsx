@@ -18,16 +18,30 @@ import {
   Server,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Square,
   Terminal,
   Trash2,
   X,
   Zap,
 } from 'lucide-react';
+import { getAuthToken, getDynamicUrl } from '../../api/client';
+import { API_V2_BASE_URL } from '../../config/api';
+import {
+  StrategyPropertiesDialog,
+  type StrategyPropertiesResult,
+} from '../orrnn-editor/StrategyPropertiesDialog';
 import {
   localAlgoRunner,
   type LocalAttachedBotState,
 } from '../orrnn-editor/localAlgoRunner';
+import { base64ToUint8 } from '../orrnn-editor/orrnnCompilerService';
+import {
+  listLocalOrrnnScripts,
+  readLocalRx5Bytes,
+} from '../orrnn-editor/orrnnLocalStorage';
+import { decodeAndVerifyRx5Async } from '../orrnn-editor/orrnnRx5Codec';
+import type { Rx5Manifest, Rx5ManifestInput } from '../orrnn-editor/orrnnTypes';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useDialogFocusScope } from '../../hooks/useDialogFocusScope';
 import { useDraggableSheet } from '../../hooks/useDraggableSheet';
@@ -120,11 +134,179 @@ interface LocalBotLogEntry {
   message: string;
 }
 
-/** Defensive view of a local (MT5 chart) bot; botKey/logs may be absent on older runners. */
-type LocalBotView = LocalAttachedBotState & {
+/** Defensive view of a local (chart) bot; botKey/logs/rejection fields may be absent on older runners. */
+type LocalBotView = Omit<LocalAttachedBotState, 'ordersRejected' | 'lastRejectionReason' | 'manifestTitle' | 'allowLiveTrading' | 'visible' | 'inputs'> & {
   botKey?: string;
+  manifestTitle?: string;
+  allowLiveTrading?: boolean;
+  visible?: boolean;
+  inputs?: Record<string, number | boolean | string>;
   logs?: LocalBotLogEntry[];
+  ordersRejected?: number;
+  lastRejectionReason?: string | null;
 };
+
+type PropertiesDialogState =
+  | {
+      kind: 'local';
+      botKey: string;
+      bot: LocalBotView;
+      manifest: Rx5Manifest;
+      initialValues: Record<string, number | boolean | string>;
+      allowLiveTrading: boolean;
+      visible: boolean;
+      allowedTimeframes?: string[];
+    }
+  | {
+      kind: 'server';
+      bot: AlgoBotInstance;
+      manifest: Rx5Manifest;
+      initialValues: Record<string, number | boolean | string>;
+    };
+
+function normalizePrimitiveInputs(
+  raw: Record<string, unknown> | null | undefined,
+): Record<string, number | boolean | string> {
+  const out: Record<string, number | boolean | string> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') {
+      out[k] = v;
+    } else if (v !== null && v !== undefined) {
+      out[k] = String(v);
+    }
+  }
+  return out;
+}
+
+function synthesizeFallbackManifest(opts: {
+  id: string;
+  title: string;
+  inputsObj?: Record<string, unknown> | null;
+}): Rx5Manifest {
+  const inputs: Rx5ManifestInput[] = [];
+  if (opts.inputsObj && typeof opts.inputsObj === 'object') {
+    for (const [key, rawVal] of Object.entries(opts.inputsObj)) {
+      if (typeof rawVal === 'boolean') {
+        inputs.push({
+          id: key,
+          title: key,
+          type: 'bool',
+          defval: rawVal,
+          optimizable: false,
+        });
+      } else if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+        inputs.push({
+          id: key,
+          title: key,
+          type: Number.isInteger(rawVal) ? 'int' : 'float',
+          defval: rawVal,
+          optimizable: true,
+        });
+      } else {
+        inputs.push({
+          id: key,
+          title: key,
+          type: 'string',
+          defval: rawVal === null || rawVal === undefined ? '' : String(rawVal),
+          optimizable: false,
+        });
+      }
+    }
+  }
+  return {
+    id: opts.id || 'fallback-strategy',
+    title: opts.title || 'Strategy',
+    version: '1.0.0',
+    author_id: '',
+    engine_kind: 'orrnn-vm-v1',
+    mode: 'algo',
+    overlay: true,
+    separate_pane: false,
+    inputs,
+    required_symbols: [],
+    required_tfs: [],
+    max_bars_back: 500,
+    permissions: {
+      place_orders: true,
+      modify_orders: true,
+      simulated_orders: false,
+      read_account: true,
+      request_history: true,
+      emit_alerts: true,
+      gpu_compute: false,
+    },
+    gas_limit_per_bar: 2_000_000,
+    max_heap_bytes: 16 * 1024 * 1024,
+  };
+}
+
+async function resolveServerBotManifest(bot: AlgoBotInstance): Promise<Rx5Manifest> {
+  // 1. Try cached local .rx5 matching script_id (or script_name)
+  try {
+    const localScripts = await listLocalOrrnnScripts();
+    const match = localScripts.find(
+      (entry) =>
+        entry.hasRx5
+        && (
+          (bot.script_id && entry.scriptId === bot.script_id)
+          || (bot.script_name && entry.name.trim().toLowerCase() === bot.script_name.trim().toLowerCase())
+        ),
+    );
+    if (match) {
+      const bytes = await readLocalRx5Bytes(match.folder, match.name);
+      if (bytes && bytes.byteLength > 0) {
+        const decoded = await decodeAndVerifyRx5Async(bytes, { rejectServerOnly: false });
+        if (decoded?.manifest) return decoded.manifest;
+      }
+    }
+  } catch {
+    // Fall through to remote fetch or synthesized fallback manifest.
+  }
+
+  // 2. Try fetching /api/v2/workspace/scripts/:scriptId/rx5
+  if (bot.script_id && typeof fetch === 'function') {
+    try {
+      const apiRoot = API_V2_BASE_URL ? API_V2_BASE_URL.replace(/\/api\/v2\/?$/, '') : '';
+      const path = `/api/v2/workspace/scripts/${encodeURIComponent(bot.script_id)}/rx5`;
+      const rawUrl = apiRoot ? `${apiRoot}${path}` : path;
+      const targetUrl = typeof window !== 'undefined' ? getDynamicUrl(rawUrl) : rawUrl;
+      const token = getAuthToken();
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(targetUrl, { method: 'GET', headers });
+      if (res.ok) {
+        const contentType = res.headers?.get?.('content-type') ?? '';
+        let rx5Bytes: Uint8Array | null = null;
+        if (contentType.includes('application/json')) {
+          const json = (await res.json()) as Record<string, unknown>;
+          const b64 = json.rx5_base64 ?? json.rx5Base64 ?? json.rx5_bytes_b64;
+          if (typeof b64 === 'string' && b64.length > 0) {
+            rx5Bytes = base64ToUint8(b64);
+          }
+        } else if (typeof res.arrayBuffer === 'function') {
+          const buf = await res.arrayBuffer();
+          if (buf.byteLength > 0) {
+            rx5Bytes = new Uint8Array(buf);
+          }
+        }
+        if (rx5Bytes && rx5Bytes.byteLength > 0) {
+          const decoded = await decodeAndVerifyRx5Async(rx5Bytes, { rejectServerOnly: false });
+          if (decoded?.manifest) return decoded.manifest;
+        }
+      }
+    } catch {
+      // Fall through to synthesized fallback manifest.
+    }
+  }
+
+  // 3. Fallback: synthesize manifest from bot.inputs_json
+  return synthesizeFallbackManifest({
+    id: bot.script_id || bot.bot_id,
+    title: bot.script_name || 'Server Bot',
+    inputsObj: bot.inputs_json,
+  });
+}
 
 type BotModeFilter = 'all' | 'local' | 'server';
 
@@ -381,6 +563,8 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
   const storeAccount = useAppStore((state) => state.account);
   const storeAccounts = useAppStore((state) => state.savedAccounts);
   const storeAuthToken = useAppStore((state) => state.authToken);
+  const storePositions = useAppStore((state) => state.positions);
+  const storeTicks = useAppStore((state) => state.ticks);
 
   const committedScope = getCommittedBrokerAccountSessionScope();
   const resolvedBrokerId = (propBrokerId ?? committedScope.brokerId ?? '').trim();
@@ -420,6 +604,10 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
   const [consentModalOpen, setConsentModalOpen] = useState(false);
   const [pendingStartBot, setPendingStartBot] = useState<AlgoBotInstance | null>(null);
   const [killConfirmBot, setKillConfirmBot] = useState<AlgoBotInstance | null>(null);
+  const [propertiesDialog, setPropertiesDialog] = useState<PropertiesDialogState | null>(null);
+  const [propertiesSubmitting, setPropertiesSubmitting] = useState(false);
+  const [propertiesUnsafeWarning, setPropertiesUnsafeWarning] = useState<string | null>(null);
+  const [propertiesForceKey, setPropertiesForceKey] = useState<string | null>(null);
   const [localBots, setLocalBots] = useState<LocalBotView[]>(() => readLocalBots());
   const [selectedLocalKey, setSelectedLocalKey] = useState<string | null>(null);
   const [modeFilter, setModeFilter] = useState<BotModeFilter>('all');
@@ -955,6 +1143,160 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
     setLocalBots(readLocalBots());
   }, []);
 
+  const handleOpenLocalProperties = useCallback((bot: LocalBotView) => {
+    const key = localBotKeyOf(bot);
+    setSelectedLocalKey(key);
+    setPropertiesUnsafeWarning(null);
+    setPropertiesForceKey(null);
+    const runnerManifest = typeof localAlgoRunner.getBotManifest === 'function'
+      ? localAlgoRunner.getBotManifest(key)
+      : null;
+    const runnerInputs = typeof localAlgoRunner.getBotInputs === 'function'
+      ? localAlgoRunner.getBotInputs(key)
+      : null;
+    const initialValues = normalizePrimitiveInputs(runnerInputs ?? bot.inputs ?? {});
+    const manifest = runnerManifest ?? synthesizeFallbackManifest({
+      id: bot.scriptId || key,
+      title: bot.manifestTitle || bot.name,
+      inputsObj: initialValues,
+    });
+    setPropertiesDialog({
+      kind: 'local',
+      botKey: key,
+      bot,
+      manifest,
+      initialValues,
+      allowLiveTrading: bot.allowLiveTrading !== false,
+      visible: bot.visible !== false,
+      allowedTimeframes: bot.allowedTimeframes,
+    });
+  }, []);
+
+  const handleOpenServerProperties = useCallback(async (bot: AlgoBotInstance) => {
+    setSelectedLocalKey(null);
+    setSelectedBotId(bot.bot_id);
+    setPropertiesUnsafeWarning(null);
+    setPropertiesForceKey(null);
+    const manifest = await resolveServerBotManifest(bot);
+    const initialValues = normalizePrimitiveInputs(bot.inputs_json);
+    setPropertiesDialog({
+      kind: 'server',
+      bot,
+      manifest,
+      initialValues,
+    });
+  }, []);
+
+  const handlePropertiesConfirm = useCallback(async (payload: StrategyPropertiesResult) => {
+    if (!propertiesDialog) return;
+    setPropertiesSubmitting(true);
+    setErrorBanner(null);
+    try {
+      if (propertiesDialog.kind === 'local') {
+        const submissionKey = JSON.stringify(payload.inputs);
+        const forceApply = propertiesForceKey === submissionKey;
+        const result = await localAlgoRunner.updateBotInputs(
+          propertiesDialog.botKey,
+          payload.inputs,
+          {
+            symbol: propertiesDialog.bot.symbol,
+            allowLiveTrading: payload.allowLiveTrading,
+            visible: payload.visible,
+            allowedTimeframes: payload.allowedTimeframes,
+            forceApplyWithOpenPositions: forceApply,
+          },
+        );
+        if (!result.ok) {
+          if (result.unsafeReasons && result.unsafeReasons.length > 0 && !forceApply) {
+            setPropertiesForceKey(submissionKey);
+            setPropertiesUnsafeWarning(
+              `${result.unsafeReasons.join('; ')} — Click OK again to confirm and apply.`,
+            );
+            return;
+          }
+          setErrorBanner(result.error ?? tr('Failed to update local bot inputs.'));
+          return;
+        }
+        setLocalBots(readLocalBots());
+        setPropertiesDialog(null);
+        setPropertiesUnsafeWarning(null);
+        setPropertiesForceKey(null);
+        return;
+      }
+
+      // Server 24/7 bot inputs update
+      const targetBot = propertiesDialog.bot;
+      let updated: AlgoBotInstance;
+      try {
+        updated = await service.patchBotInputs(targetBot.bot_id, {
+          inputs_json: payload.inputs,
+          base_entity_rev: targetBot.entity_rev,
+        });
+      } catch (patchErr) {
+        if (patchErr instanceof AlgoApiError && (patchErr.status === 404 || patchErr.status === 405)) {
+          updated = await service.upsertBot(targetBot.bot_id, {
+            script_id: targetBot.script_id,
+            rx5_sha256: targetBot.rx5_sha256,
+            symbol: targetBot.symbol,
+            timeframe: targetBot.timeframe,
+            inputs_json: payload.inputs,
+            risk_limits_json: targetBot.risk_limits_json,
+            magic_number: targetBot.magic_number,
+            base_entity_rev: targetBot.entity_rev,
+          });
+        } else {
+          throw patchErr;
+        }
+      }
+
+      const nextBot: AlgoBotInstance = {
+        ...targetBot,
+        ...updated,
+        script_name: updated.script_name || targetBot.script_name,
+        inputs_json: Object.keys(updated.inputs_json ?? {}).length > 0
+          ? updated.inputs_json
+          : payload.inputs,
+      };
+      setBots((prev) => prev.map((item) => (item.bot_id === nextBot.bot_id ? nextBot : item)));
+      appendLogs([
+        createLogEntry(
+          nextBot,
+          'info',
+          `Inputs updated (base_entity_rev=${targetBot.entity_rev} -> entity_rev=${nextBot.entity_rev})`,
+          'operator',
+        ),
+      ]);
+      setPropertiesDialog(null);
+      setPropertiesUnsafeWarning(null);
+      setPropertiesForceKey(null);
+      void hydrateFromSnapshot();
+    } catch (err) {
+      if (err instanceof AlgoConflictError && propertiesDialog.kind === 'server') {
+        setConflictState({
+          botId: propertiesDialog.bot.bot_id,
+          message: err.message,
+          currentEntityRev: err.currentEntityRev,
+        });
+        setPropertiesDialog(null);
+      } else {
+        setErrorBanner(err instanceof Error ? err.message : tr('Failed to update bot inputs.'));
+      }
+    } finally {
+      setPropertiesSubmitting(false);
+    }
+  }, [appendLogs, hydrateFromSnapshot, propertiesDialog, propertiesForceKey, service, tr]);
+
+  const propertiesOpenPositionsCount = useMemo(() => {
+    if (!propertiesDialog) return 0;
+    const sym = String(propertiesDialog.bot.symbol || '').trim().toUpperCase();
+    return storePositions.filter((pos) => String(pos.symbol || '').trim().toUpperCase() === sym).length;
+  }, [propertiesDialog, storePositions]);
+
+  const availableSymbols = useMemo(() => {
+    const keys = Object.keys(storeTicks || {});
+    return keys.length > 0 ? keys : undefined;
+  }, [storeTicks]);
+
   const filterPill = (value: BotModeFilter, label: string, count: number) => {
     const active = modeFilter === value;
     return (
@@ -1009,7 +1351,7 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
 
           <div className="flex items-center gap-1" role="group" aria-label={tr('Bot mode filter')}>
             {filterPill('all', tr('All'), localBots.length + bots.length)}
-            {filterPill('local', tr('Local · MT5'), localBots.length)}
+            {filterPill('local', tr('Local · Chart'), localBots.length)}
             {filterPill('server', tr('Server · 24/7'), bots.length)}
           </div>
 
@@ -1148,7 +1490,7 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
           <div className="flex items-center gap-2">
             <AlertTriangle size={14} style={{ flexShrink: 0 }} aria-hidden="true" />
             <span>
-              {`Algo Trading is OFF — ${localBots.length} local MT5 bot(s) are paused and cannot take trades.`}
+              {`Algo Trading is OFF — ${localBots.length} local chart bot(s) are paused and cannot take trades.`}
             </span>
           </div>
           <button
@@ -1346,7 +1688,7 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
                     }}
                   >
                     <td className="px-2.5 py-1 text-2xs whitespace-nowrap" title={bot.contextId}>
-                      {tr('Local chart EA')}
+                      {tr('Local · Chart Algo')}
                     </td>
                     <td className="px-2.5 py-1 whitespace-nowrap">
                       <span
@@ -1361,17 +1703,32 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
                         }}
                       >
                         <Monitor size={10} aria-hidden="true" />
-                        LOCAL · MT5
+                        LOCAL · CHART
                       </span>
                     </td>
                     <td className="px-2.5 py-1 whitespace-nowrap font-medium" title={bot.scriptId}>
-                      {bot.name}
+                      {bot.manifestTitle || bot.name}
                     </td>
                     <td className="px-2.5 py-1 font-mono text-2xs whitespace-nowrap">
                       {`${bot.symbol} / ${bot.timeframe}`}
                     </td>
-                    <td className="px-2.5 py-1 font-mono text-2xs whitespace-nowrap">
-                      {`Orders: ${bot.ordersSubmitted} · Bars: ${bot.barsProcessed}`}
+                    <td
+                      className="px-2.5 py-1 font-mono text-2xs whitespace-nowrap"
+                      title={bot.lastRejectionReason ?? undefined}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <span>
+                          {`Orders: ${bot.ordersSubmitted}${bot.ordersRejected ? ` · Rej: ${bot.ordersRejected}` : ''} · Bars: ${bot.barsProcessed}`}
+                        </span>
+                        {bot.lastRejectionReason && (
+                          <AlertTriangle
+                            size={11}
+                            data-testid={`local-rejection-indicator-${key}`}
+                            style={{ color: 'var(--color-loss)', flexShrink: 0 }}
+                            aria-label={bot.lastRejectionReason}
+                          />
+                        )}
+                      </span>
                     </td>
                     <td
                       className="px-2.5 py-1 font-mono text-2xs whitespace-nowrap"
@@ -1385,7 +1742,7 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
                         className="badge font-mono"
                         data-testid={`local-status-badge-${key}`}
                         data-status={localStatus}
-                        title={bot.lastError ?? undefined}
+                        title={bot.lastRejectionReason ?? bot.lastError ?? undefined}
                         style={{
                           backgroundColor: localMeta.bgVar,
                           color: localMeta.textVar,
@@ -1402,6 +1759,24 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
                       onClick={(event) => event.stopPropagation()}
                     >
                       <div className="inline-flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          aria-label={tr('Properties for local bot {{name}}', { name: bot.manifestTitle || bot.name })}
+                          data-testid={`local-properties-${key}`}
+                          onClick={() => handleOpenLocalProperties(bot)}
+                          title={tr('Edit strategy properties and inputs')}
+                          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium"
+                          style={{
+                            backgroundColor: 'var(--bg-quaternary)',
+                            color: 'var(--text-primary)',
+                            borderWidth: '1px',
+                            borderStyle: 'solid',
+                            borderColor: 'var(--border-secondary)',
+                          }}
+                        >
+                          <SlidersHorizontal size={11} aria-hidden="true" />
+                          <span>{tr('Properties')}</span>
+                        </button>
                         {!algoTradingEnabled && (
                           <button
                             type="button"
@@ -1537,6 +1912,30 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
                       onClick={(event) => event.stopPropagation()}
                     >
                       <div className="inline-flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          aria-label={tr('Properties for bot {{botId}}', { botId: bot.bot_id })}
+                          data-testid={`algo-properties-${bot.bot_id}`}
+                          disabled={isKilled || !canMutate}
+                          onClick={() => void handleOpenServerProperties(bot)}
+                          title={
+                            isKilled
+                              ? tr(KILLED_START_TOOLTIP)
+                              : tr('Edit strategy properties and inputs')
+                          }
+                          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium"
+                          style={{
+                            backgroundColor: !isKilled && canMutate ? 'var(--bg-quaternary)' : 'var(--bg-tertiary)',
+                            color: !isKilled && canMutate ? 'var(--text-primary)' : 'var(--text-quaternary)',
+                            borderWidth: '1px',
+                            borderStyle: 'solid',
+                            borderColor: !isKilled && canMutate ? 'var(--border-secondary)' : 'var(--border-primary)',
+                            cursor: !isKilled && canMutate ? 'pointer' : 'not-allowed',
+                          }}
+                        >
+                          <SlidersHorizontal size={11} aria-hidden="true" />
+                          <span>{tr('Properties')}</span>
+                        </button>
                         {showStart && (
                           <button
                             type="button"
@@ -1723,13 +2122,22 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
             >
               <span className="inline-flex items-center gap-1" style={{ color: 'var(--color-info)' }}>
                 <Monitor size={11} aria-hidden="true" />
-                <span>mode=LOCAL_MT5</span>
+                <span>mode=LOCAL_CHART</span>
               </span>
               <span>chart={selectedLocalBot.symbol}/{selectedLocalBot.timeframe}</span>
               <span>orders={selectedLocalBot.ordersSubmitted}</span>
               <span>blocked={selectedLocalBot.ordersBlocked}</span>
+              <span>rejected={selectedLocalBot.ordersRejected ?? 0}</span>
               <span>bars={selectedLocalBot.barsProcessed}</span>
               <span>last={selectedLocalBot.lastError ?? selectedLocalBot.lastOrderNote ?? 'n/a'}</span>
+              {selectedLocalBot.lastRejectionReason && (
+                <span
+                  data-testid="local-selected-rejection"
+                  style={{ color: 'var(--color-loss)' }}
+                >
+                  rejection={selectedLocalBot.lastRejectionReason}
+                </span>
+              )}
               <span className="inline-flex items-center gap-1">
                 <Hash size={11} aria-hidden="true" />
                 <span>rx5_sha256={selectedLocalBot.rx5Sha256 || 'n/a'}</span>
@@ -1882,6 +2290,41 @@ export const LiveBotsPanel: React.FC<LiveBotsPanelProps> = ({
         busy={killConfirmBot !== null && mutatingBotId === killConfirmBot.bot_id}
         onConfirm={(bot) => void handleConfirmKill(bot)}
         onCancel={() => setKillConfirmBot(null)}
+      />
+
+      {/* Strategy Properties Dialog (Local Chart & Server 24/7 Bots) */}
+      <StrategyPropertiesDialog
+        isOpen={propertiesDialog !== null}
+        manifest={propertiesDialog?.manifest ?? null}
+        scriptName={
+          propertiesDialog?.kind === 'local'
+            ? (propertiesDialog.bot.manifestTitle || propertiesDialog.bot.name)
+            : propertiesDialog?.bot.script_name
+        }
+        symbol={propertiesDialog?.bot.symbol ?? ''}
+        timeframe={propertiesDialog?.bot.timeframe ?? ''}
+        mode="edit"
+        executionTarget={propertiesDialog?.kind === 'server' ? 'server' : 'local'}
+        initialValues={propertiesDialog?.initialValues}
+        initialAllowLiveTrading={
+          propertiesDialog?.kind === 'local' ? propertiesDialog.allowLiveTrading : true
+        }
+        initialVisible={
+          propertiesDialog?.kind === 'local' ? propertiesDialog.visible : true
+        }
+        initialAllowedTimeframes={
+          propertiesDialog?.kind === 'local' ? propertiesDialog.allowedTimeframes : undefined
+        }
+        openPositionsCount={propertiesOpenPositionsCount}
+        availableSymbols={availableSymbols}
+        unsafeChangeWarning={propertiesUnsafeWarning}
+        isSubmitting={propertiesSubmitting}
+        onConfirm={handlePropertiesConfirm}
+        onClose={() => {
+          setPropertiesDialog(null);
+          setPropertiesUnsafeWarning(null);
+          setPropertiesForceKey(null);
+        }}
       />
     </div>
   );

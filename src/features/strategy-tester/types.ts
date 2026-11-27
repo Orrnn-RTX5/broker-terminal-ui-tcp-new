@@ -46,6 +46,7 @@ export type TesterInputFieldType =
   | 'enum'
   | 'symbol'
   | 'timeframe'
+  | 'source'
   | 'color';
 
 /** Primitive parameter value accepted for a script input. */
@@ -62,6 +63,9 @@ export interface TesterInputDef {
   readonly step?: number;
   readonly options?: readonly string[];
   readonly optimizable: boolean;
+  readonly group?: string;
+  readonly tooltip?: string;
+  readonly unit?: string;
 }
 
 /** Editable tester input state including optimization bounds. */
@@ -72,6 +76,9 @@ export interface TesterInputEntry {
   readonly step?: number;
   readonly stop?: number;
   readonly optimize: boolean;
+  readonly group?: string;
+  readonly tooltip?: string;
+  readonly unit?: string;
 }
 
 /** Canonical `.rx5` Section 0x01 script manifest subset consumed by Strategy Tester. */

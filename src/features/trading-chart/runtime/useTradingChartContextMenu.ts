@@ -12,11 +12,14 @@ import { activateActiveChartSource } from '../../../services/activeChartSource';
 import { captureFullPage } from '../../../services/screenshotService';
 import { commandBus } from '../../../services/commandBus';
 import type { IndicatorManager } from '../../../services/indicatorManager';
+import { localAlgoRunner } from '../../orrnn-editor/localAlgoRunner';
 import { useChartSettingsStore, type ChartProperties } from '../../../store/useChartSettingsStore';
 import { toggleChartBackgroundLogoInStore } from '../../../utils/brokerWatermark';
 import type { ChartTemplate } from '../../../store/useTemplateStore';
 import type { AddChartIndicatorRequest } from '../model/indicatorRequest';
 import type { Candle, ChartType, Timeframe } from '../../../types/chart';
+
+export const OPEN_CHART_STRATEGY_PROPERTIES_EVENT = 'rtx:open-chart-strategy-properties';
 
 export interface TradingChartContextMenuState {
   visible: boolean;
@@ -24,6 +27,7 @@ export interface TradingChartContextMenuState {
   y: number;
   clickPrice?: number;
   livePrice?: number;
+  attachedStrategyName?: string | null;
 }
 
 interface UseTradingChartContextMenuStateResult {
@@ -216,8 +220,11 @@ export function useTradingChartContextMenuController({
       ? rawLivePrice
       : undefined;
 
-    setCtxMenu({ visible: true, x: event.clientX, y: event.clientY, clickPrice, livePrice });
-  }, [activeChartSourceId, containerRef, currentCandleRef, lastRenderedCandlesRef, livePriceRef, seriesRef, setCtxMenu]);
+    const attachedBot = localAlgoRunner.getAttachedBot(activeChartSourceId, symbol);
+    const attachedStrategyName = attachedBot ? (attachedBot.manifestTitle || attachedBot.name) : null;
+
+    setCtxMenu({ visible: true, x: event.clientX, y: event.clientY, clickPrice, livePrice, attachedStrategyName });
+  }, [activeChartSourceId, containerRef, currentCandleRef, lastRenderedCandlesRef, livePriceRef, seriesRef, setCtxMenu, symbol]);
 
   const closeCtxMenu = useCallback(() => {
     setCtxMenu(previous => ({ ...previous, visible: false }));
@@ -429,6 +436,19 @@ export function useTradingChartContextMenuController({
     }));
   }, [activeChartSourceId, activeTimeframe, symbol]);
 
+  const handleCtxOpenStrategyProperties = useCallback(() => {
+    window.dispatchEvent(new CustomEvent(OPEN_CHART_STRATEGY_PROPERTIES_EVENT, {
+      detail: {
+        symbol,
+        targetContextId: activeChartSourceId,
+      },
+    }));
+  }, [activeChartSourceId, symbol]);
+
+  const handleCtxRemoveStrategy = useCallback(() => {
+    localAlgoRunner.detachBot(activeChartSourceId, symbol);
+  }, [activeChartSourceId, symbol]);
+
   return {
     closeCtxMenu,
     handleContextMenu,
@@ -440,7 +460,9 @@ export function useTradingChartContextMenuController({
     handleCtxOpenDOM,
     handleCtxOpenNewOrder,
     handleCtxOpenProperties,
+    handleCtxOpenStrategyProperties,
     handleCtxRefresh,
+    handleCtxRemoveStrategy,
     handleCtxSaveAsPicture,
     handleCtxTimeframeChange,
     handleCtxToggleAutoScroll,
