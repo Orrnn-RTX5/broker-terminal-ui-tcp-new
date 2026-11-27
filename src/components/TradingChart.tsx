@@ -1069,6 +1069,7 @@ export const TradingChart = React.memo(function TradingChart({
     renderLivePriceOnCanvas,
     repaintLivePriceOverlayFromCurrentPrice,
     requestLivePriceCanvasUpdateRef,
+    refreshSupplementalPriceLines,
     syncSupplementalPriceLines,
     useEnterpriseLightPricePaletteRef,
   } = useTradingChartLivePriceOverlay({
@@ -1358,6 +1359,15 @@ export const TradingChart = React.memo(function TradingChart({
   useLayoutEffect(() => {
     chartThemeRef.current = chartTheme;
   }, [chartTheme]);
+
+  useEffect(() => {
+    refreshSupplementalPriceLines();
+  }, [
+    chartColors,
+    chartSettings.showAskPriceLine,
+    chartSettings.showLastPriceLine,
+    refreshSupplementalPriceLines,
+  ]);
 
   useEffect(() => {
     const wrapper = containerRef.current?.closest<HTMLElement>('.rtx-chart-wrapper') ?? null;
@@ -1779,7 +1789,7 @@ export const TradingChart = React.memo(function TradingChart({
 
   const getLatestCandleScrollOffset = useCallback((): number => {
     const activeTf = prevTimeframeRef.current || timeframe;
-    return ctxChartShiftRef.current ? getTradingChartShiftRightOffset(activeTf, true) : 0;
+    return getTradingChartShiftRightOffset(activeTf, ctxChartShiftRef.current);
   }, [timeframe]);
 
   const scrollToLatestCandleNow = useCallback((chart: IChartApi | null = chartRef.current): void => {
@@ -3121,9 +3131,7 @@ useTradingChartInitialization({
     chartSettings.showTickVolumes,
     chartSettings.showTradeHistory,
     chartSettings.showTradeHistoryArrows,
-    chartSettings.showTradeHistoryBoxes,
     chartSettings.showTradeLevels,
-    chartSettings.tradeHistoryBoxOpacity,
     chartSettings.tradeHistoryLineOpacity,
     chartTheme,
     chartType,
@@ -3775,7 +3783,6 @@ useTradingChartTradeRuntime({
     handleCtxTimeframeChange,
     handleCtxToggleAutoScroll,
     handleCtxToggleBackgroundLogo,
-    handleCtxToggleChartShift,
     handleCtxToggleGrid,
     handleCtxToggleOHLC,
     handleCtxToggleTradeHistory,
@@ -3807,7 +3814,6 @@ useTradingChartTradeRuntime({
     resetViewportOnRefresh: handleResetViewportOnRefresh,
     setBackgroundImageDialogOpen,
     setCtxAutoScroll,
-    setCtxChartShift,
     setCtxMenu,
     setCtxShowTradeHistory,
     setCtxShowTradeHistoryLine,
@@ -3996,7 +4002,6 @@ useTradingChartTradeRuntime({
         closeCtxMenu={closeCtxMenu}
         containerRef={containerRef}
         ctxAutoScroll={ctxAutoScroll}
-        ctxChartShift={ctxChartShift}
         ctxMenu={ctxMenu}
         ctxShowTradeHistory={ctxShowTradeHistory}
         ctxShowTradeHistoryLine={ctxShowTradeHistoryLine}
@@ -4017,7 +4022,6 @@ useTradingChartTradeRuntime({
         handleCtxTimeframeChange={handleCtxTimeframeChange}
         handleCtxToggleAutoScroll={handleCtxToggleAutoScroll}
         handleCtxToggleBackgroundLogo={handleCtxToggleBackgroundLogo}
-        handleCtxToggleChartShift={handleCtxToggleChartShift}
         handleCtxToggleGrid={handleCtxToggleGrid}
         handleCtxToggleOHLC={handleCtxToggleOHLC}
         handleCtxToggleTradeHistory={handleCtxToggleTradeHistory}

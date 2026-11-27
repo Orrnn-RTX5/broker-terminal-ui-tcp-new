@@ -1,5 +1,33 @@
 # Changelog - Broker-Terminal-UI-TCP
 
+## [1.2.18] - 2026-11-27 (VERSION file; terminal UI)
+### Added
+- **Manager trade delete and deal cancel sync**: handled real-time delete/cancel stream invalidations (`useTradeStreamRuntime`, `useTradeRefreshController`, `positionStream`, `tradePositionStream`), purged deleted positions/orders/deals from stores and chart overlays, refreshed History with burst coalescing, and displayed `"Canceled"` / `"Canceled Buy"` / `"Canceled Sell"` status and zeroed profit on canceled deals (excluded from summary totals). Requires backend 1.31.1 (migration 839). Not tested on a broker.
+
+## [1.2.17] - 2026-11-26 (VERSION file; terminal UI)
+### Tests
+- No change to the terminal itself. The remaining pre-existing failing tests from the test-environment and stale-expectation backlog are fixed: chart runtime, overlays and drawing tools; trade socket, WebSocket, API, public market, positions store and chart data; Market Watch, Journal, History, session and order execution contracts; desktop shell, startup and style contracts.
+- Tests for the removed Docker image and Electron shell were replaced by tests of the current code: runtime configuration validation (secrets kept out of the published configuration, HTML escaping), and Go tests for loopback origin rewriting, origin sanitising in the TCP protocol package, and file-path containment.
+
+## [1.2.16] - 2026-11-26 (VERSION file; terminal UI)
+### Fixed
+- **Order ticket, pending orders:** the minimum stop distance is measured in points (stops level x 10^-digits) on the Buy/Sell buttons, the same as on submit. Before, symbols with a tick size larger than one point (for example tick 0.05 on 2 digits) could keep the pending buttons disabled for a valid price. The price spinner, depth ladder and chart still step by the broker tick.
+- **Account panel login:** after a failed or skipped silent login with a remembered password, an unverified or expired cached token is no longer installed; the normal login opens instead.
+- **Positions:** a position without a backend profit shows the profit as unavailable instead of an estimated value.
+- **Trade table:** pending/processing rows do not open the context menu; confirmed rows open it once.
+- **Charts:** candle requests check that the login token belongs to the active broker before using it.
+- **Journal:** 'Last trade latency' follows the latest latency event again; a quote-age rejection text is no longer read as order latency.
+- **Menus:** Access Server no longer shows the Alt+Shift+T shortcut (that shortcut is one-click trading).
+- Journal, bottom dock and chart preview code cleaned up so the TypeScript build check and lint pass, without behaviour change. Recording an order latency does no extra copying on the order path.
+### Tests
+- Fixed pre-existing failing terminal tests (test-environment drift after the jsdom upgrade, missing translation keys, stale expectations) and added tests for the pending stop distance, the Journal copy button and multi-view Journal latency.
+
+## [1.2.15] - 2026-11-26 (VERSION file; web terminal)
+### Changed
+- Symbols and Symbol specification dialogs: Sector and Industry now come from the broker's symbol specification. The old built-in symbol-name guesses are removed; an unknown sector or industry shows '—'. The Symbols dialog loads faster because it no longer pulls in the specification dialog code.
+### Security
+- Go modules (web terminal server, desktop clients, OTA packager, protocol package): golang.org/x/crypto upgraded to v0.52.0.
+
 ## [1.2.13] - 2026-11-26 (VERSION file; web terminal)
 ### Added
 - Web terminal one-click login (SSO): a manager-issued one-time link opens the terminal already logged in to the client account. The one-time token is read only after the broker checks pass, and is never stored. Needs backend 1.30.0 or later.

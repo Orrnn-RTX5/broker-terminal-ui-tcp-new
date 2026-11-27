@@ -126,12 +126,13 @@ describe('trading chart extracted modules', () => {
     };
     const container = { offsetWidth: 1_000 };
 
+    // 7c10304 raised TARGET_BAR_PX from 7 to 10, so floor(900 / 10) is 90.
     expect(computeAdaptiveVisibleBars(
       container as HTMLElement,
       chart as never,
       500,
       20,
-    )).toBe(128);
+    )).toBe(90);
     expect(computeAdaptiveVisibleBars(container as HTMLElement, chart as never, 0, 20)).toBe(0);
     expect(shouldBuildVolumeData({ showTickVolumes: false, showRealVolumes: true })).toBe(true);
     expect(shouldScrollToRealtime(chart as never, true, true)).toBe(true);
@@ -287,5 +288,37 @@ describe('trading chart extracted modules', () => {
       background: '#eff6ff',
       border: '#1746bc',
     });
+  });
+
+  it('builds visible Square grid colors across dark and Enterprise Light surfaces in solid and dashed modes', () => {
+    const parseAlpha = (rgba: string) => {
+      const match = /rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/.exec(rgba);
+      return match ? Number(match[1]) : 1;
+    };
+
+    const lightColors = getEffectiveChartColors(defaultChartProperties, { isAdvancedUntitledLight: true });
+    const lightSquareDashed = buildChartTheme(lightColors, true, true, 'dashed', 'square');
+    const lightScaleDashed = buildChartTheme(lightColors, true, true, 'dashed', 'scale');
+    const lightSquareSolid = buildChartTheme(lightColors, true, true, 'solid', 'square');
+
+    expect(parseAlpha(lightSquareDashed.gridHorizontal)).toBeGreaterThan(parseAlpha(lightScaleDashed.gridHorizontal));
+    expect(parseAlpha(lightSquareDashed.gridVertical)).toBeGreaterThan(parseAlpha(lightScaleDashed.gridVertical));
+    expect(parseAlpha(lightSquareSolid.gridHorizontal)).toBeGreaterThanOrEqual(0.12);
+
+    const darkColors = getEffectiveChartColors(defaultChartProperties, { isAdvancedUntitledLight: false });
+    const darkSquareDashed = buildChartTheme(darkColors, true, false, 'dashed', 'square');
+    const darkSquareSolid = buildChartTheme(darkColors, true, false, 'solid', 'square');
+
+    expect(parseAlpha(darkSquareDashed.gridHorizontal)).toBeGreaterThanOrEqual(0.13);
+    expect(parseAlpha(darkSquareSolid.gridHorizontal)).toBeGreaterThanOrEqual(0.12);
+
+    const customVolumesTheme = buildChartTheme({
+      ...defaultChartProperties.colors,
+      volumes: '#f59e0b',
+    }, true, false, 'dashed', 'mt5', 'Custom');
+    expect(customVolumesTheme.volumeUp).toBe('rgba(245, 158, 11, 0.5)');
+    expect(customVolumesTheme.volumeDown).toBe('rgba(245, 158, 11, 0.5)');
+    expect(customVolumesTheme.volumeLineUp).toBe('#f59e0b');
+    expect(customVolumesTheme.volumeLineDown).toBe('#f59e0b');
   });
 });

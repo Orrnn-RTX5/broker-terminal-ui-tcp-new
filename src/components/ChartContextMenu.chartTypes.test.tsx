@@ -37,7 +37,6 @@ const renderMenu = (
       onToggleGrid={onToggleGrid}
       onToggleVolumes={noop}
       onToggleAutoScroll={noop}
-      onToggleChartShift={noop}
       onOpenProperties={noop}
       onSaveAsPicture={noop}
       onPrintChart={noop}
@@ -59,6 +58,18 @@ const renderMenu = (
 };
 
 describe('ChartContextMenu chart types', () => {
+  it('renders the symbol header without a decorative dot', () => {
+    renderMenu('line');
+    const header = screen.getByText('XAUUSD');
+    expect(header.childElementCount).toBe(0);
+  });
+
+  it('omits Chart Shift while keeping Auto Scroll in the chart context menu', () => {
+    renderMenu('line');
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Auto Scroll' })).toBeInTheDocument();
+    expect(screen.queryByText('Chart Shift')).not.toBeInTheDocument();
+  });
+
   it('keeps Line and Area separate and places Area immediately after Line', async () => {
     const { onChangeChartType, onClose } = renderMenu('line');
     const lineLabel = screen.getByText('Line Chart');
@@ -67,8 +78,9 @@ describe('ChartContextMenu chart types', () => {
     const areaItem = areaLabel.parentElement as HTMLDivElement;
 
     expect(lineItem.nextElementSibling).toBe(areaItem);
-    expect(lineItem).toHaveStyle({ background: 'var(--ctx-item-active-bg, rgba(59, 130, 246, 0.15))' });
-    expect(areaItem).toHaveStyle({ background: 'transparent' });
+    // jsdom 31 (0e044a40) does not match toHaveStyle's background shorthand to a CSS variable.
+    expect(lineItem.style.background).toBe('var(--ctx-item-active-bg, rgba(59, 130, 246, 0.15))');
+    expect(areaItem.style.backgroundColor).toBe('transparent');
 
     fireEvent.click(areaItem);
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -81,11 +93,28 @@ describe('ChartContextMenu chart types', () => {
     const lineItem = screen.getByText('Line Chart').parentElement as HTMLDivElement;
     const areaItem = screen.getByText('Area Chart').parentElement as HTMLDivElement;
 
-    expect(lineItem).toHaveStyle({ background: 'transparent' });
-    expect(areaItem).toHaveStyle({ background: 'var(--ctx-item-active-bg, rgba(59, 130, 246, 0.15))' });
+    // jsdom 31 (0e044a40) serializes background:transparent as the shorthand "none".
+    expect(lineItem.style.backgroundColor).toBe('transparent');
+    expect(areaItem.style.background).toBe('var(--ctx-item-active-bg, rgba(59, 130, 246, 0.15))');
 
     fireEvent.click(lineItem);
     await waitFor(() => expect(onChangeChartType).toHaveBeenCalledWith('line'));
+  });
+  it('renders Candlesticks before Bar Chart while keeping shortcuts Alt+1 through Alt+4', () => {
+    renderMenu('line');
+    const candlesticks = screen.getByText('Candlesticks');
+    const barChart = screen.getByText('Bar Chart');
+    const lineChart = screen.getByText('Line Chart');
+    const areaChart = screen.getByText('Area Chart');
+
+    expect(barChart.parentElement).toHaveTextContent('Alt+1');
+    expect(candlesticks.parentElement).toHaveTextContent('Alt+2');
+    expect(lineChart.parentElement).toHaveTextContent('Alt+3');
+    expect(areaChart.parentElement).toHaveTextContent('Alt+4');
+
+    expect(candlesticks.compareDocumentPosition(barChart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(barChart.compareDocumentPosition(lineChart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(lineChart.compareDocumentPosition(areaChart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 
@@ -263,6 +292,15 @@ describe('ChartContextMenu grid choices', () => {
       cleanup();
       useTemplateStore.setState(initial);
     }
+  });
+
+  it('lists only Default as built-in template without Clean Chart or Technical Analysis', () => {
+    renderMenu('line');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Templates' }));
+    const templatesMenu = screen.getByRole('menu', { name: 'Templates' });
+    expect(within(templatesMenu).getByText('Default')).toBeInTheDocument();
+    expect(within(templatesMenu).queryByText('Clean Chart')).toBeNull();
+    expect(within(templatesMenu).queryByText('Technical Analysis')).toBeNull();
   });
 
   it('shows and toggles the chart background logo from the right-click context menu', async () => {
