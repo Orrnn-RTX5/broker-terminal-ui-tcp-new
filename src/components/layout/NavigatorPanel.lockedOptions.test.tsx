@@ -30,11 +30,12 @@ const appStoreState = vi.hoisted(() => ({
   isAuthenticated: false,
 }));
 
-vi.mock('../../store/useAppStore', () => {
+vi.mock('../../store/useAppStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../store/useAppStore')>();
   const useAppStore = (selector: (store: typeof appStoreState) => unknown) => selector(appStoreState);
   useAppStore.getState = () => appStoreState;
   useAppStore.subscribe = () => () => undefined;
-  return { useAppStore };
+  return { ...actual, useAppStore };
 });
 
 vi.mock('../../api/trade', () => ({

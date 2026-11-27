@@ -12,6 +12,8 @@ export const MAX_POLYLINES = 100 as const;
 export const MAX_TABLES = 20 as const;
 export const MAX_MARKERS = 2_000 as const;
 export const MAX_ALERTS = 500 as const;
+export const MAX_SECURITY_STREAMS = 16 as const;
+export const MAX_SECURITY_LOOKBACK = 50_000 as const;
 
 export type OrrnnScriptMode = 'indicator' | 'strategy' | 'algo';
 export type OrrnnEngineKind = 'orrnn-vm-v1' | 'js-ir';
@@ -152,6 +154,7 @@ export interface CompileResult {
 
 export interface BarInput {
   time: number;
+  closeTime?: number;
   open: number;
   high: number;
   low: number;
@@ -171,6 +174,139 @@ export interface TickInput {
   volume?: number;
 }
 
+export interface SymbolInfoInput {
+  symbol?: string;
+  baseCurrency?: string;
+  quoteCurrency?: string;
+  tickSize?: number;
+  point?: number;
+  tickValue?: number;
+  contractSize?: number;
+  digits?: number;
+  minLot?: number;
+  maxLot?: number;
+  lotStep?: number;
+  volumeLimit?: number;
+  stopsLevel?: number;
+  freezeLevel?: number;
+  spread?: number;
+  marginCurrency?: string;
+  calcMode?: string;
+  swapLong?: number;
+  swapShort?: number;
+  commissionPerLot?: number;
+  marginRate?: number;
+  quoteToAccountRate?: number;
+}
+
+export interface PositionSnapshot {
+  ticket: string | number;
+  symbol: string;
+  side: 'buy' | 'sell';
+  volume: number;
+  openPrice: number;
+  currentPrice: number;
+  sl: number;
+  tp: number;
+  profit: number;
+  swap: number;
+  commission: number;
+  magic: number;
+  comment: string;
+  openTime: number;
+  botId?: string;
+}
+
+export type PendingOrderType =
+  | 'buy_limit'
+  | 'sell_limit'
+  | 'buy_stop'
+  | 'sell_stop'
+  | 'buy_stop_limit'
+  | 'sell_stop_limit';
+
+export interface PendingOrderSnapshot {
+  ticket: string | number;
+  symbol: string;
+  type: PendingOrderType;
+  volume: number;
+  price: number;
+  stopLimitPrice?: number;
+  sl: number;
+  tp: number;
+  magic: number;
+  comment: string;
+  setupTime: number;
+  expiration: number;
+  botId?: string;
+}
+
+export interface TradeEventInput {
+  type: 'fill' | 'partial_fill' | 'close' | 'cancel' | 'reject' | 'modify' | '';
+  ticket?: string | number;
+  symbol?: string;
+  volume?: number;
+  price?: number;
+  profit?: number;
+  comment?: string;
+  intentId?: string;
+  dealTicket?: string | number;
+}
+
+export type OrderExecutionStatus =
+  | 'intent_generated'
+  | 'submitted'
+  | 'accepted'
+  | 'partially_filled'
+  | 'filled'
+  | 'rejected'
+  | 'canceled'
+  | 'expired'
+  | 'unknown';
+
+export interface OrderExecutionResult {
+  intentId: string;
+  status: OrderExecutionStatus;
+  ticket?: string | number;
+  dealTicket?: string | number;
+  filledVolume?: number;
+  remainingVolume?: number;
+  price?: number;
+  rejectCode?: string;
+  rejectReason?: string;
+  latencyMs?: number;
+  updatedTimeMs?: number;
+}
+
+export interface HistoryOrderSnapshot {
+  ticket: string | number;
+  clientOrderId?: string;
+  symbol: string;
+  status: string;
+  filledVolume: number;
+  remainingVolume: number;
+  price: number;
+  rejectCode?: string;
+  rejectReason?: string;
+  magic?: number;
+  time?: number;
+}
+
+export interface HistoryDealSnapshot {
+  ticket: string | number;
+  orderTicket?: string | number;
+  symbol: string;
+  side: 'buy' | 'sell' | string;
+  volume: number;
+  price: number;
+  profit: number;
+  commission: number;
+  swap: number;
+  time: number;
+  magic: number;
+  comment?: string;
+}
+
 export interface AccountStateInput {
   balance: number;
   equity: number;
@@ -180,6 +316,23 @@ export interface AccountStateInput {
   positionAvgPrice: number;
   positionPnl: number;
   positionCount: number;
+  positions?: PositionSnapshot[];
+  orders?: PendingOrderSnapshot[];
+  currency?: string;
+  leverage?: number;
+  marginLevel?: number;
+  stopOutLevel?: number;
+  accountMode?: 'netting' | 'hedging';
+  isDemo?: boolean;
+  botId?: string;
+  botMagic?: number;
+  snapshotVersion?: number;
+  snapshotTimeMs?: number;
+  tradeAllowed?: boolean;
+  algoAllowed?: boolean;
+  historyOrders?: HistoryOrderSnapshot[];
+  historyDeals?: HistoryDealSnapshot[];
+  executionResults?: OrderExecutionResult[];
 }
 
 export interface PlotPoint {
@@ -344,20 +497,35 @@ export type OrderIntentAction =
   | 'sell_limit'
   | 'buy_stop'
   | 'sell_stop'
+  | 'buy_stop_limit'
+  | 'sell_stop_limit'
   | 'modify'
   | 'close'
+  | 'close_partial'
+  | 'close_side'
+  | 'close_by'
   | 'close_all'
   | 'cancel'
   | 'cancel_all';
 
 export interface OrderIntentOutput {
+  intentId?: string;
   action: OrderIntentAction;
   symbol?: string;
+  side?: 'buy' | 'sell';
   volume?: number;
   price?: number;
+  stopLimitPrice?: number;
   sl?: number;
   tp?: number;
   ticket?: number;
+  ticketId?: string;
+  counterTicketId?: string;
+  magic?: number;
+  expiration?: number;
+  scope?: 'owned' | 'all';
+  filling?: 'fok' | 'ioc' | 'return';
+  maxDeviation?: number;
   comment?: string;
   reduceOnly?: boolean;
   barTime: number;

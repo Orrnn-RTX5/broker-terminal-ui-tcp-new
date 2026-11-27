@@ -130,7 +130,7 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch__vie
 
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(
   .rtx-bottom-dock__content,
-  .rtx-bottom-dock__content > [aria-hidden] > div,
+  .rtx-bottom-dock__content > [aria-hidden] > div:not(.orrnn-editor-shell),
   .virtualized-list,
   .rtx-trade-scroll,
   .rtx-exposure-tab,
@@ -578,7 +578,7 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) :is(
 
   :is(
     input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file']),
-    textarea,
+    textarea:not(.orrnn-code-textarea):not(.inputarea),
     select,
     [class*='bg-[#252528]'],
     [class*='bg-[#252526]'],

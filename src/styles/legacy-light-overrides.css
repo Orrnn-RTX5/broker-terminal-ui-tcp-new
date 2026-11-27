@@ -116,18 +116,18 @@ html.rtx-advanced-view.rtx-skin-untitled-light :where(.shadow-sm, .shadow-md, .s
 
 /* The desktop welcome screen owns its dark broker palette, even when the
    authenticated terminal's light styles remain loaded after logout. */
-html.rtx-advanced-view.rtx-skin-untitled-light :where(input, select, textarea):not(:where(.rtx-desktop-shell .rtx-login-overlay *)) {
+html.rtx-advanced-view.rtx-skin-untitled-light :where(input, select, textarea:not(.orrnn-code-textarea):not(.inputarea)):not(:where(.rtx-desktop-shell .rtx-login-overlay *, .orrnn-code-surface *)) {
   background: #ffffff !important;
   border: 1px solid #d0d5dd !important;
   color: #101828 !important;
   box-shadow: var(--shadow-sm) !important;
 }
 
-html.rtx-advanced-view.rtx-skin-untitled-light :where(input, select, textarea):not(:where(.rtx-desktop-shell .rtx-login-overlay *))::placeholder {
+html.rtx-advanced-view.rtx-skin-untitled-light :where(input, select, textarea:not(.orrnn-code-textarea):not(.inputarea)):not(:where(.rtx-desktop-shell .rtx-login-overlay *, .orrnn-code-surface *))::placeholder {
   color: #98a2b3 !important;
 }
 
-html.rtx-advanced-view.rtx-skin-untitled-light :where(input, select, textarea):not(:where(.rtx-desktop-shell .rtx-login-overlay *)):focus {
+html.rtx-advanced-view.rtx-skin-untitled-light :where(input, select, textarea:not(.orrnn-code-textarea):not(.inputarea)):not(:where(.rtx-desktop-shell .rtx-login-overlay *, .orrnn-code-surface *)):focus {
   border-color: #7f56d9 !important;
   box-shadow: 0 0 0 3px #f4ebff, var(--shadow-sm) !important;
   outline: none !important;

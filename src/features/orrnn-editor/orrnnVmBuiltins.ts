@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 Orrnn */
 
+import { timeframeToSeconds } from './orrnnCompilerCore';
 import {
   HeapLimitError,
   MAX_ALERTS,
@@ -12,6 +13,7 @@ import {
   MAX_TABLES,
   PermissionDeniedError,
   SignatureVerificationError,
+  type AccountStateInput,
   type AlertOutput,
   type BarColorOutput,
   type BarColorPointOutput,
@@ -20,17 +22,24 @@ import {
   type BgColorPointOutput,
   type BoxOutput,
   type FillOutput,
+  type HistoryDealSnapshot,
+  type HistoryOrderSnapshot,
   type HLineOutput,
   type LabelOutput,
   type LineOutput,
   type MarkerOutput,
+  type OrderExecutionResult,
   type OrderIntentAction,
   type OrderIntentOutput,
+  type PendingOrderSnapshot,
   type PlotSeriesOutput,
   type PolylineOutput,
   type PolylinePointOutput,
+  type PositionSnapshot,
   type Rx5PlotStyle,
+  type SymbolInfoInput,
   type TableOutput,
+  type TradeEventInput,
 } from './orrnnTypes';
 
 export interface VmArray {
@@ -280,6 +289,150 @@ export const BuiltinId = {
   DRAW_DELETE: 290,
   DRAW_DELETE_ALL: 291,
   DRAW_COPY: 292,
+
+  // M3: Multi-Symbol / Multi-TF Data & Symbol/Time Metadata
+  REQUEST_SECURITY: 300,
+  REQUEST_BARS: 301,
+  REQUEST_TICK: 302,
+  SYMBOL_NAME: 303,
+  SYMBOL_BASE: 304,
+  SYMBOL_QUOTE: 305,
+  SYMBOL_TICK_SIZE: 306,
+  SYMBOL_CONTRACT_SIZE: 307,
+  SYMBOL_DIGITS: 308,
+  SYMBOL_MIN_LOT: 309,
+  SYMBOL_MAX_LOT: 310,
+  SYMBOL_LOT_STEP: 311,
+  SYMBOL_SPREAD: 312,
+  SYMBOL_POINT: 328,
+  SYMBOL_TICK_VALUE: 329,
+  SYMBOL_STOPS_LEVEL: 330,
+  SYMBOL_FREEZE_LEVEL: 331,
+  SYMBOL_VOLUME_LIMIT: 332,
+  SYMBOL_MARGIN_CURRENCY: 333,
+  SYMBOL_CALC_MODE: 334,
+  SYMBOL_SWAP_LONG: 335,
+  SYMBOL_SWAP_SHORT: 336,
+  SYMBOL_COMMISSION_PER_LOT: 337,
+  SYMBOL_NORMALIZE_PRICE: 338,
+  SYMBOL_NORMALIZE_VOLUME: 339,
+  TF_CURRENT: 313,
+  TF_IN_SECONDS: 314,
+  TF_IS_INTRADAY: 315,
+  TF_IS_DAILY: 316,
+  TF_IS_WEEKLY: 317,
+  TF_IS_MONTHLY: 318,
+  TIME_YEAR: 319,
+  TIME_MONTH: 320,
+  TIME_DAY: 321,
+  TIME_DAYOFWEEK: 322,
+  TIME_HOUR: 323,
+  TIME_MINUTE: 324,
+  TIME_SECOND: 325,
+  SESSION_IN_RANGE: 326,
+  TIMER_NOW: 327,
+
+  // M4: Ticket Enumeration, Account Metadata & Trade Events
+  POS_TOTAL: 340,
+  POS_TICKET: 341,
+  POS_SYMBOL: 342,
+  POS_SIDE: 343,
+  POS_VOLUME: 344,
+  POS_OPEN_PRICE: 345,
+  POS_CURRENT_PRICE: 346,
+  POS_SL: 347,
+  POS_TP: 348,
+  POS_PROFIT: 349,
+  POS_SWAP: 350,
+  POS_MAGIC: 351,
+  POS_COMMENT: 352,
+  POS_OPEN_TIME: 353,
+  POS_LIST: 354,
+  POS_TICKET_ID: 355,
+  POS_COMMISSION: 356,
+  POS_IS_OWNED: 357,
+  POS_VERSION: 358,
+  POS_SNAPSHOT_AGE_MS: 359,
+
+  ORD_TOTAL: 360,
+  ORD_TICKET: 361,
+  ORD_SYMBOL: 362,
+  ORD_TYPE: 363,
+  ORD_VOLUME: 364,
+  ORD_PRICE: 365,
+  ORD_SL: 366,
+  ORD_TP: 367,
+  ORD_MAGIC: 368,
+  ORD_COMMENT: 369,
+  ORD_SETUP_TIME: 370,
+  ORD_EXPIRATION: 371,
+  ORD_LIST: 372,
+  ORD_TICKET_ID: 373,
+
+  ACCT_CURRENCY: 380,
+  ACCT_LEVERAGE: 381,
+  ACCT_MARGIN_LEVEL: 382,
+  ACCT_IS_DEMO: 383,
+  ACCT_IS_HEDGING: 384,
+  ACCT_STOP_OUT_LEVEL: 385,
+  ACCT_TRADE_ALLOWED: 386,
+  ACCT_ALGO_ALLOWED: 387,
+
+  TRADE_EVENT_TYPE: 390,
+  TRADE_EVENT_TICKET: 391,
+  TRADE_EVENT_SYMBOL: 392,
+  TRADE_EVENT_VOLUME: 393,
+  TRADE_EVENT_PRICE: 394,
+  TRADE_EVENT_PROFIT: 395,
+  TRADE_EVENT_COMMENT: 396,
+
+  // OBC1 v2.2 Trading API 2.0: Basket, Execution Results, History & Calc
+  BASKET_COUNT: 400,
+  BASKET_VOLUME: 401,
+  BASKET_PROFIT: 402,
+  BASKET_NET_PROFIT: 403,
+  BASKET_AVG_PRICE: 404,
+  BASKET_HIGHEST_PRICE: 405,
+  BASKET_LOWEST_PRICE: 406,
+  BASKET_GROSS_VOLUME: 407,
+  BASKET_NET_VOLUME: 408,
+  BASKET_OLDEST_TICKET: 409,
+  BASKET_WORST_LOSS_TICKET: 410,
+
+  TRADE_LAST_INTENT_ID: 415,
+  TRADE_RESULT_STATUS: 416,
+  TRADE_RESULT_TICKET: 417,
+  TRADE_RESULT_DEAL_TICKET: 418,
+  TRADE_RESULT_FILLED_VOLUME: 419,
+  TRADE_RESULT_REMAINING_VOLUME: 420,
+  TRADE_RESULT_PRICE: 421,
+  TRADE_RESULT_REJECT_CODE: 422,
+  TRADE_RESULT_REJECT_REASON: 423,
+  TRADE_RESULT_LATENCY_MS: 424,
+  TRADE_CALC_MARGIN: 425,
+  TRADE_CALC_PROFIT: 426,
+  TRADE_CALC_LOTS_BY_RISK: 427,
+
+  HIST_ORDER_TOTAL: 430,
+  HIST_ORDER_TICKET: 431,
+  HIST_ORDER_BY_COID: 432,
+  HIST_ORDER_STATUS: 433,
+  HIST_ORDER_FILLED_VOL: 434,
+  HIST_ORDER_REM_VOL: 435,
+  HIST_ORDER_PRICE: 436,
+  HIST_ORDER_REJECT_CODE: 437,
+  HIST_ORDER_REJECT_REASON: 438,
+  HIST_DEAL_TOTAL: 440,
+  HIST_DEAL_TICKET: 441,
+  HIST_DEAL_SYMBOL: 442,
+  HIST_DEAL_SIDE: 443,
+  HIST_DEAL_VOLUME: 444,
+  HIST_DEAL_PRICE: 445,
+  HIST_DEAL_PROFIT: 446,
+  HIST_DEAL_COMMISSION: 447,
+  HIST_DEAL_SWAP: 448,
+  HIST_DEAL_TIME: 449,
+  HIST_DEAL_MAGIC: 450,
 } as const;
 
 export const BUILTIN_ID_BY_NAME: Record<string, number> = {
@@ -528,6 +681,158 @@ export const BUILTIN_ID_BY_NAME: Record<string, number> = {
   'log.info': BuiltinId.LOG_NOP,
   'log.warn': BuiltinId.LOG_NOP,
   'log.error': BuiltinId.LOG_NOP,
+
+  // M3: Multi-Symbol / Multi-TF Data & Symbol/Time Metadata
+  'request.security': BuiltinId.REQUEST_SECURITY,
+  'request.bars': BuiltinId.REQUEST_BARS,
+  'request.tick': BuiltinId.REQUEST_TICK,
+  'syminfo.ticker': BuiltinId.SYMBOL_NAME,
+  'symbol.name': BuiltinId.SYMBOL_NAME,
+  'syminfo.basecurrency': BuiltinId.SYMBOL_BASE,
+  'symbol.base_currency': BuiltinId.SYMBOL_BASE,
+  'syminfo.currency': BuiltinId.SYMBOL_QUOTE,
+  'symbol.quote_currency': BuiltinId.SYMBOL_QUOTE,
+  'syminfo.mintick': BuiltinId.SYMBOL_TICK_SIZE,
+  'symbol.tick_size': BuiltinId.SYMBOL_TICK_SIZE,
+  'syminfo.pointvalue': BuiltinId.SYMBOL_CONTRACT_SIZE,
+  'symbol.contract_size': BuiltinId.SYMBOL_CONTRACT_SIZE,
+  'symbol.digits': BuiltinId.SYMBOL_DIGITS,
+  'symbol.min_lot': BuiltinId.SYMBOL_MIN_LOT,
+  'symbol.max_lot': BuiltinId.SYMBOL_MAX_LOT,
+  'symbol.lot_step': BuiltinId.SYMBOL_LOT_STEP,
+  'symbol.spread': BuiltinId.SYMBOL_SPREAD,
+  'symbol.point': BuiltinId.SYMBOL_POINT,
+  'symbol.tick_value': BuiltinId.SYMBOL_TICK_VALUE,
+  'symbol.stops_level': BuiltinId.SYMBOL_STOPS_LEVEL,
+  'symbol.freeze_level': BuiltinId.SYMBOL_FREEZE_LEVEL,
+  'symbol.volume_limit': BuiltinId.SYMBOL_VOLUME_LIMIT,
+  'symbol.margin_currency': BuiltinId.SYMBOL_MARGIN_CURRENCY,
+  'symbol.calc_mode': BuiltinId.SYMBOL_CALC_MODE,
+  'symbol.swap_long': BuiltinId.SYMBOL_SWAP_LONG,
+  'symbol.swap_short': BuiltinId.SYMBOL_SWAP_SHORT,
+  'symbol.commission_per_lot': BuiltinId.SYMBOL_COMMISSION_PER_LOT,
+  'symbol.normalize_price': BuiltinId.SYMBOL_NORMALIZE_PRICE,
+  'symbol.normalize_volume': BuiltinId.SYMBOL_NORMALIZE_VOLUME,
+  'timeframe.period': BuiltinId.TF_CURRENT,
+  'timeframe.current': BuiltinId.TF_CURRENT,
+  'timeframe.in_seconds': BuiltinId.TF_IN_SECONDS,
+  'timeframe.isintraday': BuiltinId.TF_IS_INTRADAY,
+  'timeframe.isdaily': BuiltinId.TF_IS_DAILY,
+  'timeframe.isweekly': BuiltinId.TF_IS_WEEKLY,
+  'timeframe.ismonthly': BuiltinId.TF_IS_MONTHLY,
+  'time.year': BuiltinId.TIME_YEAR,
+  'time.month': BuiltinId.TIME_MONTH,
+  'time.day': BuiltinId.TIME_DAY,
+  'time.dayofweek': BuiltinId.TIME_DAYOFWEEK,
+  'time.hour': BuiltinId.TIME_HOUR,
+  'time.minute': BuiltinId.TIME_MINUTE,
+  'time.second': BuiltinId.TIME_SECOND,
+  'session.in_range': BuiltinId.SESSION_IN_RANGE,
+  'timer.now': BuiltinId.TIMER_NOW,
+
+  // M4 & OBC1 v2.2: Full EA Ticket Enumeration, Basket, Account, Trade Results & History
+  'position.total': BuiltinId.POS_TOTAL,
+  'position.list': BuiltinId.POS_LIST,
+  'position.ticket': BuiltinId.POS_TICKET,
+  'position.ticket_id': BuiltinId.POS_TICKET_ID,
+  'position.ticket_str': BuiltinId.POS_TICKET_ID,
+  'position.select_by_index': BuiltinId.POS_TICKET,
+  'position.symbol': BuiltinId.POS_SYMBOL,
+  'position.side': BuiltinId.POS_SIDE,
+  'position.volume': BuiltinId.POS_VOLUME,
+  'position.open_price': BuiltinId.POS_OPEN_PRICE,
+  'position.current_price': BuiltinId.POS_CURRENT_PRICE,
+  'position.sl': BuiltinId.POS_SL,
+  'position.tp': BuiltinId.POS_TP,
+  'position.profit': BuiltinId.POS_PROFIT,
+  'position.swap': BuiltinId.POS_SWAP,
+  'position.commission': BuiltinId.POS_COMMISSION,
+  'position.magic': BuiltinId.POS_MAGIC,
+  'position.comment': BuiltinId.POS_COMMENT,
+  'position.open_time': BuiltinId.POS_OPEN_TIME,
+  'position.is_owned': BuiltinId.POS_IS_OWNED,
+  'position.version': BuiltinId.POS_VERSION,
+  'position.snapshot_age_ms': BuiltinId.POS_SNAPSHOT_AGE_MS,
+
+  'basket.count': BuiltinId.BASKET_COUNT,
+  'basket.volume': BuiltinId.BASKET_VOLUME,
+  'basket.profit': BuiltinId.BASKET_PROFIT,
+  'basket.net_profit': BuiltinId.BASKET_NET_PROFIT,
+  'basket.avg_price': BuiltinId.BASKET_AVG_PRICE,
+  'basket.highest_price': BuiltinId.BASKET_HIGHEST_PRICE,
+  'basket.lowest_price': BuiltinId.BASKET_LOWEST_PRICE,
+  'basket.gross_volume': BuiltinId.BASKET_GROSS_VOLUME,
+  'basket.net_volume': BuiltinId.BASKET_NET_VOLUME,
+  'basket.oldest_ticket': BuiltinId.BASKET_OLDEST_TICKET,
+  'basket.worst_loss_ticket': BuiltinId.BASKET_WORST_LOSS_TICKET,
+
+  'order.total': BuiltinId.ORD_TOTAL,
+  'order.list': BuiltinId.ORD_LIST,
+  'order.ticket': BuiltinId.ORD_TICKET,
+  'order.ticket_id': BuiltinId.ORD_TICKET_ID,
+  'order.ticket_str': BuiltinId.ORD_TICKET_ID,
+  'order.symbol': BuiltinId.ORD_SYMBOL,
+  'order.type': BuiltinId.ORD_TYPE,
+  'order.volume': BuiltinId.ORD_VOLUME,
+  'order.price': BuiltinId.ORD_PRICE,
+  'order.sl': BuiltinId.ORD_SL,
+  'order.tp': BuiltinId.ORD_TP,
+  'order.magic': BuiltinId.ORD_MAGIC,
+  'order.comment': BuiltinId.ORD_COMMENT,
+  'order.setup_time': BuiltinId.ORD_SETUP_TIME,
+  'order.expiration': BuiltinId.ORD_EXPIRATION,
+
+  'account.currency': BuiltinId.ACCT_CURRENCY,
+  'account.leverage': BuiltinId.ACCT_LEVERAGE,
+  'account.margin_level': BuiltinId.ACCT_MARGIN_LEVEL,
+  'account.stop_out_level': BuiltinId.ACCT_STOP_OUT_LEVEL,
+  'account.is_demo': BuiltinId.ACCT_IS_DEMO,
+  'account.is_hedging': BuiltinId.ACCT_IS_HEDGING,
+  'account.trade_allowed': BuiltinId.ACCT_TRADE_ALLOWED,
+  'account.algo_allowed': BuiltinId.ACCT_ALGO_ALLOWED,
+
+  'trade.event_type': BuiltinId.TRADE_EVENT_TYPE,
+  'trade.event_ticket': BuiltinId.TRADE_EVENT_TICKET,
+  'trade.event_symbol': BuiltinId.TRADE_EVENT_SYMBOL,
+  'trade.event_volume': BuiltinId.TRADE_EVENT_VOLUME,
+  'trade.event_price': BuiltinId.TRADE_EVENT_PRICE,
+  'trade.event_profit': BuiltinId.TRADE_EVENT_PROFIT,
+  'trade.event_comment': BuiltinId.TRADE_EVENT_COMMENT,
+
+  'trade.last_intent_id': BuiltinId.TRADE_LAST_INTENT_ID,
+  'trade.result_status': BuiltinId.TRADE_RESULT_STATUS,
+  'trade.result_ticket': BuiltinId.TRADE_RESULT_TICKET,
+  'trade.result_deal_ticket': BuiltinId.TRADE_RESULT_DEAL_TICKET,
+  'trade.result_filled_volume': BuiltinId.TRADE_RESULT_FILLED_VOLUME,
+  'trade.result_remaining_volume': BuiltinId.TRADE_RESULT_REMAINING_VOLUME,
+  'trade.result_price': BuiltinId.TRADE_RESULT_PRICE,
+  'trade.result_reject_code': BuiltinId.TRADE_RESULT_REJECT_CODE,
+  'trade.result_reject_reason': BuiltinId.TRADE_RESULT_REJECT_REASON,
+  'trade.result_latency_ms': BuiltinId.TRADE_RESULT_LATENCY_MS,
+  'trade.calc_margin': BuiltinId.TRADE_CALC_MARGIN,
+  'trade.calc_profit': BuiltinId.TRADE_CALC_PROFIT,
+  'trade.calc_lots_by_risk': BuiltinId.TRADE_CALC_LOTS_BY_RISK,
+
+  'history.order_total': BuiltinId.HIST_ORDER_TOTAL,
+  'history.order_ticket': BuiltinId.HIST_ORDER_TICKET,
+  'history.order_by_coid': BuiltinId.HIST_ORDER_BY_COID,
+  'history.order_status': BuiltinId.HIST_ORDER_STATUS,
+  'history.order_filled_volume': BuiltinId.HIST_ORDER_FILLED_VOL,
+  'history.order_remaining_volume': BuiltinId.HIST_ORDER_REM_VOL,
+  'history.order_price': BuiltinId.HIST_ORDER_PRICE,
+  'history.order_reject_code': BuiltinId.HIST_ORDER_REJECT_CODE,
+  'history.order_reject_reason': BuiltinId.HIST_ORDER_REJECT_REASON,
+  'history.deal_total': BuiltinId.HIST_DEAL_TOTAL,
+  'history.deal_ticket': BuiltinId.HIST_DEAL_TICKET,
+  'history.deal_symbol': BuiltinId.HIST_DEAL_SYMBOL,
+  'history.deal_side': BuiltinId.HIST_DEAL_SIDE,
+  'history.deal_volume': BuiltinId.HIST_DEAL_VOLUME,
+  'history.deal_price': BuiltinId.HIST_DEAL_PRICE,
+  'history.deal_profit': BuiltinId.HIST_DEAL_PROFIT,
+  'history.deal_commission': BuiltinId.HIST_DEAL_COMMISSION,
+  'history.deal_swap': BuiltinId.HIST_DEAL_SWAP,
+  'history.deal_time': BuiltinId.HIST_DEAL_TIME,
+  'history.deal_magic': BuiltinId.HIST_DEAL_MAGIC,
 };
 
 export const TRADE_ACTION_MAP: Record<string, OrderIntentAction> = {
@@ -537,10 +842,23 @@ export const TRADE_ACTION_MAP: Record<string, OrderIntentAction> = {
   'trade.sell_limit': 'sell_limit',
   'trade.buy_stop': 'buy_stop',
   'trade.sell_stop': 'sell_stop',
+  'trade.buy_stop_limit': 'buy_stop_limit',
+  'trade.sell_stop_limit': 'sell_stop_limit',
   'trade.modify': 'modify',
+  'trade.modify_position': 'modify',
+  'trade.modify_order': 'modify',
+  'trade.modify_ticket': 'modify',
+  'trade.trail_stop': 'modify',
+  'trade.break_even': 'modify',
   'trade.close': 'close',
+  'trade.close_ticket': 'close',
+  'trade.close_partial': 'close_partial',
+  'trade.close_side': 'close_side',
+  'trade.close_by': 'close_by',
   'trade.close_all': 'close_all',
   'trade.cancel': 'cancel',
+  'trade.cancel_order': 'cancel',
+  'trade.cancel_ticket': 'cancel',
   'trade.cancel_all': 'cancel_all',
 };
 
@@ -1034,6 +1352,17 @@ export interface VmBuiltinHost {
   readonly prevBarClose: number;
   readonly defaultOverlay: boolean;
   readonly defaultPaneIndex: number;
+  readonly symbolInfo: SymbolInfoInput;
+  readonly currentTimeframe: string;
+  readonly currentTickTime: number | undefined;
+  readonly currentTimerNowSec: number | undefined;
+  readonly currentTradeEvent: TradeEventInput | null;
+  readonly accountState: AccountStateInput;
+  readonly maxHeapBytes: number;
+  readonly executionResults: Map<string, OrderExecutionResult>;
+  readonly intentVolumes: Map<string, number>;
+  readonly dispatchedIntentIds: Set<string>;
+  lastIntentId: string;
   drawSeq: number;
   barColorOutput: BarColorOutput | null;
   readonly arrays: Map<string, VmArray>;
@@ -1063,7 +1392,33 @@ export interface VmBuiltinHost {
   allocateMatrix(rows: number, cols: number, data: number[]): string;
   requireMatrix(handle: unknown): VmMatrix;
   checkAdditionalCapacity(extraCollections: number, extraElems: number, extraBytes: number): void;
+  consumeBuiltinGas(ops: number, context: string): void;
   clearDrawSlotCaches(): void;
+  resolveUtcDate(tsArg: unknown): Date | null;
+  evalSessionInRange(rangeStr: string, tzOffsetMin: number, tsArg: unknown): boolean;
+  evalSecurityBar(symRaw: string, tfRaw: string, fieldRaw: unknown, lookaheadRaw: unknown, offsetRaw: unknown): number;
+  evalSecurityTick(symRaw: string, fieldRaw: unknown): number;
+  nextDeterministicIntentId(): string;
+  recordExecutionResult(res: OrderExecutionResult): void;
+  dispatchOrderIntent(baseIntent: Omit<OrderIntentOutput, 'intentId'>): string;
+  normalizeTicketId(ticketVal: unknown): string;
+  toSafeTicketNumber(ticketId: string): number | undefined;
+  formatCompatTicket(raw: string | number): string | number;
+  isPositionOwned(p: PositionSnapshot): boolean;
+  getFilteredPositions(symFilter: string): PositionSnapshot[];
+  filterBasketPositions(sideArg: unknown, symArg: unknown, magicArg: unknown): PositionSnapshot[];
+  findPosition(ticketVal: unknown): PositionSnapshot | undefined;
+  getFilteredOrders(symFilter: string): PendingOrderSnapshot[];
+  findOrder(ticketVal: unknown): PendingOrderSnapshot | undefined;
+  getFilteredHistoryOrders(symFilter: string): HistoryOrderSnapshot[];
+  findHistoryOrder(ticketVal: unknown): HistoryOrderSnapshot | undefined;
+  getFilteredHistoryDeals(symFilter: string): HistoryDealSnapshot[];
+  findHistoryDeal(ticketVal: unknown): HistoryDealSnapshot | undefined;
+  normalizePriceValue(price: number): number;
+  normalizeVolumeValue(lots: number): number;
+  calcMarginValue(sideRaw: unknown, lotsRaw: unknown, priceRaw: unknown): number;
+  calcProfitValue(sideRaw: unknown, lotsRaw: unknown, openRaw: unknown, closeRaw: unknown): number;
+  calcLotsByRiskValue(riskRaw: unknown, slDistRaw: unknown, isMoneyRaw: unknown): number;
 }
 
 export function executeVmBuiltin(
@@ -1082,65 +1437,349 @@ export function executeVmBuiltin(
         throw new PermissionDeniedError(`Unsupported trade call '${fnName}'`);
       }
       const isPending =
-        action === 'buy_limit' || action === 'sell_limit' || action === 'buy_stop' || action === 'sell_stop';
-      const isExit = action === 'close' || action === 'close_all';
+        action === 'buy_limit' ||
+        action === 'sell_limit' ||
+        action === 'buy_stop' ||
+        action === 'sell_stop' ||
+        action === 'buy_stop_limit' ||
+        action === 'sell_stop_limit';
+      const isStopLimit = action === 'buy_stop_limit' || action === 'sell_stop_limit';
+      const isExit =
+        action === 'close' ||
+        action === 'close_partial' ||
+        action === 'close_side' ||
+        action === 'close_by' ||
+        action === 'close_all';
 
-      const optNum = (v: unknown): number | undefined => {
-        if (v === undefined || v === null) return undefined;
+      const parseStrictNum = (v: unknown): { provided: boolean; valid: boolean; value?: number } => {
+        if (v === undefined || v === null || v === '') return { provided: false, valid: true };
+        if (typeof v === 'boolean') return { provided: true, valid: false };
         const n = Number(v);
-        return Number.isFinite(n) ? n : undefined;
+        if (!Number.isFinite(n)) return { provided: true, valid: false };
+        return { provided: true, valid: true, value: n };
       };
 
-      const volume = optNum(
+      const comment = named.comment !== undefined ? String(named.comment) : undefined;
+      const fillingRaw = named.filling !== undefined ? String(named.filling).toLowerCase() : undefined;
+      const filling =
+        fillingRaw === 'fok' || fillingRaw === 'ioc' || fillingRaw === 'return' ? fillingRaw : undefined;
+      const maxDevParsed = parseStrictNum(named.max_deviation ?? named.maxDeviation);
+      const maxDeviation = maxDevParsed.valid ? maxDevParsed.value : undefined;
+      const scopeRaw =
+        named.scope !== undefined
+          ? String(named.scope).toLowerCase()
+          : fnName === 'trade.close_side' && typeof pos[3] === 'string'
+            ? pos[3].toLowerCase()
+            : fnName === 'trade.close_all' && typeof pos[1] === 'string'
+              ? pos[1].toLowerCase()
+              : undefined;
+      const scope: 'owned' | 'all' | undefined =
+        action === 'close_all' || action === 'close_side' || action === 'cancel_all'
+          ? scopeRaw === 'all'
+            ? 'all'
+            : 'owned'
+          : scopeRaw === 'all' || scopeRaw === 'owned'
+            ? scopeRaw
+            : undefined;
+
+      // Special smart stop modifiers: trade.trail_stop & trade.break_even
+      if (fnName === 'trade.trail_stop' || fnName === 'trade.break_even') {
+        const rawTk = named.ticket ?? pos[0];
+        const livePos = host.findPosition(rawTk);
+        if (!livePos) return '';
+
+        const tkStr = host.normalizeTicketId(livePos.ticket);
+        const tkNum = host.toSafeTicketNumber(tkStr);
+        const curPx = Number.isFinite(livePos.currentPrice) && livePos.currentPrice > 0
+          ? livePos.currentPrice
+          : host.currentBar.close;
+        if (!Number.isFinite(curPx) || curPx <= 0) return '';
+
+        let targetSl: number | undefined;
+        if (fnName === 'trade.trail_stop') {
+          const dist = Number(named.distance ?? pos[1]);
+          const step = Math.max(0, Number(named.step ?? pos[2] ?? 0) || 0);
+          if (!Number.isFinite(dist) || dist <= 0) return '';
+          if (livePos.side === 'buy') {
+            const cand = host.normalizePriceValue(curPx - dist);
+            if (cand > 0 && cand < curPx && (livePos.sl <= 0 || cand >= livePos.sl + Math.max(step, 1e-12))) {
+              targetSl = cand;
+            }
+          } else {
+            const cand = host.normalizePriceValue(curPx + dist);
+            if (cand > curPx && (livePos.sl <= 0 || cand <= livePos.sl - Math.max(step, 1e-12))) {
+              targetSl = cand;
+            }
+          }
+        } else {
+          const triggerDist = Number(named.trigger_distance ?? named.trigger ?? pos[1]);
+          const offset = Number(named.offset ?? pos[2] ?? 0) || 0;
+          if (!Number.isFinite(triggerDist) || triggerDist <= 0 || !Number.isFinite(offset)) return '';
+          if (livePos.side === 'buy') {
+            if (curPx - livePos.openPrice >= triggerDist - 1e-12) {
+              const beSl = host.normalizePriceValue(livePos.openPrice + offset);
+              if (beSl > 0 && beSl < curPx && (livePos.sl <= 0 || livePos.sl < beSl - 1e-12)) {
+                targetSl = beSl;
+              }
+            }
+          } else {
+            if (livePos.openPrice - curPx >= triggerDist - 1e-12) {
+              const beSl = host.normalizePriceValue(livePos.openPrice - offset);
+              if (beSl > curPx && (livePos.sl <= 0 || livePos.sl > beSl + 1e-12)) {
+                targetSl = beSl;
+              }
+            }
+          }
+        }
+
+        if (targetSl === undefined) return '';
+        return host.dispatchOrderIntent({
+          action: 'modify',
+          symbol: livePos.symbol,
+          sl: targetSl,
+          tp: livePos.tp > 0 ? livePos.tp : undefined,
+          ticket: tkNum,
+          ticketId: tkStr,
+          magic: livePos.magic,
+          comment: comment ?? (fnName === 'trade.trail_stop' ? 'trail_stop' : 'break_even'),
+          barTime: host.currentBar.time,
+          barIndex: host.currentBarIndex,
+        });
+      }
+
+      const isModPosAlias = fnName === 'trade.modify_position';
+      const isModOrdAlias = fnName === 'trade.modify_order';
+      const isModTicketAlias = fnName === 'trade.modify_ticket';
+      const isCloseTicket = fnName === 'trade.close_ticket';
+      const isClosePartial = fnName === 'trade.close_partial';
+      const isCloseSide = fnName === 'trade.close_side';
+      const isCloseBy = fnName === 'trade.close_by';
+      const isCancelTicket = fnName === 'trade.cancel_ticket';
+      const hasNamedTicket = named.ticket !== undefined;
+
+      const rawVolVal =
         named.lots ??
-          named.volume ??
-          named.qty ??
-          (action !== 'modify' && action !== 'cancel' && action !== 'cancel_all' && action !== 'close_all'
+        named.volume ??
+        named.qty ??
+        (isClosePartial
+          ? pos[1]
+          : action === 'buy' || action === 'sell' || isPending || fnName === 'trade.close'
             ? pos[0]
-            : undefined),
-      );
-      const price = optNum(named.price ?? (isPending ? pos[1] : undefined));
-      const sl = optNum(
+            : undefined);
+      const volParsed = parseStrictNum(rawVolVal);
+
+      const rawPriceVal =
+        named.price ??
+        (isPending
+          ? pos[1]
+          : isModOrdAlias
+            ? hasNamedTicket
+              ? pos[0]
+              : pos[1]
+            : isModTicketAlias
+              ? hasNamedTicket
+                ? pos[2]
+                : pos[3]
+              : undefined);
+      const priceParsed = parseStrictNum(rawPriceVal);
+
+      const rawStopLimVal = named.stop_limit_price ?? named.limit_price ?? (isStopLimit ? pos[2] : undefined);
+      const stopLimParsed = parseStrictNum(rawStopLimVal);
+
+      const rawSlVal =
         named.sl ??
-          (isPending
+        (isStopLimit
+          ? pos[3]
+          : isPending
             ? pos[2]
             : action === 'buy' || action === 'sell'
               ? pos[1]
-              : action === 'modify'
-                ? pos[0]
-                : undefined),
-      );
-      const tp = optNum(
+              : isModTicketAlias
+                ? hasNamedTicket
+                  ? pos[0]
+                  : pos[1]
+                : isModPosAlias
+                  ? hasNamedTicket
+                    ? pos[0]
+                    : pos[1]
+                  : isModOrdAlias
+                    ? hasNamedTicket
+                      ? pos[1]
+                      : pos[2]
+                    : action === 'modify'
+                      ? pos[0]
+                      : undefined);
+      const slParsed = parseStrictNum(rawSlVal);
+
+      const rawTpVal =
         named.tp ??
-          (isPending
+        (isStopLimit
+          ? pos[4]
+          : isPending
             ? pos[3]
             : action === 'buy' || action === 'sell'
               ? pos[2]
-              : action === 'modify'
-                ? pos[1]
-                : undefined),
-      );
-      const ticket = optNum(named.ticket ?? (action === 'cancel' ? pos[0] : undefined));
-      const comment = named.comment !== undefined ? String(named.comment) : undefined;
-      const symbol = named.symbol !== undefined ? String(named.symbol) : undefined;
+              : isModTicketAlias
+                ? hasNamedTicket
+                  ? pos[1]
+                  : pos[2]
+                : isModPosAlias
+                  ? hasNamedTicket
+                    ? pos[1]
+                    : pos[2]
+                  : isModOrdAlias
+                    ? hasNamedTicket
+                      ? pos[2]
+                      : pos[3]
+                    : action === 'modify'
+                      ? pos[1]
+                      : undefined);
+      const tpParsed = parseStrictNum(rawTpVal);
+
+      const rawTicket =
+        named.ticket ??
+        named.ticket1 ??
+        (isCloseTicket ||
+        isClosePartial ||
+        isCloseBy ||
+        isCancelTicket ||
+        action === 'cancel' ||
+        ((isModPosAlias || isModOrdAlias || isModTicketAlias) && !hasNamedTicket)
+          ? pos[0]
+          : undefined);
+      const ticketIdStr =
+        rawTicket !== undefined && rawTicket !== null && String(rawTicket).trim() !== ''
+          ? host.normalizeTicketId(rawTicket)
+          : undefined;
+      const ticketNum = ticketIdStr !== undefined ? host.toSafeTicketNumber(ticketIdStr) : undefined;
+
+      const rawCounter = isCloseBy ? (named.counter_ticket ?? named.ticket2 ?? pos[1]) : undefined;
+      const counterTicketIdStr =
+        rawCounter !== undefined && rawCounter !== null && String(rawCounter).trim() !== ''
+          ? host.normalizeTicketId(rawCounter)
+          : undefined;
+
+      const sideRaw = isCloseSide ? (named.side ?? pos[0]) : undefined;
+      const sideNorm =
+        sideRaw !== undefined
+          ? String(sideRaw).trim().toLowerCase() === 'sell'
+            ? 'sell'
+            : String(sideRaw).trim().toLowerCase() === 'buy'
+              ? 'buy'
+              : undefined
+          : undefined;
+
+      const magicArg = named.magic ?? (isCloseSide ? pos[2] : undefined);
+      const magicParsed = parseStrictNum(magicArg);
+      const magic = magicParsed.valid ? magicParsed.value : undefined;
+      const expParsed = parseStrictNum(named.expiration);
+      const expiration = expParsed.valid ? expParsed.value : undefined;
+
+      const symRaw =
+        named.symbol ??
+        (isCloseSide
+          ? pos[1]
+          : isCloseTicket
+            ? pos[1]
+            : action === 'close_all' || action === 'cancel_all'
+              ? pos[0]
+              : undefined);
+      const symbol = symRaw !== undefined && String(symRaw).trim().length > 0 ? String(symRaw).trim() : undefined;
       const reduceOnly = named.reduce_only !== undefined ? Boolean(named.reduce_only) : isExit ? true : undefined;
 
-      const intent: OrderIntentOutput = {
+      const requiresVolume = action === 'buy' || action === 'sell' || isPending || isClosePartial;
+      if (
+        !volParsed.valid
+        || (requiresVolume && (!volParsed.provided || (volParsed.value ?? 0) <= 0))
+        || (volParsed.provided && (volParsed.value ?? 0) <= 0)
+      ) {
+        const rejId = host.nextDeterministicIntentId();
+        host.lastIntentId = rejId;
+        host.recordExecutionResult({
+          intentId: rejId,
+          status: 'rejected',
+          rejectCode: 'INVALID_VOLUME',
+          rejectReason: 'Order volume must be finite and greater than zero',
+        });
+        return '';
+      }
+      if (
+        !priceParsed.valid
+        || (isPending && (!priceParsed.provided || (priceParsed.value ?? 0) <= 0))
+        || (priceParsed.provided && (priceParsed.value ?? 0) <= 0)
+        || !stopLimParsed.valid
+        || (isStopLimit && stopLimParsed.provided && (stopLimParsed.value ?? 0) <= 0)
+        || !slParsed.valid
+        || (slParsed.provided && (slParsed.value ?? 0) < 0)
+        || !tpParsed.valid
+        || (tpParsed.provided && (tpParsed.value ?? 0) < 0)
+      ) {
+        const rejId = host.nextDeterministicIntentId();
+        host.lastIntentId = rejId;
+        host.recordExecutionResult({
+          intentId: rejId,
+          status: 'rejected',
+          rejectCode: 'INVALID_PRICE',
+          rejectReason: 'Order price/SL/TP must be finite and non-negative',
+        });
+        return '';
+      }
+      if ((isCloseTicket || isClosePartial || isCancelTicket) && !ticketIdStr) {
+        const rejId = host.nextDeterministicIntentId();
+        host.lastIntentId = rejId;
+        host.recordExecutionResult({
+          intentId: rejId,
+          status: 'rejected',
+          rejectCode: 'INVALID_TICKET',
+          rejectReason: 'Missing target ticket identifier',
+        });
+        return '';
+      }
+      if (isCloseBy && (!ticketIdStr || !counterTicketIdStr)) {
+        const rejId = host.nextDeterministicIntentId();
+        host.lastIntentId = rejId;
+        host.recordExecutionResult({
+          intentId: rejId,
+          status: 'rejected',
+          rejectCode: 'INVALID_TICKET',
+          rejectReason: 'close_by requires ticket1 and ticket2',
+        });
+        return '';
+      }
+      if (isCloseSide && !sideNorm) {
+        const rejId = host.nextDeterministicIntentId();
+        host.lastIntentId = rejId;
+        host.recordExecutionResult({
+          intentId: rejId,
+          status: 'rejected',
+          rejectCode: 'INVALID_SIDE',
+          rejectReason: 'close_side requires buy or sell side',
+        });
+        return '';
+      }
+
+      return host.dispatchOrderIntent({
         action,
         symbol,
-        volume,
-        price,
-        sl,
-        tp,
-        ticket,
+        side: sideNorm,
+        volume: volParsed.value,
+        price: priceParsed.value,
+        stopLimitPrice: stopLimParsed.value,
+        sl: slParsed.value,
+        tp: tpParsed.value,
+        ticket: ticketNum,
+        ticketId: ticketIdStr,
+        counterTicketId: counterTicketIdStr,
+        magic,
+        expiration,
+        scope,
+        filling,
+        maxDeviation,
         comment,
         reduceOnly,
         barTime: host.currentBar.time,
         barIndex: host.currentBarIndex,
-      };
-      host.orderIntents.push(intent);
-      host.stepOrderIntents.push(intent);
-      return true;
+      });
     }
 
     switch (builtinId) {
@@ -1974,7 +2613,7 @@ export function executeVmBuiltin(
       }
       case BuiltinId.STR_FORMAT: {
         const fmt = String(pos[0] ?? '');
-        return fmt.replace(/\{(\d+)(?:,number,([^}]+))?\}/g, (_match, idxStr: string, pattern?: string) => {
+        const out = fmt.replace(/\{(\d+)(?:,number,([^}]+))?\}/g, (_match, idxStr: string, pattern?: string) => {
           const idx = Number(idxStr) + 1;
           const arg = pos[idx];
           if (pattern && typeof arg === 'number') {
@@ -1983,6 +2622,10 @@ export function executeVmBuiltin(
           if (typeof arg === 'number' && !Number.isFinite(arg)) return 'NaN';
           return arg === undefined || arg === null ? '' : String(arg);
         });
+        if (out.length > 262_144 || out.length * 2 > host.maxHeapBytes) {
+          throw new HeapLimitError(`str.format output length ${out.length} exceeds heap limit`);
+        }
+        return out;
       }
       case BuiltinId.STR_LENGTH:
         return String(pos[0] ?? '').length;
@@ -2035,10 +2678,12 @@ export function executeVmBuiltin(
 
       // ── Collections: array.* (33) ──────────────────────────────────────────
       case BuiltinId.ARRAY_NEW: {
-        const size = Math.max(0, Math.floor(Number(named.size ?? pos[0] ?? 0)));
-        if (Number(named.size ?? pos[0] ?? 0) < 0) {
-          throw new HeapLimitError('Negative array size');
+        const rawSize = Number(named.size ?? pos[0] ?? 0);
+        if (!Number.isFinite(rawSize) || rawSize < 0) {
+          throw new HeapLimitError(`Invalid array size ${rawSize}`);
         }
+        const size = Math.floor(rawSize);
+        host.checkAdditionalCapacity(1, size, 64 + size * 16);
         let elemType = 'float';
         let defVal: unknown = Number.NaN;
         if (fnName === 'array.new_int') {
@@ -2307,11 +2952,20 @@ export function executeVmBuiltin(
 
       // ── Collections: matrix.* (11) ─────────────────────────────────────────
       case BuiltinId.MATRIX_NEW: {
-        const rows = Math.floor(Number(pos[0] ?? 0));
-        const cols = Math.floor(Number(pos[1] ?? 0));
+        const rawRows = Number(pos[0] ?? 0);
+        const rawCols = Number(pos[1] ?? 0);
         const init = pos[2] !== undefined ? Number(pos[2]) : 0;
-        if (rows < 0 || cols < 0) throw new HeapLimitError(`Negative matrix dimensions ${rows}x${cols}`);
-        const data = new Array<number>(rows * cols).fill(init);
+        if (!Number.isFinite(rawRows) || !Number.isFinite(rawCols) || rawRows < 0 || rawCols < 0) {
+          throw new HeapLimitError(`Invalid matrix dimensions ${rawRows}x${rawCols}`);
+        }
+        const rows = Math.floor(rawRows);
+        const cols = Math.floor(rawCols);
+        const totalElems = rows * cols;
+        if (!Number.isSafeInteger(totalElems)) {
+          throw new HeapLimitError(`Matrix dimensions overflow: ${rows}x${cols}`);
+        }
+        host.checkAdditionalCapacity(1, totalElems, 64 + totalElems * 8);
+        const data = new Array<number>(totalElems).fill(init);
         return host.allocateMatrix(rows, cols, data);
       }
       case BuiltinId.MATRIX_ROWS:
@@ -2343,6 +2997,8 @@ export function executeVmBuiltin(
         const r1 = Math.min(mat.rows, Math.floor(Number(pos[3] ?? mat.rows)));
         const c0 = Math.max(0, Math.floor(Number(pos[4] ?? 0)));
         const c1 = Math.min(mat.cols, Math.floor(Number(pos[5] ?? mat.cols)));
+        const ops = Math.max(0, r1 - r0) * Math.max(0, c1 - c0);
+        host.consumeBuiltinGas(ops, 'matrix.fill');
         for (let r = r0; r < r1; r++) {
           for (let c = c0; c < c1; c++) {
             mat.data[r * mat.cols + c] = val;
@@ -2356,7 +3012,10 @@ export function executeVmBuiltin(
       }
       case BuiltinId.MATRIX_TRANSPOSE: {
         const mat = host.requireMatrix(pos[0]);
-        const out = new Array<number>(mat.rows * mat.cols);
+        const total = mat.rows * mat.cols;
+        host.checkAdditionalCapacity(1, total, 64 + total * 8);
+        host.consumeBuiltinGas(total, 'matrix.transpose');
+        const out = new Array<number>(total);
         for (let r = 0; r < mat.rows; r++) {
           for (let c = 0; c < mat.cols; c++) {
             out[c * mat.rows + r] = mat.data[r * mat.cols + c];
@@ -2370,7 +3029,14 @@ export function executeVmBuiltin(
         if (m1.cols !== m2.rows) {
           throw new HeapLimitError(`matrix.mult dimension mismatch: ${m1.rows}x${m1.cols} * ${m2.rows}x${m2.cols}`);
         }
-        const out = new Array<number>(m1.rows * m2.cols);
+        const outElems = m1.rows * m2.cols;
+        if (!Number.isSafeInteger(outElems)) {
+          throw new HeapLimitError('matrix.mult output dimensions overflow');
+        }
+        host.checkAdditionalCapacity(1, outElems, 64 + outElems * 8);
+        const ops = m1.rows * m2.cols * m1.cols;
+        host.consumeBuiltinGas(ops, 'matrix.mult');
+        const out = new Array<number>(outElems);
         for (let i = 0; i < m1.rows; i++) {
           for (let j = 0; j < m2.cols; j++) {
             let acc = 0;
@@ -3076,6 +3742,491 @@ export function executeVmBuiltin(
         }
         return null;
       }
+
+      // ── M3: Multi-Symbol / Multi-TF Data & Metadata ────────────────────────
+      case BuiltinId.REQUEST_SECURITY:
+        return host.evalSecurityBar(
+          String(named.symbol ?? pos[0] ?? ''),
+          String(named.timeframe ?? pos[1] ?? host.currentTimeframe),
+          named.expression ?? named.field ?? pos[2] ?? 'close',
+          named.lookahead ?? pos[3] ?? 'off',
+          named.offset ?? 0,
+        );
+      case BuiltinId.REQUEST_BARS:
+        return host.evalSecurityBar(
+          String(named.symbol ?? pos[0] ?? ''),
+          String(named.timeframe ?? pos[1] ?? host.currentTimeframe),
+          named.field ?? pos[2] ?? 'close',
+          named.lookahead ?? 'off',
+          named.offset ?? pos[3] ?? 0,
+        );
+      case BuiltinId.REQUEST_TICK: {
+        const hasSym = named.symbol !== undefined || pos.length >= 2;
+        const sym = hasSym ? String(named.symbol ?? pos[0] ?? '') : '';
+        const field = hasSym ? (named.field ?? pos[1] ?? 'bid') : (named.field ?? pos[0] ?? 'bid');
+        return host.evalSecurityTick(sym, field);
+      }
+      case BuiltinId.SYMBOL_NAME:
+        return host.symbolInfo.symbol ?? 'UNKNOWN';
+      case BuiltinId.SYMBOL_BASE:
+        return host.symbolInfo.baseCurrency ?? 'USD';
+      case BuiltinId.SYMBOL_QUOTE:
+        return host.symbolInfo.quoteCurrency ?? 'USD';
+      case BuiltinId.SYMBOL_TICK_SIZE:
+        return host.symbolInfo.tickSize ?? 0.0001;
+      case BuiltinId.SYMBOL_CONTRACT_SIZE:
+        return host.symbolInfo.contractSize ?? 100_000;
+      case BuiltinId.SYMBOL_DIGITS:
+        return host.symbolInfo.digits ?? 5;
+      case BuiltinId.SYMBOL_MIN_LOT:
+        return host.symbolInfo.minLot ?? 0.01;
+      case BuiltinId.SYMBOL_MAX_LOT:
+        return host.symbolInfo.maxLot ?? 100;
+      case BuiltinId.SYMBOL_LOT_STEP:
+        return host.symbolInfo.lotStep ?? 0.01;
+      case BuiltinId.SYMBOL_SPREAD:
+        if (host.currentBar.bid !== undefined && host.currentBar.ask !== undefined) {
+          return host.currentBar.ask - host.currentBar.bid;
+        }
+        return host.symbolInfo.spread ?? 0;
+      case BuiltinId.SYMBOL_POINT:
+        return host.symbolInfo.point ?? host.symbolInfo.tickSize ?? 10 ** -(host.symbolInfo.digits ?? 5);
+      case BuiltinId.SYMBOL_TICK_VALUE: {
+        if (host.symbolInfo.tickValue !== undefined) return host.symbolInfo.tickValue;
+        const ts = host.symbolInfo.tickSize ?? host.symbolInfo.point ?? 10 ** -(host.symbolInfo.digits ?? 5);
+        const cs = host.symbolInfo.contractSize ?? 100_000;
+        const rate = host.symbolInfo.quoteToAccountRate ?? 1;
+        return ts * cs * rate;
+      }
+      case BuiltinId.SYMBOL_STOPS_LEVEL:
+        return host.symbolInfo.stopsLevel ?? 0;
+      case BuiltinId.SYMBOL_FREEZE_LEVEL:
+        return host.symbolInfo.freezeLevel ?? 0;
+      case BuiltinId.SYMBOL_VOLUME_LIMIT:
+        return host.symbolInfo.volumeLimit ?? 0;
+      case BuiltinId.SYMBOL_MARGIN_CURRENCY:
+        return host.symbolInfo.marginCurrency ?? host.symbolInfo.baseCurrency ?? 'USD';
+      case BuiltinId.SYMBOL_CALC_MODE:
+        return host.symbolInfo.calcMode ?? 'forex';
+      case BuiltinId.SYMBOL_SWAP_LONG:
+        return host.symbolInfo.swapLong ?? 0;
+      case BuiltinId.SYMBOL_SWAP_SHORT:
+        return host.symbolInfo.swapShort ?? 0;
+      case BuiltinId.SYMBOL_COMMISSION_PER_LOT:
+        return host.symbolInfo.commissionPerLot ?? 0;
+      case BuiltinId.SYMBOL_NORMALIZE_PRICE:
+        return host.normalizePriceValue(Number(pos[0]));
+      case BuiltinId.SYMBOL_NORMALIZE_VOLUME:
+        return host.normalizeVolumeValue(Number(pos[0]));
+
+      case BuiltinId.TF_CURRENT:
+        return host.currentTimeframe;
+      case BuiltinId.TF_IN_SECONDS:
+        return timeframeToSeconds(pos[0] !== undefined ? String(pos[0]) : host.currentTimeframe);
+      case BuiltinId.TF_IS_INTRADAY:
+        return timeframeToSeconds(pos[0] !== undefined ? String(pos[0]) : host.currentTimeframe) < 86_400;
+      case BuiltinId.TF_IS_DAILY:
+        return timeframeToSeconds(pos[0] !== undefined ? String(pos[0]) : host.currentTimeframe) === 86_400;
+      case BuiltinId.TF_IS_WEEKLY:
+        return timeframeToSeconds(pos[0] !== undefined ? String(pos[0]) : host.currentTimeframe) === 604_800;
+      case BuiltinId.TF_IS_MONTHLY:
+        return timeframeToSeconds(pos[0] !== undefined ? String(pos[0]) : host.currentTimeframe) >= 2_592_000;
+
+      case BuiltinId.TIME_YEAR: {
+        const d = host.resolveUtcDate(pos[0]);
+        return d ? d.getUTCFullYear() : Number.NaN;
+      }
+      case BuiltinId.TIME_MONTH: {
+        const d = host.resolveUtcDate(pos[0]);
+        return d ? d.getUTCMonth() + 1 : Number.NaN;
+      }
+      case BuiltinId.TIME_DAY: {
+        const d = host.resolveUtcDate(pos[0]);
+        return d ? d.getUTCDate() : Number.NaN;
+      }
+      case BuiltinId.TIME_DAYOFWEEK: {
+        const d = host.resolveUtcDate(pos[0]);
+        return d ? d.getUTCDay() : Number.NaN;
+      }
+      case BuiltinId.TIME_HOUR: {
+        const d = host.resolveUtcDate(pos[0]);
+        return d ? d.getUTCHours() : Number.NaN;
+      }
+      case BuiltinId.TIME_MINUTE: {
+        const d = host.resolveUtcDate(pos[0]);
+        return d ? d.getUTCMinutes() : Number.NaN;
+      }
+      case BuiltinId.TIME_SECOND: {
+        const d = host.resolveUtcDate(pos[0]);
+        return d ? d.getUTCSeconds() : Number.NaN;
+      }
+      case BuiltinId.SESSION_IN_RANGE:
+        return host.evalSessionInRange(
+          String(named.range ?? pos[0] ?? ''),
+          Number(named.tz_offset ?? pos[1] ?? 0),
+          named.ts ?? pos[2],
+        );
+      case BuiltinId.TIMER_NOW:
+        return (
+          host.currentTimerNowSec ??
+          (host.currentBar.time >= 1e12 ? Math.floor(host.currentBar.time / 1000) : host.currentBar.time)
+        );
+
+      // ── M4 & OBC1 v2.2: Ticket Enumeration, Basket, Account, Results & History
+      case BuiltinId.POS_TOTAL: {
+        const symFilter = pos[0] !== undefined ? String(pos[0]).trim() : '';
+        if (!host.accountState.positions) {
+          if (!symFilter || symFilter === (host.symbolInfo.symbol ?? '')) {
+            return host.accountState.positionCount;
+          }
+          return 0;
+        }
+        return host.getFilteredPositions(symFilter).length;
+      }
+      case BuiltinId.POS_LIST: {
+        const symFilter = (named.symbol ?? pos[0]) !== undefined ? String(named.symbol ?? pos[0]).trim() : '';
+        const sideRaw = named.side ?? pos[1];
+        const magicArg = named.magic ?? pos[2];
+        const list = host.filterBasketPositions(sideRaw ?? 'all', symFilter, magicArg);
+        return host.allocateArray(
+          'string',
+          list.map((p) => host.normalizeTicketId(p.ticket)),
+        );
+      }
+      case BuiltinId.POS_TICKET: {
+        const idx = Math.trunc(Number(pos[0]));
+        const symFilter = pos[1] !== undefined ? String(pos[1]).trim() : '';
+        const list = host.getFilteredPositions(symFilter);
+        return idx >= 0 && idx < list.length ? host.formatCompatTicket(list[idx].ticket) : Number.NaN;
+      }
+      case BuiltinId.POS_TICKET_ID: {
+        const idx = Math.trunc(Number(pos[0]));
+        const symFilter = pos[1] !== undefined ? String(pos[1]).trim() : '';
+        const list = host.getFilteredPositions(symFilter);
+        return idx >= 0 && idx < list.length ? host.normalizeTicketId(list[idx].ticket) : '';
+      }
+      case BuiltinId.POS_SYMBOL:
+        return host.findPosition(pos[0])?.symbol ?? '';
+      case BuiltinId.POS_SIDE:
+        return host.findPosition(pos[0])?.side ?? '';
+      case BuiltinId.POS_VOLUME:
+        return host.findPosition(pos[0])?.volume ?? Number.NaN;
+      case BuiltinId.POS_OPEN_PRICE:
+        return host.findPosition(pos[0])?.openPrice ?? Number.NaN;
+      case BuiltinId.POS_CURRENT_PRICE:
+        return host.findPosition(pos[0])?.currentPrice ?? Number.NaN;
+      case BuiltinId.POS_SL:
+        return host.findPosition(pos[0])?.sl ?? Number.NaN;
+      case BuiltinId.POS_TP:
+        return host.findPosition(pos[0])?.tp ?? Number.NaN;
+      case BuiltinId.POS_PROFIT:
+        return host.findPosition(pos[0])?.profit ?? Number.NaN;
+      case BuiltinId.POS_SWAP:
+        return host.findPosition(pos[0])?.swap ?? Number.NaN;
+      case BuiltinId.POS_COMMISSION:
+        return host.findPosition(pos[0])?.commission ?? Number.NaN;
+      case BuiltinId.POS_MAGIC:
+        return host.findPosition(pos[0])?.magic ?? Number.NaN;
+      case BuiltinId.POS_COMMENT:
+        return host.findPosition(pos[0])?.comment ?? '';
+      case BuiltinId.POS_OPEN_TIME:
+        return host.findPosition(pos[0])?.openTime ?? Number.NaN;
+      case BuiltinId.POS_IS_OWNED: {
+        const p = host.findPosition(pos[0]);
+        return p ? host.isPositionOwned(p) : false;
+      }
+      case BuiltinId.POS_VERSION:
+        return host.accountState.snapshotVersion ?? 0;
+      case BuiltinId.POS_SNAPSHOT_AGE_MS: {
+        const snapMs = host.accountState.snapshotTimeMs;
+        if (snapMs === undefined || !Number.isFinite(snapMs)) return 0;
+        const rawCur = host.currentTickTime ?? host.currentBar.closeTime ?? host.currentBar.time;
+        if (!Number.isFinite(rawCur)) return 0;
+        const curMs = Math.abs(rawCur) >= 1e12 ? rawCur : rawCur * 1000;
+        const refMs = Math.abs(snapMs) >= 1e12 ? snapMs : snapMs * 1000;
+        return Math.max(0, curMs - refMs);
+      }
+
+      case BuiltinId.BASKET_COUNT:
+        return host.filterBasketPositions(named.side ?? pos[0], named.symbol ?? pos[1], named.magic ?? pos[2]).length;
+      case BuiltinId.BASKET_VOLUME: {
+        const list = host.filterBasketPositions(named.side ?? pos[0], named.symbol ?? pos[1], named.magic ?? pos[2]);
+        let sum = 0;
+        for (const p of list) sum += p.volume;
+        return sum;
+      }
+      case BuiltinId.BASKET_PROFIT: {
+        const list = host.filterBasketPositions(named.side ?? pos[0], named.symbol ?? pos[1], named.magic ?? pos[2]);
+        let sum = 0;
+        for (const p of list) sum += p.profit;
+        return sum;
+      }
+      case BuiltinId.BASKET_NET_PROFIT: {
+        const list = host.filterBasketPositions(named.side ?? pos[0], named.symbol ?? pos[1], named.magic ?? pos[2]);
+        let sum = 0;
+        for (const p of list) sum += p.profit + p.swap + p.commission;
+        return sum;
+      }
+      case BuiltinId.BASKET_AVG_PRICE: {
+        const list = host.filterBasketPositions(named.side ?? pos[0], named.symbol ?? pos[1], named.magic ?? pos[2]);
+        let notional = 0;
+        let vol = 0;
+        for (const p of list) {
+          notional += p.openPrice * p.volume;
+          vol += p.volume;
+        }
+        return vol > 0 ? notional / vol : Number.NaN;
+      }
+      case BuiltinId.BASKET_HIGHEST_PRICE: {
+        const list = host.filterBasketPositions(named.side ?? pos[0], named.symbol ?? pos[1], named.magic ?? pos[2]);
+        if (list.length === 0) return Number.NaN;
+        let hi = Number.NEGATIVE_INFINITY;
+        for (const p of list) if (p.openPrice > hi) hi = p.openPrice;
+        return hi;
+      }
+      case BuiltinId.BASKET_LOWEST_PRICE: {
+        const list = host.filterBasketPositions(named.side ?? pos[0], named.symbol ?? pos[1], named.magic ?? pos[2]);
+        if (list.length === 0) return Number.NaN;
+        let lo = Number.POSITIVE_INFINITY;
+        for (const p of list) if (p.openPrice < lo) lo = p.openPrice;
+        return lo;
+      }
+      case BuiltinId.BASKET_GROSS_VOLUME: {
+        const list = host.filterBasketPositions('all', named.symbol ?? pos[0], named.magic ?? pos[1]);
+        let sum = 0;
+        for (const p of list) sum += p.volume;
+        return sum;
+      }
+      case BuiltinId.BASKET_NET_VOLUME: {
+        const list = host.filterBasketPositions('all', named.symbol ?? pos[0], named.magic ?? pos[1]);
+        let net = 0;
+        for (const p of list) net += p.side === 'buy' ? p.volume : -p.volume;
+        return net;
+      }
+      case BuiltinId.BASKET_OLDEST_TICKET: {
+        const list = host.filterBasketPositions(named.side ?? pos[0], named.symbol ?? pos[1], named.magic ?? pos[2]);
+        if (list.length === 0) return '';
+        let best = list[0];
+        for (let i = 1; i < list.length; i++) {
+          if (list[i].openTime < best.openTime) best = list[i];
+        }
+        return host.normalizeTicketId(best.ticket);
+      }
+      case BuiltinId.BASKET_WORST_LOSS_TICKET: {
+        const list = host.filterBasketPositions(named.side ?? pos[0], named.symbol ?? pos[1], named.magic ?? pos[2]);
+        if (list.length === 0) return '';
+        let worst = list[0];
+        for (let i = 1; i < list.length; i++) {
+          if (list[i].profit < worst.profit) worst = list[i];
+        }
+        return host.normalizeTicketId(worst.ticket);
+      }
+
+      case BuiltinId.ORD_TOTAL: {
+        const symFilter = pos[0] !== undefined ? String(pos[0]).trim() : '';
+        return host.getFilteredOrders(symFilter).length;
+      }
+      case BuiltinId.ORD_LIST: {
+        const symFilter = (named.symbol ?? pos[0]) !== undefined ? String(named.symbol ?? pos[0]).trim() : '';
+        const typeRaw = named.type ?? pos[1];
+        const magicArg = named.magic ?? pos[2];
+        const typeFilter = typeRaw !== undefined ? String(typeRaw).trim().toLowerCase() : '';
+        const hasMagic = magicArg !== undefined && magicArg !== null && Number.isFinite(Number(magicArg));
+        const magicFilter = hasMagic ? Math.trunc(Number(magicArg)) : 0;
+        const list = host.getFilteredOrders(symFilter).filter((o) => {
+          if (typeFilter && typeFilter !== 'all' && o.type.toLowerCase() !== typeFilter) return false;
+          if (hasMagic && o.magic !== magicFilter) return false;
+          return true;
+        });
+        return host.allocateArray(
+          'string',
+          list.map((o) => host.normalizeTicketId(o.ticket)),
+        );
+      }
+      case BuiltinId.ORD_TICKET: {
+        const idx = Math.trunc(Number(pos[0]));
+        const symFilter = pos[1] !== undefined ? String(pos[1]).trim() : '';
+        const list = host.getFilteredOrders(symFilter);
+        return idx >= 0 && idx < list.length ? host.formatCompatTicket(list[idx].ticket) : Number.NaN;
+      }
+      case BuiltinId.ORD_TICKET_ID: {
+        const idx = Math.trunc(Number(pos[0]));
+        const symFilter = pos[1] !== undefined ? String(pos[1]).trim() : '';
+        const list = host.getFilteredOrders(symFilter);
+        return idx >= 0 && idx < list.length ? host.normalizeTicketId(list[idx].ticket) : '';
+      }
+      case BuiltinId.ORD_SYMBOL:
+        return host.findOrder(pos[0])?.symbol ?? '';
+      case BuiltinId.ORD_TYPE:
+        return host.findOrder(pos[0])?.type ?? '';
+      case BuiltinId.ORD_VOLUME:
+        return host.findOrder(pos[0])?.volume ?? Number.NaN;
+      case BuiltinId.ORD_PRICE:
+        return host.findOrder(pos[0])?.price ?? Number.NaN;
+      case BuiltinId.ORD_SL:
+        return host.findOrder(pos[0])?.sl ?? Number.NaN;
+      case BuiltinId.ORD_TP:
+        return host.findOrder(pos[0])?.tp ?? Number.NaN;
+      case BuiltinId.ORD_MAGIC:
+        return host.findOrder(pos[0])?.magic ?? Number.NaN;
+      case BuiltinId.ORD_COMMENT:
+        return host.findOrder(pos[0])?.comment ?? '';
+      case BuiltinId.ORD_SETUP_TIME:
+        return host.findOrder(pos[0])?.setupTime ?? Number.NaN;
+      case BuiltinId.ORD_EXPIRATION:
+        return host.findOrder(pos[0])?.expiration ?? Number.NaN;
+
+      case BuiltinId.ACCT_CURRENCY:
+        return host.accountState.currency ?? 'USD';
+      case BuiltinId.ACCT_LEVERAGE:
+        return host.accountState.leverage ?? 100;
+      case BuiltinId.ACCT_MARGIN_LEVEL:
+        if (host.accountState.marginLevel !== undefined) return host.accountState.marginLevel;
+        return host.accountState.margin > 0 ? (host.accountState.equity / host.accountState.margin) * 100 : 0;
+      case BuiltinId.ACCT_STOP_OUT_LEVEL:
+        return host.accountState.stopOutLevel ?? 0;
+      case BuiltinId.ACCT_IS_DEMO:
+        return host.accountState.isDemo !== false;
+      case BuiltinId.ACCT_IS_HEDGING:
+        return host.accountState.accountMode === 'hedging';
+      case BuiltinId.ACCT_TRADE_ALLOWED:
+        return host.accountState.tradeAllowed !== false;
+      case BuiltinId.ACCT_ALGO_ALLOWED:
+        return host.accountState.algoAllowed !== false;
+
+      case BuiltinId.TRADE_EVENT_TYPE:
+        return host.currentTradeEvent?.type ?? '';
+      case BuiltinId.TRADE_EVENT_TICKET:
+        return host.currentTradeEvent?.ticket !== undefined
+          ? host.formatCompatTicket(host.currentTradeEvent.ticket)
+          : Number.NaN;
+      case BuiltinId.TRADE_EVENT_SYMBOL:
+        return host.currentTradeEvent?.symbol ?? '';
+      case BuiltinId.TRADE_EVENT_VOLUME:
+        return host.currentTradeEvent?.volume ?? Number.NaN;
+      case BuiltinId.TRADE_EVENT_PRICE:
+        return host.currentTradeEvent?.price ?? Number.NaN;
+      case BuiltinId.TRADE_EVENT_PROFIT:
+        return host.currentTradeEvent?.profit ?? Number.NaN;
+      case BuiltinId.TRADE_EVENT_COMMENT:
+        return host.currentTradeEvent?.comment ?? '';
+
+      case BuiltinId.TRADE_LAST_INTENT_ID:
+        return host.lastIntentId;
+      case BuiltinId.TRADE_RESULT_STATUS: {
+        const id = String(pos[0] ?? '').trim();
+        if (!id) return '';
+        const res = host.executionResults.get(id);
+        if (res) return res.status;
+        return host.dispatchedIntentIds.has(id) ? 'intent_generated' : '';
+      }
+      case BuiltinId.TRADE_RESULT_TICKET: {
+        const res = host.executionResults.get(String(pos[0] ?? '').trim());
+        return res?.ticket !== undefined ? host.normalizeTicketId(res.ticket) : '';
+      }
+      case BuiltinId.TRADE_RESULT_DEAL_TICKET: {
+        const res = host.executionResults.get(String(pos[0] ?? '').trim());
+        return res?.dealTicket !== undefined ? host.normalizeTicketId(res.dealTicket) : '';
+      }
+      case BuiltinId.TRADE_RESULT_FILLED_VOLUME: {
+        const res = host.executionResults.get(String(pos[0] ?? '').trim());
+        return res?.filledVolume ?? 0;
+      }
+      case BuiltinId.TRADE_RESULT_REMAINING_VOLUME: {
+        const id = String(pos[0] ?? '').trim();
+        const res = host.executionResults.get(id);
+        if (res?.remainingVolume !== undefined) return res.remainingVolume;
+        return host.intentVolumes.get(id) ?? 0;
+      }
+      case BuiltinId.TRADE_RESULT_PRICE: {
+        const res = host.executionResults.get(String(pos[0] ?? '').trim());
+        return res?.price ?? Number.NaN;
+      }
+      case BuiltinId.TRADE_RESULT_REJECT_CODE: {
+        const res = host.executionResults.get(String(pos[0] ?? '').trim());
+        return res?.rejectCode ?? '';
+      }
+      case BuiltinId.TRADE_RESULT_REJECT_REASON: {
+        const res = host.executionResults.get(String(pos[0] ?? '').trim());
+        return res?.rejectReason ?? '';
+      }
+      case BuiltinId.TRADE_RESULT_LATENCY_MS: {
+        const res = host.executionResults.get(String(pos[0] ?? '').trim());
+        return res?.latencyMs ?? Number.NaN;
+      }
+      case BuiltinId.TRADE_CALC_MARGIN:
+        return host.calcMarginValue(named.side ?? pos[0], named.lots ?? pos[1], named.price ?? pos[2]);
+      case BuiltinId.TRADE_CALC_PROFIT:
+        return host.calcProfitValue(
+          named.side ?? pos[0],
+          named.lots ?? pos[1],
+          named.open_price ?? pos[2],
+          named.close_price ?? pos[3],
+        );
+      case BuiltinId.TRADE_CALC_LOTS_BY_RISK:
+        return host.calcLotsByRiskValue(
+          named.risk ?? pos[0],
+          named.sl_dist ?? named.sl_distance ?? pos[1],
+          named.is_money ?? pos[2],
+        );
+
+      case BuiltinId.HIST_ORDER_TOTAL: {
+        const symFilter = pos[0] !== undefined ? String(pos[0]).trim() : '';
+        return host.getFilteredHistoryOrders(symFilter).length;
+      }
+      case BuiltinId.HIST_ORDER_TICKET: {
+        const idx = Math.trunc(Number(pos[0]));
+        const symFilter = pos[1] !== undefined ? String(pos[1]).trim() : '';
+        const list = host.getFilteredHistoryOrders(symFilter);
+        return idx >= 0 && idx < list.length ? host.normalizeTicketId(list[idx].ticket) : '';
+      }
+      case BuiltinId.HIST_ORDER_BY_COID: {
+        const coid = String(pos[0] ?? '').trim();
+        if (!coid) return '';
+        const found = host.accountState.historyOrders?.find((o) => o.clientOrderId === coid);
+        return found ? host.normalizeTicketId(found.ticket) : '';
+      }
+      case BuiltinId.HIST_ORDER_STATUS:
+        return host.findHistoryOrder(pos[0])?.status ?? '';
+      case BuiltinId.HIST_ORDER_FILLED_VOL:
+        return host.findHistoryOrder(pos[0])?.filledVolume ?? Number.NaN;
+      case BuiltinId.HIST_ORDER_REM_VOL:
+        return host.findHistoryOrder(pos[0])?.remainingVolume ?? Number.NaN;
+      case BuiltinId.HIST_ORDER_PRICE:
+        return host.findHistoryOrder(pos[0])?.price ?? Number.NaN;
+      case BuiltinId.HIST_ORDER_REJECT_CODE:
+        return host.findHistoryOrder(pos[0])?.rejectCode ?? '';
+      case BuiltinId.HIST_ORDER_REJECT_REASON:
+        return host.findHistoryOrder(pos[0])?.rejectReason ?? '';
+
+      case BuiltinId.HIST_DEAL_TOTAL: {
+        const symFilter = pos[0] !== undefined ? String(pos[0]).trim() : '';
+        return host.getFilteredHistoryDeals(symFilter).length;
+      }
+      case BuiltinId.HIST_DEAL_TICKET: {
+        const idx = Math.trunc(Number(pos[0]));
+        const symFilter = pos[1] !== undefined ? String(pos[1]).trim() : '';
+        const list = host.getFilteredHistoryDeals(symFilter);
+        return idx >= 0 && idx < list.length ? host.normalizeTicketId(list[idx].ticket) : '';
+      }
+      case BuiltinId.HIST_DEAL_SYMBOL:
+        return host.findHistoryDeal(pos[0])?.symbol ?? '';
+      case BuiltinId.HIST_DEAL_SIDE:
+        return host.findHistoryDeal(pos[0])?.side ?? '';
+      case BuiltinId.HIST_DEAL_VOLUME:
+        return host.findHistoryDeal(pos[0])?.volume ?? Number.NaN;
+      case BuiltinId.HIST_DEAL_PRICE:
+        return host.findHistoryDeal(pos[0])?.price ?? Number.NaN;
+      case BuiltinId.HIST_DEAL_PROFIT:
+        return host.findHistoryDeal(pos[0])?.profit ?? Number.NaN;
+      case BuiltinId.HIST_DEAL_COMMISSION:
+        return host.findHistoryDeal(pos[0])?.commission ?? Number.NaN;
+      case BuiltinId.HIST_DEAL_SWAP:
+        return host.findHistoryDeal(pos[0])?.swap ?? Number.NaN;
+      case BuiltinId.HIST_DEAL_TIME:
+        return host.findHistoryDeal(pos[0])?.time ?? Number.NaN;
+      case BuiltinId.HIST_DEAL_MAGIC:
+        return host.findHistoryDeal(pos[0])?.magic ?? Number.NaN;
 
       default:
         throw new SignatureVerificationError(`Unsupported VM builtin '${fnName}'`);

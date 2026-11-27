@@ -26,6 +26,9 @@ import {
   type IndicatorWorkerPortLike,
   type IndicatorWorkerRequest,
   type IndicatorWorkerResponse,
+  type WorkerSecondaryBarUpdate,
+  type WorkerSecondarySeriesInput,
+  type WorkerSecondaryTickInput,
 } from '../../workers/orrnn-indicator.worker';
 import { decodeAndVerifyRx5 } from './orrnnRx5Codec';
 import type {
@@ -44,6 +47,7 @@ import type {
   PolylineOutput,
   RuntimeOutputs,
   Rx5Manifest,
+  SymbolInfoInput,
   TableOutput,
   TickInput,
 } from './orrnnTypes';
@@ -1016,6 +1020,9 @@ export class OrrnnIndicatorHost {
   private unsubSync: (() => void) | null = null;
   private currentSymbol = '';
   private currentTimeframe = '';
+  private currentSymbolInfo: SymbolInfoInput | null = null;
+  private readonly secondarySeriesMap = new Map<string, WorkerSecondarySeriesInput>();
+  private readonly secondaryTicksList: WorkerSecondaryTickInput[] = [];
   private readonly remoteApplyQueue = new Map<string, Promise<void>>();
 
   constructor(private readonly workerFactory?: () => IndicatorWorkerClientPort) {}
@@ -1067,9 +1074,84 @@ export class OrrnnIndicatorHost {
     }
   }
 
-  setMarketContext(symbol: string, timeframe: string): void {
+  setMarketContext(symbol: string, timeframe: string, symbolInfo?: Partial<SymbolInfoInput>): void {
     this.currentSymbol = symbol.trim().toUpperCase();
     this.currentTimeframe = timeframe.trim();
+    if (symbolInfo || this.currentSymbol) {
+      this.currentSymbolInfo = {
+        ...(this.currentSymbolInfo ?? {}),
+        ...symbolInfo,
+        symbol: symbolInfo?.symbol ?? (this.currentSymbol || 'UNKNOWN'),
+      };
+    }
+  }
+
+  setSymbolInfo(info: SymbolInfoInput): void {
+    this.currentSymbolInfo = { ...info };
+    if (info.symbol) {
+      this.currentSymbol = info.symbol.trim().toUpperCase();
+    }
+  }
+
+  setSecondarySeries(symbol: string, timeframe: string, bars: readonly BarInput[]): void {
+    const sym = symbol.trim().toUpperCase();
+    const tf = timeframe.trim();
+    this.secondarySeriesMap.set(`${sym}|${tf}`, { symbol: sym, timeframe: tf, bars: bars.slice() });
+  }
+
+  setSecondaryTick(symbol: string, tick: TickInput): void {
+    const sym = symbol.trim().toUpperCase();
+    this.secondaryTicksList.push({ symbol: sym, tick: { ...tick } });
+  }
+
+  clearSecondaryData(): void {
+    this.secondarySeriesMap.clear();
+    this.secondaryTicksList.length = 0;
+  }
+
+  private buildWorkerContextPayload(
+    overrideSymbol?: string,
+    overrideTimeframe?: string,
+    overrideSymbolInfo?: SymbolInfoInput,
+    overrideSecondarySeries?: WorkerSecondarySeriesInput[],
+  ): {
+    symbolInfo?: SymbolInfoInput;
+    timeframe?: string;
+    secondarySeries?: WorkerSecondarySeriesInput[];
+    secondaryTicks?: WorkerSecondaryTickInput[];
+  } | null {
+    const sym = (overrideSymbol ?? this.currentSymbol).trim().toUpperCase();
+    const tf = (overrideTimeframe ?? this.currentTimeframe).trim();
+    const hasSecondarySeries = Boolean(overrideSecondarySeries?.length || this.secondarySeriesMap.size > 0);
+    const hasSecondaryTicks = this.secondaryTicksList.length > 0;
+    if (!sym && !tf && !overrideSymbolInfo && !this.currentSymbolInfo && !hasSecondarySeries && !hasSecondaryTicks) {
+      return null;
+    }
+
+    const out: {
+      symbolInfo?: SymbolInfoInput;
+      timeframe?: string;
+      secondarySeries?: WorkerSecondarySeriesInput[];
+      secondaryTicks?: WorkerSecondaryTickInput[];
+    } = {};
+    const symbolInfo =
+      overrideSymbolInfo ??
+      (this.currentSymbolInfo
+        ? sym && this.currentSymbolInfo.symbol !== sym
+          ? { ...this.currentSymbolInfo, symbol: sym }
+          : this.currentSymbolInfo
+        : sym
+          ? { symbol: sym }
+          : undefined);
+    if (symbolInfo) out.symbolInfo = symbolInfo;
+    if (tf) out.timeframe = tf;
+    if (hasSecondarySeries) {
+      out.secondarySeries = overrideSecondarySeries ?? Array.from(this.secondarySeriesMap.values());
+    }
+    if (hasSecondaryTicks) {
+      out.secondaryTicks = this.secondaryTicksList.slice();
+    }
+    return out;
   }
 
   setBars(bars: readonly BarInput[]): void {
@@ -1268,6 +1350,8 @@ export class OrrnnIndicatorHost {
     bars?: readonly BarInput[];
     symbol?: string;
     timeframe?: string;
+    symbolInfo?: SymbolInfoInput;
+    secondarySeries?: WorkerSecondarySeriesInput[];
     scopeMode?: 'symbol_all_tf' | 'symbol_tf';
     entityRev?: number;
     skipSync?: boolean;
@@ -1282,17 +1366,23 @@ export class OrrnnIndicatorHost {
       !params.bars && this.packedBarsCache
         ? this.packedBarsCache.slice()
         : packBarsForWorker(barsToRun);
-
-    const resp = await this.sendWorkerRequest(
-      {
-        type: 'execute_bars',
-        instanceId: params.instanceId,
-        rx5Bytes: params.rx5Bytes,
-        packedBars,
-        inputs: params.inputs,
-      },
-      [packedBars.buffer],
+    const ctx = this.buildWorkerContextPayload(
+      params.symbol,
+      params.timeframe,
+      params.symbolInfo,
+      params.secondarySeries,
     );
+
+    const reqMsg: DistributiveOmit<IndicatorWorkerRequest, 'requestId'> = {
+      type: 'execute_bars',
+      instanceId: params.instanceId,
+      rx5Bytes: params.rx5Bytes,
+      packedBars,
+      inputs: params.inputs,
+    };
+    if (ctx) Object.assign(reqMsg, ctx);
+
+    const resp = await this.sendWorkerRequest(reqMsg, [packedBars.buffer]);
 
     if (resp.type === 'error' || !resp.outputs) {
       const msg = typeof resp.error === 'string' ? resp.error : resp.error?.message ?? 'Indicator execution failed';
@@ -1382,16 +1472,16 @@ export class OrrnnIndicatorHost {
     const packedBars = this.packedBarsCache
       ? this.packedBarsCache.slice()
       : packBarsForWorker(this.bars);
-    const resp = await this.sendWorkerRequest(
-      {
-        type: 'execute_bars',
-        instanceId,
-        rx5Bytes: slot.rx5Bytes,
-        packedBars,
-        inputs: slot.inputs,
-      },
-      [packedBars.buffer],
-    );
+    const ctx = this.buildWorkerContextPayload(slot.symbol, slot.timeframe);
+    const reqMsg: DistributiveOmit<IndicatorWorkerRequest, 'requestId'> = {
+      type: 'execute_bars',
+      instanceId,
+      rx5Bytes: slot.rx5Bytes,
+      packedBars,
+      inputs: slot.inputs,
+    };
+    if (ctx) Object.assign(reqMsg, ctx);
+    const resp = await this.sendWorkerRequest(reqMsg, [packedBars.buffer]);
     if (resp.type === 'execute_result' && resp.outputs) {
       slot.lastOutputs = resp.outputs;
       slot.lastElapsedMs = resp.elapsedMs ?? 0;
@@ -1424,7 +1514,7 @@ export class OrrnnIndicatorHost {
     return this.toEntry(slot);
   }
 
-  async stepBar(bar: BarInput): Promise<void> {
+  async stepBar(bar: BarInput, secondaryBars?: WorkerSecondaryBarUpdate[]): Promise<void> {
     this.packedBarsCache = null;
     const idx = this.bars.findIndex((b) => b.time === bar.time);
     if (idx >= 0) this.bars[idx] = bar;
@@ -1435,6 +1525,7 @@ export class OrrnnIndicatorHost {
         type: 'step_bar',
         instanceId: slot.instanceId,
         bar,
+        ...(secondaryBars && secondaryBars.length > 0 ? { secondaryBars } : {}),
       });
       if (resp.type === 'step_result' && resp.outputs) {
         slot.lastOutputs = resp.outputs;

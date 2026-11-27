@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 Orrnn */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -44,15 +44,22 @@ import {
 } from './orrnnRx5Codec';
 import { signRx5PackageBytes } from './orrnnRx5Sign';
 import {
+  extractCursorTokenContext,
+  matchOrrnnAutocomplete,
+} from './orrnnApiCatalog';
+import {
   HOST_MAX_GAS_PER_BAR,
   HOST_MAX_HEAP_BYTES,
+  HeapLimitError,
+  MAX_SECURITY_LOOKBACK,
+  MAX_SECURITY_STREAMS,
   PermissionDeniedError,
   SignatureVerificationError,
   type BarInput,
   type Rx5Manifest,
   type WorkspaceSyncDelta,
 } from './orrnnTypes';
-import { OrrnnAlgoVm, OrrnnIndicatorVm } from './orrnnVmCore';
+import { OrrnnAlgoVm, OrrnnIndicatorVm, OrrnnStrategyVm } from './orrnnVmCore';
 import {
   parseRx5Manifest,
   parseSetFileForManifestInputs,
@@ -659,7 +666,7 @@ hline(30, title = "OS", color = color.profit, linestyle = "dashed")
 
     const buttons = Array.from(container.querySelectorAll('button'));
     const compileBtn = buttons.find((b) => b.textContent?.includes('Compile'))!;
-    const applyBtn = buttons.find((b) => b.textContent?.includes('Apply to Chart'))!;
+    const applyBtn = buttons.find((b) => b.textContent?.includes('Add to Chart'))!;
     expect(compileBtn).toBeTruthy();
     expect(applyBtn).toBeTruthy();
 
@@ -729,6 +736,7 @@ plot(ta.sma(close, len))
       'src/features/orrnn-editor/OrrnnEditorPanel.tsx',
       'src/features/orrnn-editor/IndicatorInputsDialog.tsx',
       'src/features/orrnn-editor/orrnnApiCatalog.ts',
+      'src/features/orrnn-editor/orrnnSyntaxHighlight.ts',
       'src/features/orrnn-editor/index.ts',
       'src/workers/orrnn-compiler.worker.ts',
       'src/workers/orrnn-indicator.worker.ts',
@@ -1465,21 +1473,26 @@ if ta.crossover(fast, slow) and position.size <= 0 {
       );
     });
 
-    // Default script is indicator(...) mode -> Deploy Bot must reject cleanly
-    const deployBtn = container.querySelector('[data-testid="orrnn-deploy-bot-btn"]') as HTMLButtonElement;
-    await act(async () => {
-      deployBtn.click();
-    });
-    await vi.waitFor(() => {
-      expect(container.textContent).toContain('Only algo(...) scripts can be deployed');
-    });
-    expect(upsertBot).not.toHaveBeenCalled();
+    // Default script is indicator(...) mode -> Deploy 24/7 is hidden (context-aware toolbar)
+    expect(container.querySelector('[data-testid="orrnn-deploy-bot-btn"]')).toBeNull();
 
-    // Create a starter algo bot and deploy it
+    // Create a starter algo bot via + New dropdown — Deploy 24/7 should appear
+    const newMenuBtn = container.querySelector('[data-testid="orrnn-new-menu-btn"]') as HTMLButtonElement;
+    expect(newMenuBtn).toBeTruthy();
+    await act(async () => {
+      newMenuBtn.click();
+    });
     const newBotBtn = container.querySelector('[data-testid="orrnn-new-bot-btn"]') as HTMLButtonElement;
+    expect(newBotBtn).toBeTruthy();
     await act(async () => {
       newBotBtn.click();
     });
+
+    // Now Deploy 24/7 is visible for algo mode
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="orrnn-deploy-bot-btn"]')).toBeTruthy();
+    });
+    const deployBtn = container.querySelector('[data-testid="orrnn-deploy-bot-btn"]') as HTMLButtonElement;
     await act(async () => {
       deployBtn.click();
     });
@@ -1528,19 +1541,22 @@ if ta.crossover(fast, slow) and position.size <= 0 {
       );
     });
 
-    const removeBtn = container.querySelector('[data-testid="orrnn-remove-chart-btn"]') as HTMLButtonElement;
-    const applyBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Apply to Chart'),
-    )!;
-    expect(removeBtn.disabled).toBe(true);
+    // Remove button is hidden until something is on the chart
+    expect(container.querySelector('[data-testid="orrnn-remove-chart-btn"]')).toBeNull();
+
+    const applyBtn = container.querySelector('[data-testid="orrnn-add-to-chart-btn"]') as HTMLButtonElement;
+    expect(applyBtn).toBeTruthy();
 
     await act(async () => {
       applyBtn.click();
     });
     await vi.waitFor(() => {
       expect(host.getIndicators()).toHaveLength(1);
-      expect(removeBtn.disabled).toBe(false);
     });
+
+    // After applying, the Remove button appears
+    const removeBtn = container.querySelector('[data-testid="orrnn-remove-chart-btn"]') as HTMLButtonElement;
+    expect(removeBtn).toBeTruthy();
 
     await act(async () => {
       removeBtn.click();
@@ -2246,5 +2262,800 @@ plot(ta.sma(close, len), title = "SMA")
       src: 'hlc3',
       label_note: 'NY Open Scalper',
     });
+  });
+
+  it('M3: populates required_symbols & required_tfs, enforces ORR2006 nested guard, causal MTF non-repainting & MAX_SECURITY caps', async () => {
+    const okSrc = `//@orrnn=1
+indicator("MTF Discovery", overlay = true)
+const ALT_SYM = "GBPUSD"
+const ALT_TF = "H4"
+let h1Close = request.security("EURUSD", "60", close)
+let h4High = request.bars(ALT_SYM, ALT_TF, "high", 1)
+let tickBid = request.tick("USDJPY", "bid")
+plot(nz(h1Close, 0) + nz(h4High, 0) + nz(tickBid, 0))
+`;
+    const okComp = compileOrrnnSource(okSrc);
+    expect(okComp.ok).toBe(true);
+    expect(okComp.manifest?.permissions.request_history).toBe(true);
+    expect(okComp.manifest?.required_symbols).toEqual(['EURUSD', 'GBPUSD', 'USDJPY']);
+    expect(okComp.manifest?.required_tfs).toEqual(['1h', '4h']);
+
+    const cyclicDirect = compileOrrnnSource(`//@orrnn=1
+indicator("Cyclic Direct")
+plot(request.security("EURUSD", "1h", request.security("GBPUSD", "1h", close)))
+`);
+    expect(cyclicDirect.ok).toBe(false);
+    expect(cyclicDirect.diagnostics.some((d) => d.code === 'ORR2006')).toBe(true);
+
+    const cyclicFn = compileOrrnnSource(`//@orrnn=1
+indicator("Cyclic Fn")
+fn getAlt() {
+    return request.bars("EURUSD", "1h", "close", 0)
+}
+plot(request.security("GBPUSD", "1h", getAlt()))
+`);
+    expect(cyclicFn.ok).toBe(false);
+    expect(cyclicFn.diagnostics.some((d) => d.code === 'ORR2006')).toBe(true);
+
+    const mtfSrc = `//@orrnn=1
+indicator("Causal MTF Alignment", overlay = true)
+let h1Strict = request.security("EURUSD", "H1", close)
+let h1Prev = request.bars("EURUSD", "1h", "close", 1)
+let h1Peek = request.security("EURUSD", "60", close, "on")
+let tickMid = request.tick("EURUSD", mid)
+let tickSpread = request.tick("EURUSD", "spread")
+let metaOk = syminfo.ticker == "EURUSD" and syminfo.currency == "USD" and timeframe.period == "1m" and timeframe.isintraday()
+let sessionHit = session.in_range("0800-1630", 0) ? 1 : 0
+plot(nz(h1Strict, -1), title = "H1Strict")
+plot(nz(h1Prev, -1), title = "H1Prev")
+plot(nz(h1Peek, -1), title = "H1Peek")
+plot(nz(tickMid + tickSpread, -1), title = "TickCheck")
+plot(metaOk ? time.hour() * 100 + sessionHit : -1, title = "TimeSession")
+`;
+    const mtfComp = compileOrrnnSource(mtfSrc);
+    expect(mtfComp.ok).toBe(true);
+
+    const h0Start = 1700035200; // 2023-11-15T08:00:00Z
+    const h1Bars: BarInput[] = [
+      { time: h0Start, open: 1.09, high: 1.11, low: 1.08, close: 1.10, volume: 5000 },
+      { time: h0Start + 3600, open: 1.10, high: 1.15, low: 1.095, close: 1.14, volume: 6000 },
+    ];
+    const m1Bars: BarInput[] = [
+      { time: h0Start + 58 * 60, open: 1.095, high: 1.101, low: 1.094, close: 1.099, volume: 100, isBarClosed: true },
+      { time: h0Start + 59 * 60, open: 1.099, high: 1.102, low: 1.098, close: 1.100, volume: 50, isBarClosed: false },
+      { time: h0Start + 59 * 60, open: 1.099, high: 1.102, low: 1.098, close: 1.101, volume: 120, isBarClosed: true },
+      { time: h0Start + 65 * 60, open: 1.101, high: 1.12, low: 1.10, close: 1.115, volume: 200, isBarClosed: true },
+    ];
+
+    const vm = new OrrnnIndicatorVm();
+    vm.setSymbolInfo({ symbol: 'EURUSD', baseCurrency: 'EUR', quoteCurrency: 'USD', digits: 5 });
+    vm.setTimeframe('M1');
+    vm.setSecondarySeries('EURUSD', '1h', h1Bars);
+    vm.setSecondaryTick('EURUSD', { time: h0Start + 58 * 60, bid: 1.0989, ask: 1.0991, volume: 10 });
+    await vm.loadRx5(mtfComp.rx5Bytes!);
+
+    expect(vm.stepBar(m1Bars[0]).ok).toBe(true);
+    expect(vm.getOutputs().plots[0].points.at(-1)?.value).toBe(-1); // H0 still unclosed at 08:58
+    expect(vm.getOutputs().plots[2].points.at(-1)?.value).toBeCloseTo(1.10, 12); // peek sees 1.10
+    expect(vm.getOutputs().plots[3].points.at(-1)?.value).toBeCloseTo(1.0992, 12);
+    expect(vm.getOutputs().plots[4].points.at(-1)?.value).toBe(801);
+
+    expect(vm.stepBar(m1Bars[1]).ok).toBe(true); // 08:59 forming -> strict STILL -1
+    expect(vm.getOutputs().plots[0].points.at(-1)?.value).toBe(-1);
+
+    expect(vm.stepBar(m1Bars[2]).ok).toBe(true); // 08:59 closed -> confirmTime=09:00 -> H0 closed!
+    expect(vm.getOutputs().plots[0].points.at(-1)?.value).toBeCloseTo(1.10, 12);
+    expect(vm.getOutputs().plots[1].points.at(-1)?.value).toBe(-1);
+
+    expect(vm.stepBar(m1Bars[3]).ok).toBe(true); // 09:05 closed -> strict still 1.10, peek=1.14
+    expect(vm.getOutputs().plots[0].points.at(-1)?.value).toBeCloseTo(1.10, 12);
+    expect(vm.getOutputs().plots[2].points.at(-1)?.value).toBeCloseTo(1.14, 12);
+
+    // Worker + OrrnnIndicatorHost context passthrough check
+    const channel = new MessageChannel();
+    const cleanupPort = attachIndicatorWorkerPort(channel.port2 as unknown as IndicatorWorkerPortLike);
+    const host = new OrrnnIndicatorHost(() => channel.port1 as unknown as IndicatorWorkerClientPort);
+    host.setMarketContext('EURUSD', 'M1', { baseCurrency: 'EUR', quoteCurrency: 'USD', digits: 5 });
+    host.setSecondarySeries('EURUSD', '1h', h1Bars);
+    host.setSecondaryTick('EURUSD', { time: h0Start + 58 * 60, bid: 1.0989, ask: 1.0991, volume: 10 });
+    host.setBars([m1Bars[0], m1Bars[2], m1Bars[3]]);
+    const hosted = await host.addOrReplaceIndicator({
+      instanceId: 'mtf-host-test',
+      scriptId: 'mtf_host_test',
+      rx5Bytes: mtfComp.rx5Bytes!,
+    });
+    expect(hosted.outputs?.plots[0].points.map((p) => Number(p.value.toFixed(2)))).toEqual([-1, 1.1, 1.1]);
+    host.dispose();
+    cleanupPort();
+    channel.port1.close();
+    channel.port2.close();
+
+    // Stream & lookback security caps
+    vm.dispose();
+    const capVm = new OrrnnIndicatorVm();
+    const sampleBar: BarInput = { time: h0Start, open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 };
+    for (let i = 0; i < MAX_SECURITY_STREAMS; i++) {
+      capVm.setSecondarySeries(`SYM${i}`, '1m', [sampleBar]);
+    }
+    expect(() => capVm.setSecondarySeries('SYM_OVER', '1m', [sampleBar])).toThrow(HeapLimitError);
+    expect(() =>
+      capVm.setSecondarySeries('SYM0', '1m', new Array(MAX_SECURITY_LOOKBACK + 1).fill(sampleBar)),
+    ).toThrow(HeapLimitError);
+    capVm.dispose();
+  });
+
+  it('M4: blocks position.*/order.*/account.* in indicator() mode and executes EA ticket enumeration, stop_limit, & lifecycle hooks', async () => {
+    const blocked = compileOrrnnSource(`//@orrnn=1
+indicator("Blocked Enumeration")
+plot(position.total())
+`);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.diagnostics.some((d) => d.code === 'ORR2001')).toBe(true);
+
+    const eaSrc = `//@orrnn=1
+algo("M4 Hedging Lifecycle EA", overlay = true)
+
+state {
+    let timerHits = 0
+    let lastTimerTs = 0
+    let lastSummary = ""
+}
+
+on_timer {
+    timerHits += 1
+    lastTimerTs = timer.now()
+}
+
+on_trade {
+    lastSummary = str.format("{0}:{1}:{2}", trade.event_type(), trade.event_ticket(), trade.event_symbol())
+    if trade.event_type() == "fill" {
+        alert("EA Fill", lastSummary)
+    }
+}
+
+on_deinit {
+    alert("EA Deinit", str.format("Timers={0}", timerHits))
+}
+
+let cnt = position.total("EURUSD")
+let i = 0
+while i < cnt {
+    let tk = position.ticket(i, "EURUSD")
+    if position.side(tk) == "buy" and (position.current_price(tk) - 0.0020) > position.sl(tk) {
+        trade.modify_position(ticket = tk, sl = position.current_price(tk) - 0.0020, tp = position.tp(tk), comment = "Trail")
+    }
+    i += 1
+}
+
+if order.total("EURUSD") == 0 and account.is_demo() and account.is_hedging() {
+    trade.buy_stop_limit(lots = 0.25, price = close + 0.005, stop_limit_price = close + 0.004, sl = close - 0.003, tp = close + 0.015, symbol = "EURUSD", magic = 777, expiration = time + 3600)
+} elif order.total("EURUSD") > 0 {
+    let ot = order.ticket(0, "EURUSD")
+    if order.magic(ot) == 999 {
+        trade.cancel_order(ot)
+    }
+}
+
+plot(position.total() * 100 + order.total(), title = "Counts")
+plot(account.leverage() + account.margin_level(), title = "Acct")
+plot(timerHits + lastTimerTs, title = "Timer")
+`;
+    const comp = compileOrrnnSource(eaSrc);
+    expect(comp.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    expect(comp.ok).toBe(true);
+
+    const vm = new OrrnnAlgoVm();
+    await vm.loadRx5(comp.rx5Bytes!);
+    vm.setAccountState({
+      balance: 10_000,
+      equity: 10_300,
+      freeMargin: 9_500,
+      margin: 500,
+      positionSize: 0.25,
+      positionAvgPrice: 1.09,
+      positionPnl: 300,
+      positionCount: 1,
+      currency: 'USD',
+      leverage: 100,
+      marginLevel: 2060,
+      accountMode: 'hedging',
+      isDemo: true,
+      positions: [
+        {
+          ticket: 101,
+          symbol: 'EURUSD',
+          side: 'buy',
+          volume: 0.25,
+          openPrice: 1.09,
+          currentPrice: 1.105,
+          sl: 1.095,
+          tp: 1.12,
+          profit: 300,
+          swap: 0,
+          commission: -1.5,
+          magic: 777,
+          comment: 'Leg 1',
+          openTime: 1700035000,
+        },
+      ],
+      orders: [],
+    });
+
+    const bar0: BarInput = { time: 1700035200, open: 1.1, high: 1.106, low: 1.099, close: 1.104, volume: 500, barIndex: 0 };
+    expect(vm.stepTimer(1700035205).ok).toBe(true);
+    expect(vm.stepTrade({ type: 'fill', ticket: 101, symbol: 'EURUSD', volume: 0.25, price: 1.09, profit: 0 }).ok).toBe(true);
+    expect(vm.stepBar(bar0).ok).toBe(true);
+
+    const intents0 = vm.drainOrderIntents();
+    expect(intents0).toHaveLength(2);
+    expect(intents0[0]).toMatchObject({ action: 'modify', ticket: 101, sl: 1.105 - 0.002, tp: 1.12 });
+    expect(intents0[1]).toMatchObject({ action: 'buy_stop_limit', volume: 0.25, magic: 777 });
+
+    vm.setAccountState({
+      orders: [
+        {
+          ticket: 505,
+          symbol: 'EURUSD',
+          type: 'buy_limit',
+          volume: 0.1,
+          price: 1.092,
+          sl: 1.088,
+          tp: 1.105,
+          magic: 999,
+          comment: 'Old',
+          setupTime: 1700035100,
+          expiration: 1700039000,
+        },
+      ],
+    });
+    expect(vm.stepBar({ ...bar0, time: 1700035260, barIndex: 1 }).ok).toBe(true);
+    expect(vm.drainOrderIntents()[1]).toMatchObject({ action: 'cancel', ticket: 505 });
+
+    expect(vm.stepDeinit().ok).toBe(true);
+    const outs = vm.getOutputs();
+    expect(outs.plots[0].points[0].value).toBe(100);
+    expect(outs.plots[1].points[0].value).toBe(2160);
+    expect(outs.plots[2].points[0].value).toBe(1 + 1700035205);
+    expect(outs.alerts.some((a) => a.title === 'EA Fill' && a.message === 'fill:101:EURUSD')).toBe(true);
+    expect(outs.alerts.some((a) => a.title === 'EA Deinit' && a.message === 'Timers=1')).toBe(true);
+    vm.dispose();
+
+    // Autocomplete & signature hover docs for M3/M4
+    expect(matchOrrnnAutocomplete('request.', 10).map((e) => e.name)).toContain('request.security');
+    expect(matchOrrnnAutocomplete('position.', 20).map((e) => e.name)).toContain('position.ticket');
+    expect(matchOrrnnAutocomplete('order.', 20).map((e) => e.name)).toContain('order.expiration');
+    expect(matchOrrnnAutocomplete('trade.buy_stop_limit', 5)[0]?.name).toBe('trade.buy_stop_limit');
+    const ctx = extractCursorTokenContext('trade.modify_position(ticket', 28);
+    expect(ctx.callEntry?.name).toBe('trade.modify_position');
+  });
+
+  it('enforces RFC 8949 section 4.2 strict deterministic CBOR decoding in orrnnRx5Codec', () => {
+    // Overlong 1-byte uint8 (0x18 0x05 instead of 0x05)
+    expect(() => decodeCanonicalCbor(new Uint8Array([0x18, 0x05]))).toThrow(/Non-canonical CBOR uint8/i);
+    // Overlong uint8 inside array fast-path [5]
+    expect(() => decodeCanonicalCbor(new Uint8Array([0x81, 0x18, 0x05]))).toThrow(/Non-canonical CBOR uint8/i);
+    // Overlong 2-byte uint16 (0x19 0x00 0x20)
+    expect(() => decodeCanonicalCbor(new Uint8Array([0x19, 0x00, 0x20]))).toThrow(/Non-canonical CBOR uint16/i);
+    // Duplicate map key {"a": 1, "a": 2}
+    expect(() =>
+      decodeCanonicalCbor(new Uint8Array([0xa2, 0x61, 0x61, 0x01, 0x61, 0x61, 0x02])),
+    ).toThrow(/Duplicate CBOR map key/i);
+    // Unsorted map keys {"b": 1, "a": 2}
+    expect(() =>
+      decodeCanonicalCbor(new Uint8Array([0xa2, 0x61, 0x62, 0x01, 0x61, 0x61, 0x02])),
+    ).toThrow(/canonical CBOR byte order/i);
+    // Non-canonical float64 encoding 1.5 (exact in float16)
+    expect(() =>
+      decodeCanonicalCbor(new Uint8Array([0xfb, 0x3f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])),
+    ).toThrow(/Non-canonical CBOR float64/i);
+    // Non-canonical float32 encoding 1.5 (exact in float16)
+    expect(() =>
+      decodeCanonicalCbor(new Uint8Array([0xfa, 0x3f, 0xc0, 0x00, 0x00])),
+    ).toThrow(/Non-canonical CBOR float32/i);
+  });
+
+  it('supports OBC1 v2.2 Trading API 2.0, 64-bit tickets, CBOR v3 snapshots, .size/.length props, and ORR2001/ORR2002/ORR2006 guards', async () => {
+    // 1) Collection .size / .length property access parity (#51)
+    const sizeSrc = `//@orrnn=1
+indicator("Prop Size Parity")
+let arr = array.new_float(3, 1.5)
+let m = map.new()
+map.put(m, "k1", 10)
+map.put(m, "k2", 20)
+plot(arr.size * 10 + m.size + arr.length * 100, title = "Sizes")
+`;
+    const sizeComp = compileOrrnnSource(sizeSrc, { scriptId: 'prop-size-parity' });
+    expect(sizeComp.ok && sizeComp.rx5Bytes).toBeTruthy();
+    const sizeVm = new OrrnnIndicatorVm();
+    await sizeVm.loadRx5(sizeComp.rx5Bytes!);
+    const bar0: BarInput = { time: 1_704_067_200, open: 1.1, high: 1.102, low: 1.099, close: 1.101, volume: 100, barIndex: 0, isBarClosed: true };
+    expect(sizeVm.stepBar(bar0).ok).toBe(true);
+    expect(sizeVm.getOutputs().plots[0]?.points[0]?.value).toBe(332);
+    sizeVm.dispose();
+
+    // 2) Indicator mode blocks Trading API 2.0, nested security inside function+loop (ORR2006), negative lookback (ORR2002)
+    for (const expr of [
+      'plot(basket.count("buy"))',
+      'plot(history.deal_total())',
+      'plot(str.length(trade.last_intent_id()))',
+      'plot(trade.result_filled_volume("intent:0:1"))',
+      'plot(trade.calc_lots_by_risk(1.0, 5.0))',
+      'plot(account.trade_allowed() ? 1 : 0)',
+    ]) {
+      const bad = compileOrrnnSource(`//@orrnn=1\nindicator("Blocked v2")\n${expr}\n`);
+      expect(bad.ok).toBe(false);
+      expect(bad.diagnostics.some((d) => d.code === 'ORR2001')).toBe(true);
+    }
+
+    const negLookback = compileOrrnnSource(`//@orrnn=1
+indicator("Neg Lookback")
+let x = request.security("EURUSD", "1h", close[-1])
+plot(x)
+`);
+    expect(negLookback.ok).toBe(false);
+    expect(negLookback.diagnostics.some((d) => d.code === 'ORR2002')).toBe(true);
+
+    const nestedSec = compileOrrnnSource(`//@orrnn=1
+indicator("Nested Sec")
+fn helper(sym: string) -> float {
+  return request.security(sym, "1h", close)
+}
+let out = request.security("EURUSD", "1h", helper("GBPUSD"))
+plot(out)
+`);
+    expect(nestedSec.ok).toBe(false);
+    expect(nestedSec.diagnostics.some((d) => d.code === 'ORR2006')).toBe(true);
+
+    // 3) 64-bit tickets, basket.*, history.*, position.list/is_owned/version/snapshot_age_ms, trade.calc_*, trail_stop, break_even, close_*
+    const v2Src = `//@orrnn=1
+algo("Browser v2 Contract", overlay = true)
+let posIds = position.list("XAUUSD")
+let ordIds = order.list("XAUUSD")
+let tkBuy = basket.oldest_ticket("buy", "XAUUSD", 777)
+let tkSell = basket.oldest_ticket("sell", "XAUUSD", 777)
+let ord0 = order.ticket_id(0, "XAUUSD")
+let owned = position.is_owned(tkBuy) ? 1 : 0
+let foreign = position.is_owned(position.ticket_id(2, "XAUUSD")) ? 1 : 0
+let lotsOk = trade.calc_lots_by_risk(1.0, 5.0, false)
+let lotsZero = trade.calc_lots_by_risk(0.01, 5.0, false)
+let deal0 = history.deal_ticket(0)
+let histNet = history.deal_profit(deal0)
+
+if bar_index == 0 {
+  trade.trail_stop(tkBuy, 4.0)
+  trade.break_even(tkBuy, 5.0, 1.0)
+  trade.close_partial(tkBuy, 0.05, comment = "TrimV2")
+  trade.close_by(tkBuy, tkSell, comment = "PairV2")
+  trade.cancel_ticket(ord0, comment = "CancelV2")
+  trade.close_all("XAUUSD", comment = "OwnedOnlyV2")
+}
+
+plot(array.size(posIds) * 100 + array.size(ordIds) * 10 + owned * 2 + foreign, title = "V2Counts")
+plot(position.version() * 1000 + position.snapshot_age_ms() + histNet, title = "V2Meta")
+plot(lotsOk + lotsZero, title = "V2RiskLots")
+alert("V2IDs", str.format("{0}|{1}|{2}|{3}", tkBuy, tkSell, ord0, history.deal_ticket(0)))
+`;
+    const v2Comp = compileOrrnnSource(v2Src, { scriptId: 'browser-v2-contract' });
+    expect(v2Comp.ok && v2Comp.rx5Bytes).toBeTruthy();
+
+    const vm = new OrrnnAlgoVm();
+    await vm.loadRx5(v2Comp.rx5Bytes!, undefined, { allowServerOnly: false });
+    vm.setBotIdentity({ botId: 'bot-xau-777', botMagic: 777 });
+    vm.setSymbolInfo({
+      symbol: 'XAUUSD',
+      baseCurrency: 'XAU',
+      quoteCurrency: 'USD',
+      digits: 2,
+      tickSize: 0.01,
+      point: 0.01,
+      tickValue: 1.0,
+      contractSize: 100,
+      minLot: 0.01,
+      maxLot: 50,
+      lotStep: 0.01,
+      spread: 0.25,
+      stopsLevel: 10,
+      marginCurrency: 'XAU',
+      calcMode: 'forex',
+      commissionPerLot: 7,
+      marginRate: 1,
+      quoteToAccountRate: 1,
+    });
+    vm.setTimeframe('M15');
+    vm.setAccountState({
+      balance: 10_000,
+      equity: 10_180,
+      freeMargin: 9_600,
+      margin: 580,
+      positionSize: 0.1,
+      positionAvgPrice: 2025,
+      positionPnl: 180,
+      positionCount: 3,
+      currency: 'USD',
+      leverage: 100,
+      stopOutLevel: 50,
+      accountMode: 'hedging',
+      isDemo: true,
+      botId: 'bot-xau-777',
+      botMagic: 777,
+      snapshotVersion: 9,
+      snapshotTimeMs: 1_704_067_200_000 - 250,
+      tradeAllowed: true,
+      algoAllowed: true,
+      positions: [
+        {
+          ticket: '9007199254741000001',
+          symbol: 'XAUUSD',
+          side: 'buy',
+          volume: 0.2,
+          openPrice: 2030,
+          currentPrice: 2040,
+          sl: 2020,
+          tp: 2080,
+          profit: 200,
+          swap: 0,
+          commission: -1.4,
+          magic: 777,
+          comment: 'OwnedBuy',
+          openTime: 1_704_060_000,
+          botId: 'bot-xau-777',
+        },
+        {
+          ticket: '9007199254741000002',
+          symbol: 'XAUUSD',
+          side: 'sell',
+          volume: 0.1,
+          openPrice: 2035,
+          currentPrice: 2040,
+          sl: 2060,
+          tp: 2000,
+          profit: -50,
+          swap: 0,
+          commission: -0.7,
+          magic: 777,
+          comment: 'OwnedSell',
+          openTime: 1_704_060_100,
+          botId: 'bot-xau-777',
+        },
+        {
+          ticket: '9007199254741000009',
+          symbol: 'XAUUSD',
+          side: 'buy',
+          volume: 0.1,
+          openPrice: 2028,
+          currentPrice: 2040,
+          sl: 0,
+          tp: 0,
+          profit: 120,
+          swap: 0,
+          commission: -0.7,
+          magic: 999,
+          comment: 'Foreign',
+          openTime: 1_704_060_200,
+          botId: 'foreign-bot',
+        },
+      ],
+      orders: [
+        {
+          ticket: '9007199254741005555',
+          symbol: 'XAUUSD',
+          type: 'buy_limit',
+          volume: 0.05,
+          price: 2010,
+          sl: 2000,
+          tp: 2050,
+          magic: 777,
+          comment: 'Limit64',
+          setupTime: 1_704_065_000,
+          expiration: 0,
+          botId: 'bot-xau-777',
+        },
+      ],
+      historyDeals: [
+        {
+          ticket: '9007199254748880001',
+          orderTicket: '9007199254741000000',
+          symbol: 'XAUUSD',
+          side: 'sell',
+          volume: 0.1,
+          price: 2032,
+          profit: 45,
+          commission: -0.7,
+          swap: 0,
+          time: 1_704_064_000,
+          magic: 777,
+          comment: 'PrevDeal',
+        },
+      ],
+    });
+
+    // Forming tick emits intents once; closing the same bar rolls back cleanly without duplicating intents
+    expect(vm.stepBar({ time: 1_704_067_200, open: 2039, high: 2041, low: 2038, close: 2040, volume: 100, barIndex: 0, isBarClosed: false }).ok).toBe(true);
+    const intents = vm.drainOrderIntents();
+    expect(intents.map((i) => i.action)).toEqual(['modify', 'modify', 'close_partial', 'close_by', 'cancel', 'close_all']);
+    expect(intents[2]).toMatchObject({ ticketId: '9007199254741000001', volume: 0.05 });
+    expect(intents[3]).toMatchObject({ ticketId: '9007199254741000001', counterTicketId: '9007199254741000002' });
+    expect(intents[4]).toMatchObject({ ticketId: '9007199254741005555' });
+    expect(intents[5]).toMatchObject({ scope: 'owned' });
+
+    expect(vm.stepBar({ time: 1_704_067_200, open: 2039, high: 2041, low: 2038, close: 2040, volume: 120, barIndex: 0, isBarClosed: true }).ok).toBe(true);
+    expect(vm.drainOrderIntents()).toEqual([]);
+
+    const outs = vm.getOutputs();
+    expect(outs.plots[0]?.points[0]?.value).toBe(312); // 3*100 + 1*10 + 1*2 + 0
+    expect(outs.plots[1]?.points[0]?.value).toBe(9295); // 9*1000 + 250 + 45
+    expect(outs.plots[2]?.points[0]?.value).toBe(0.2); // 0.2 + 0.0 (below minLot strictly 0)
+    expect(outs.alerts[outs.alerts.length - 1]?.message).toBe(
+      '9007199254741000001|9007199254741000002|9007199254741005555|9007199254748880001',
+    );
+    vm.dispose();
+
+    // Monotonic recordExecutionResult + CBOR v3 snapshot persistence
+    const snapComp = compileOrrnnSource(`//@orrnn=1
+algo("Snapshot Persist V2", overlay = true)
+if bar_index == 0 {
+  trade.buy(lots = 0.2, comment = "Once")
+}
+plot(trade.result_status("intent:0:1") == "filled" ? 1 : 0, title = "IsFilled")
+plot(trade.result_filled_volume("intent:0:1"), title = "FilledVol")
+`, { scriptId: 'snap-persist-v2' });
+    expect(snapComp.ok && snapComp.rx5Bytes).toBeTruthy();
+    const vmSnap1 = new OrrnnAlgoVm();
+    await vmSnap1.loadRx5(snapComp.rx5Bytes!, undefined, { allowServerOnly: false });
+    expect(vmSnap1.stepBar(bar0).ok).toBe(true);
+    const snapIntentId = vmSnap1.drainOrderIntents()[0]?.intentId;
+    expect(snapIntentId).toBe('intent:0:1');
+    vmSnap1.recordExecutionResult({ intentId: 'intent:0:1', status: 'filled', ticket: '9007199254741000001', filledVolume: 0.2, price: 2040 });
+    vmSnap1.recordExecutionResult({ intentId: 'intent:0:1', status: 'submitted', filledVolume: 0.01 }); // must NOT downgrade terminal filled!
+    const snapV3 = vmSnap1.getStateSnapshot();
+    vmSnap1.dispose();
+
+    const vmRestored = new OrrnnAlgoVm();
+    await vmRestored.loadRx5(snapComp.rx5Bytes!, undefined, { allowServerOnly: false });
+    vmRestored.restoreStateSnapshot(snapV3);
+    expect(vmRestored.stepBar({ ...bar0, time: 1_704_067_260, barIndex: 1 }).ok).toBe(true);
+    expect(vmRestored.getOutputs().plots[0]?.points[0]?.value).toBe(1);
+    expect(vmRestored.getOutputs().plots[1]?.points[0]?.value).toBe(0.2);
+    vmRestored.dispose();
+  });
+
+  it('enforces #40/#44/#47 VM redteam security ceilings (indicator isolation, serverOnly reject, heap/gas caps, prototype & rollback safety)', async () => {
+    // 1) Indicator LOAD_INPUT account.* override must resolve to NaN (#47)
+    const indSrc = `//@orrnn=1
+indicator("Ind Input Isolation")
+let src = input.source(close, id = "src", title = "Source")
+plot(math.is_na(src) ? -1.0 : src, title = "Val")
+`;
+    const indComp = compileOrrnnSource(indSrc, { scriptId: 'ind-account-leak' });
+    expect(indComp.ok && indComp.rx5Bytes).toBeTruthy();
+    const indVm = new OrrnnIndicatorVm();
+    indVm.setAccountState({ balance: 99_999, equity: 88_888 });
+    indVm.setInputOverrides({ src: 'account.balance' });
+    await indVm.loadRx5(indComp.rx5Bytes!);
+    const bar0: BarInput = { time: 1_704_067_200, open: 1.1, high: 1.11, low: 1.09, close: 1.105, volume: 50, barIndex: 0, isBarClosed: true };
+    expect(indVm.stepBar(bar0).ok).toBe(true);
+    expect(indVm.getOutputs().plots[0]?.points[0]?.value).toBe(-1);
+    indVm.dispose();
+
+    // 2) FlagServerOnly policy clamp rejects serverOnly on Strategy/Indicator even with override, and on Algo when allowServerOnly: false (#44)
+    const serverOnlyComp = compileOrrnnSource(
+      `//@orrnn=1\nalgo("ServerOnlyEA", overlay = true)\nplot(close)\n`,
+      { scriptId: 'server-only-clamp', serverOnly: true },
+    );
+    expect(serverOnlyComp.ok && serverOnlyComp.rx5Bytes).toBeTruthy();
+    const stratVmClamp = new OrrnnStrategyVm();
+    await expect(stratVmClamp.loadRx5(serverOnlyComp.rx5Bytes!, undefined, { allowServerOnly: true })).rejects.toThrow(PermissionDeniedError);
+    stratVmClamp.dispose();
+    const clientAlgoVm = new OrrnnAlgoVm();
+    await expect(clientAlgoVm.loadRx5(serverOnlyComp.rx5Bytes!, undefined, { allowServerOnly: false })).rejects.toThrow(PermissionDeniedError);
+    clientAlgoVm.dispose();
+
+    // 3) Array/Matrix OOM allocation trap + String doubling HeapLimitError + Infinite loop GasLimitError
+    const oomArr = compileOrrnnSource(`//@orrnn=1\nindicator("OOM Arr")\nlet a = array.new_float(5000000, 1.0)\nplot(array.size(a))\n`);
+    if (oomArr.ok && oomArr.rx5Bytes) {
+      const vmArr = new OrrnnIndicatorVm();
+      await vmArr.loadRx5(oomArr.rx5Bytes);
+      const rArr = vmArr.stepBar(bar0);
+      expect(rArr.ok).toBe(false);
+      vmArr.dispose();
+    }
+
+    const strBomb = compileOrrnnSource(`//@orrnn=1
+indicator("Str Bomb")
+let s = "AAAAAAAAAA"
+let i = 0
+while i < 20 {
+  s = s + s
+  i += 1
+}
+plot(str.length(s))
+`);
+    expect(strBomb.ok && strBomb.rx5Bytes).toBeTruthy();
+    const vmStr = new OrrnnIndicatorVm();
+    await vmStr.loadRx5(strBomb.rx5Bytes!);
+    const rStr = vmStr.stepBar(bar0);
+    expect(rStr.ok).toBe(false);
+    vmStr.dispose();
+
+    const gasBomb = compileOrrnnSource(`//@orrnn=1
+indicator("Gas Bomb")
+let i = 0
+while true {
+  i += 1
+}
+plot(i)
+`);
+    expect(gasBomb.ok && gasBomb.rx5Bytes).toBeTruthy();
+    const vmGas = new OrrnnIndicatorVm();
+    await vmGas.loadRx5(gasBomb.rx5Bytes!);
+    const rGas = vmGas.stepBar(bar0);
+    expect(rGas.ok).toBe(false);
+    expect(rGas.error?.code).toBe('ORR3001');
+    vmGas.dispose();
+
+    // 4) Unconfirmed forming-bar runtime error rolls back TA & plot state cleanly (#40)
+    const rollbackComp = compileOrrnnSource(`//@orrnn=1
+indicator("Rollback Error Guard")
+let avg = ta.sma(close, 2)
+if !is_bar_closed and close > 500.0 {
+  let x = 0
+  while true {
+    x += 1
+  }
+}
+plot(avg, title = "SMA2")
+`);
+    expect(rollbackComp.ok && rollbackComp.rx5Bytes).toBeTruthy();
+    const vmRb = new OrrnnIndicatorVm();
+    await vmRb.loadRx5(rollbackComp.rx5Bytes!);
+    expect(vmRb.stepBar({ ...bar0, close: 10, barIndex: 0, isBarClosed: true }).ok).toBe(true);
+    expect(vmRb.stepBar({ ...bar0, time: 1_704_067_260, close: 20, barIndex: 1, isBarClosed: true }).ok).toBe(true);
+    const badForming = vmRb.stepBar({ ...bar0, time: 1_704_067_320, close: 999, barIndex: 2, isBarClosed: false });
+    expect(badForming.ok).toBe(false);
+    expect(badForming.error?.code).toBe('ORR3001');
+    expect(vmRb.stepBar({ ...bar0, time: 1_704_067_320, close: 30, barIndex: 2, isBarClosed: true }).ok).toBe(true);
+    const rbPts = vmRb.getOutputs().plots[0]?.points ?? [];
+    expect(rbPts.map((pt) => pt.value)).toEqual([15, 25]); // (10+20)/2 and (20+30)/2, NOT corrupted by 999!
+    vmRb.dispose();
+  });
+
+  it('passes signed trading_api_v2_conformance.json and compiles/runs YoForex Private EA v3.16 dual-symbol .set presets when workspace fixtures exist', async () => {
+    const confPath = resolve(process.cwd(), '..', 'OrrnnScript', 'packages', 'runtime', 'src', '__fixtures__', 'trading_api_v2_conformance.json');
+    if (existsSync(confPath)) {
+      const fixture = JSON.parse(readFileSync(confPath, 'utf8')) as {
+        public_key_base64: string;
+        cases: Array<{
+          name: string;
+          mode: 'indicator' | 'strategy' | 'algo';
+          source: string;
+          inputs?: Record<string, number | boolean | string>;
+          rx5_base64: string;
+          symbol_info: Record<string, unknown>;
+          timeframe: string;
+          account: Record<string, unknown>;
+          bars: Array<Record<string, unknown>>;
+          steps?: Array<{ after_bar: number; kind: string; now_sec?: number; event?: Record<string, unknown>; result?: Record<string, unknown>; account?: Record<string, unknown> }>;
+          expected: {
+            plots: Array<{ title: string; points: Array<{ time: number; value: number }> }>;
+            alerts: Array<{ title: string; message: string; time: number }>;
+            order_intents: Array<Record<string, unknown>>;
+          };
+        }>;
+      };
+      const pubKey = new Uint8Array(Buffer.from(fixture.public_key_base64, 'base64'));
+      expect(fixture.cases.length).toBeGreaterThanOrEqual(5);
+
+      for (const c of fixture.cases) {
+        const rx5Bytes = new Uint8Array(Buffer.from(c.rx5_base64, 'base64'));
+        const vm = new OrrnnAlgoVm();
+        try {
+          vm.setSymbolInfo(c.symbol_info as unknown as import('./orrnnTypes').SymbolInfoInput);
+          vm.setTimeframe(c.timeframe);
+          if (c.inputs) vm.setInputOverrides(c.inputs);
+          vm.setAccountState(c.account as unknown as import('./orrnnTypes').AccountStateInput);
+          const handle = await vm.loadRx5(rx5Bytes, pubKey, { allowServerOnly: false });
+          expect(handle.manifest.id).toBeTruthy();
+
+          const execStep = (s: NonNullable<typeof c.steps>[number]) => {
+            if (s.kind === 'timer') expect(vm.stepTimer(Number(s.now_sec ?? 0)).ok).toBe(true);
+            else if (s.kind === 'trade') expect(vm.stepTrade(s.event as unknown as import('./orrnnTypes').TradeEventInput).ok).toBe(true);
+            else if (s.kind === 'exec_result') vm.recordExecutionResult(s.result as unknown as import('./orrnnTypes').OrderExecutionResult);
+            else if (s.kind === 'account_update') vm.setAccountState(s.account as unknown as import('./orrnnTypes').AccountStateInput);
+            else if (s.kind === 'deinit') expect(vm.stepDeinit().ok).toBe(true);
+          };
+
+          for (const s of c.steps ?? []) {
+            if (s.after_bar === -1) execStep(s);
+          }
+          for (let bi = 0; bi < c.bars.length; bi++) {
+            const b = c.bars[bi];
+            const bar: BarInput = {
+              time: Number(b.time),
+              open: Number(b.open),
+              high: Number(b.high),
+              low: Number(b.low),
+              close: Number(b.close),
+              volume: Number(b.volume ?? 0),
+              ...(typeof b.bid === 'number' ? { bid: b.bid } : {}),
+              ...(typeof b.ask === 'number' ? { ask: b.ask } : {}),
+              barIndex: Number(b.bar_index ?? bi),
+              isBarClosed: Boolean(b.is_bar_closed ?? true),
+            };
+            expect(vm.stepBar(bar).ok, `${c.name} bar ${bi}`).toBe(true);
+            for (const s of c.steps ?? []) {
+              if (s.after_bar === bi) execStep(s);
+            }
+          }
+
+          const out = vm.getOutputs();
+          expect(out.plots.length, `${c.name} plots len`).toBe(c.expected.plots.length);
+          for (let pi = 0; pi < c.expected.plots.length; pi++) {
+            expect(out.plots[pi].title).toBe(c.expected.plots[pi].title);
+            expect(out.plots[pi].points.length).toBe(c.expected.plots[pi].points.length);
+            for (let ptIdx = 0; ptIdx < c.expected.plots[pi].points.length; ptIdx++) {
+              const got = out.plots[pi].points[ptIdx].value;
+              const exp = c.expected.plots[pi].points[ptIdx].value;
+              if (Number.isNaN(exp)) expect(Number.isNaN(got)).toBe(true);
+              else expect(got, `${c.name} plot ${pi} pt ${ptIdx}`).toBeCloseTo(exp, 10);
+            }
+          }
+          expect(out.alerts.map((a) => ({ title: a.title, message: a.message, time: a.time }))).toEqual(c.expected.alerts);
+          expect(out.orderIntents.length, `${c.name} intents len`).toBe(c.expected.order_intents.length);
+          for (let ii = 0; ii < c.expected.order_intents.length; ii++) {
+            const expOi = c.expected.order_intents[ii];
+            const gotOi = out.orderIntents[ii];
+            expect(gotOi.action).toBe(expOi.action);
+            if (expOi.intent_id !== undefined) expect(gotOi.intentId).toBe(expOi.intent_id);
+            if (expOi.ticket_id !== undefined) expect(gotOi.ticketId).toBe(expOi.ticket_id);
+            if (expOi.counter_ticket_id !== undefined) expect(gotOi.counterTicketId).toBe(expOi.counter_ticket_id);
+            if (expOi.comment !== undefined) expect(gotOi.comment).toBe(expOi.comment);
+            if (expOi.volume !== undefined) expect(gotOi.volume).toBeCloseTo(Number(expOi.volume), 10);
+          }
+        } finally {
+          vm.dispose();
+        }
+      }
+    }
+
+    const yfDir = resolve(process.cwd(), '..', 'OrrnnScript', 'examples', 'yoforex');
+    const yfSrcPath = resolve(yfDir, 'YoForex_Private_EA_v3_16.orrnn');
+    if (existsSync(yfSrcPath)) {
+      const yfSrc = readFileSync(yfSrcPath, 'utf8');
+      const yfComp = compileOrrnnSource(yfSrc, { scriptId: 'yoforex_private_ea_v3_16' });
+      expect(yfComp.ok && yfComp.rx5Bytes).toBeTruthy();
+      expect(yfComp.diagnostics).toEqual([]);
+      expect(yfComp.manifest?.inputs.length).toBe(30);
+
+      const xauParsed = parseSetFileForManifestInputs(yfComp.manifest!.inputs, readFileSync(resolve(yfDir, 'xauusd_demo.set'), 'utf8')).values;
+      const eurParsed = parseSetFileForManifestInputs(yfComp.manifest!.inputs, readFileSync(resolve(yfDir, 'eurusd_demo.set'), 'utf8')).values;
+      expect(xauParsed.magicNumber).toBe(31601);
+      expect(xauParsed.baseLots).toBe(0.05);
+      expect(eurParsed.magicNumber).toBe(31602);
+      expect(eurParsed.baseLots).toBe(0.1);
+
+      // Run BOTH presets on identical Browser-compiled binary without recompiling
+      const runPreset = async (sym: string, point: number, digits: number, contractSize: number, price: number, preset: Record<string, number | boolean | string>) => {
+        const vmYf = new OrrnnAlgoVm();
+        vmYf.setSymbolInfo({ symbol: sym, tickSize: point, point, contractSize, digits, minLot: 0.01, maxLot: 50, lotStep: 0.01, spread: point * 10 });
+        vmYf.setInputOverrides(preset);
+        vmYf.setAccountState({ balance: 10_000, equity: 10_000, freeMargin: 9_800, margin: 200, leverage: 100, accountMode: 'hedging', isDemo: true, snapshotTimeMs: 1_704_110_400_000 });
+        await vmYf.loadRx5(yfComp.rx5Bytes!, undefined, { allowServerOnly: false });
+        expect(vmYf.stepBar({ time: 1_704_110_400, open: price, high: price + point * 5, low: price - point * 5, close: price, volume: 100, barIndex: 0, isBarClosed: true }).ok).toBe(true);
+        const intents = vmYf.drainOrderIntents();
+        vmYf.dispose();
+        return intents;
+      };
+
+      const xauIntents = await runPreset('XAUUSD', 0.01, 2, 100, 2040, xauParsed);
+      const eurIntents = await runPreset('EURUSD', 0.00001, 5, 100_000, 1.095, eurParsed);
+      expect(xauIntents.map((i) => ({ action: i.action, volume: i.volume, magic: i.magic, comment: i.comment }))).toEqual([
+        { action: 'buy', volume: 0.05, magic: 31601, comment: 'YF_BuySeed' },
+        { action: 'sell', volume: 0.05, magic: 31601, comment: 'YF_SellSeed' },
+      ]);
+      expect(eurIntents.map((i) => ({ action: i.action, volume: i.volume, magic: i.magic, comment: i.comment }))).toEqual([
+        { action: 'buy', volume: 0.1, magic: 31602, comment: 'YF_BuySeed' },
+        { action: 'sell', volume: 0.1, magic: 31602, comment: 'YF_SellSeed' },
+      ]);
+    }
   });
 });

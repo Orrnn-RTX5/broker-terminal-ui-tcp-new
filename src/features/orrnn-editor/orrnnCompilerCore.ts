@@ -1140,7 +1140,23 @@ function isPureInitExpr(expr: Expr): boolean {
     case 'call': {
       const name = flattenCallee(expr.callee);
       if (!name) return false;
-      if (name === 'input.source' || name.startsWith('ta.') || name.startsWith('trade.')) return false;
+      if (
+        name === 'input.source' ||
+        name.startsWith('ta.') ||
+        name.startsWith('trade.') ||
+        name.startsWith('request.') ||
+        name.startsWith('symbol.') ||
+        name.startsWith('syminfo.') ||
+        name.startsWith('timeframe.') ||
+        name.startsWith('time.') ||
+        name.startsWith('session.') ||
+        name.startsWith('position.') ||
+        name.startsWith('order.') ||
+        name.startsWith('account.') ||
+        name.startsWith('timer.')
+      ) {
+        return false;
+      }
       if (name === 'plot' || name === 'plot_shape' || name === 'plotshape' || name === 'hline' || name === 'fill' || name === 'bgcolor' || name === 'barcolor' || name === 'alert' || name.startsWith('draw.') || name.startsWith('box.') || name.startsWith('line.') || name.startsWith('label.') || name.startsWith('table.') || name.startsWith('polyline.')) {
         return false;
       }
@@ -1186,6 +1202,60 @@ function isInputSourceCall(expr: Expr): boolean {
   const name = expr.kind === 'call' ? flattenCallee(expr.callee) : null;
   return name === 'input.source';
 }
+
+export function normalizeTimeframe(raw: string): string {
+  const s = raw.trim();
+  if (!s) return '1m';
+  const exact: Record<string, string> = {
+    '1': '1m', '3': '3m', '5': '5m', '15': '15m', '30': '30m', '45': '45m',
+    '60': '1h', '120': '2h', '240': '4h', '360': '6h', '720': '12h',
+    '1M': '1M', '1mo': '1M',
+  };
+  if (exact[s]) return exact[s];
+
+  const up = s.toUpperCase();
+  const upMap: Record<string, string> = {
+    M1: '1m', M3: '3m', M5: '5m', M15: '15m', M30: '30m', M45: '45m',
+    H1: '1h', H2: '2h', H4: '4h', H6: '6h', H12: '12h',
+    D: '1d', D1: '1d', '1D': '1d',
+    W: '1w', W1: '1w', '1W': '1w',
+    M: '1M', MN: '1M', MN1: '1M', '1MO': '1M',
+  };
+  if (upMap[up]) return upMap[up];
+
+  const lower = s.toLowerCase();
+  if (/^\d+[mhdw]$/.test(lower)) return lower;
+  const mt5Match = /^([MHDW])(\d+)$/.exec(up);
+  if (mt5Match) {
+    return `${mt5Match[2]}${mt5Match[1].toLowerCase()}`;
+  }
+  return s;
+}
+
+export function timeframeToSeconds(tf: string): number {
+  const norm = normalizeTimeframe(tf);
+  if (norm === '1M') return 2_592_000;
+  const m = /^(\d+)([mhdwM])$/.exec(norm);
+  if (!m) return 60;
+  const n = Math.max(1, Number(m[1]));
+  switch (m[2]) {
+    case 'm': return n * 60;
+    case 'h': return n * 3600;
+    case 'd': return n * 86400;
+    case 'w': return n * 604800;
+    case 'M': return n * 2_592_000;
+    default: return 60;
+  }
+}
+
+const READONLY_RUNTIME_PROPS: Record<string, { builtin: string; retType: StaticType }> = {
+  'syminfo.ticker': { builtin: 'symbol.name', retType: 'string' },
+  'syminfo.basecurrency': { builtin: 'symbol.base_currency', retType: 'string' },
+  'syminfo.currency': { builtin: 'symbol.quote_currency', retType: 'string' },
+  'syminfo.mintick': { builtin: 'symbol.tick_size', retType: 'float' },
+  'syminfo.pointvalue': { builtin: 'symbol.contract_size', retType: 'float' },
+  'timeframe.period': { builtin: 'timeframe.current', retType: 'string' },
+};
 
 const KNOWN_COLOR_TOKENS: Record<string, string> = {
   'color.blue': 'token:tv_blue',
@@ -1471,6 +1541,163 @@ const BUILTIN_SPECS: Record<string, BuiltinSpec> = {
   'log.info': { minArgs: 1, maxArgs: 8, retType: 'void' },
   'log.warn': { minArgs: 1, maxArgs: 8, retType: 'void' },
   'log.error': { minArgs: 1, maxArgs: 8, retType: 'void' },
+
+  // M3: Multi-Symbol / Multi-Timeframe Data & Metadata
+  'request.security': { minArgs: 3, maxArgs: 4, retType: 'float' },
+  'request.bars': { minArgs: 3, maxArgs: 4, retType: 'float' },
+  'request.tick': { minArgs: 1, maxArgs: 2, retType: 'float' },
+
+  'syminfo.ticker': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'symbol.name': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'syminfo.basecurrency': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'symbol.base_currency': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'syminfo.currency': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'symbol.quote_currency': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'syminfo.mintick': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'symbol.tick_size': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'syminfo.pointvalue': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'symbol.contract_size': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'symbol.digits': { minArgs: 0, maxArgs: 0, retType: 'int' },
+  'symbol.min_lot': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'symbol.max_lot': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'symbol.lot_step': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'symbol.spread': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'symbol.point': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'symbol.tick_value': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'symbol.stops_level': { minArgs: 0, maxArgs: 0, retType: 'int' },
+  'symbol.freeze_level': { minArgs: 0, maxArgs: 0, retType: 'int' },
+  'symbol.volume_limit': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'symbol.margin_currency': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'symbol.calc_mode': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'symbol.swap_long': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'symbol.swap_short': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'symbol.commission_per_lot': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'symbol.normalize_price': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'symbol.normalize_volume': { minArgs: 1, maxArgs: 1, retType: 'float' },
+
+  'timeframe.period': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'timeframe.current': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'timeframe.in_seconds': { minArgs: 0, maxArgs: 1, retType: 'int' },
+  'timeframe.isintraday': { minArgs: 0, maxArgs: 1, retType: 'bool' },
+  'timeframe.isdaily': { minArgs: 0, maxArgs: 1, retType: 'bool' },
+  'timeframe.isweekly': { minArgs: 0, maxArgs: 1, retType: 'bool' },
+  'timeframe.ismonthly': { minArgs: 0, maxArgs: 1, retType: 'bool' },
+
+  'time.year': { minArgs: 0, maxArgs: 1, retType: 'int' },
+  'time.month': { minArgs: 0, maxArgs: 1, retType: 'int' },
+  'time.day': { minArgs: 0, maxArgs: 1, retType: 'int' },
+  'time.dayofweek': { minArgs: 0, maxArgs: 1, retType: 'int' },
+  'time.hour': { minArgs: 0, maxArgs: 1, retType: 'int' },
+  'time.minute': { minArgs: 0, maxArgs: 1, retType: 'int' },
+  'time.second': { minArgs: 0, maxArgs: 1, retType: 'int' },
+  'session.in_range': { minArgs: 1, maxArgs: 3, retType: 'bool' },
+  'timer.now': { minArgs: 0, maxArgs: 0, retType: 'int' },
+
+  // M4: Full EA Ticket Enumeration, Account Metadata & Trade Events
+  'position.total': { minArgs: 0, maxArgs: 1, retType: 'int' },
+  'position.list': { minArgs: 0, maxArgs: 3, retType: 'array' },
+  'position.ticket': { minArgs: 1, maxArgs: 2, retType: 'int' },
+  'position.ticket_id': { minArgs: 1, maxArgs: 2, retType: 'string' },
+  'position.ticket_str': { minArgs: 1, maxArgs: 2, retType: 'string' },
+  'position.select_by_index': { minArgs: 1, maxArgs: 2, retType: 'int' },
+  'position.symbol': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'position.side': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'position.volume': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'position.open_price': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'position.current_price': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'position.sl': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'position.tp': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'position.profit': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'position.swap': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'position.commission': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'position.magic': { minArgs: 1, maxArgs: 1, retType: 'int' },
+  'position.comment': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'position.open_time': { minArgs: 1, maxArgs: 1, retType: 'int' },
+  'position.is_owned': { minArgs: 1, maxArgs: 1, retType: 'bool' },
+  'position.version': { minArgs: 0, maxArgs: 0, retType: 'int' },
+  'position.snapshot_age_ms': { minArgs: 0, maxArgs: 0, retType: 'float' },
+
+  'basket.count': { minArgs: 1, maxArgs: 3, retType: 'int' },
+  'basket.volume': { minArgs: 1, maxArgs: 3, retType: 'float' },
+  'basket.profit': { minArgs: 1, maxArgs: 3, retType: 'float' },
+  'basket.net_profit': { minArgs: 1, maxArgs: 3, retType: 'float' },
+  'basket.avg_price': { minArgs: 1, maxArgs: 3, retType: 'float' },
+  'basket.highest_price': { minArgs: 1, maxArgs: 3, retType: 'float' },
+  'basket.lowest_price': { minArgs: 1, maxArgs: 3, retType: 'float' },
+  'basket.gross_volume': { minArgs: 0, maxArgs: 2, retType: 'float' },
+  'basket.net_volume': { minArgs: 0, maxArgs: 2, retType: 'float' },
+  'basket.oldest_ticket': { minArgs: 1, maxArgs: 3, retType: 'string' },
+  'basket.worst_loss_ticket': { minArgs: 1, maxArgs: 3, retType: 'string' },
+
+  'order.total': { minArgs: 0, maxArgs: 1, retType: 'int' },
+  'order.list': { minArgs: 0, maxArgs: 3, retType: 'array' },
+  'order.ticket': { minArgs: 1, maxArgs: 2, retType: 'int' },
+  'order.ticket_id': { minArgs: 1, maxArgs: 2, retType: 'string' },
+  'order.ticket_str': { minArgs: 1, maxArgs: 2, retType: 'string' },
+  'order.symbol': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'order.type': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'order.volume': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'order.price': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'order.sl': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'order.tp': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'order.magic': { minArgs: 1, maxArgs: 1, retType: 'int' },
+  'order.comment': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'order.setup_time': { minArgs: 1, maxArgs: 1, retType: 'int' },
+  'order.expiration': { minArgs: 1, maxArgs: 1, retType: 'int' },
+
+  'account.currency': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'account.leverage': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'account.margin_level': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'account.stop_out_level': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'account.is_demo': { minArgs: 0, maxArgs: 0, retType: 'bool' },
+  'account.is_hedging': { minArgs: 0, maxArgs: 0, retType: 'bool' },
+  'account.trade_allowed': { minArgs: 0, maxArgs: 0, retType: 'bool' },
+  'account.algo_allowed': { minArgs: 0, maxArgs: 0, retType: 'bool' },
+
+  'trade.event_type': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'trade.event_ticket': { minArgs: 0, maxArgs: 0, retType: 'int' },
+  'trade.event_symbol': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'trade.event_volume': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'trade.event_price': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'trade.event_profit': { minArgs: 0, maxArgs: 0, retType: 'float' },
+  'trade.event_comment': { minArgs: 0, maxArgs: 0, retType: 'string' },
+
+  // OBC1 v2.2 Trading API 2.0: Execution Results, History & Instrument Calc
+  'trade.last_intent_id': { minArgs: 0, maxArgs: 0, retType: 'string' },
+  'trade.result_status': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'trade.result_ticket': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'trade.result_deal_ticket': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'trade.result_filled_volume': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'trade.result_remaining_volume': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'trade.result_price': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'trade.result_reject_code': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'trade.result_reject_reason': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'trade.result_latency_ms': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'trade.calc_margin': { minArgs: 2, maxArgs: 3, retType: 'float' },
+  'trade.calc_profit': { minArgs: 4, maxArgs: 4, retType: 'float' },
+  'trade.calc_lots_by_risk': { minArgs: 2, maxArgs: 3, retType: 'float' },
+
+  'history.order_total': { minArgs: 0, maxArgs: 1, retType: 'int' },
+  'history.order_ticket': { minArgs: 1, maxArgs: 2, retType: 'string' },
+  'history.order_by_coid': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'history.order_status': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'history.order_filled_volume': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'history.order_remaining_volume': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'history.order_price': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'history.order_reject_code': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'history.order_reject_reason': { minArgs: 1, maxArgs: 1, retType: 'string' },
+
+  'history.deal_total': { minArgs: 0, maxArgs: 1, retType: 'int' },
+  'history.deal_ticket': { minArgs: 1, maxArgs: 2, retType: 'string' },
+  'history.deal_symbol': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'history.deal_side': { minArgs: 1, maxArgs: 1, retType: 'string' },
+  'history.deal_volume': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'history.deal_price': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'history.deal_profit': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'history.deal_commission': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'history.deal_swap': { minArgs: 1, maxArgs: 1, retType: 'float' },
+  'history.deal_time': { minArgs: 1, maxArgs: 1, retType: 'int' },
+  'history.deal_magic': { minArgs: 1, maxArgs: 1, retType: 'int' },
 };
 
 const INPUT_TYPE_TO_STATIC: Record<string, StaticType> = {
@@ -1489,8 +1716,11 @@ const KNOWN_TRADE_BUILTINS = new Set([
   'trade.buy', 'trade.sell',
   'trade.buy_limit', 'trade.sell_limit',
   'trade.buy_stop', 'trade.sell_stop',
-  'trade.modify', 'trade.close', 'trade.close_all',
-  'trade.cancel', 'trade.cancel_all',
+  'trade.buy_stop_limit', 'trade.sell_stop_limit',
+  'trade.modify', 'trade.modify_position', 'trade.modify_order', 'trade.modify_ticket',
+  'trade.close', 'trade.close_ticket', 'trade.close_partial', 'trade.close_side', 'trade.close_by', 'trade.close_all',
+  'trade.cancel', 'trade.cancel_order', 'trade.cancel_ticket', 'trade.cancel_all',
+  'trade.trail_stop', 'trade.break_even',
 ]);
 
 interface ControlTarget {
@@ -1550,6 +1780,14 @@ class Emitter {
   private readonly declaredVars: DeclaredVarMeta[] = [];
   private readonly readVars = new Set<string>();
   private readonly controlStack: ControlTarget[] = [];
+  private readonly constStringValues = new Map<string, string>();
+  readonly requiredSymbols: string[] = [];
+  readonly requiredTfs: string[] = [];
+  private readonly requiredSymbolSet = new Set<string>();
+  private readonly requiredTfSet = new Set<string>();
+  private readonly fnUsesSecurity = new Set<string>();
+  private securityNestingDepth = 0;
+  requestsHistory = false;
 
   constructor(
     private readonly mode: OrrnnScriptMode,
@@ -1630,6 +1868,7 @@ class Emitter {
         if (full && ACCOUNT_FIELDS[full] !== undefined) {
           return full === 'position.count' ? 'int' : 'float';
         }
+        if (full && READONLY_RUNTIME_PROPS[full]) return READONLY_RUNTIME_PROPS[full].retType;
         return 'unknown';
       }
       case 'unary':
@@ -1666,7 +1905,7 @@ class Emitter {
         if (fnEntry?.decl.returnType) return fnEntry.decl.returnType;
         const spec = BUILTIN_SPECS[name];
         if (spec) return spec.retType;
-        if (KNOWN_TRADE_BUILTINS.has(name)) return 'bool';
+        if (KNOWN_TRADE_BUILTINS.has(name)) return 'string';
         return 'unknown';
       }
     }
@@ -1873,6 +2112,7 @@ class Emitter {
     }
 
     let title = id;
+    let hasNamedTitle = false;
     let min: number | undefined;
     let max: number | undefined;
     let step: number | undefined;
@@ -1881,9 +2121,17 @@ class Emitter {
     let tooltip: string | undefined;
     let unit: string | undefined;
 
-    for (const arg of args) {
+    for (let ai = 0; ai < args.length; ai++) {
+      const arg = args[ai];
       if (arg.name === 'title' && arg.value.kind === 'lit' && typeof arg.value.value === 'string') {
         title = arg.value.value;
+        hasNamedTitle = true;
+      } else if (!arg.name && ai === 1 && arg.value.kind === 'lit' && typeof arg.value.value === 'string') {
+        if (!hasNamedTitle) title = arg.value.value;
+      } else if (!arg.name && ai === 1 && arg.value.kind === 'array' && inputType === 'enum') {
+        options = arg.value.items
+          .filter((item): item is Extract<Expr, { kind: 'lit' }> => item.kind === 'lit')
+          .map((item) => String(item.value));
       } else if (arg.name === 'min' || arg.name === 'minval') {
         const n = extractNumLit(arg.value);
         if (n !== undefined) min = n;
@@ -2002,7 +2250,23 @@ class Emitter {
             ? (INPUT_TYPE_TO_STATIC[flattenCallee(stmt.init.callee) ?? ''] ?? 'unknown')
             : this.inferExprType(stmt.init));
         this.varTypes.set(stmt.name, inferred);
-        if (stmt.isConst) this.constVars.add(stmt.name);
+        if (stmt.isConst) {
+          this.constVars.add(stmt.name);
+          if (stmt.init.kind === 'lit' && typeof stmt.init.value === 'string') {
+            this.constStringValues.set(stmt.name, stmt.init.value);
+          }
+        }
+      }
+    }
+
+    let changedSec = true;
+    while (changedSec) {
+      changedSec = false;
+      for (const fn of program.functions) {
+        if (!this.fnUsesSecurity.has(fn.name) && stmtsUseSecurityRequest(fn.body, this.fnUsesSecurity)) {
+          this.fnUsesSecurity.add(fn.name);
+          changedSec = true;
+        }
       }
     }
 
@@ -2638,6 +2902,14 @@ class Emitter {
           this.emit(Op.LOAD_MARKET, reg, ACCOUNT_FIELDS[full]);
           return reg;
         }
+        if (full && READONLY_RUNTIME_PROPS[full]) {
+          const propSpec = READONLY_RUNTIME_PROPS[full];
+          const reg = this.allocReg();
+          const fnConst = this.internConst(propSpec.builtin);
+          const slot = this.nextTaSlot++;
+          this.emit(Op.CALL_BUILTIN, reg, fnConst, slot, 0, 0);
+          return reg;
+        }
         const objReg = this.compileExpr(expr.obj);
         const reg = this.allocReg();
         const propConst = this.internConst(expr.prop);
@@ -2777,7 +3049,15 @@ class Emitter {
       return this.emitInputExpr(expr, name, dstReg);
     }
 
-    if (name.startsWith('trade.') && this.mode === 'indicator') {
+    if (
+      this.mode === 'indicator' &&
+      (name.startsWith('trade.') ||
+        name.startsWith('position.') ||
+        name.startsWith('basket.') ||
+        name.startsWith('order.') ||
+        name.startsWith('history.') ||
+        name.startsWith('account.'))
+    ) {
       this.diagnostics.push({
         code: 'ORR2001',
         severity: 'error',
@@ -2786,6 +3066,47 @@ class Emitter {
         column: expr.col,
       });
       return dstReg;
+    }
+
+    const isSecurityRequest =
+      name === 'request.security' || name === 'request.bars' || name === 'request.tick';
+
+    if (this.securityNestingDepth > 0 && (isSecurityRequest || this.fnUsesSecurity.has(name))) {
+      this.diagnostics.push({
+        code: 'ORR2006',
+        severity: 'error',
+        message: `Nested or cyclic security call '${name}' inside request.security/bars is forbidden`,
+        line: expr.line,
+        column: expr.col,
+      });
+    }
+
+    if (isSecurityRequest) {
+      this.recordSecurityMetadata(name, expr.args);
+      const offArg =
+        expr.args.find((a) => a.name === 'offset')?.value ??
+        (name === 'request.bars' ? expr.args[3]?.value : expr.args[4]?.value);
+      if (offArg) {
+        let litOff: number | undefined;
+        if (offArg.kind === 'lit' && typeof offArg.value === 'number') litOff = offArg.value;
+        else if (
+          offArg.kind === 'unary'
+          && offArg.op === '-'
+          && offArg.expr.kind === 'lit'
+          && typeof offArg.expr.value === 'number'
+        ) {
+          litOff = -offArg.expr.value;
+        }
+        if (litOff !== undefined && litOff < 0) {
+          this.diagnostics.push({
+            code: 'ORR2002',
+            severity: 'error',
+            message: `Negative historical bar offset ${litOff} in '${name}' is forbidden (anti-lookahead)`,
+            line: expr.line,
+            column: expr.col,
+          });
+        }
+      }
     }
 
     this.recordVisualSchemaCall(name, expr.args);
@@ -2898,9 +3219,42 @@ class Emitter {
       }
     }
 
-    const preCompiledRegs = expr.args.map((arg) =>
-      isSimpleLeafExpr(arg.value) ? -1 : this.compileExpr(arg.value),
-    );
+    const fieldArgIdx =
+      name === 'request.security' || name === 'request.bars'
+        ? 2
+        : name === 'request.tick'
+          ? expr.args.length >= 2
+            ? 1
+            : 0
+          : -1;
+
+    const compileCallArg = (argValue: Expr, argPos: number): number => {
+      if (
+        isSecurityRequest &&
+        argPos === fieldArgIdx &&
+        argValue.kind === 'ident' &&
+        (MARKET_FIELDS[argValue.name] !== undefined || argValue.name === 'mid') &&
+        !this.vars.has(argValue.name) &&
+        !this.states.has(argValue.name)
+      ) {
+        const reg = this.allocReg();
+        this.emit(Op.LOAD_CONST, reg, this.internConst(argValue.name));
+        return reg;
+      }
+      return this.compileExpr(argValue);
+    };
+
+    if (isSecurityRequest) this.securityNestingDepth++;
+    let preCompiledRegs: number[];
+    try {
+      preCompiledRegs = expr.args.map((arg, i) =>
+        isSimpleLeafExpr(arg.value) && !(isSecurityRequest && i === fieldArgIdx && arg.value.kind === 'ident')
+          ? -1
+          : compileCallArg(arg.value, i),
+      );
+    } finally {
+      if (isSecurityRequest) this.securityNestingDepth--;
+    }
 
     const contiguousStart = this.nextReg;
     let packedArgLen = 0;
@@ -2992,6 +3346,154 @@ class Emitter {
       }
     }
   }
+
+  private resolveStaticString(expr: Expr | undefined): string | undefined {
+    if (!expr) return undefined;
+    if (expr.kind === 'lit' && typeof expr.value === 'string') return expr.value;
+    if (expr.kind === 'ident') return this.constStringValues.get(expr.name);
+    return undefined;
+  }
+
+  private recordSecurityMetadata(
+    name: string,
+    args: Array<{ name?: string; value: Expr }>,
+  ): void {
+    this.requestsHistory = true;
+    if (name === 'request.tick') {
+      if (args.length >= 2) {
+        const symExpr = args.find((a) => a.name === 'symbol')?.value ?? args[0]?.value;
+        const sym = this.resolveStaticString(symExpr)?.trim();
+        if (sym && !this.requiredSymbolSet.has(sym)) {
+          this.requiredSymbolSet.add(sym);
+          this.requiredSymbols.push(sym);
+        }
+      }
+      return;
+    }
+
+    const symExpr = args.find((a) => a.name === 'symbol')?.value ?? args[0]?.value;
+    const tfExpr = args.find((a) => a.name === 'timeframe')?.value ?? args[1]?.value;
+    const sym = this.resolveStaticString(symExpr)?.trim();
+    const rawTf = this.resolveStaticString(tfExpr)?.trim();
+    if (sym && !this.requiredSymbolSet.has(sym)) {
+      this.requiredSymbolSet.add(sym);
+      this.requiredSymbols.push(sym);
+    }
+    if (rawTf) {
+      const normTf = normalizeTimeframe(rawTf);
+      if (!this.requiredTfSet.has(normTf)) {
+        this.requiredTfSet.add(normTf);
+        this.requiredTfs.push(normTf);
+      }
+    }
+  }
+}
+
+function exprUsesSecurityRequest(expr: Expr, knownSecurityFns: ReadonlySet<string>): boolean {
+  switch (expr.kind) {
+    case 'lit':
+    case 'ident':
+      return false;
+    case 'member':
+      return exprUsesSecurityRequest(expr.obj, knownSecurityFns);
+    case 'unary':
+      return exprUsesSecurityRequest(expr.expr, knownSecurityFns);
+    case 'binary':
+      return exprUsesSecurityRequest(expr.left, knownSecurityFns) || exprUsesSecurityRequest(expr.right, knownSecurityFns);
+    case 'ternary':
+      return (
+        exprUsesSecurityRequest(expr.cond, knownSecurityFns) ||
+        exprUsesSecurityRequest(expr.thenExpr, knownSecurityFns) ||
+        exprUsesSecurityRequest(expr.elseExpr, knownSecurityFns)
+      );
+    case 'array':
+      return expr.items.some((it) => exprUsesSecurityRequest(it, knownSecurityFns));
+    case 'index':
+      return exprUsesSecurityRequest(expr.target, knownSecurityFns) || exprUsesSecurityRequest(expr.index, knownSecurityFns);
+    case 'call': {
+      const name = flattenCallee(expr.callee);
+      if (
+        name === 'request.security' ||
+        name === 'request.bars' ||
+        name === 'request.tick' ||
+        (name && knownSecurityFns.has(name))
+      ) {
+        return true;
+      }
+      return expr.args.some((a) => exprUsesSecurityRequest(a.value, knownSecurityFns));
+    }
+  }
+}
+
+function stmtsUseSecurityRequest(stmts: readonly Stmt[], knownSecurityFns: ReadonlySet<string>): boolean {
+  for (const s of stmts) {
+    switch (s.kind) {
+      case 'let':
+        if (exprUsesSecurityRequest(s.init, knownSecurityFns)) return true;
+        break;
+      case 'assign':
+        if (exprUsesSecurityRequest(s.value, knownSecurityFns)) return true;
+        break;
+      case 'index_assign':
+        if (
+          exprUsesSecurityRequest(s.target, knownSecurityFns) ||
+          exprUsesSecurityRequest(s.index, knownSecurityFns) ||
+          exprUsesSecurityRequest(s.value, knownSecurityFns)
+        ) {
+          return true;
+        }
+        break;
+      case 'expr':
+        if (exprUsesSecurityRequest(s.expr, knownSecurityFns)) return true;
+        break;
+      case 'return':
+        if (s.expr && exprUsesSecurityRequest(s.expr, knownSecurityFns)) return true;
+        break;
+      case 'if':
+        if (
+          exprUsesSecurityRequest(s.cond, knownSecurityFns) ||
+          stmtsUseSecurityRequest(s.thenBody, knownSecurityFns) ||
+          (s.elseBody ? stmtsUseSecurityRequest(s.elseBody, knownSecurityFns) : false)
+        ) {
+          return true;
+        }
+        break;
+      case 'while':
+        if (exprUsesSecurityRequest(s.cond, knownSecurityFns) || stmtsUseSecurityRequest(s.body, knownSecurityFns)) {
+          return true;
+        }
+        break;
+      case 'for':
+        if (
+          exprUsesSecurityRequest(s.from, knownSecurityFns) ||
+          exprUsesSecurityRequest(s.to, knownSecurityFns) ||
+          stmtsUseSecurityRequest(s.body, knownSecurityFns)
+        ) {
+          return true;
+        }
+        break;
+      case 'for_in':
+        if (exprUsesSecurityRequest(s.iterable, knownSecurityFns) || stmtsUseSecurityRequest(s.body, knownSecurityFns)) {
+          return true;
+        }
+        break;
+      case 'block':
+        if (stmtsUseSecurityRequest(s.body, knownSecurityFns)) return true;
+        break;
+      case 'switch':
+        if (s.subject && exprUsesSecurityRequest(s.subject, knownSecurityFns)) return true;
+        for (const c of s.cases) {
+          if (
+            c.values.some((v) => exprUsesSecurityRequest(v, knownSecurityFns)) ||
+            stmtsUseSecurityRequest(c.body, knownSecurityFns)
+          ) {
+            return true;
+          }
+        }
+        break;
+    }
+  }
+  return false;
 }
 
 function slugifyId(title: string): string {
@@ -3047,15 +3549,15 @@ export function compileOrrnnSource(source: string, opts: CompileOptions = {}): C
     overlay: parsed.overlay,
     separate_pane: !parsed.overlay,
     inputs: emitter.getInputs(),
-    required_symbols: [],
-    required_tfs: [],
+    required_symbols: emitter.requiredSymbols,
+    required_tfs: emitter.requiredTfs,
     max_bars_back: parsed.maxBarsBack,
     permissions: {
       place_orders: parsed.mode === 'algo',
       modify_orders: parsed.mode === 'algo',
       simulated_orders: parsed.mode === 'strategy' || parsed.mode === 'algo',
       read_account: parsed.mode === 'strategy' || parsed.mode === 'algo',
-      request_history: true,
+      request_history: emitter.requestsHistory || true,
       emit_alerts: true,
       gpu_compute: false,
     },

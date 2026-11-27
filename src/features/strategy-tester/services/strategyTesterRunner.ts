@@ -2,7 +2,19 @@
 
 import { compileOrrnnSource } from '../../orrnn-editor/orrnnCompilerCore';
 import { OrrnnStrategyVm } from '../../orrnn-editor/orrnnVmCore';
-import type { BarInput, OrderIntentOutput, TickInput } from '../../orrnn-editor/orrnnTypes';
+import type {
+  BarInput,
+  HistoryDealSnapshot,
+  HistoryOrderSnapshot,
+  OrderExecutionStatus,
+  OrderIntentOutput,
+  PendingOrderSnapshot,
+  PendingOrderType,
+  PositionSnapshot,
+  SymbolInfoInput,
+  TickInput,
+  TradeEventInput,
+} from '../../orrnn-editor/orrnnTypes';
 import type {
   VisualConnectorDelta,
   VisualFrameDelta,
@@ -68,13 +80,32 @@ const TF_SECONDS: Record<TesterTimeframe, number> = {
 
 interface SimPosition {
   id: number;
+  symbol: string;
   side: 'buy' | 'sell';
   lots: number;
   openPrice: number;
   openTimeMs: number;
   sl: number;
   tp: number;
+  magic: number;
+  swap: number;
+  commission: number;
   comment: string;
+}
+
+interface SimPendingOrder {
+  ticket: number;
+  symbol: string;
+  type: PendingOrderType;
+  volume: number;
+  price: number;
+  stopLimitPrice?: number;
+  sl: number;
+  tp: number;
+  magic: number;
+  comment: string;
+  setupTime: number;
+  expiration: number;
 }
 
 interface PendingExecution {
@@ -128,6 +159,17 @@ export interface StrategyBacktestInput {
   source?: string;
   bars?: readonly BarInput[];
   ticks?: readonly TickInput[];
+  symbolInfo?: SymbolInfoInput;
+  secondarySeries?: ReadonlyArray<{ symbol: string; timeframe: string; bars: readonly BarInput[] }>;
+  secondaryTicks?: ReadonlyArray<{ symbol: string; tick: TickInput }>;
+  timerIntervalSec?: number;
+  accountMode?: 'netting' | 'hedging';
+  isDemo?: boolean;
+  botId?: string;
+  botMagic?: number;
+  tradeAllowed?: boolean;
+  algoAllowed?: boolean;
+  initialPositions?: readonly PositionSnapshot[];
   collectReplayFrames?: boolean;
   onReplayFrame?: (frame: TesterReplayFrame) => void;
   onProgress?: (info: { completedBars: number; totalBars: number; ticksProcessed: number; phaseLabel: string }) => void;
@@ -544,8 +586,56 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
       vm.setInputOverrides(overrides);
     }
 
-    const handle = await vm.loadRx5(rx5Bytes);
+    const handle = await vm.loadRx5(rx5Bytes, undefined, { allowServerOnly: false });
     scriptTitle = handle.manifest.title || scriptTitle;
+
+    const botId = req.botId ?? `tester:${handle.id || config.symbol}`;
+    const botMagic = req.botMagic;
+    const defaultBotMagic = botMagic ?? 0;
+    const tradeAllowed = req.tradeAllowed ?? true;
+    const algoAllowed = req.algoAllowed ?? true;
+    vm.setBotIdentity({ botId, botMagic: defaultBotMagic });
+
+    const accountMode: 'netting' | 'hedging' = req.accountMode ?? config.marginMode ?? 'hedging';
+    const isDemo = req.isDemo ?? true;
+    const depositCurrency = config.depositCurrency || 'USD';
+    const leverage = Math.max(1, config.leverage || 100);
+    const rawSymUpper = config.symbol.toUpperCase();
+    const inferredBase = rawSymUpper.length >= 6 ? rawSymUpper.slice(0, 3) : rawSymUpper;
+    const inferredQuote = rawSymUpper.length >= 6 ? rawSymUpper.slice(3, 6) : depositCurrency;
+
+    vm.setSymbolInfo({
+      symbol: config.symbol,
+      baseCurrency: inferredBase,
+      quoteCurrency: inferredQuote,
+      tickSize: spec.point,
+      contractSize: spec.contractSize,
+      digits: spec.digits,
+      minLot: 0.01,
+      maxLot: 100,
+      lotStep: 0.01,
+      spread: spreadPrice,
+      ...req.symbolInfo,
+    });
+    vm.setTimeframe(config.timeframe);
+
+    const loadedSymbols = new Set<string>([rawSymUpper]);
+    if (req.secondarySeries) {
+      for (const sec of req.secondarySeries) {
+        vm.setSecondarySeries(sec.symbol, sec.timeframe, sec.bars);
+        if (sec.symbol.trim()) {
+          loadedSymbols.add(sec.symbol.trim().toUpperCase());
+        }
+      }
+    }
+    if (req.secondaryTicks) {
+      for (const st of req.secondaryTicks) {
+        vm.setSecondaryTick(st.symbol, st.tick);
+        if (st.symbol.trim()) {
+          loadedSymbols.add(st.symbol.trim().toUpperCase());
+        }
+      }
+    }
 
     let balance = Math.max(100, config.initialDeposit || 10_000);
     const initialDeposit = balance;
@@ -566,11 +656,40 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
     let nextTicket = 1000;
     let nextPosId = 5000;
     let replaySeq = 0;
-    const positions: SimPosition[] = [];
+    const positions: SimPosition[] = (req.initialPositions ?? []).map((p) => {
+      const parsedId = Number(p.ticket);
+      const id = Number.isSafeInteger(parsedId) && parsedId > 0 ? parsedId : ++nextPosId;
+      if (id > nextPosId) nextPosId = id;
+      return {
+        id,
+        symbol: p.symbol,
+        side: p.side,
+        lots: p.volume,
+        openPrice: p.openPrice,
+        openTimeMs: (p.openTime ?? 0) * 1000,
+        sl: p.sl ?? 0,
+        tp: p.tp ?? 0,
+        magic: p.magic ?? 0,
+        swap: p.swap ?? 0,
+        commission: p.commission ?? 0,
+        comment: p.comment ?? '',
+      };
+    });
+    const pendingOrders: SimPendingOrder[] = [];
     const pendingQueue: PendingExecution[] = [];
     const deals: TesterDealRecord[] = [];
     const orders: TesterOrderRecord[] = [];
+    const historyOrders: HistoryOrderSnapshot[] = [];
+    const historyDeals: HistoryDealSnapshot[] = [];
     const equityCurve: TesterEquityPoint[] = [];
+    let snapshotVersion = 0;
+    let lastSnapshotTimeMs = bars[0]?.time ? bars[0].time * 1000 : Date.now();
+
+    let markBid = bars[0]?.open ?? spec.basePrice;
+    let markAsk = markBid + spreadPrice;
+    let markMid = (markBid + markAsk) * 0.5;
+    const timerIntervalSec = Math.max(1, req.timerIntervalSec ?? tfSec);
+    let lastTimerSec: number | null = null;
 
     const closedTradeProfits: number[] = [];
     const holdingTimesSec: number[] = [];
@@ -598,18 +717,162 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
     };
 
     const calcUsedMargin = (mid: number): number => {
-      const lev = Math.max(1, config.leverage || 100);
       let m = 0;
       for (const p of positions) {
-        m += (p.lots * spec.contractSize * mid) / lev;
+        m += (p.lots * spec.contractSize * mid) / leverage;
       }
       return m;
     };
 
-    const closePosition = (pos: SimPosition, exitPrice: number, exitTimeMs: number, comment: string) => {
+    const pushHistoryOrder = (entry: HistoryOrderSnapshot) => {
+      historyOrders.push(entry);
+      if (historyOrders.length > 10_000) historyOrders.shift();
+    };
+
+    const pushHistoryDeal = (entry: HistoryDealSnapshot) => {
+      historyDeals.push(entry);
+      if (historyDeals.length > 10_000) historyDeals.shift();
+    };
+
+    const recordIntentRes = (
+      intent: OrderIntentOutput,
+      status: OrderExecutionStatus,
+      timeMs: number,
+      extra?: {
+        ticket?: string | number;
+        dealTicket?: string | number;
+        filledVol?: number;
+        remVol?: number;
+        price?: number;
+        code?: string;
+        reason?: string;
+      },
+    ) => {
+      if (!intent.intentId) return;
+      vm.recordExecutionResult({
+        intentId: intent.intentId,
+        status,
+        ticket: extra?.ticket,
+        dealTicket: extra?.dealTicket,
+        filledVolume: extra?.filledVol,
+        remainingVolume: extra?.remVol,
+        price: extra?.price,
+        rejectCode: extra?.code,
+        rejectReason: extra?.reason,
+        updatedTimeMs: timeMs,
+      });
+    };
+
+    const matchTicket = (numericTicket: number, intent: OrderIntentOutput): boolean => {
+      const targetStr = intent.ticketId?.trim() || (intent.ticket !== undefined ? String(intent.ticket) : '');
+      return targetStr !== '' && String(numericTicket) === targetStr;
+    };
+
+    const isOwnedByBot = (magicNum: number): boolean => {
+      if (botMagic === undefined) return true;
+      return magicNum === botMagic;
+    };
+
+    const syncVmAccountState = (bid: number, ask: number, mid: number) => {
+      snapshotVersion += 1;
+      const openPnl = calcUnrealizedPnl(bid, ask);
+      const equity = balance + openPnl;
+      const usedMargin = calcUsedMargin(mid);
+      const freeMargin = equity - usedMargin;
+      let netPosSize = 0;
+      let weightedEntry = 0;
+      let absLots = 0;
+      const posSnapshots: PositionSnapshot[] = new Array(positions.length);
+      for (let i = 0; i < positions.length; i++) {
+        const p = positions[i];
+        netPosSize += p.side === 'buy' ? p.lots : -p.lots;
+        weightedEntry += p.openPrice * p.lots;
+        absLots += p.lots;
+        const curPx = p.side === 'buy' ? bid : ask;
+        const diff = p.side === 'buy' ? curPx - p.openPrice : p.openPrice - curPx;
+        posSnapshots[i] = {
+          ticket: p.id,
+          symbol: p.symbol,
+          side: p.side,
+          volume: p.lots,
+          openPrice: p.openPrice,
+          currentPrice: curPx,
+          sl: p.sl,
+          tp: p.tp,
+          profit: diff * p.lots * spec.contractSize,
+          swap: p.swap,
+          commission: p.commission,
+          magic: p.magic,
+          comment: p.comment,
+          openTime: Math.floor(p.openTimeMs / 1000),
+          botId,
+        };
+      }
+      const ordSnapshots: PendingOrderSnapshot[] = new Array(pendingOrders.length);
+      for (let i = 0; i < pendingOrders.length; i++) {
+        const o = pendingOrders[i];
+        ordSnapshots[i] = { ...o, botId };
+      }
+      vm.setAccountState({
+        balance,
+        equity,
+        freeMargin,
+        margin: usedMargin,
+        positionSize: netPosSize,
+        positionAvgPrice: absLots > 0 ? weightedEntry / absLots : 0,
+        positionPnl: openPnl,
+        positionCount: positions.length,
+        positions: posSnapshots,
+        orders: ordSnapshots,
+        historyOrders,
+        historyDeals,
+        currency: depositCurrency,
+        leverage,
+        marginLevel: usedMargin > 0 ? (equity / usedMargin) * 100 : 0,
+        accountMode,
+        isDemo,
+        botId,
+        botMagic: defaultBotMagic,
+        snapshotVersion,
+        snapshotTimeMs: lastSnapshotTimeMs,
+        tradeAllowed,
+        algoAllowed,
+      });
+    };
+
+    const emitTradeEvent = (evt: TradeEventInput, timeMs: number) => {
+      lastSnapshotTimeMs = timeMs;
+      syncVmAccountState(markBid, markAsk, markMid);
+      const tRes = vm.stepTrade(evt);
+      if (!tRes.ok) {
+        throw new Error(tRes.error ? `${tRes.error.code}: ${tRes.error.message}` : 'Strategy trade handler error');
+      }
+      for (const nextIntent of vm.drainOrderIntents()) {
+        pendingQueue.push({ intent: nextIntent, queuedAtTimeMs: timeMs });
+      }
+    };
+
+    const closePosition = (
+      pos: SimPosition,
+      exitPrice: number,
+      exitTimeMs: number,
+      comment: string,
+      requestedVol?: number,
+      intent?: OrderIntentOutput,
+    ): { closedLots: number; orderRem: number; orderTicket: number; dealTicket: number } => {
+      const volToClose =
+        requestedVol !== undefined && Number.isFinite(requestedVol) && requestedVol > 0
+          ? Math.min(pos.lots, requestedVol)
+          : pos.lots;
+      const isPartial = volToClose < pos.lots - 1e-9;
+      if (isPartial) {
+        pos.lots = Number((pos.lots - volToClose).toFixed(8));
+      }
+      const orderRem = requestedVol !== undefined ? Math.max(0, requestedVol - volToClose) : 0;
+
       const diff = pos.side === 'buy' ? exitPrice - pos.openPrice : pos.openPrice - exitPrice;
-      const comm = spec.commissionPerLot * pos.lots * 0.5;
-      const grossPnl = diff * pos.lots * spec.contractSize;
+      const comm = spec.commissionPerLot * volToClose * 0.5;
+      const grossPnl = diff * volToClose * spec.contractSize;
       const netPnl = grossPnl - comm;
       balance += netPnl;
       totalCommission += comm;
@@ -631,16 +894,27 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
         id: `ord-${orderTicket}`,
         ticket: orderTicket,
         timeMs: exitTimeMs,
-        symbol: config.symbol,
+        symbol: pos.symbol,
         type: closeType,
         state: 'filled',
-        volume: pos.lots,
-        filledVolume: pos.lots,
+        volume: volToClose,
+        filledVolume: volToClose,
         price: exitPrice,
         sl: pos.sl,
         tp: pos.tp,
         fillTimeMs: exitTimeMs,
         comment,
+      });
+      pushHistoryOrder({
+        ticket: orderTicket,
+        ...(intent?.intentId ? { clientOrderId: intent.intentId } : {}),
+        symbol: pos.symbol,
+        status: 'filled',
+        filledVolume: volToClose,
+        remainingVolume: orderRem,
+        price: exitPrice,
+        magic: pos.magic,
+        time: Math.floor(exitTimeMs / 1000),
       });
       deals.push({
         id: `deal-${dealTicket}`,
@@ -648,10 +922,10 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
         orderTicket,
         positionId: pos.id,
         timeMs: exitTimeMs,
-        symbol: config.symbol,
+        symbol: pos.symbol,
         type: closeType,
         direction: 'out',
-        volume: pos.lots,
+        volume: volToClose,
         price: exitPrice,
         sl: pos.sl,
         tp: pos.tp,
@@ -662,6 +936,20 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
         balance,
         comment,
       });
+      pushHistoryDeal({
+        ticket: dealTicket,
+        orderTicket: pos.id,
+        symbol: pos.symbol,
+        side: closeType,
+        volume: volToClose,
+        price: exitPrice,
+        profit: netPnl,
+        commission: -comm,
+        swap: 0,
+        time: Math.floor(exitTimeMs / 1000),
+        magic: pos.magic,
+        comment,
+      });
 
       if (emitReplay) {
         const sideLabel = pos.side === 'buy' ? 'BUY' : 'SELL';
@@ -669,10 +957,10 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
           ticket: orderTicket,
           openTime: exitTimeMs,
           closeTime: exitTimeMs,
-          symbol: config.symbol,
+          symbol: pos.symbol,
           type: closeType,
-          volumeRequested: pos.lots,
-          volumeFilled: pos.lots,
+          volumeRequested: volToClose,
+          volumeFilled: volToClose,
           price: exitPrice,
           sl: pos.sl,
           tp: pos.tp,
@@ -685,10 +973,10 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
           orderTicket,
           positionId: pos.id,
           time: exitTimeMs,
-          symbol: config.symbol,
+          symbol: pos.symbol,
           type: closeType,
           direction: 'out',
-          volume: pos.lots,
+          volume: volToClose,
           price: exitPrice,
           sl: pos.sl,
           tp: pos.tp,
@@ -711,7 +999,7 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
         frameConnectors.push({
           id: `conn-${pos.id}-${dealTicket}`,
           ticket: pos.id,
-          symbol: config.symbol,
+          symbol: pos.symbol,
           side: sideLabel,
           entryTime: pos.openTimeMs,
           entryPrice: pos.openPrice,
@@ -723,9 +1011,36 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
           time: exitTimeMs,
           level: 'trade',
           source: 'Simulator',
-          message: `Closed #${pos.id} ${sideLabel} ${pos.lots.toFixed(2)} ${config.symbol} @ ${exitPrice.toFixed(spec.digits)} (${comment}) PnL ${netPnl.toFixed(2)}`,
+          message: `Closed #${pos.id} ${sideLabel} ${volToClose.toFixed(2)} ${pos.symbol} @ ${exitPrice.toFixed(spec.digits)} (${comment}) PnL ${netPnl.toFixed(2)}`,
         });
       }
+
+      if (intent) {
+        recordIntentRes(intent, 'filled', exitTimeMs, {
+          ticket: pos.id,
+          dealTicket,
+          filledVol: volToClose,
+          remVol: orderRem,
+          price: exitPrice,
+        });
+      }
+
+      emitTradeEvent(
+        {
+          type: 'close',
+          ...(intent?.intentId ? { intentId: intent.intentId } : {}),
+          dealTicket,
+          ticket: pos.id,
+          symbol: pos.symbol,
+          volume: volToClose,
+          price: exitPrice,
+          profit: netPnl,
+          comment,
+        },
+        exitTimeMs,
+      );
+
+      return { closedLots: volToClose, orderRem, orderTicket, dealTicket };
     };
 
     const openPosition = (
@@ -736,13 +1051,16 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
       tp: number,
       timeMs: number,
       comment: string,
+      symbol = config.symbol,
+      magic = 0,
+      intent?: OrderIntentOutput,
     ) => {
-      const safeLots = Math.max(0.01, Math.min(100, Number.isFinite(lots) && lots > 0 ? lots : 0.1));
+      const safeLots = Math.max(0.01, Math.min(100, Number.isFinite(lots) && lots > 0 ? lots : 0.01));
       const comm = spec.commissionPerLot * safeLots * 0.5;
       balance -= comm;
       totalCommission += comm;
 
-      if (config.marginMode === 'netting') {
+      if (accountMode === 'netting') {
         for (let i = positions.length - 1; i >= 0; i--) {
           if (positions[i].side !== side) {
             const existing = positions.splice(i, 1)[0];
@@ -758,19 +1076,23 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
       const safeTp = Number.isFinite(tp) ? tp : 0;
       positions.push({
         id: posId,
+        symbol,
         side,
         lots: safeLots,
         openPrice: fillPrice,
         openTimeMs: timeMs,
         sl: safeSl,
         tp: safeTp,
+        magic,
+        swap: 0,
+        commission: -comm,
         comment,
       });
       orders.push({
         id: `ord-${orderTicket}`,
         ticket: orderTicket,
         timeMs,
-        symbol: config.symbol,
+        symbol,
         type: side,
         state: 'filled',
         volume: safeLots,
@@ -781,13 +1103,24 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
         fillTimeMs: timeMs,
         comment,
       });
+      pushHistoryOrder({
+        ticket: orderTicket,
+        ...(intent?.intentId ? { clientOrderId: intent.intentId } : {}),
+        symbol,
+        status: 'filled',
+        filledVolume: safeLots,
+        remainingVolume: 0,
+        price: fillPrice,
+        magic,
+        time: Math.floor(timeMs / 1000),
+      });
       deals.push({
         id: `deal-${dealTicket}`,
         ticket: dealTicket,
         orderTicket,
         positionId: posId,
         timeMs,
-        symbol: config.symbol,
+        symbol,
         type: side,
         direction: 'in',
         volume: safeLots,
@@ -801,6 +1134,20 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
         balance,
         comment,
       });
+      pushHistoryDeal({
+        ticket: dealTicket,
+        orderTicket: posId,
+        symbol,
+        side,
+        volume: safeLots,
+        price: fillPrice,
+        profit: 0,
+        commission: -comm,
+        swap: 0,
+        time: Math.floor(timeMs / 1000),
+        magic,
+        comment,
+      });
 
       if (emitReplay) {
         const sideLabel = side === 'buy' ? 'BUY' : 'SELL';
@@ -808,7 +1155,7 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
           ticket: orderTicket,
           openTime: timeMs,
           closeTime: timeMs,
-          symbol: config.symbol,
+          symbol,
           type: side,
           volumeRequested: safeLots,
           volumeFilled: safeLots,
@@ -824,7 +1171,7 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
           orderTicket,
           positionId: posId,
           time: timeMs,
-          symbol: config.symbol,
+          symbol,
           type: side,
           direction: 'in',
           volume: safeLots,
@@ -851,30 +1198,485 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
           time: timeMs,
           level: 'trade',
           source: 'Simulator',
-          message: `Opened #${posId} ${sideLabel} ${safeLots.toFixed(2)} ${config.symbol} @ ${fillPrice.toFixed(spec.digits)} (${comment})`,
+          message: `Opened #${posId} ${sideLabel} ${safeLots.toFixed(2)} ${symbol} @ ${fillPrice.toFixed(spec.digits)} (${comment})`,
         });
       }
+
+      if (intent) {
+        recordIntentRes(intent, 'filled', timeMs, {
+          ticket: posId,
+          dealTicket,
+          filledVol: safeLots,
+          remVol: 0,
+          price: fillPrice,
+        });
+      }
+
+      emitTradeEvent(
+        {
+          type: 'fill',
+          ...(intent?.intentId ? { intentId: intent.intentId } : {}),
+          dealTicket,
+          ticket: posId,
+          symbol,
+          volume: safeLots,
+          price: fillPrice,
+          profit: 0,
+          comment,
+        },
+        timeMs,
+      );
+    };
+
+    const placePendingOrder = (
+      orderType: PendingOrderType,
+      intent: OrderIntentOutput,
+      bidPx: number,
+      askPx: number,
+      execTimeMs: number,
+    ) => {
+      const ticket = ++nextTicket;
+      const sym = intent.symbol || config.symbol;
+      const vol = Math.max(0.01, Math.min(100, intent.volume!));
+      const price = intent.price ?? (orderType.startsWith('buy') ? askPx : bidPx);
+      const sl = Number.isFinite(intent.sl) ? intent.sl! : 0;
+      const tp = Number.isFinite(intent.tp) ? intent.tp! : 0;
+      const magic = Math.trunc(intent.magic ?? defaultBotMagic);
+      const expiration = Math.trunc(intent.expiration ?? 0);
+      const comment = intent.comment || orderType;
+      const setupTime = Math.floor(execTimeMs / 1000);
+      pendingOrders.push({
+        ticket,
+        symbol: sym,
+        type: orderType,
+        volume: vol,
+        price,
+        stopLimitPrice: intent.stopLimitPrice,
+        sl,
+        tp,
+        magic,
+        comment,
+        setupTime,
+        expiration,
+      });
+      orders.push({
+        id: `ord-${ticket}`,
+        ticket,
+        timeMs: execTimeMs,
+        symbol: sym,
+        type: orderType,
+        state: 'placed',
+        volume: vol,
+        filledVolume: 0,
+        price,
+        sl,
+        tp,
+        comment,
+      });
+      pushHistoryOrder({
+        ticket,
+        ...(intent.intentId ? { clientOrderId: intent.intentId } : {}),
+        symbol: sym,
+        status: 'accepted',
+        filledVolume: 0,
+        remainingVolume: vol,
+        price,
+        magic,
+        time: setupTime,
+      });
+      if (emitReplay) {
+        frameOrders.push({
+          ticket,
+          openTime: execTimeMs,
+          symbol: sym,
+          type: orderType,
+          volumeRequested: vol,
+          volumeFilled: 0,
+          price,
+          sl,
+          tp,
+          state: 'placed',
+          comment,
+          digits: spec.digits,
+        });
+      }
+      recordIntentRes(intent, 'accepted', execTimeMs, {
+        ticket,
+        filledVol: 0,
+        remVol: vol,
+        price,
+      });
     };
 
     const drainQueuedAtPrice = (bidPx: number, askPx: number, execTimeMs: number) => {
       while (pendingQueue.length > 0) {
         const queued = pendingQueue.shift()!;
         const intent = queued.intent;
-        if (intent.action === 'close_all' || intent.action === 'close') {
-          while (positions.length > 0) {
-            const p = positions.pop()!;
+        const intentSym = intent.symbol || config.symbol;
+        const intentMagic = Math.trunc(intent.magic ?? defaultBotMagic);
+
+        if (!tradeAllowed) {
+          recordIntentRes(intent, 'rejected', execTimeMs, {
+            code: 'TRADE_DISABLED',
+            reason: 'Trading disabled',
+          });
+          emitTradeEvent(
+            {
+              type: 'reject',
+              ...(intent.intentId ? { intentId: intent.intentId } : {}),
+              symbol: intentSym,
+              volume: intent.volume ?? 0,
+              comment: 'trade_disabled',
+            },
+            execTimeMs,
+          );
+          continue;
+        }
+
+        const requiresVol =
+          intent.action === 'buy'
+          || intent.action === 'sell'
+          || intent.action === 'buy_limit'
+          || intent.action === 'sell_limit'
+          || intent.action === 'buy_stop'
+          || intent.action === 'sell_stop'
+          || intent.action === 'buy_stop_limit'
+          || intent.action === 'sell_stop_limit'
+          || intent.action === 'close_partial';
+
+        if (requiresVol && (intent.volume === undefined || !Number.isFinite(intent.volume) || intent.volume <= 0)) {
+          const rejTicket = ++nextTicket;
+          const rejType: TesterOrderRecord['type'] =
+            intent.action === 'sell' || intent.action.startsWith('sell') ? 'sell' : 'buy';
+          orders.push({
+            id: `ord-${rejTicket}`,
+            ticket: rejTicket,
+            timeMs: execTimeMs,
+            symbol: intentSym,
+            type: rejType,
+            state: 'rejected',
+            volume: 0,
+            filledVolume: 0,
+            price: intent.price ?? 0,
+            sl: intent.sl ?? 0,
+            tp: intent.tp ?? 0,
+            comment: 'INVALID_VOLUME',
+          });
+          pushHistoryOrder({
+            ticket: rejTicket,
+            ...(intent.intentId ? { clientOrderId: intent.intentId } : {}),
+            symbol: intentSym,
+            status: 'rejected',
+            filledVolume: 0,
+            remainingVolume: 0,
+            price: intent.price ?? 0,
+            rejectCode: 'INVALID_VOLUME',
+            rejectReason: 'Invalid non-positive or NaN volume',
+            magic: intentMagic,
+            time: Math.floor(execTimeMs / 1000),
+          });
+          recordIntentRes(intent, 'rejected', execTimeMs, {
+            ticket: rejTicket,
+            code: 'INVALID_VOLUME',
+            reason: 'Invalid non-positive or NaN volume',
+          });
+          emitTradeEvent(
+            {
+              type: 'reject',
+              ...(intent.intentId ? { intentId: intent.intentId } : {}),
+              ticket: rejTicket,
+              symbol: intentSym,
+              volume: 0,
+              comment: 'invalid_volume',
+            },
+            execTimeMs,
+          );
+          continue;
+        }
+
+        if (intent.action === 'close_all') {
+          let closedCount = 0;
+          for (let i = positions.length - 1; i >= 0; i--) {
+            const p = positions[i];
+            if (intent.symbol && p.symbol !== intentSym) continue;
+            if (intent.scope !== 'all' && !isOwnedByBot(p.magic)) continue;
+            positions.splice(i, 1);
             const px = p.side === 'buy' ? bidPx : askPx;
-            closePosition(p, px, execTimeMs, intent.comment || 'Strategy Exit');
+            closePosition(p, px, execTimeMs, intent.comment || 'Strategy Exit', undefined, intent);
+            closedCount++;
+          }
+          recordIntentRes(intent, 'filled', execTimeMs, { filledVol: closedCount });
+        } else if (intent.action === 'close_side') {
+          const targetSide = intent.side;
+          let closedCount = 0;
+          for (let i = positions.length - 1; i >= 0; i--) {
+            const p = positions[i];
+            if (intent.symbol && p.symbol !== intentSym) continue;
+            if (targetSide && p.side !== targetSide) continue;
+            if (intent.magic !== undefined && p.magic !== intent.magic) continue;
+            if (intent.scope !== 'all' && !isOwnedByBot(p.magic)) continue;
+            positions.splice(i, 1);
+            const px = p.side === 'buy' ? bidPx : askPx;
+            closePosition(p, px, execTimeMs, intent.comment || 'Strategy Exit', undefined, intent);
+            closedCount++;
+          }
+          recordIntentRes(intent, closedCount > 0 ? 'filled' : 'rejected', execTimeMs, {
+            filledVol: closedCount > 0 ? closedCount : undefined,
+            code: closedCount > 0 ? undefined : 'NOT_FOUND',
+            reason: closedCount > 0 ? undefined : 'Close side positions not found',
+          });
+        } else if (intent.action === 'close_by') {
+          const t1 = intent.ticketId?.trim() || (intent.ticket !== undefined ? String(intent.ticket) : '');
+          const t2 = intent.counterTicketId?.trim() || '';
+          const i1 = positions.findIndex((p) => String(p.id) === t1);
+          const i2 = positions.findIndex((p) => String(p.id) === t2);
+          if (
+            i1 >= 0
+            && i2 >= 0
+            && i1 !== i2
+            && positions[i1].symbol === positions[i2].symbol
+            && positions[i1].side !== positions[i2].side
+          ) {
+            const p1 = positions[i1];
+            const p2 = positions[i2];
+            const minVol = Math.min(p1.lots, p2.lots);
+            const px1 = p1.side === 'buy' ? bidPx : askPx;
+            const px2 = p2.side === 'buy' ? bidPx : askPx;
+            if (i1 > i2) {
+              if (minVol >= p1.lots - 1e-9) positions.splice(i1, 1);
+              if (minVol >= p2.lots - 1e-9) positions.splice(i2, 1);
+              closePosition(p1, px1, execTimeMs, intent.comment || 'Close By', minVol, intent);
+              closePosition(p2, px2, execTimeMs, intent.comment || 'Close By', minVol);
+            } else {
+              if (minVol >= p2.lots - 1e-9) positions.splice(i2, 1);
+              if (minVol >= p1.lots - 1e-9) positions.splice(i1, 1);
+              closePosition(p2, px2, execTimeMs, intent.comment || 'Close By', minVol, intent);
+              closePosition(p1, px1, execTimeMs, intent.comment || 'Close By', minVol);
+            }
+          } else {
+            recordIntentRes(intent, 'rejected', execTimeMs, {
+              code: 'INVALID_CLOSE_BY',
+              reason: 'Compatible opposing tickets not found',
+            });
+          }
+        } else if (intent.action === 'close' || intent.action === 'close_partial') {
+          const idx = (intent.ticketId !== undefined || intent.ticket !== undefined)
+            ? positions.findIndex((p) => matchTicket(p.id, intent))
+            : positions.findIndex((p) => p.symbol === intentSym && (intent.scope === 'all' || isOwnedByBot(p.magic)));
+          if (idx >= 0) {
+            const p = positions[idx];
+            const reqVol = intent.volume !== undefined && Number.isFinite(intent.volume) && intent.volume > 0
+              ? intent.volume
+              : p.lots;
+            const isFull = reqVol >= p.lots - 1e-9;
+            if (isFull) {
+              positions.splice(idx, 1);
+            }
+            const px = p.side === 'buy' ? bidPx : askPx;
+            closePosition(p, px, execTimeMs, intent.comment || 'Strategy Exit', reqVol, intent);
+          } else {
+            recordIntentRes(intent, 'rejected', execTimeMs, {
+              code: 'NOT_FOUND',
+              reason: 'Close target position not found',
+            });
           }
         } else if (intent.action === 'buy') {
-          openPosition('buy', intent.volume ?? 0.1, askPx, intent.sl ?? 0, intent.tp ?? 0, execTimeMs, intent.comment || 'Buy');
+          openPosition('buy', intent.volume!, askPx, intent.sl ?? 0, intent.tp ?? 0, execTimeMs, intent.comment || 'Buy', intentSym, intentMagic, intent);
         } else if (intent.action === 'sell') {
-          openPosition('sell', intent.volume ?? 0.1, bidPx, intent.sl ?? 0, intent.tp ?? 0, execTimeMs, intent.comment || 'Sell');
-        } else if (intent.action === 'modify') {
-          for (const p of positions) {
-            if (intent.sl !== undefined) p.sl = intent.sl;
-            if (intent.tp !== undefined) p.tp = intent.tp;
+          openPosition('sell', intent.volume!, bidPx, intent.sl ?? 0, intent.tp ?? 0, execTimeMs, intent.comment || 'Sell', intentSym, intentMagic, intent);
+        } else if (
+          intent.action === 'buy_limit' ||
+          intent.action === 'sell_limit' ||
+          intent.action === 'buy_stop' ||
+          intent.action === 'sell_stop' ||
+          intent.action === 'buy_stop_limit' ||
+          intent.action === 'sell_stop_limit'
+        ) {
+          if (intent.price === undefined || !Number.isFinite(intent.price) || intent.price <= 0) {
+            recordIntentRes(intent, 'rejected', execTimeMs, {
+              code: 'INVALID_PRICE',
+              reason: 'Missing valid pending order price',
+            });
+            emitTradeEvent(
+              {
+                type: 'reject',
+                ...(intent.intentId ? { intentId: intent.intentId } : {}),
+                symbol: intentSym,
+                volume: intent.volume ?? 0,
+                comment: 'invalid_price',
+              },
+              execTimeMs,
+            );
+            continue;
           }
+          placePendingOrder(intent.action, intent, bidPx, askPx, execTimeMs);
+        } else if (intent.action === 'modify') {
+          if (intent.ticketId !== undefined || intent.ticket !== undefined) {
+            const p = positions.find((pos) => matchTicket(pos.id, intent));
+            if (p) {
+              if (intent.sl !== undefined) p.sl = intent.sl;
+              if (intent.tp !== undefined) p.tp = intent.tp;
+              recordIntentRes(intent, 'filled', execTimeMs, { ticket: p.id });
+              emitTradeEvent(
+                {
+                  type: 'modify',
+                  ...(intent.intentId ? { intentId: intent.intentId } : {}),
+                  ticket: p.id,
+                  symbol: p.symbol,
+                  volume: p.lots,
+                  price: p.openPrice,
+                  comment: intent.comment,
+                },
+                execTimeMs,
+              );
+            } else {
+              const o = pendingOrders.find((ord) => matchTicket(ord.ticket, intent));
+              if (o) {
+                if (intent.price !== undefined) o.price = intent.price;
+                if (intent.stopLimitPrice !== undefined) o.stopLimitPrice = intent.stopLimitPrice;
+                if (intent.sl !== undefined) o.sl = intent.sl;
+                if (intent.tp !== undefined) o.tp = intent.tp;
+                if (intent.expiration !== undefined) o.expiration = Math.trunc(intent.expiration);
+                recordIntentRes(intent, 'filled', execTimeMs, { ticket: o.ticket });
+                emitTradeEvent(
+                  {
+                    type: 'modify',
+                    ...(intent.intentId ? { intentId: intent.intentId } : {}),
+                    ticket: o.ticket,
+                    symbol: o.symbol,
+                    volume: o.volume,
+                    price: o.price,
+                    comment: intent.comment,
+                  },
+                  execTimeMs,
+                );
+              } else {
+                recordIntentRes(intent, 'rejected', execTimeMs, {
+                  code: 'NOT_FOUND',
+                  reason: 'Modify target ticket not found',
+                });
+              }
+            }
+          } else if (positions.length > 0) {
+            let modified = false;
+            for (const p of positions) {
+              if (intent.symbol && p.symbol !== intentSym) continue;
+              if (intent.scope !== 'all' && !isOwnedByBot(p.magic)) continue;
+              if (intent.sl !== undefined) p.sl = intent.sl;
+              if (intent.tp !== undefined) p.tp = intent.tp;
+              if (!modified) {
+                recordIntentRes(intent, 'filled', execTimeMs, { ticket: p.id });
+                modified = true;
+              }
+              emitTradeEvent(
+                {
+                  type: 'modify',
+                  ...(intent.intentId ? { intentId: intent.intentId } : {}),
+                  ticket: p.id,
+                  symbol: p.symbol,
+                  volume: p.lots,
+                  price: p.openPrice,
+                  comment: intent.comment,
+                },
+                execTimeMs,
+              );
+            }
+          }
+        } else if (intent.action === 'cancel') {
+          const idx = (intent.ticketId !== undefined || intent.ticket !== undefined)
+            ? pendingOrders.findIndex((o) => matchTicket(o.ticket, intent))
+            : pendingOrders.findIndex((o) => (!intent.symbol || o.symbol === intent.symbol) && (intent.scope === 'all' || isOwnedByBot(o.magic)));
+          if (idx >= 0) {
+            const o = pendingOrders.splice(idx, 1)[0];
+            orders.push({
+              id: `ord-${++nextTicket}`,
+              ticket: o.ticket,
+              timeMs: execTimeMs,
+              symbol: o.symbol,
+              type: o.type,
+              state: 'canceled',
+              volume: o.volume,
+              filledVolume: 0,
+              price: o.price,
+              sl: o.sl,
+              tp: o.tp,
+              comment: intent.comment || o.comment,
+            });
+            pushHistoryOrder({
+              ticket: o.ticket,
+              ...(intent.intentId ? { clientOrderId: intent.intentId } : {}),
+              symbol: o.symbol,
+              status: 'canceled',
+              filledVolume: 0,
+              remainingVolume: o.volume,
+              price: o.price,
+              magic: o.magic,
+              time: Math.floor(execTimeMs / 1000),
+            });
+            recordIntentRes(intent, 'canceled', execTimeMs, { ticket: o.ticket });
+            emitTradeEvent(
+              {
+                type: 'cancel',
+                ...(intent.intentId ? { intentId: intent.intentId } : {}),
+                ticket: o.ticket,
+                symbol: o.symbol,
+                volume: o.volume,
+                price: o.price,
+                comment: intent.comment || 'Canceled',
+              },
+              execTimeMs,
+            );
+          } else {
+            recordIntentRes(intent, 'rejected', execTimeMs, {
+              code: 'NOT_FOUND',
+              reason: 'Pending order not found',
+            });
+          }
+        } else if (intent.action === 'cancel_all') {
+          for (let i = pendingOrders.length - 1; i >= 0; i--) {
+            const o = pendingOrders[i];
+            if (intent.symbol && o.symbol !== intentSym) continue;
+            if (intent.scope !== 'all' && !isOwnedByBot(o.magic)) continue;
+            pendingOrders.splice(i, 1);
+            orders.push({
+              id: `ord-${++nextTicket}`,
+              ticket: o.ticket,
+              timeMs: execTimeMs,
+              symbol: o.symbol,
+              type: o.type,
+              state: 'canceled',
+              volume: o.volume,
+              filledVolume: 0,
+              price: o.price,
+              sl: o.sl,
+              tp: o.tp,
+              comment: intent.comment || o.comment,
+            });
+            pushHistoryOrder({
+              ticket: o.ticket,
+              ...(intent.intentId ? { clientOrderId: intent.intentId } : {}),
+              symbol: o.symbol,
+              status: 'canceled',
+              filledVolume: 0,
+              remainingVolume: o.volume,
+              price: o.price,
+              magic: o.magic,
+              time: Math.floor(execTimeMs / 1000),
+            });
+            emitTradeEvent(
+              {
+                type: 'cancel',
+                ...(intent.intentId ? { intentId: intent.intentId } : {}),
+                ticket: o.ticket,
+                symbol: o.symbol,
+                volume: o.volume,
+                price: o.price,
+                comment: intent.comment || 'Canceled',
+              },
+              execTimeMs,
+            );
+          }
+          recordIntentRes(intent, 'canceled', execTimeMs);
         }
       }
     };
@@ -920,13 +1722,109 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
         const tickMid = tick.price;
         const tickBid = tick.bid;
         const tickAsk = tick.ask;
+        const tickSec = Math.floor(tick.timeMs / 1000);
+        markBid = tickBid;
+        markAsk = tickAsk;
+        markMid = tickMid;
         runningHigh = Math.max(runningHigh, tickMid);
         runningLow = Math.min(runningLow, tickMid);
+        lastSnapshotTimeMs = tick.timeMs;
 
         // 1. Zero-lookahead execution of previously queued intents on tick/bar open
         drainQueuedAtPrice(tickBid, tickAsk, tick.timeMs);
 
-        // 2. Intra-bar SL / TP check
+        // 2. Intra-bar pending order expiration / trigger checks
+        for (let oIdx = pendingOrders.length - 1; oIdx >= 0; oIdx--) {
+          const o = pendingOrders[oIdx];
+          if (o.expiration > 0 && tickSec >= o.expiration) {
+            pendingOrders.splice(oIdx, 1);
+            orders.push({
+              id: `ord-${++nextTicket}`,
+              ticket: o.ticket,
+              timeMs: tick.timeMs,
+              symbol: o.symbol,
+              type: o.type,
+              state: 'expired',
+              volume: o.volume,
+              filledVolume: 0,
+              price: o.price,
+              sl: o.sl,
+              tp: o.tp,
+              comment: o.comment,
+            });
+            pushHistoryOrder({
+              ticket: o.ticket,
+              symbol: o.symbol,
+              status: 'expired',
+              filledVolume: 0,
+              remainingVolume: o.volume,
+              price: o.price,
+              magic: o.magic,
+              time: Math.floor(tick.timeMs / 1000),
+            });
+            emitTradeEvent(
+              { type: 'cancel', ticket: o.ticket, symbol: o.symbol, volume: o.volume, price: o.price, comment: 'Expired' },
+              tick.timeMs,
+            );
+            continue;
+          }
+
+          const openPricesMode = config.modelingMode === 'open_prices';
+          if (o.type === 'buy_stop_limit') {
+            const stopTriggered = openPricesMode ? bar.high >= o.price : tickAsk >= o.price;
+            if (stopTriggered) {
+              o.type = 'buy_limit';
+              o.price = o.stopLimitPrice ?? o.price;
+              emitTradeEvent(
+                { type: 'modify', ticket: o.ticket, symbol: o.symbol, volume: o.volume, price: o.price, comment: o.comment },
+                tick.timeMs,
+              );
+              continue;
+            }
+          } else if (o.type === 'sell_stop_limit') {
+            const stopTriggered = openPricesMode ? bar.low <= o.price : tickBid <= o.price;
+            if (stopTriggered) {
+              o.type = 'sell_limit';
+              o.price = o.stopLimitPrice ?? o.price;
+              emitTradeEvent(
+                { type: 'modify', ticket: o.ticket, symbol: o.symbol, volume: o.volume, price: o.price, comment: o.comment },
+                tick.timeMs,
+              );
+              continue;
+            }
+          }
+
+          let fillSide: 'buy' | 'sell' | null = null;
+          let fillPrice = 0;
+          if (o.type === 'buy_limit') {
+            if (openPricesMode ? bar.low <= o.price : tickAsk <= o.price) {
+              fillSide = 'buy';
+              fillPrice = openPricesMode ? Math.min(bar.open, o.price) : tickAsk;
+            }
+          } else if (o.type === 'sell_limit') {
+            if (openPricesMode ? bar.high >= o.price : tickBid >= o.price) {
+              fillSide = 'sell';
+              fillPrice = openPricesMode ? Math.max(bar.open, o.price) : tickBid;
+            }
+          } else if (o.type === 'buy_stop') {
+            if (openPricesMode ? bar.high >= o.price : tickAsk >= o.price) {
+              fillSide = 'buy';
+              fillPrice = openPricesMode ? Math.max(bar.open, o.price) : tickAsk;
+            }
+          } else if (o.type === 'sell_stop') {
+            if (openPricesMode ? bar.low <= o.price : tickBid <= o.price) {
+              fillSide = 'sell';
+              fillPrice = openPricesMode ? Math.min(bar.open, o.price) : tickBid;
+            }
+          }
+
+          if (fillSide) {
+            pendingOrders.splice(oIdx, 1);
+            openPosition(fillSide, o.volume, fillPrice, o.sl, o.tp, tick.timeMs, o.comment, o.symbol, o.magic);
+          }
+        }
+
+        // 2b. Intra-bar SL / TP check
         for (let pIdx = positions.length - 1; pIdx >= 0; pIdx--) {
           const p = positions[pIdx];
           if (config.modelingMode === 'open_prices') {
@@ -960,29 +1858,9 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
           }
         }
 
-        // 3. Update account & position state visible to OrrnnScript account.* / position.*
-        const openPnl = calcUnrealizedPnl(tickBid, tickAsk);
-        const equity = balance + openPnl;
-        const usedMargin = calcUsedMargin(tickMid);
-        const freeMargin = equity - usedMargin;
-        let netPosSize = 0;
-        let weightedEntry = 0;
-        let absLots = 0;
-        for (const p of positions) {
-          netPosSize += p.side === 'buy' ? p.lots : -p.lots;
-          weightedEntry += p.openPrice * p.lots;
-          absLots += p.lots;
-        }
-        vm.setAccountState({
-          balance,
-          equity,
-          freeMargin,
-          margin: usedMargin,
-          positionSize: netPosSize,
-          positionAvgPrice: absLots > 0 ? weightedEntry / absLots : 0,
-          positionPnl: openPnl,
-          positionCount: positions.length,
-        });
+        // 3. Update full M4 account, position, and pending order state visible to OrrnnScript
+        lastSnapshotTimeMs = tick.timeMs;
+        syncVmAccountState(tickBid, tickAsk, tickMid);
 
         // 4. Step OBC1 bytecode VM for this tick (full bar OHLC on final tick)
         const stepInput: BarInput = tick.isBarClosed
@@ -1016,12 +1894,27 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
         for (const intent of vm.drainOrderIntents()) {
           pendingQueue.push({ intent, queuedAtTimeMs: tick.timeMs });
         }
+
+        if (lastTimerSec === null || tickSec - lastTimerSec >= timerIntervalSec) {
+          lastTimerSec = tickSec;
+          syncVmAccountState(tickBid, tickAsk, tickMid);
+          const timerRes = vm.stepTimer(tickSec);
+          if (!timerRes.ok) {
+            throw new Error(timerRes.error ? `${timerRes.error.code}: ${timerRes.error.message}` : `Strategy timer error at bar ${i}`);
+          }
+          for (const intent of vm.drainOrderIntents()) {
+            pendingQueue.push({ intent, queuedAtTimeMs: tick.timeMs });
+          }
+        }
         ticksProcessed++;
       }
 
       // Close out remaining equity/drawdown state on bar close
       const closeBid = bar.bid ?? (bar.close - spreadPrice * 0.5);
       const closeAsk = bar.ask ?? (bar.close + spreadPrice * 0.5);
+      markBid = closeBid;
+      markAsk = closeAsk;
+      markMid = bar.close;
       if (i === bars.length - 1 && positions.length > 0) {
         while (positions.length > 0) {
           const p = positions.pop()!;
@@ -1155,10 +2048,18 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
       const lastTimeMs = lastBar.time * 1000;
       const lastBid = lastBar.bid ?? (lastBar.close - spreadPrice * 0.5);
       const lastAsk = lastBar.ask ?? (lastBar.close + spreadPrice * 0.5);
+      markBid = lastBid;
+      markAsk = lastAsk;
+      markMid = lastBar.close;
       while (positions.length > 0) {
         const p = positions.pop()!;
         closePosition(p, p.side === 'buy' ? lastBid : lastAsk, lastTimeMs, 'End of Test');
       }
+    }
+    syncVmAccountState(markBid, markAsk, markMid);
+    const deinitRes = vm.stepDeinit();
+    if (!deinitRes.ok) {
+      throw new Error(deinitRes.error ? `${deinitRes.error.code}: ${deinitRes.error.message}` : 'Strategy deinit error');
     }
 
     // Aggregate MT5-grade statistics
@@ -1234,7 +2135,7 @@ export async function runStrategyBacktest(req: StrategyBacktestInput): Promise<S
       historyQualityPct: 100,
       barsCount: bars.length,
       ticksCount: ticksProcessed,
-      symbolsCount: 1,
+      symbolsCount: Math.max(1, loadedSymbols.size),
       totalNetProfit,
       grossProfit,
       grossLoss,

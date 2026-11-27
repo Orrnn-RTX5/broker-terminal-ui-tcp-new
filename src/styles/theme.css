@@ -47,6 +47,57 @@
   --orrnn-color-navy:    #311b92;
   --orrnn-color-olive:   #808000;
 
+  /* === Orrnn Script Editor IDE & Syntax Theme (Dark — Near-Black VS Code Palette) === */
+  --orrnn-editor-font:         'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --orrnn-ide-bg:              #0d0f14;
+  --orrnn-ide-sidebar-bg:      #0a0b0f;
+  --orrnn-ide-toolbar-bg:      #12141b;
+  --orrnn-ide-tabbar-bg:       #0e1016;
+  --orrnn-ide-surface-hover:   #1a1d26;
+  --orrnn-ide-border:          #222530;
+  --orrnn-ide-active-row:      #2563eb;
+  --orrnn-ide-active-row-text: #ffffff;
+  --orrnn-ide-cta-bg:          #2563eb;
+  --orrnn-ide-cta-hover:       #1d4ed8;
+  --orrnn-ide-cta-text:        #ffffff;
+  --orrnn-ide-ok:              #4ade80;
+  --orrnn-editor-bg:           #09090B;
+  --orrnn-editor-fg:           #E4E4E7;
+  --orrnn-editor-gutter-bg:    #09090B;
+  --orrnn-editor-line-num:     #71717A;
+  --orrnn-editor-active-line-num: #D4D4D8;
+  --orrnn-editor-line-active:  #18181B;
+  --orrnn-editor-line-error:   #2a1216;
+  --orrnn-editor-selection:    #264F78;
+  --orrnn-editor-selection-inactive: #264F7880;
+  --orrnn-editor-caret:        #FFFFFF;
+  --orrnn-editor-indent-guide: #27272A;
+  --orrnn-editor-active-indent-guide: #3F3F46;
+  --orrnn-editor-border:       #27272A;
+  --orrnn-editor-scrollbar:    #3F3F46;
+  --orrnn-editor-scrollbar-hover: #52525B;
+  --orrnn-editor-widget-bg:    #111114;
+  --orrnn-editor-widget-border: #27272A;
+  --orrnn-editor-match-bracket-bg: #27272A;
+  --orrnn-editor-match-bracket-border: #52525B;
+  --orrnn-syntax-comment:      #71717A;
+  --orrnn-syntax-keyword:      #C792EA;
+  --orrnn-syntax-string:       #98C379;
+  --orrnn-syntax-number:       #E5C07B;
+  --orrnn-syntax-namespace:    #82AAFF;
+  --orrnn-syntax-function:     #82AAFF;
+  --orrnn-syntax-param:        #F07178;
+  --orrnn-syntax-variable:     #E4E4E7;
+  --orrnn-syntax-operator:     #ABB2BF;
+  --orrnn-syntax-type:         #56B6C2;
+  --orrnn-syntax-constant:     #E5C07B;
+  --orrnn-syntax-error:        #EF5350;
+  --orrnn-syntax-warning:      #E5C07B;
+  --orrnn-syntax-plain:        #E4E4E7;
+  --orrnn-syntax-bracket-1:    #E5C07B;
+  --orrnn-syntax-bracket-2:    #C792EA;
+  --orrnn-syntax-bracket-3:    #56B6C2;
+
   /* === Accent — Pure neutral gray (no blue/purple) === */
   --color-primary:        #8a8a8f;
   --color-primary-dim:    #8a8a8f30;
@@ -1402,7 +1453,7 @@ b {
 /* ---- Input and form elements ---- */
 input,
 select,
-textarea {
+textarea:not(.orrnn-code-textarea):not(.inputarea) {
   background-color: var(--bg-secondary) !important;
   color: var(--text-primary) !important;
   border-color: var(--border-primary) !important;
@@ -3194,4 +3245,223 @@ html.rtx-desktop-shell-active.rtx-skin-untitled-light .rtx-trade-table :is(thead
 html.rtx-skin-untitled-light .rtx-trade-table :is(thead th, tbody td):last-child,
 html.rtx-desktop-shell-active.rtx-skin-untitled-light .rtx-trade-table :is(thead th, tbody td):last-child {
   border-right: none !important;
+}
+
+/* === Orrnn Script Editor IDE & Syntax Theme (Light Overrides + Code Surface + Monaco) === */
+.theme-light,
+html.rtx-skin-untitled-light,
+[data-theme="light"] {
+  --orrnn-ide-bg:              #ffffff;
+  --orrnn-ide-sidebar-bg:      #f8fafc;
+  --orrnn-ide-toolbar-bg:      #f1f5f9;
+  --orrnn-ide-tabbar-bg:       #f8fafc;
+  --orrnn-ide-surface-hover:   #e2e8f0;
+  --orrnn-ide-border:          #cbd5e1;
+  --orrnn-ide-active-row:      #2563eb;
+  --orrnn-ide-active-row-text: #ffffff;
+  --orrnn-ide-cta-bg:          #2563eb;
+  --orrnn-ide-cta-hover:       #1d4ed8;
+  --orrnn-ide-cta-text:        #ffffff;
+  --orrnn-ide-ok:              #16a34a;
+  --orrnn-editor-bg:           #FFFFFF;
+  --orrnn-editor-fg:           #18181B;
+  --orrnn-editor-gutter-bg:    #FAFAFA;
+  --orrnn-editor-line-num:     #71717A;
+  --orrnn-editor-active-line-num: #18181B;
+  --orrnn-editor-line-active:  #F4F4F5;
+  --orrnn-editor-line-error:   #FEF2F2;
+  --orrnn-editor-selection:    #ADD6FF;
+  --orrnn-editor-selection-inactive: #ADD6FF80;
+  --orrnn-editor-caret:        #18181B;
+  --orrnn-editor-indent-guide: #E4E4E7;
+  --orrnn-editor-active-indent-guide: #D4D4D8;
+  --orrnn-editor-border:       #E4E4E7;
+  --orrnn-editor-scrollbar:    #D4D4D8;
+  --orrnn-editor-scrollbar-hover: #A1A1AA;
+  --orrnn-editor-widget-bg:    #FAFAFA;
+  --orrnn-editor-widget-border: #E4E4E7;
+  --orrnn-editor-match-bracket-bg: #E4E4E7;
+  --orrnn-editor-match-bracket-border: #A1A1AA;
+  --orrnn-syntax-comment:      #6E7781;
+  --orrnn-syntax-keyword:      #8B3DFF;
+  --orrnn-syntax-string:       #1A7F37;
+  --orrnn-syntax-number:       #9A5B00;
+  --orrnn-syntax-namespace:    #0969DA;
+  --orrnn-syntax-function:     #0969DA;
+  --orrnn-syntax-param:        #CF222E;
+  --orrnn-syntax-variable:     #18181B;
+  --orrnn-syntax-operator:     #4B5563;
+  --orrnn-syntax-type:         #0D7377;
+  --orrnn-syntax-constant:     #9A5B00;
+  --orrnn-syntax-error:        #D32F2F;
+  --orrnn-syntax-warning:      #B45309;
+  --orrnn-syntax-plain:        #18181B;
+  --orrnn-syntax-bracket-1:    #9A5B00;
+  --orrnn-syntax-bracket-2:    #8B3DFF;
+  --orrnn-syntax-bracket-3:    #0D7377;
+}
+
+html:root .rtx-bottom-dock .orrnn-editor-shell {
+  background-color: var(--orrnn-ide-bg) !important;
+  color: var(--text-primary);
+}
+
+.orrnn-code-surface {
+  background-color: var(--orrnn-editor-bg) !important;
+  color: var(--orrnn-editor-fg);
+  border-color: var(--orrnn-editor-border);
+  font-family: var(--orrnn-editor-font);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+.orrnn-code-surface .monaco-editor,
+.orrnn-code-surface .monaco-editor .monaco-editor-background,
+.orrnn-code-surface .monaco-editor .margin {
+  background-color: var(--orrnn-editor-bg) !important;
+}
+
+.orrnn-code-surface .monaco-editor,
+.orrnn-code-surface .monaco-editor .view-lines,
+.orrnn-code-surface .monaco-editor .view-line,
+.orrnn-code-surface .monaco-editor .margin-view-overlays .line-numbers,
+.orrnn-code-surface .monaco-editor .suggest-widget,
+.orrnn-code-surface .monaco-editor .parameter-hints-widget,
+.orrnn-code-surface .monaco-editor .monaco-hover {
+  font-family: var(--orrnn-editor-font) !important;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.orrnn-code-surface .monaco-editor textarea.inputarea,
+html:root .orrnn-code-surface .monaco-editor textarea.inputarea {
+  background: transparent !important;
+  background-color: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+
+.orrnn-code-surface .monaco-editor .monaco-scrollable-element > .scrollbar > .slider {
+  background: var(--orrnn-editor-scrollbar) !important;
+  border-radius: 9999px;
+}
+
+.orrnn-code-surface .monaco-editor .monaco-scrollable-element > .scrollbar > .slider:hover,
+.orrnn-code-surface .monaco-editor .monaco-scrollable-element > .scrollbar > .slider.active {
+  background: var(--orrnn-editor-scrollbar-hover) !important;
+}
+
+.orrnn-code-surface .monaco-editor .suggest-widget,
+.orrnn-code-surface .monaco-editor .parameter-hints-widget,
+.orrnn-code-surface .monaco-editor .monaco-hover {
+  background-color: var(--orrnn-editor-widget-bg) !important;
+  border-color: var(--orrnn-editor-widget-border) !important;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 38%);
+}
+
+.orrnn-code-corner-panel {
+  background-color: var(--orrnn-editor-widget-bg);
+  border-color: var(--orrnn-editor-border);
+  color: var(--orrnn-editor-fg);
+}
+
+.orrnn-code-gutter {
+  background-color: var(--orrnn-editor-gutter-bg) !important;
+  color: var(--orrnn-editor-line-num);
+  border-color: var(--orrnn-editor-border) !important;
+  font-family: var(--orrnn-editor-font) !important;
+  font-size: var(--orrnn-editor-font-size, 13px) !important;
+  line-height: var(--orrnn-editor-line-height, 20px) !important;
+  font-weight: 400 !important;
+}
+
+.orrnn-code-layer {
+  font-family: var(--orrnn-editor-font) !important;
+  font-size: var(--orrnn-editor-font-size, 13px) !important;
+  line-height: var(--orrnn-editor-line-height, 20px) !important;
+  font-weight: 400 !important;
+  tab-size: 4;
+  -moz-tab-size: 4;
+  white-space: pre !important;
+  word-wrap: normal;
+  overflow-wrap: normal;
+  letter-spacing: 0 !important;
+  font-variant-ligatures: var(--orrnn-editor-ligatures, none);
+}
+
+html:root body textarea.orrnn-code-textarea {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  caret-color: var(--orrnn-editor-caret) !important;
+  background: transparent !important;
+  background-color: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  font-family: var(--orrnn-editor-font) !important;
+  font-size: var(--orrnn-editor-font-size, 13px) !important;
+  line-height: var(--orrnn-editor-line-height, 20px) !important;
+  font-weight: 400 !important;
+}
+
+html:root body textarea.orrnn-code-textarea::selection {
+  background-color: var(--orrnn-editor-selection) !important;
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+}
+
+.orrnn-code-line {
+  height: var(--orrnn-editor-line-height, 20px);
+  min-height: var(--orrnn-editor-line-height, 20px);
+}
+
+.orrnn-code-line--active {
+  background-color: var(--orrnn-editor-line-active);
+}
+
+.orrnn-code-line--error {
+  background-color: var(--orrnn-editor-line-error);
+}
+
+.orrnn-tok-comment {
+  color: var(--orrnn-syntax-comment);
+  font-style: italic;
+}
+
+.orrnn-tok-keyword {
+  color: var(--orrnn-syntax-keyword);
+}
+
+.orrnn-tok-string {
+  color: var(--orrnn-syntax-string);
+}
+
+.orrnn-tok-number {
+  color: var(--orrnn-syntax-number);
+}
+
+.orrnn-tok-namespace {
+  color: var(--orrnn-syntax-namespace);
+}
+
+.orrnn-tok-function {
+  color: var(--orrnn-syntax-function);
+}
+
+.orrnn-tok-param {
+  color: var(--orrnn-syntax-param);
+}
+
+.orrnn-tok-operator {
+  color: var(--orrnn-syntax-operator);
+}
+
+.orrnn-tok-plain {
+  color: var(--orrnn-syntax-variable);
+}
+
+.orrnn-tok-error {
+  text-decoration: underline wavy var(--orrnn-syntax-error);
+  text-underline-offset: 3px;
 }

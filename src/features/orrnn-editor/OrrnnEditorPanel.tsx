@@ -5,11 +5,12 @@ import {
   AlertCircle,
   AlertTriangle,
   Bot,
-  CheckCircle2,
+  Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   ClipboardCopy,
-  Code2,
+  Cloud,
   Copy,
   CornerDownRight,
   FileCode2,
@@ -17,12 +18,14 @@ import {
   Layers,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   Play,
   Plus,
   RefreshCw,
   Save,
   SlidersHorizontal,
   Trash2,
+  X,
 } from 'lucide-react';
 import { ContextMenu, type ContextMenuItemConfig } from '../../components/ui/ContextMenu';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
@@ -71,6 +74,8 @@ import {
   type LocalOrrnnScriptEntry,
 } from './orrnnLocalStorage';
 import { signRx5PackageBytes } from './orrnnRx5Sign';
+import { tokenizeOrrnnLines } from './orrnnSyntaxHighlight';
+import { OrrnnMonacoEditor, type OrrnnMonacoJumpTarget } from './OrrnnMonacoEditor';
 import type {
   BarInput,
   CompileResult,
@@ -382,11 +387,14 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
+  const highlightRef = useRef<HTMLDivElement>(null);
   const editorColumnRef = useRef<HTMLDivElement>(null);
   const diagContainerRef = useRef<HTMLDivElement>(null);
   const diagListRef = useRef<HTMLDivElement>(null);
   const copyFeedbackTimerRef = useRef<number | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const newMenuRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
   const dirtyScriptIdsRef = useRef<Set<string>>(new Set());
@@ -409,6 +417,16 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
     diagnostic: OrrnnDiagnostic | null;
     selectedText: string;
   } | null>(null);
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [cursorLine, setCursorLine] = useState(1);
+  const [cursorCol, setCursorCol] = useState(1);
+  const [monacoJumpTarget, setMonacoJumpTarget] = useState<OrrnnMonacoJumpTarget | null>(null);
+  const monacoJumpNonceRef = useRef(1);
+  const [openTabIds, setOpenTabIds] = useState<string[]>(() => (activeId ? [activeId] : []));
+  const [explorerBotsOpen, setExplorerBotsOpen] = useState(true);
+  const [explorerIndsOpen, setExplorerIndsOpen] = useState(true);
+  const [diagTab, setDiagTab] = useState<'problems' | 'output'>('problems');
 
   useEffect(() => {
     return () => {
@@ -423,7 +441,45 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
   useEffect(() => {
     setSelectedDiagIndex(null);
     setDiagContextMenu(null);
+    setCursorLine(1);
+    setCursorCol(1);
+    if (activeId) {
+      setOpenTabIds((prev) => (prev.includes(activeId) ? prev : [...prev, activeId]));
+    }
+    if (highlightRef.current) {
+      highlightRef.current.style.transform = 'translate3d(0px, 0px, 0)';
+    }
+    if (gutterRef.current) {
+      gutterRef.current.scrollTop = 0;
+    }
   }, [activeId]);
+
+  useEffect(() => {
+    const validIds = new Set(scripts.map((s) => s.scriptId));
+    setOpenTabIds((prev) => {
+      const filtered = prev.filter((id) => validIds.has(id));
+      if (activeId && validIds.has(activeId) && !filtered.includes(activeId)) {
+        filtered.push(activeId);
+      }
+      if (filtered.length === 0 && scripts[0]) {
+        filtered.push(scripts[0].scriptId);
+      }
+      return filtered.length === prev.length && filtered.every((id, i) => id === prev[i]) ? prev : filtered;
+    });
+  }, [activeId, scripts]);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (newMenuRef.current && !newMenuRef.current.contains(e.target as Node)) {
+        setNewMenuOpen(false);
+      }
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   useEffect(() => {
     if (!syncService) return undefined;
@@ -607,8 +663,8 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
     );
   }, [activeScript, chartIndicators, symbol]);
 
-  const lineCount = useMemo(
-    () => Math.max(1, (activeScript?.source ?? '').split('\n').length),
+  const syntaxLines = useMemo(
+    () => tokenizeOrrnnLines(activeScript?.source ?? ''),
     [activeScript?.source],
   );
 
@@ -988,6 +1044,16 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
     }
   }, [activeChartInstance, indicatorHost]);
 
+  /** Unified "Add to Chart" — auto-routes: indicator → overlay, algo → local bot execution */
+  const handleAddToChart = useCallback(async () => {
+    if (!activeScript) return;
+    if (activeScriptMode === 'algo') {
+      await handleRunLocalBot();
+    } else {
+      await handleApplyToChart();
+    }
+  }, [activeScript, activeScriptMode, handleRunLocalBot, handleApplyToChart]);
+
   const handleDeleteScript = async (scriptId: string) => {
     if (scripts.length <= 1) return;
     const target = scripts.find((item) => item.scriptId === scriptId);
@@ -1008,8 +1074,16 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
 
   const jumpToDiagnostic = useCallback(
     (diag: OrrnnDiagnostic) => {
+      if (!activeScript) return;
+      const line = Math.max(1, diag.line);
+      const column = Math.max(1, diag.column);
+      monacoJumpNonceRef.current += 1;
+      setMonacoJumpTarget({ line, column, nonce: monacoJumpNonceRef.current });
+      setCursorLine(line);
+      setCursorCol(column);
+
       const el = textareaRef.current;
-      if (!el || !activeScript) return;
+      if (!el) return;
       const lines = activeScript.source.split('\n');
       let offset = 0;
       for (let i = 0; i < Math.min(diag.line - 1, lines.length); i++) {
@@ -1024,6 +1098,17 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
 
   const syncAutocompleteFromCursor = useCallback(
     (source: string, cursorPos: number, forceOpen = false) => {
+      let line = 1;
+      let lastNewlineIdx = -1;
+      const limit = Math.min(cursorPos, source.length);
+      for (let i = 0; i < limit; i++) {
+        if (source.charCodeAt(i) === 10) {
+          line += 1;
+          lastNewlineIdx = i;
+        }
+      }
+      setCursorLine(line);
+      setCursorCol(Math.max(1, limit - lastNewlineIdx));
       const ctx = extractCursorTokenContext(source, cursorPos);
       setHoverApiEntry(ctx.callEntry);
       const isNamespacePrefix = ctx.token.includes('.') && /^[a-z][a-z0-9_.]*$/i.test(ctx.token);
@@ -1099,11 +1184,11 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
       e.preventDefault();
       const start = target.selectionStart;
       const end = target.selectionEnd;
-      const nextSource = `${target.value.slice(0, start)}  ${target.value.slice(end)}`;
+      const nextSource = `${target.value.slice(0, start)}    ${target.value.slice(end)}`;
       if (activeScript) dirtyScriptIdsRef.current.add(activeScript.scriptId);
       updateActiveScript({ source: nextSource, lastCompile: null, synced: false });
       requestAnimationFrame(() => {
-        target.selectionStart = target.selectionEnd = start + 2;
+        target.selectionStart = target.selectionEnd = start + 4;
       });
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
@@ -1116,6 +1201,15 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
 
   const diagnostics = activeScript?.lastCompile?.diagnostics ?? [];
   const compiledManifest = activeScript?.lastCompile?.manifest ?? null;
+  const errorLineSet = useMemo(() => {
+    const set = new Set<number>();
+    for (const diag of diagnostics) {
+      if (diag.severity === 'error' && diag.line > 0) {
+        set.add(diag.line);
+      }
+    }
+    return set;
+  }, [diagnostics]);
 
   const flashCopyFeedback = useCallback((msg: string) => {
     setCopyFeedback(msg);
@@ -1494,32 +1588,163 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
     [activeScript, strategyPropsForceKey, symbol, timeframe],
   );
 
+  const groupedScripts = useMemo(() => {
+    const bots: EditorScriptItem[] = [];
+    const indicators: EditorScriptItem[] = [];
+    for (const item of scripts) {
+      const mode = item.lastCompile?.manifest?.mode ?? inferEditorScriptMode(item.source, 'indicator');
+      if (mode === 'algo') bots.push(item);
+      else indicators.push(item);
+    }
+    return { bots, indicators };
+  }, [scripts]);
+
+  const openTabs = useMemo(
+    () =>
+      openTabIds
+        .map((id) => scripts.find((s) => s.scriptId === id))
+        .filter((s): s is EditorScriptItem => Boolean(s)),
+    [openTabIds, scripts],
+  );
+
+  const renderExplorerRow = (item: EditorScriptItem) => {
+    const isSelected = item.scriptId === activeScript?.scriptId;
+    const errCount = item.lastCompile?.ok === false ? (item.lastCompile.diagnostics?.length ?? 0) : 0;
+    const itemAttached =
+      localAttachedBots.some((b) => b.scriptId === item.scriptId) ||
+      chartIndicators.some((c) => c.scriptId === item.scriptId);
+    return (
+      <div
+        key={item.scriptId}
+        className={`group flex items-center justify-between gap-1.5 rounded-[var(--radius-sm)] mx-1 px-2 py-1 text-[11px] cursor-pointer ${
+          isSelected
+            ? 'bg-[var(--orrnn-ide-active-row)] text-[var(--orrnn-ide-active-row-text)] font-medium'
+            : 'text-[var(--text-secondary)] hover:bg-[var(--orrnn-ide-surface-hover)] hover:text-[var(--text-primary)]'
+        }`}
+        onClick={() => setActiveId(item.scriptId)}
+      >
+        <span className="truncate">{item.name}</span>
+        <span className="flex shrink-0 items-center gap-1">
+          {errCount > 0 && (
+            <span
+              className={`text-[10px] font-semibold ${
+                isSelected ? 'text-[var(--orrnn-ide-active-row-text)]' : 'text-[var(--color-loss)]'
+              }`}
+              style={{ fontFamily: 'var(--font-mono)' }}
+            >
+              {errCount}
+            </span>
+          )}
+          {itemAttached && errCount === 0 && (
+            <span
+              className="h-1.5 w-1.5 rounded-full bg-[var(--orrnn-ide-ok)]"
+              title={tr('Active on chart')}
+            />
+          )}
+          {scripts.length > 1 && (
+            <button
+              type="button"
+              aria-label={tr(`Delete ${item.name}`)}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleDeleteScript(item.scriptId);
+              }}
+              className={`opacity-0 group-hover:opacity-100 ${
+                isSelected
+                  ? 'text-[var(--orrnn-ide-active-row-text)] hover:opacity-80'
+                  : 'text-[var(--text-tertiary)] hover:text-[var(--color-loss)]'
+              }`}
+            >
+              <Trash2 className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
+        </span>
+      </div>
+    );
+  };
+
   return (
     <div
       data-testid="orrnn-editor-panel"
       style={{ fontFamily: 'var(--font-sans)' }}
-      className="flex h-full min-h-0 w-full flex-col bg-[var(--bg-secondary)] text-[var(--text-primary)] select-none"
+      className="orrnn-editor-shell flex h-full min-h-0 w-full flex-col bg-[var(--orrnn-ide-bg)] text-[var(--text-primary)] select-none"
     >
-      {/* Top IDE Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-primary)] bg-[var(--bg-tertiary)] px-3 py-1.5">
+      {/* Top IDE Toolbar — 3 Groups: Identity + New | Compile / Save / Inputs / More | Add to Chart + Deploy 24/7 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--orrnn-ide-border)] bg-[var(--orrnn-ide-toolbar-bg)] px-2.5 py-1.5">
+        {/* Group 1: Mode badge + Script name + .orrnn + New dropdown */}
         <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-info-dim)] bg-[var(--color-info-dim)] text-[var(--color-info)]">
-            <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+          <span
+            className={`inline-flex h-6 shrink-0 items-center justify-center rounded-[var(--radius-sm)] px-1.5 text-[10px] font-semibold uppercase tracking-wide ${
+              activeScriptMode === 'algo'
+                ? 'bg-[var(--orrnn-ide-cta-bg)] text-[var(--orrnn-ide-cta-text)]'
+                : 'border border-[var(--color-profit-dim)] bg-[var(--color-profit-dimmer)] text-[var(--color-profit)]'
+            }`}
+          >
+            {activeScriptMode === 'algo' ? tr('BOT') : tr('IND')}
           </span>
-          <input
-            type="text"
-            aria-label={tr('Script name')}
-            value={activeScript?.name ?? ''}
-            onChange={(e) => {
-              if (activeScript) dirtyScriptIdsRef.current.add(activeScript.scriptId);
-              updateActiveScript({ name: e.currentTarget.value, synced: false });
-            }}
-            className="h-7 w-48 min-w-0 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-elevated)] px-2 text-[12px] font-medium text-[var(--text-primary)] focus:border-[var(--color-info)] focus:outline-none"
-          />
+          <div className="flex items-center gap-1 min-w-0">
+            <input
+              type="text"
+              aria-label={tr('Script name')}
+              value={activeScript?.name ?? ''}
+              onChange={(e) => {
+                if (activeScript) dirtyScriptIdsRef.current.add(activeScript.scriptId);
+                updateActiveScript({ name: e.currentTarget.value, synced: false });
+              }}
+              className="h-7 w-40 min-w-0 rounded-[var(--radius-sm)] border border-transparent bg-transparent px-1.5 text-[12px] font-semibold text-[var(--text-primary)] hover:border-[var(--orrnn-ide-border)] focus:border-[var(--color-info)] focus:bg-[var(--orrnn-editor-bg)] focus:outline-none"
+            />
+            <span className="hidden text-[11px] text-[var(--text-tertiary)] sm:inline" style={{ fontFamily: 'var(--font-mono)' }}>
+              .orrnn
+            </span>
+          </div>
+
+          {/* + New ▾ dropdown */}
+          <div ref={newMenuRef} className="relative">
+            <button
+              type="button"
+              data-testid="orrnn-new-menu-btn"
+              aria-haspopup="menu"
+              aria-expanded={newMenuOpen}
+              onClick={() => { setNewMenuOpen((v) => !v); setMoreMenuOpen(false); }}
+              className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--orrnn-ide-border)] bg-[var(--orrnn-ide-surface-hover)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-tertiary)]"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              {tr('New')}
+              <ChevronDown className="h-3 w-3 text-[var(--text-tertiary)]" aria-hidden="true" />
+            </button>
+            {newMenuOpen && (
+              <div className="absolute left-0 top-8 z-20 w-52 rounded-[var(--radius-md)] border border-[var(--orrnn-ide-border)] bg-[var(--bg-elevated)] py-1 text-[11px] shadow-[var(--shadow-lg)]">
+                <button
+                  type="button"
+                  onClick={() => { handleCreateScript(); setNewMenuOpen(false); }}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--orrnn-ide-surface-hover)]"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <FileCode2 className="h-3.5 w-3.5 text-[var(--color-profit)]" aria-hidden="true" />
+                    {tr('New Indicator')}
+                  </span>
+                  <span className="text-[var(--text-tertiary)]" style={{ fontFamily: 'var(--font-mono)' }}>.orrnn</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="orrnn-new-bot-btn"
+                  onClick={() => { handleCreateBot(); setNewMenuOpen(false); }}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--orrnn-ide-surface-hover)]"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Bot className="h-3.5 w-3.5 text-[var(--color-info)]" aria-hidden="true" />
+                    {tr('New Trading Bot')}
+                  </span>
+                  <span className="text-[var(--text-tertiary)]" style={{ fontFamily: 'var(--font-mono)' }}>.orrnn</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           {compiledManifest && (
-            <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+            <span className="hidden items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--orrnn-ide-border)] bg-[var(--orrnn-ide-sidebar-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] md:inline-flex">
               <Layers className="h-3 w-3" aria-hidden="true" />
-              {compiledManifest.mode} · {compiledManifest.overlay ? tr('Overlay (Pane 0)') : tr('Sub-Pane')}
+              {compiledManifest.overlay ? tr('Overlay') : tr('Sub-Pane')}
             </span>
           )}
           {activeLocalBot && (
@@ -1539,36 +1764,19 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        {/* Group 2: Compile | Save | Inputs | ⋯ */}
+        <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={handleCreateScript}
-            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-tertiary)]"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            {tr('New')}
-          </button>
-
-          <button
-            type="button"
-            data-testid="orrnn-new-bot-btn"
-            onClick={handleCreateBot}
-            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-tertiary)]"
-          >
-            <Bot className="h-3.5 w-3.5 text-[var(--color-info)]" aria-hidden="true" />
-            {tr('New Bot')}
-          </button>
-
-          <button
-            type="button"
+            title={tr('Compile script (F7)')}
             onClick={() => void runCompile()}
             disabled={isCompiling}
-            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-info)] bg-[var(--color-info-dim)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-quaternary)] disabled:opacity-50"
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--orrnn-ide-surface-hover)] disabled:opacity-50"
           >
             {isCompiling ? (
-              <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--color-info)]" aria-hidden="true" />
             ) : (
-              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--color-info)]" aria-hidden="true" />
+              <Check className="h-3.5 w-3.5 text-[var(--color-info)]" aria-hidden="true" />
             )}
             {tr('Compile')}
           </button>
@@ -1579,29 +1787,10 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
             title={tr('Compile & Save .orrnn + .rx5 locally (Ctrl+S)')}
             onClick={() => void handleSaveSync()}
             disabled={isSyncing}
-            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-tertiary)] disabled:opacity-50"
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--orrnn-ide-surface-hover)] disabled:opacity-50"
           >
-            <Save className="h-3.5 w-3.5" aria-hidden="true" />
-            {tr('Save Local')}
-          </button>
-
-          <button
-            type="button"
-            data-testid="orrnn-data-folder-btn"
-            title={tr('Open local Orrnn data folder')}
-            onClick={() => {
-              void openLocalDataFolder(folderForScriptMode(activeScriptMode)).then((res) => {
-                if (res?.message) {
-                  setStatusMessage(res.message);
-                } else if (res?.path) {
-                  setStatusMessage(`Local data folder: ${res.path}`);
-                }
-              });
-            }}
-            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-tertiary)]"
-          >
-            <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-            {tr('Data Folder')}
+            <Save className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+            {tr('Save')}
           </button>
 
           <button
@@ -1618,162 +1807,267 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
                 }
               }
             }}
-            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-tertiary)]"
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--orrnn-ide-surface-hover)]"
           >
-            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
             {tr('Inputs')}
           </button>
 
+          {/* ⋯ Overflow menu */}
+          <div ref={moreMenuRef} className="relative">
+            <button
+              type="button"
+              data-testid="orrnn-more-menu-btn"
+              aria-haspopup="menu"
+              aria-expanded={moreMenuOpen}
+              title={tr('More actions')}
+              onClick={() => { setMoreMenuOpen((v) => !v); setNewMenuOpen(false); }}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--orrnn-ide-surface-hover)] hover:text-[var(--text-primary)]"
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            {moreMenuOpen && (
+              <div className="absolute right-0 top-8 z-20 w-48 rounded-[var(--radius-md)] border border-[var(--orrnn-ide-border)] bg-[var(--bg-elevated)] py-1 text-[11px] shadow-[var(--shadow-lg)]">
+                <button
+                  type="button"
+                  data-testid="orrnn-data-folder-btn"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    void openLocalDataFolder(folderForScriptMode(activeScriptMode)).then((res) => {
+                      if (res?.message) {
+                        setStatusMessage(res.message);
+                      } else if (res?.path) {
+                        setStatusMessage(`Local data folder: ${res.path}`);
+                      }
+                    });
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--orrnn-ide-surface-hover)]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-[var(--text-tertiary)]" aria-hidden="true" />
+                  {tr('Open Data Folder')}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Group 3: Add to Chart CTA | Remove | Deploy 24/7 (algo only) */}
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => void handleApplyToChart()}
-            disabled={isApplying}
-            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-profit)] bg-[var(--color-profit-dimmer)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-quaternary)] disabled:opacity-50"
+            data-testid="orrnn-add-to-chart-btn"
+            onClick={() => void handleAddToChart()}
+            disabled={isApplying || isAttachingLocal}
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--orrnn-ide-cta-bg)] px-2.5 text-[11px] font-semibold text-[var(--orrnn-ide-cta-text)] hover:bg-[var(--orrnn-ide-cta-hover)] disabled:opacity-50"
           >
-            <Play className="h-3.5 w-3.5 text-[var(--color-profit)]" aria-hidden="true" />
-            {tr('Apply to Chart')}
+            {(isApplying || isAttachingLocal) ? (
+              <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+            )}
+            {(activeChartInstance || activeLocalBot) ? tr('Update on Chart') : tr('Add to Chart')}
           </button>
 
-          <button
-            type="button"
-            data-testid="orrnn-remove-chart-btn"
-            onClick={() => void handleRemoveFromChart()}
-            disabled={!activeChartInstance || isRemovingFromChart}
-            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-loss)] bg-[var(--color-loss-dimmer)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-quaternary)] disabled:opacity-40"
-          >
-            <Trash2 className="h-3.5 w-3.5 text-[var(--color-loss)]" aria-hidden="true" />
-            {tr('Remove from Chart')}
-          </button>
+          {(activeChartInstance || activeLocalBot) && (
+            <button
+              type="button"
+              data-testid="orrnn-remove-chart-btn"
+              title={tr('Remove from chart')}
+              onClick={() => void handleRemoveFromChart()}
+              disabled={isRemovingFromChart}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--color-loss)] bg-[var(--color-loss-dimmer)] text-[var(--color-loss)] hover:bg-[var(--orrnn-ide-surface-hover)] disabled:opacity-40"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
 
           {activeScriptMode === 'algo' && (
             <button
               type="button"
-              data-testid="orrnn-run-local-btn"
-              title={tr('Run signed .rx5 locally on active chart (chart mode, zero server upload)')}
-              onClick={() => void handleRunLocalBot()}
-              disabled={isAttachingLocal}
-              className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-profit)] bg-[var(--color-profit-dimmer)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-quaternary)] disabled:opacity-50"
+              data-testid="orrnn-deploy-bot-btn"
+              title={tr('Upload signed .rx5 to 24/7 server runner (rtx5-algo)')}
+              onClick={() => void handleDeployBot()}
+              disabled={isDeployingBot}
+              className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-warning)] bg-[var(--color-warning-dim)] px-2.5 text-[11px] font-semibold text-[var(--color-warning)] hover:bg-[var(--orrnn-ide-surface-hover)] disabled:opacity-50"
             >
-              {isAttachingLocal ? (
-                <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--color-profit)]" aria-hidden="true" />
+              {isDeployingBot ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <Play className="h-3.5 w-3.5 text-[var(--color-profit)]" aria-hidden="true" />
+                <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              {tr('Run Local (Chart)')}
+              {tr('Deploy 24/7')}
             </button>
           )}
-
-          <button
-            type="button"
-            data-testid="orrnn-deploy-bot-btn"
-            title={tr('Optional: Upload signed .rx5 to 24/7 server runner (rtx5-algo)')}
-            onClick={() => void handleDeployBot()}
-            disabled={isDeployingBot}
-            className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-warning)] bg-[var(--color-warning-dim)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-quaternary)] disabled:opacity-50"
-          >
-            {isDeployingBot ? (
-              <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--color-warning)]" aria-hidden="true" />
-            ) : (
-              <Bot className="h-3.5 w-3.5 text-[var(--color-warning)]" aria-hidden="true" />
-            )}
-            {tr('Deploy 24/7')}
-          </button>
         </div>
       </div>
 
-      {/* Main Split: Script Explorer + Monospace Editor */}
+      {/* Main Split: Explorer Sidebar + Tabs/Editor/Problems */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Left Script List */}
-        <aside className="flex w-48 shrink-0 flex-col border-r border-[var(--border-primary)] bg-[var(--bg-secondary)]">
-          <div className="border-b border-[var(--border-primary)] bg-[var(--bg-tertiary)] px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-            {tr('Orrnn Scripts (.orrnn)')}
+        {/* Left Grouped Explorer */}
+        <aside className="flex w-48 shrink-0 flex-col border-r border-[var(--orrnn-ide-border)] bg-[var(--orrnn-ide-sidebar-bg)]">
+          <div className="flex items-center justify-between border-b border-[var(--orrnn-ide-border)] px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+            <span>{tr('Explorer')}</span>
+            <span className="text-[var(--text-tertiary)]" style={{ fontFamily: 'var(--font-mono)' }}>{scripts.length}</span>
           </div>
-          <div className="flex-1 overflow-y-auto py-1">
-            {scripts.map((item) => {
-              const isSelected = item.scriptId === activeScript?.scriptId;
-              return (
-                <div
-                  key={item.scriptId}
-                  className={`group flex items-center justify-between gap-1 px-2.5 py-1.5 text-[11px] cursor-pointer border-l-2 ${
-                    isSelected
-                      ? 'border-[var(--color-info)] bg-[var(--bg-quaternary)] text-[var(--text-primary)] font-medium'
-                      : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]'
-                  }`}
-                  onClick={() => setActiveId(item.scriptId)}
+          <div className="flex-1 overflow-y-auto py-1.5 space-y-2">
+            {groupedScripts.bots.length > 0 && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setExplorerBotsOpen((v) => !v)}
+                  className="flex w-full items-center justify-between px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--color-info)]" aria-hidden="true" />
-                    <span className="truncate">{item.name}</span>
+                  <span className="flex items-center gap-1">
+                    {explorerBotsOpen ? (
+                      <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    {tr('Bots (Algos)')}
                   </span>
-                  {scripts.length > 1 && (
-                    <button
-                      type="button"
-                      aria-label={tr(`Delete ${item.name}`)}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleDeleteScript(item.scriptId);
-                      }}
-                      className="opacity-0 group-hover:opacity-100 text-[var(--text-tertiary)] hover:text-[var(--color-loss)]"
-                    >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
-                    </button>
+                  <span className="text-[var(--color-info)]" style={{ fontFamily: 'var(--font-mono)' }}>
+                    {groupedScripts.bots.length}
+                  </span>
+                </button>
+                {explorerBotsOpen && (
+                  <div className="mt-0.5 space-y-0.5">
+                    {groupedScripts.bots.map(renderExplorerRow)}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div>
+              <button
+                type="button"
+                onClick={() => setExplorerIndsOpen((v) => !v)}
+                className="flex w-full items-center justify-between px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <span className="flex items-center gap-1">
+                  {explorerIndsOpen ? (
+                    <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3" aria-hidden="true" />
                   )}
+                  {tr('Indicators')}
+                </span>
+                <span className="text-[var(--color-info)]" style={{ fontFamily: 'var(--font-mono)' }}>
+                  {groupedScripts.indicators.length}
+                </span>
+              </button>
+              {explorerIndsOpen && (
+                <div className="mt-0.5 space-y-0.5">
+                  {groupedScripts.indicators.map(renderExplorerRow)}
                 </div>
-              );
-            })}
+              )}
+            </div>
           </div>
         </aside>
 
-        {/* Code Editor + Diagnostics */}
-        <div ref={editorColumnRef} className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="relative flex min-h-0 flex-1 overflow-hidden bg-[var(--bg-primary)]">
+        {/* Open Tabs + Code Editor + Problems/Output */}
+        <div ref={editorColumnRef} className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--orrnn-editor-bg)]">
+          {/* Open Script Tabs Strip */}
+          {openTabs.length > 0 && (
             <div
-              ref={gutterRef}
-              aria-hidden="true"
-              style={{ fontFamily: 'var(--font-mono)' }}
-              className="w-10 shrink-0 overflow-hidden border-r border-[var(--border-primary)] bg-[var(--bg-secondary)] py-2 pr-2 text-right text-[11px] leading-[18px] text-[var(--text-tertiary)] select-none"
+              role="tablist"
+              aria-label={tr('Open scripts')}
+              className="no-scrollbar flex shrink-0 items-center overflow-x-auto border-b border-[var(--orrnn-ide-border)] bg-[var(--orrnn-ide-tabbar-bg)] text-[11px]"
             >
-              {Array.from({ length: lineCount }, (_, idx) => (
-                <div key={idx}>{idx + 1}</div>
-              ))}
+              {openTabs.map((tab) => {
+                const isActiveTab = tab.scriptId === activeScript?.scriptId;
+                const tabErrCount = tab.lastCompile?.ok === false ? (tab.lastCompile.diagnostics?.length ?? 0) : 0;
+                const tabMode = tab.lastCompile?.manifest?.mode ?? inferEditorScriptMode(tab.source, 'indicator');
+                return (
+                  <div
+                    key={tab.scriptId}
+                    role="tab"
+                    aria-selected={isActiveTab}
+                    onClick={() => setActiveId(tab.scriptId)}
+                    className={`group flex shrink-0 cursor-pointer items-center gap-1.5 border-r border-[var(--orrnn-ide-border)] px-3 py-1.5 ${
+                      isActiveTab
+                        ? 'border-t-2 border-t-[var(--orrnn-ide-cta-bg)] bg-[var(--orrnn-editor-bg)] font-medium text-[var(--text-primary)]'
+                        : 'border-t-2 border-t-transparent text-[var(--text-secondary)] hover:bg-[var(--orrnn-ide-surface-hover)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        tabMode === 'algo' ? 'bg-[var(--color-info)]' : 'bg-[var(--color-profit)]'
+                      }`}
+                    />
+                    <span className="max-w-[140px] truncate">{tab.name}</span>
+                    {tabErrCount > 0 && (
+                      <span className="text-[10px] font-semibold text-[var(--color-loss)]" style={{ fontFamily: 'var(--font-mono)' }}>
+                        {tabErrCount}
+                      </span>
+                    )}
+                    {openTabs.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label={tr(`Close ${tab.name}`)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenTabIds((prev) => {
+                            const next = prev.filter((id) => id !== tab.scriptId);
+                            if (isActiveTab && next.length > 0) {
+                              setActiveId(next[next.length - 1]);
+                            }
+                            return next;
+                          });
+                        }}
+                        className="opacity-0 group-hover:opacity-100 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-            <textarea
-              ref={textareaRef}
-              aria-label={tr('Orrnn source editor')}
-              spellCheck={false}
-              value={activeScript?.source ?? ''}
-              onChange={(e) => {
-                const nextValue = e.currentTarget.value;
-                const cursor = e.currentTarget.selectionStart;
-                if (activeScript) dirtyScriptIdsRef.current.add(activeScript.scriptId);
-                updateActiveScript({
-                  source: nextValue,
-                  lastCompile: null,
-                  synced: false,
-                });
-                syncAutocompleteFromCursor(nextValue, cursor, false);
-              }}
-              onClick={(e) => syncAutocompleteFromCursor(e.currentTarget.value, e.currentTarget.selectionStart, false)}
-              onKeyUp={(e) => {
-                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || (!acOpen && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))) {
-                  syncAutocompleteFromCursor(e.currentTarget.value, e.currentTarget.selectionStart, false);
-                }
-              }}
-              onKeyDown={handleEditorKeyDown}
-              onScroll={(e) => {
-                if (gutterRef.current) {
-                  gutterRef.current.scrollTop = e.currentTarget.scrollTop;
-                }
-              }}
-              style={{ fontFamily: 'var(--font-mono)' }}
-              className="h-full w-full flex-1 resize-none border-0 bg-transparent px-3 py-2 text-[12px] leading-[18px] text-[var(--text-primary)] focus:outline-none select-text"
-            />
+          )}
+          <OrrnnMonacoEditor
+            scriptId={activeScript?.scriptId ?? 'untitled'}
+            value={activeScript?.source ?? ''}
+            diagnostics={diagnostics}
+            errorLineSet={errorLineSet}
+            ariaLabel={tr('Orrnn source editor')}
+            syntaxLines={syntaxLines}
+            cursorLine={cursorLine}
+            gutterRef={gutterRef}
+            highlightRef={highlightRef}
+            textareaRef={textareaRef}
+            jumpTarget={monacoJumpTarget}
+            onChange={(nextValue, cursorOffset) => {
+              if (activeScript) dirtyScriptIdsRef.current.add(activeScript.scriptId);
+              updateActiveScript({
+                source: nextValue,
+                lastCompile: null,
+                synced: false,
+              });
+              syncAutocompleteFromCursor(nextValue, cursorOffset, false);
+            }}
+            onCursorChange={(line, col, offset, source) => {
+              setCursorLine(line);
+              setCursorCol(col);
+              const ctx = extractCursorTokenContext(source, offset);
+              setHoverApiEntry(ctx.callEntry);
+            }}
+            onFallbackClick={(src, cursor) => syncAutocompleteFromCursor(src, cursor, false)}
+            onFallbackKeyUp={(src, cursor, key) => {
+              if (key === 'ArrowLeft' || key === 'ArrowRight' || (!acOpen && (key === 'ArrowUp' || key === 'ArrowDown'))) {
+                syncAutocompleteFromCursor(src, cursor, false);
+              }
+            }}
+            onFallbackKeyDown={handleEditorKeyDown}
+            onSaveShortcut={() => {
+              if (activeScript) void handleSave(activeScript);
+            }}
+          >
             {acOpen && acItems.length > 0 && (
               <div
                 role="listbox"
                 aria-label={tr('Orrnn autocomplete')}
                 data-testid="orrnn-autocomplete-popup"
-                className="absolute bottom-2 left-12 z-20 max-h-48 w-96 overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-elevated)] py-1 shadow-lg"
+                className="absolute bottom-2 left-2 z-20 max-h-48 w-96 overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-elevated)] py-1 shadow-lg"
               >
                 {acItems.map((item, idx) => {
                   const isSel = idx === acSelectedIdx;
@@ -1793,7 +2087,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
                           : 'text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      <span style={{ fontFamily: 'var(--font-mono)' }} className="font-medium text-[var(--color-info)]">
+                      <span style={{ fontFamily: 'var(--orrnn-editor-font)' }} className="font-medium text-[var(--color-info)]">
                         {item.name}
                       </span>
                       <span className="truncate text-[10px] text-[var(--text-tertiary)]">{item.summary}</span>
@@ -1802,11 +2096,11 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
                 })}
               </div>
             )}
-          </div>
+          </OrrnnMonacoEditor>
           {hoverApiEntry && (
             <div
               data-testid="orrnn-api-hint"
-              className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-primary)] bg-[var(--bg-secondary)] px-3 py-1 text-[10px]"
+              className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--orrnn-ide-border)] bg-[var(--orrnn-ide-toolbar-bg)] px-3 py-1 text-[10px]"
             >
               <span style={{ fontFamily: 'var(--font-mono)' }} className="truncate font-medium text-[var(--color-info)]">
                 {hoverApiEntry.signature}
@@ -1824,10 +2118,10 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
             onMouseDown={handleDiagResizeMouseDown}
             onDoubleClick={toggleDiagExpanded}
             title={tr('Drag to resize diagnostics panel (double-click to expand/restore)')}
-            className="h-1.5 shrink-0 cursor-row-resize border-t border-[var(--border-primary)] bg-[var(--bg-tertiary)] transition-colors hover:bg-[var(--color-info)]"
+            className="h-1 shrink-0 cursor-row-resize border-t border-[var(--orrnn-ide-border)] bg-[var(--orrnn-ide-toolbar-bg)] transition-colors hover:bg-[var(--color-info)]"
           />
 
-          {/* Compiler Output / Diagnostics Strip */}
+          {/* Compiler Output / Problems Strip */}
           <div
             ref={diagContainerRef}
             data-testid="orrnn-diagnostics-panel"
@@ -1839,18 +2133,44 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
                   ? { height: '70%', minHeight: '220px' }
                   : { height: `${diagHeightPx}px`, minHeight: '72px' }
             }
-            className="flex shrink-0 flex-col bg-[var(--bg-secondary)]"
+            className="flex shrink-0 flex-col bg-[var(--orrnn-editor-bg)]"
           >
             <div
               onDoubleClick={toggleDiagExpanded}
               onContextMenu={(e) => openDiagContextMenu(e, null, null)}
-              className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-primary)] bg-[var(--bg-tertiary)] px-3 py-1 text-[11px]"
+              className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--orrnn-ide-border)] bg-[var(--orrnn-ide-toolbar-bg)] px-3 py-1 text-[11px]"
             >
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="font-medium text-[var(--text-secondary)]">
-                  {tr('Diagnostics & Compiler Output')}
-                  {diagnostics.length > 0 ? ` (${diagnostics.length})` : ''}
-                </span>
+              <div className="flex min-w-0 items-center gap-3">
+                <button
+                  type="button"
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={() => setDiagTab('problems')}
+                  className={`inline-flex items-center gap-1.5 font-semibold ${
+                    diagTab === 'problems' ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <span>{tr('Problems')}</span>
+                  <span
+                    className={`rounded px-1.5 py-0 text-[10px] font-semibold ${
+                      diagnostics.length > 0
+                        ? 'bg-[var(--color-loss-dimmer)] text-[var(--color-loss)]'
+                        : 'bg-[var(--orrnn-ide-surface-hover)] text-[var(--orrnn-ide-ok)]'
+                    }`}
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                  >
+                    {diagnostics.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={() => setDiagTab('output')}
+                  className={`font-medium ${
+                    diagTab === 'output' ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {tr('Output')}
+                </button>
                 {copyFeedback && (
                   <span
                     data-testid="orrnn-copy-feedback"
@@ -1868,7 +2188,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
                     className={`truncate text-[11px] select-text ${
                       activeScript?.lastCompile?.ok === false
                         ? 'text-[var(--color-loss)]'
-                        : 'text-[var(--color-profit)]'
+                        : 'text-[var(--orrnn-ide-ok)]'
                     }`}
                   >
                     {statusMessage}
@@ -1885,7 +2205,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
                     e.stopPropagation();
                     void handleCopyAllDiagnostics();
                   }}
-                  className="inline-flex h-5 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--border-tertiary)] disabled:opacity-40"
+                  className="inline-flex h-5 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--orrnn-ide-border)] bg-[var(--orrnn-ide-surface-hover)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--border-tertiary)] disabled:opacity-40"
                 >
                   <ClipboardCopy className="h-3 w-3" aria-hidden="true" />
                   {tr('Copy All')}
@@ -1900,7 +2220,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
                     e.stopPropagation();
                     toggleDiagExpanded();
                   }}
-                  className="inline-flex h-5 w-5 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] text-[var(--text-secondary)] hover:border-[var(--border-tertiary)] hover:text-[var(--text-primary)]"
+                  className="inline-flex h-5 w-5 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--orrnn-ide-border)] bg-[var(--orrnn-ide-surface-hover)] text-[var(--text-secondary)] hover:border-[var(--border-tertiary)] hover:text-[var(--text-primary)]"
                 >
                   {diagViewMode === 'expanded' ? (
                     <Minimize2 className="h-3 w-3" aria-hidden="true" />
@@ -1918,7 +2238,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
                     e.stopPropagation();
                     toggleDiagCollapsed();
                   }}
-                  className="inline-flex h-5 w-5 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] text-[var(--text-secondary)] hover:border-[var(--border-tertiary)] hover:text-[var(--text-primary)]"
+                  className="inline-flex h-5 w-5 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--orrnn-ide-border)] bg-[var(--orrnn-ide-surface-hover)] text-[var(--text-secondary)] hover:border-[var(--border-tertiary)] hover:text-[var(--text-primary)]"
                 >
                   {diagViewMode === 'collapsed' ? (
                     <ChevronUp className="h-3 w-3" aria-hidden="true" />
@@ -1937,12 +2257,22 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
                 onContextMenu={(e) => openDiagContextMenu(e, null, null)}
                 className="flex-1 overflow-y-auto px-3 py-1.5 text-[11px] select-text focus:outline-none"
               >
-                {diagnostics.length === 0 ? (
-                  <div className="flex items-center gap-2 text-[var(--text-secondary)] select-text">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-[var(--color-profit)]" aria-hidden="true" />
+                {diagTab === 'output' ? (
+                  <div className="flex items-center gap-2 text-[var(--text-secondary)] select-text" style={{ fontFamily: 'var(--font-mono)' }}>
                     <span>
                       {activeScript?.lastCompile?.ok
-                        ? `Valid .rx5 binary (${activeScript.lastCompile.rx5Sha256?.slice(0, 16)}...)`
+                        ? `Valid .rx5 binary (${activeScript.lastCompile.rx5Bytes ? `${(activeScript.lastCompile.rx5Bytes.byteLength / 1024).toFixed(1)} KB, ` : ''}${activeScript.lastCompile.rx5Sha256?.slice(0, 16) ?? ''}...)`
+                        : statusMessage ?? tr('Ready to compile .orrnn -> .rx5')}
+                    </span>
+                  </div>
+                ) : diagnostics.length === 0 ? (
+                  <div className="flex items-center gap-2 select-text">
+                    <Check className="h-3.5 w-3.5 text-[var(--orrnn-ide-ok)]" aria-hidden="true" />
+                    <span className={activeScript?.lastCompile?.ok ? 'text-[var(--orrnn-ide-ok)]' : 'text-[var(--text-secondary)]'}>
+                      {activeScript?.lastCompile?.ok
+                        ? activeScriptMode === 'algo'
+                          ? tr('No problems — ready to add to chart or deploy 24/7.')
+                          : tr('No problems — ready to add to chart.')
                         : tr('Ready to compile .orrnn -> .rx5')}
                     </span>
                   </div>
@@ -1974,8 +2304,8 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
                           onContextMenu={(e) => openDiagContextMenu(e, d, idx)}
                           className={`flex w-full cursor-pointer items-start gap-2 rounded-[var(--radius-sm)] border px-1.5 py-0.5 text-left select-text ${
                             isRowSelected
-                              ? 'border-[var(--color-info-dim)] bg-[var(--bg-quaternary)]'
-                              : 'border-transparent hover:bg-[var(--bg-quaternary)]'
+                              ? 'border-[var(--color-info-dim)] bg-[var(--orrnn-ide-surface-hover)]'
+                              : 'border-transparent hover:bg-[var(--orrnn-ide-surface-hover)]'
                           }`}
                         >
                           {d.severity === 'error' ? (
@@ -2001,6 +2331,46 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
               </div>
             )}
           </div>
+        </div>
+      </div>
+
+      {/* Compact IDE Status Footer */}
+      <div
+        data-testid="orrnn-ide-status-bar"
+        className="flex h-6 shrink-0 items-center justify-between border-t border-[var(--orrnn-ide-border)] bg-[var(--orrnn-ide-sidebar-bg)] px-3 text-[11px] text-[var(--text-secondary)]"
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          {activeScript?.lastCompile?.ok ? (
+            <span className="flex items-center gap-1.5 text-[var(--orrnn-ide-ok)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--orrnn-ide-ok)]" />
+              {tr('Compiled')}
+              {activeScript.lastCompile.rx5Bytes
+                ? ` · ${(activeScript.lastCompile.rx5Bytes.byteLength / 1024).toFixed(1)} KB .rx5`
+                : ''}
+            </span>
+          ) : diagnostics.length > 0 ? (
+            <span className="flex items-center gap-1.5 text-[var(--color-loss)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-loss)]" />
+              {diagnostics.length} {tr('problem(s)')}
+            </span>
+          ) : (
+            <span className="flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-tertiary)]" />
+              {tr('Ready')}
+            </span>
+          )}
+          <span className="hidden sm:inline">
+            {tr('Mode')}:{' '}
+            <strong className="font-medium text-[var(--text-primary)]">
+              {activeScriptMode === 'algo' ? tr('Trading Bot (algo)') : tr('Chart Indicator')}
+            </strong>
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-3" style={{ fontFamily: 'var(--font-mono)' }}>
+          <span>OrrnnScript v1</span>
+          <span>
+            Ln {cursorLine}, Col {cursorCol}
+          </span>
         </div>
       </div>
 

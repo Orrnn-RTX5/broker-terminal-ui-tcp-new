@@ -1,7 +1,10 @@
 /* Copyright (c) 2026 Orrnn */
 
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IChartApi, ISeriesApi, SeriesType, Time } from 'lightweight-charts';
+import { parseSetFileForManifestInputs } from '../strategy-tester/services/setFileCodec';
 import { ApiError } from '../../api/client';
 import { tradingV2Api } from '../../api/trade';
 import {
@@ -2126,7 +2129,7 @@ on_bar(ctx) {
       await Promise.resolve();
       expect(inFlightSettled).toBe(false);
       pendingResolve!({ position_ticket: 5004, price: 3559.5 });
-      const [_, reconciledRes] = await Promise.all([feedPromise, updateWhileInFlight]);
+      const [, reconciledRes] = await Promise.all([feedPromise, updateWhileInFlight]);
       expect(inFlightSettled).toBe(true);
       expect(reconciledRes.ok).toBe(true);
       expect(reconciledRes.state?.ordersSubmitted).toBe(4);
@@ -2182,6 +2185,564 @@ on_bar(ctx) {
       expect(runner.getBotOutputs(ctxId, 'XAUUSD')).not.toBeNull();
     } finally {
       runner.dispose();
+    }
+  });
+
+  it('hydrates full positions, pending orders, symbol metadata, timeframe, on_timer, on_trade, and on_deinit hooks', async () => {
+    const source = `//@orrnn=1
+algo("Full M4 Lifecycle EA", overlay = true)
+
+on_timer {
+  alert("TimerHook", str.format("t={0}", timer.now()))
+}
+on_trade {
+  alert("TradeHook", str.format("{0}:{1}", trade.event_type(), trade.event_ticket()))
+}
+on_deinit {
+  alert("DeinitHook", "clean-exit")
+}
+
+let sym = symbol.name()
+let tf = timeframe.period()
+let p_tot = position.total("XAUUSD")
+let p_all = position.total()
+let p_tkt = position.ticket(0)
+let o_tot = order.total("XAUUSD")
+let cur = account.currency()
+let lev = account.leverage()
+alert("Snapshot", str.format("{0}:{1}:p={2}/{3}:t={4}:o={5}:{6}:{7}", sym, tf, p_tot, p_all, p_tkt, o_tot, cur, lev))
+if is_bar_closed {
+  trade.buy(lots = 0.05, comment = "m4-life")
+}
+`;
+    const compiled = compileOrrnnSource(source, { scriptId: 'ea-m4-lifecycle' });
+    expect(compiled.ok && compiled.rx5Bytes).toBeTruthy();
+
+    useAppStore.setState({
+      accountId: '500999',
+      account: {
+        balance: 25_000,
+        equity: 25_240,
+        margin: 400,
+        freeMargin: 24_840,
+        unrealizedPL: 240,
+        marginLevel: 6310,
+        currency: 'USD',
+        leverage: 200,
+      },
+      positions: [
+        {
+          id: 9101,
+          symbol: 'XAUUSD',
+          side: 'BUY',
+          volume: 0.25,
+          openPrice: 3550.0,
+          currentPrice: 3558.0,
+          openTime: '2026-11-27T10:00:00Z',
+          sl: 3540.0,
+          tp: 3580.0,
+          swap: -1.5,
+          commission: -2.0,
+          unrealizedPnL: 200.0,
+          comment: 'pos-xau',
+        },
+        {
+          id: 9102,
+          symbol: 'EURUSD',
+          side: 'SELL',
+          volume: 0.1,
+          openPrice: 1.09,
+          currentPrice: 1.086,
+          openTime: '2026-11-27T10:05:00Z',
+          sl: 1.095,
+          tp: 1.08,
+          swap: 0,
+          commission: -0.7,
+          unrealizedPnL: 40.0,
+          comment: 'pos-eur',
+        },
+      ],
+      orders: [
+        {
+          id: '7201',
+          symbol: 'XAUUSD',
+          type: 'LIMIT',
+          side: 'BUY',
+          volume: 0.15,
+          price: 3530.0,
+          sl: 3510.0,
+          tp: 3560.0,
+          status: 'PENDING',
+          createdAt: '2026-11-27T10:02:00Z',
+        },
+      ],
+      ticks: {
+        XAUUSD: {
+          symbol: 'XAUUSD',
+          bid: 3558.1,
+          ask: 3558.35,
+          spread: 0.25,
+          digits: 2,
+          timestamp: 1_700_000_060_000,
+        },
+      },
+    });
+
+    const placeOrder = vi.fn().mockResolvedValue({ position_ticket: 99101, price: 3558.35 });
+    const logs: Array<{ level: string; message: string }> = [];
+    const runner = new LocalAlgoRunnerManager({
+      isAlgoEnabled: () => true,
+      placeOrder: placeOrder as unknown as typeof tradingV2Api.placeOrder,
+      getAccountLogin: () => 500999,
+      logJournal: (level, message) => logs.push({ level, message }),
+    });
+
+    try {
+      await runner.attachBot({
+        contextId: 'chart-m4-life',
+        scriptId: 'ea-m4-lifecycle',
+        name: 'Full M4 Lifecycle EA',
+        symbol: 'XAUUSD',
+        timeframe: 'M15',
+        rx5Bytes: compiled.rx5Bytes!,
+        persistSettings: false,
+      });
+
+      await runner.feedBar(
+        'chart-m4-life',
+        {
+          time: 1_700_000_120,
+          open: 3557.0,
+          high: 3559.0,
+          low: 3556.5,
+          close: 3558.5,
+          volume: 110,
+          isBarClosed: true,
+          isRealtime: true,
+        },
+        'XAUUSD',
+      );
+
+      expect(placeOrder).toHaveBeenCalledTimes(1);
+      expect(logs.some((l) => l.message.includes('[ALERT] Snapshot: XAUUSD:15m:p=1/2:t=9101:o=1:USD:200'))).toBe(true);
+      expect(logs.some((l) => l.message.includes('[ALERT] TimerHook: t=1700000120'))).toBe(true);
+      expect(logs.some((l) => l.message.includes('[ALERT] TradeHook: fill:99101'))).toBe(true);
+      expect(runner.getAttachedBot('chart-m4-life', 'XAUUSD')?.lastExecutionResult).toMatchObject({
+        action: 'buy',
+        status: 'filled',
+        ticket: 99101,
+        price: 3558.35,
+      });
+
+      expect(runner.detachBot('chart-m4-life', 'XAUUSD')).toBe(true);
+      expect(logs.some((l) => l.message.includes('[ALERT] DeinitHook: clean-exit'))).toBe(true);
+    } finally {
+      runner.dispose();
+    }
+  });
+
+  it('dispatches buy_stop_limit (with price_limit & expiration) and routes trade.modify_order to modifyPendingOrder', async () => {
+    const source = `//@orrnn=1
+algo("StopLimit & ModifyPending EA", overlay = true)
+if is_bar_closed {
+  trade.buy_stop_limit(lots = 0.04, price = 3570.0, stop_limit_price = 3571.5, sl = 3550.0, tp = 3600.0, expiration = 1700003600, comment = "stop-lim")
+  trade.modify_order(ticket = 7001, price = 3568.0, stop_limit_price = 3569.5, sl = 3548.0, tp = 3598.0)
+}
+`;
+    const compiled = compileOrrnnSource(source, { scriptId: 'ea-stop-limit' });
+    expect(compiled.ok && compiled.rx5Bytes).toBeTruthy();
+
+    const placePendingOrder = vi.fn().mockResolvedValue({ order_ticket: 7009 });
+    const modifyPendingOrder = vi.fn().mockResolvedValue({ id: 7001 });
+    const modifyPosition = vi.fn().mockResolvedValue({ id: 7001 });
+
+    const runner = new LocalAlgoRunnerManager({
+      isAlgoEnabled: () => true,
+      placePendingOrder: placePendingOrder as unknown as typeof tradingV2Api.placePendingOrder,
+      modifyPendingOrder: modifyPendingOrder as unknown as typeof tradingV2Api.modifyPendingOrder,
+      modifyPosition: modifyPosition as unknown as typeof tradingV2Api.modifyPosition,
+      getAccountLogin: () => 500123,
+      getPendingOrdersForSymbol: () => [{ ticket: 7001, symbol: 'XAUUSD', type: 'buy_stop_limit' }],
+      logJournal: vi.fn(),
+    });
+
+    try {
+      await runner.attachBot({
+        contextId: 'chart-stop-limit',
+        scriptId: 'ea-stop-limit',
+        name: 'StopLimit EA',
+        symbol: 'XAUUSD',
+        timeframe: 'M5',
+        rx5Bytes: compiled.rx5Bytes!,
+        persistSettings: false,
+      });
+
+      await runner.feedBar(
+        'chart-stop-limit',
+        {
+          time: 1_700_000_300,
+          open: 3560.0,
+          high: 3562.0,
+          low: 3559.0,
+          close: 3561.0,
+          volume: 65,
+          isBarClosed: true,
+          isRealtime: true,
+        },
+        'XAUUSD',
+      );
+
+      expect(placePendingOrder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          symbol: 'XAUUSD',
+          side: 'buy',
+          type: 'buy_stop_limit',
+          volume: 0.04,
+          price: 3570.0,
+          price_limit: 3571.5,
+          expiration: 1700003600,
+          price_sl: 3550.0,
+          price_tp: 3600.0,
+        }),
+      );
+      expect(modifyPendingOrder).toHaveBeenCalledWith(
+        7001,
+        expect.objectContaining({
+          price: 3568.0,
+          price_limit: 3569.5,
+          price_sl: 3548.0,
+          price_tp: 3598.0,
+        }),
+      );
+      expect(modifyPosition).not.toHaveBeenCalled();
+    } finally {
+      runner.dispose();
+    }
+  });
+
+  it('enforces SEC-003 FlagServerOnly rejection, rejects invalid/NaN lots without 0.01 fallback, scopes close_all to bot magic, and never retries permanent rejects', async () => {
+    // 1) SEC-003: FlagServerOnly scripts must be rejected by browser localAlgoRunner
+    const serverOnly = compileOrrnnSource(`//@orrnn=1
+algo("Server Only EA", overlay = true)
+trade.buy(lots = 0.01)
+`, { scriptId: 'ea-server-only', serverOnly: true });
+    expect(serverOnly.ok && serverOnly.rx5Bytes).toBeTruthy();
+
+    const secRunner = new LocalAlgoRunnerManager({ isAlgoEnabled: () => true, logJournal: vi.fn() });
+    await expect(
+      secRunner.attachBot({
+        contextId: 'chart-sec',
+        scriptId: 'ea-server-only',
+        name: 'Server Only EA',
+        symbol: 'EURUSD',
+        timeframe: 'M1',
+        rx5Bytes: serverOnly.rx5Bytes!,
+        persistSettings: false,
+      }),
+    ).rejects.toThrow(/serverOnly|server-only|SEC-003/i);
+    secRunner.dispose();
+
+    // 2) Invalid/NaN lot rejection (NO silent 0.01 live order fallback) + on_trade reject notification
+    const nanLotSrc = `//@orrnn=1
+algo("Invalid Lot Guard EA", overlay = true)
+on_trade {
+  alert("OnReject", str.format("{0}:{1}", trade.event_type(), trade.event_comment()))
+}
+let bad = 0.0 / 0.0
+if is_bar_closed {
+  trade.buy(lots = bad, comment = "should-reject")
+}
+`;
+    const nanCompiled = compileOrrnnSource(nanLotSrc, { scriptId: 'ea-nan-lot' });
+    expect(nanCompiled.ok && nanCompiled.rx5Bytes).toBeTruthy();
+
+    const placeOrderSpy = vi.fn().mockResolvedValue({ position_ticket: 1 });
+    const nanLogs: string[] = [];
+    const lotRunner = new LocalAlgoRunnerManager({
+      isAlgoEnabled: () => true,
+      placeOrder: placeOrderSpy as unknown as typeof tradingV2Api.placeOrder,
+      getAccountLogin: () => 500123,
+      logJournal: (_lvl, msg) => nanLogs.push(msg),
+    });
+
+    await lotRunner.attachBot({
+      contextId: 'chart-nan',
+      scriptId: 'ea-nan-lot',
+      name: 'Invalid Lot Guard EA',
+      symbol: 'EURUSD',
+      timeframe: 'M1',
+      rx5Bytes: nanCompiled.rx5Bytes!,
+      persistSettings: false,
+    });
+    await lotRunner.feedBar(
+      'chart-nan',
+      { time: 1_700_000_060, open: 1.08, high: 1.09, low: 1.07, close: 1.085, volume: 10, isBarClosed: true },
+      'EURUSD',
+    );
+    expect(placeOrderSpy).not.toHaveBeenCalled();
+    expect(lotRunner.getAttachedBot('chart-nan', 'EURUSD')?.ordersSubmitted).toBe(0);
+
+    // Runner-level defensive guard also rejects any invalid/NaN lot intent directly and invokes on_trade reject
+    const botsMap = (lotRunner as unknown as { bots: Map<string, unknown> }).bots;
+    const attachedBot = botsMap.values().next().value;
+    await (lotRunner as unknown as {
+      dispatchOrderIntents: (bot: unknown, intents: unknown[]) => Promise<void>;
+    }).dispatchOrderIntents(attachedBot, [
+      {
+        intentId: 'intent:99:1',
+        action: 'buy',
+        symbol: 'EURUSD',
+        volume: Number.NaN,
+        barTime: 1_700_000_120,
+        barIndex: 99,
+      },
+    ]);
+    expect(placeOrderSpy).not.toHaveBeenCalled();
+    const nanState = lotRunner.getAttachedBot('chart-nan', 'EURUSD')!;
+    expect(nanState.ordersRejected).toBe(1);
+    expect(nanState.lastExecutionResult?.status).toBe('rejected');
+    expect(nanLogs.some((m) => m.includes('[ALERT] OnReject: reject:'))).toBe(true);
+    lotRunner.dispose();
+
+    // 3) Bot-scoped close_all must NOT close manual (magic=0) or other bots' positions
+    const closeAllSrc = `//@orrnn=1
+algo("Scoped CloseAll EA", overlay = true)
+if is_bar_closed {
+  trade.close_all()
+}
+`;
+    const closeAllComp = compileOrrnnSource(closeAllSrc, { scriptId: 'ea-close-scoped' });
+    expect(closeAllComp.ok && closeAllComp.rx5Bytes).toBeTruthy();
+    const ownMagic = deriveLocalBotMagic('ea-close-scoped', 'XAUUSD');
+    const closeSpy = vi.fn().mockResolvedValue({ closed: true });
+    const closeRunner = new LocalAlgoRunnerManager({
+      isAlgoEnabled: () => true,
+      closePosition: closeSpy as unknown as typeof tradingV2Api.closePosition,
+      getAccountLogin: () => 500123,
+      getOpenPositionsForSymbol: () => [
+        { ticket: 1001, volume: 0.1, symbol: 'XAUUSD', side: 'BUY', magic: 0 },
+        { ticket: 1002, volume: 0.2, symbol: 'XAUUSD', side: 'BUY', magic: ownMagic },
+        { ticket: 1003, volume: 0.3, symbol: 'XAUUSD', side: 'SELL', magic: ownMagic + 1 },
+      ],
+      logJournal: vi.fn(),
+    });
+    await closeRunner.attachBot({
+      contextId: 'chart-close-scope',
+      scriptId: 'ea-close-scoped',
+      name: 'Scoped CloseAll EA',
+      symbol: 'XAUUSD',
+      timeframe: 'M1',
+      rx5Bytes: closeAllComp.rx5Bytes!,
+      persistSettings: false,
+    });
+    await closeRunner.feedBar(
+      'chart-close-scope',
+      { time: 1_700_000_060, open: 3560, high: 3562, low: 3558, close: 3561, volume: 20, isBarClosed: true },
+      'XAUUSD',
+    );
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(closeSpy).toHaveBeenCalledWith(1002, expect.anything());
+    closeRunner.dispose();
+
+    // 4) Permanent WebSocket business rejection never falls back/retries and records structured result + on_trade reject
+    const rejectSrc = `//@orrnn=1
+algo("Permanent Reject EA", overlay = true)
+on_trade {
+  alert("RejectedHook", str.format("{0}:{1}", trade.event_type(), trade.event_comment()))
+}
+if is_bar_closed {
+  trade.buy(lots = 0.05)
+}
+`;
+    const rejectComp = compileOrrnnSource(rejectSrc, { scriptId: 'ea-perm-reject' });
+    expect(rejectComp.ok && rejectComp.rx5Bytes).toBeTruthy();
+    const restFallback = vi.fn();
+    const rejectLogs: string[] = [];
+    const rejectRunner = new LocalAlgoRunnerManager({
+      isAlgoEnabled: () => true,
+      tradeSocket: {
+        isReadyForOrders: () => true,
+        placeOrder: vi.fn().mockRejectedValue(
+          new TradeSocketOrderRejectedError('Not enough money', { code: 'INSUFFICIENT_FUNDS', status: 'rejected' }),
+        ),
+      },
+      placeOrder: restFallback as unknown as typeof tradingV2Api.placeOrder,
+      getAccountLogin: () => 500123,
+      logJournal: (_lvl, msg) => rejectLogs.push(msg),
+    });
+    await rejectRunner.attachBot({
+      contextId: 'chart-perm-reject',
+      scriptId: 'ea-perm-reject',
+      name: 'Permanent Reject EA',
+      symbol: 'EURUSD',
+      timeframe: 'M1',
+      rx5Bytes: rejectComp.rx5Bytes!,
+      persistSettings: false,
+    });
+    await rejectRunner.feedBar(
+      'chart-perm-reject',
+      { time: 1_700_000_060, open: 1.08, high: 1.09, low: 1.07, close: 1.085, volume: 10, isBarClosed: true },
+      'EURUSD',
+    );
+    expect(restFallback).not.toHaveBeenCalled();
+    const rejState = rejectRunner.getAttachedBot('chart-perm-reject', 'EURUSD')!;
+    expect(rejState.ordersRejected).toBe(1);
+    expect(rejState.lastExecutionResult).toMatchObject({
+      action: 'buy',
+      status: 'rejected',
+      rejectCode: 'INSUFFICIENT_FUNDS',
+      rejectReason: 'Not enough money',
+    });
+    expect(rejectLogs.some((m) => m.includes('[ALERT] RejectedHook: reject:Not enough money'))).toBe(true);
+    rejectRunner.dispose();
+  });
+
+  it('executes Trading API 2.0 close_partial, close_side, close_by with 64-bit ticket_ids, records VM result before on_trade, and runs dual-basket entries without dedup collision', async () => {
+    const v2Source = `//@orrnn=1
+algo("Local Runner v2", overlay = true)
+state {
+  let tradeLog = ""
+}
+on_trade {
+  let id = trade.last_intent_id()
+  let st = trade.result_status(id)
+  let tk = trade.result_ticket(id)
+  tradeLog = str.format("{0}|{1}|{2}|{3}", trade.event_type(), id, st, tk)
+  alert("TradeV2", tradeLog)
+}
+if is_bar_closed == 1 and bar_index == 0 {
+  trade.buy(lots = 0.05, comment = "LegA")
+  trade.sell(lots = 0.05, comment = "LegB")
+  trade.buy(lots = 0.03, comment = "LegC")
+}
+if is_bar_closed == 1 and bar_index == 1 {
+  trade.close_partial("9007199254742000001", 0.04, comment = "Trim64")
+  trade.close_side("buy", "XAUUSD", scope = "owned", comment = "CloseBuyOwned")
+  trade.close_by("9007199254742000001", "9007199254742000002", comment = "Pair64")
+}
+`;
+    const comp = compileOrrnnSource(v2Source, { scriptId: 'ea-local-v2' });
+    expect(comp.ok && comp.rx5Bytes).toBeTruthy();
+
+    const expectedMagic = deriveLocalBotMagic('ea-local-v2', 'XAUUSD');
+    const placeOrder = vi.fn().mockImplementation(async (req: { side: string; volume: number }) => ({
+      position_ticket: req.side === 'buy' ? 8001 : 8002,
+      price: 2040.5,
+      filled_volume: req.volume,
+    }));
+    const closePosition = vi.fn().mockResolvedValue({ ticket: 8001, price: 2041.0 });
+    const closeBy = vi.fn().mockResolvedValue({ ticket: 8001 });
+    const logs: string[] = [];
+
+    const openPositions = [
+      { ticket: '9007199254742000001', symbol: 'XAUUSD', side: 'buy', volume: 0.1, magic: expectedMagic },
+      { ticket: '9007199254742000002', symbol: 'XAUUSD', side: 'sell', volume: 0.1, magic: expectedMagic },
+      { ticket: '9007199254742000999', symbol: 'XAUUSD', side: 'buy', volume: 0.2, magic: 999_999 },
+    ];
+
+    const runner = new LocalAlgoRunnerManager({
+      isAlgoEnabled: () => true,
+      placeOrder: placeOrder as unknown as typeof tradingV2Api.placeOrder,
+      closePosition: closePosition as unknown as typeof tradingV2Api.closePosition,
+      binaryPositionsApi: {
+        closeBy: closeBy as unknown as typeof import('../../services/api').positionsApi.closeBy,
+      },
+      getAccountLogin: () => 500123,
+      getOpenPositionsForSymbol: () => openPositions,
+      logJournal: (_lvl, msg) => logs.push(msg),
+    });
+
+    await runner.attachBot({
+      contextId: 'chart-local-v2',
+      scriptId: 'ea-local-v2',
+      name: 'Local Runner v2',
+      symbol: 'XAUUSD',
+      timeframe: 'M1',
+      rx5Bytes: comp.rx5Bytes!,
+      persistSettings: false,
+    });
+
+    // Bar 0: multiple simultaneous buys + sell in single step must all dispatch (no same-bar action collision)
+    await runner.feedBar(
+      'chart-local-v2',
+      { time: 1_704_067_200, open: 2040, high: 2041, low: 2039, close: 2040.5, volume: 100, isBarClosed: true },
+      'XAUUSD',
+    );
+    expect(placeOrder).toHaveBeenCalledTimes(3);
+    expect(logs.some((m) => m.includes('TradeV2: fill|intent:0:3|filled|8001'))).toBe(true);
+
+    // Bar 1: close_partial, bot-scoped close_side("buy"), and 64-bit close_by
+    await runner.feedBar(
+      'chart-local-v2',
+      { time: 1_704_067_260, open: 2040.5, high: 2042, low: 2040, close: 2041, volume: 120, isBarClosed: true },
+      'XAUUSD',
+    );
+    expect(closePosition).toHaveBeenCalledWith(
+      '9007199254742000001',
+      expect.objectContaining({ volume: 0.04 }),
+    );
+    // close_side("buy", scope="owned") closes ...001 but NOT sell ...002 and NOT foreign buy ...999
+    expect(closePosition).not.toHaveBeenCalledWith('9007199254742000999', expect.anything());
+    expect(closePosition).not.toHaveBeenCalledWith('9007199254742000002', expect.anything());
+    expect(closeBy).toHaveBeenCalledWith(
+      '9007199254742000001',
+      '9007199254742000002',
+      expect.objectContaining({ symbol: 'XAUUSD' }),
+    );
+
+    const st = runner.getAttachedBot('chart-local-v2', 'XAUUSD')!;
+    expect(st.lastExecutionResult?.intentId).toBeTruthy();
+    runner.dispose();
+
+    // Workspace YoForex v3.16 dual-seed via LocalAlgoRunnerManager when workspace fixture exists
+    const yfDir = resolve(process.cwd(), '..', 'OrrnnScript', 'examples', 'yoforex');
+    const yfSrcPath = resolve(yfDir, 'YoForex_Private_EA_v3_16.orrnn');
+    if (existsSync(yfSrcPath)) {
+      const yfComp = compileOrrnnSource(readFileSync(yfSrcPath, 'utf8'), { scriptId: 'yoforex_local_test' });
+      expect(yfComp.ok && yfComp.rx5Bytes).toBeTruthy();
+      const xauInputs = parseSetFileForManifestInputs(yfComp.manifest!.inputs, readFileSync(resolve(yfDir, 'xauusd_demo.set'), 'utf8')).values;
+      const yfOrders = vi.fn().mockResolvedValue({ position_ticket: 9001, price: 2040 });
+      const yfRunner = new LocalAlgoRunnerManager({
+        isAlgoEnabled: () => true,
+        placeOrder: yfOrders as unknown as typeof tradingV2Api.placeOrder,
+        getAccountLogin: () => 500123,
+        getSymbolInfo: () => ({ symbol: 'XAUUSD', tickSize: 0.01, point: 0.01, contractSize: 100, digits: 2, spread: 0.25 }),
+        getAccountState: () => ({
+          balance: 10_000,
+          equity: 10_000,
+          freeMargin: 9_800,
+          margin: 200,
+          positionSize: 0,
+          positionAvgPrice: 0,
+          positionPnl: 0,
+          positionCount: 0,
+          leverage: 100,
+          accountMode: 'hedging',
+          isDemo: true,
+        }),
+        logJournal: vi.fn(),
+      });
+      await yfRunner.attachBot({
+        contextId: 'chart-yf-xau',
+        scriptId: 'yoforex_local_test',
+        name: 'YoForex v3.16',
+        symbol: 'XAUUSD',
+        timeframe: 'H1',
+        rx5Bytes: yfComp.rx5Bytes!,
+        inputs: xauInputs,
+        persistSettings: false,
+      });
+      await yfRunner.feedBar(
+        'chart-yf-xau',
+        { time: 1_704_110_400, open: 2040, high: 2042, low: 2039, close: 2041, volume: 500, isBarClosed: true },
+        'XAUUSD',
+      );
+      expect(yfOrders).toHaveBeenCalledTimes(2);
+      expect(yfOrders.mock.calls.map((c) => (c[0] as { side: string; comment: string; volume: number })).map((r) => [r.side, r.volume, r.comment])).toEqual([
+        ['buy', 0.05, 'YF_BuySeed'],
+        ['sell', 0.05, 'YF_SellSeed'],
+      ]);
+      yfRunner.dispose();
     }
   });
 });

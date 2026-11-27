@@ -9,6 +9,7 @@ import type {
   OrrnnDiagnostic,
   RuntimeOutputs,
   RuntimeStepResult,
+  SymbolInfoInput,
   TickInput,
 } from '../features/orrnn-editor/orrnnTypes';
 
@@ -86,6 +87,23 @@ function warmWorkerVmOnce(): void {
   }
 }
 
+export interface WorkerSecondarySeriesInput {
+  symbol: string;
+  timeframe: string;
+  bars: BarInput[];
+}
+
+export interface WorkerSecondaryTickInput {
+  symbol: string;
+  tick: TickInput;
+}
+
+export interface WorkerSecondaryBarUpdate {
+  symbol: string;
+  timeframe: string;
+  bar: BarInput;
+}
+
 export type IndicatorWorkerRequest =
   | {
       type: 'load';
@@ -93,6 +111,10 @@ export type IndicatorWorkerRequest =
       instanceId: string;
       rx5Bytes: Uint8Array;
       inputs?: Record<string, number | boolean | string>;
+      symbolInfo?: SymbolInfoInput;
+      timeframe?: string;
+      secondarySeries?: WorkerSecondarySeriesInput[];
+      secondaryTicks?: WorkerSecondaryTickInput[];
     }
   | {
       type: 'execute_bars';
@@ -102,18 +124,35 @@ export type IndicatorWorkerRequest =
       bars?: BarInput[];
       packedBars?: Float64Array;
       inputs?: Record<string, number | boolean | string>;
+      symbolInfo?: SymbolInfoInput;
+      timeframe?: string;
+      secondarySeries?: WorkerSecondarySeriesInput[];
+      secondaryTicks?: WorkerSecondaryTickInput[];
     }
   | {
       type: 'step_bar';
       requestId: string;
       instanceId: string;
       bar: BarInput;
+      symbolInfo?: SymbolInfoInput;
+      timeframe?: string;
+      secondaryBars?: WorkerSecondaryBarUpdate[];
     }
   | {
       type: 'step_tick';
       requestId: string;
       instanceId: string;
       tick: TickInput;
+      secondaryTicks?: WorkerSecondaryTickInput[];
+    }
+  | {
+      type: 'set_market_context';
+      requestId: string;
+      instanceId: string;
+      symbolInfo?: SymbolInfoInput;
+      timeframe?: string;
+      secondarySeries?: WorkerSecondarySeriesInput[];
+      secondaryTicks?: WorkerSecondaryTickInput[];
     }
   | {
       type: 'dispose';
@@ -127,7 +166,7 @@ export interface PackedPlotTransfer {
 }
 
 export interface IndicatorWorkerResponse {
-  type: 'load_result' | 'execute_result' | 'step_result' | 'dispose_result' | 'error';
+  type: 'load_result' | 'execute_result' | 'step_result' | 'context_result' | 'dispose_result' | 'error';
   requestId: string;
   instanceId: string;
   handle?: LoadedScriptHandle;
@@ -159,6 +198,31 @@ export class IndicatorWorkerRuntimeHost {
     return this.handleSyncWithTransfer(req, false).response;
   }
 
+  private applyContext(
+    vm: OrrnnIndicatorVm,
+    ctx: {
+      symbolInfo?: SymbolInfoInput;
+      timeframe?: string;
+      secondarySeries?: WorkerSecondarySeriesInput[];
+      secondaryTicks?: WorkerSecondaryTickInput[];
+    },
+  ): void {
+    if (ctx.symbolInfo) vm.setSymbolInfo(ctx.symbolInfo);
+    if (ctx.timeframe) vm.setTimeframe(ctx.timeframe);
+    if (ctx.secondarySeries) {
+      for (let i = 0; i < ctx.secondarySeries.length; i++) {
+        const s = ctx.secondarySeries[i];
+        vm.setSecondarySeries(s.symbol, s.timeframe, s.bars);
+      }
+    }
+    if (ctx.secondaryTicks) {
+      for (let i = 0; i < ctx.secondaryTicks.length; i++) {
+        const t = ctx.secondaryTicks[i];
+        vm.setSecondaryTick(t.symbol, t.tick);
+      }
+    }
+  }
+
   handleSyncWithTransfer(
     req: IndicatorWorkerRequest,
     forPort = true,
@@ -172,6 +236,9 @@ export class IndicatorWorkerRuntimeHost {
           existing?.dispose();
           const vm = new OrrnnIndicatorVm();
           if (req.inputs) vm.setInputOverrides(req.inputs);
+          if (req.symbolInfo !== undefined || req.timeframe !== undefined || req.secondarySeries !== undefined || req.secondaryTicks !== undefined) {
+            this.applyContext(vm, req);
+          }
           const handle = vm.loadRx5Sync(req.rx5Bytes);
           this.instances.set(req.instanceId, vm);
           return {
@@ -189,11 +256,19 @@ export class IndicatorWorkerRuntimeHost {
         case 'execute_bars': {
           let vm = this.instances.get(req.instanceId);
           let handle: LoadedScriptHandle | undefined;
+          const hasContext =
+            req.symbolInfo !== undefined ||
+            req.timeframe !== undefined ||
+            req.secondarySeries !== undefined ||
+            req.secondaryTicks !== undefined;
           if (!vm && req.rx5Bytes) {
             vm = new OrrnnIndicatorVm();
             if (req.inputs) vm.setInputOverrides(req.inputs);
+            if (hasContext) this.applyContext(vm, req);
             handle = vm.loadRx5Sync(req.rx5Bytes);
             this.instances.set(req.instanceId, vm);
+          } else if (vm && hasContext) {
+            this.applyContext(vm, req);
           }
           if (!vm) {
             return {
@@ -257,6 +332,14 @@ export class IndicatorWorkerRuntimeHost {
               transfer,
             };
           }
+          if (req.symbolInfo) vm.setSymbolInfo(req.symbolInfo);
+          if (req.timeframe) vm.setTimeframe(req.timeframe);
+          if (req.secondaryBars) {
+            for (let i = 0; i < req.secondaryBars.length; i++) {
+              const sb = req.secondaryBars[i];
+              vm.pushSecondaryBar(sb.symbol, sb.timeframe, sb.bar);
+            }
+          }
           const stepResult = vm.stepBar(req.bar);
           return {
             response: {
@@ -284,6 +367,12 @@ export class IndicatorWorkerRuntimeHost {
               transfer,
             };
           }
+          if (req.secondaryTicks) {
+            for (let i = 0; i < req.secondaryTicks.length; i++) {
+              const st = req.secondaryTicks[i];
+              vm.setSecondaryTick(st.symbol, st.tick);
+            }
+          }
           const stepResult = vm.stepTick(req.tick);
           return {
             response: {
@@ -292,6 +381,31 @@ export class IndicatorWorkerRuntimeHost {
               instanceId: req.instanceId,
               stepResult,
               outputs: vm.getOutputs(),
+              elapsedMs: performance.now() - startMs,
+            },
+            transfer,
+          };
+        }
+
+        case 'set_market_context': {
+          const vm = this.instances.get(req.instanceId);
+          if (!vm) {
+            return {
+              response: {
+                type: 'error',
+                requestId: req.requestId,
+                instanceId: req.instanceId,
+                error: `Indicator instance '${req.instanceId}' not loaded`,
+              },
+              transfer,
+            };
+          }
+          this.applyContext(vm, req);
+          return {
+            response: {
+              type: 'context_result',
+              requestId: req.requestId,
+              instanceId: req.instanceId,
               elapsedMs: performance.now() - startMs,
             },
             transfer,

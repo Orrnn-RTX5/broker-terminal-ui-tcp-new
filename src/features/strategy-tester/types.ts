@@ -257,8 +257,10 @@ export interface TesterOrderRecord {
     | 'buy_limit'
     | 'sell_limit'
     | 'buy_stop'
-    | 'sell_stop';
-  readonly state: 'filled' | 'canceled' | 'rejected' | 'expired' | 'requote';
+    | 'sell_stop'
+    | 'buy_stop_limit'
+    | 'sell_stop_limit';
+  readonly state: 'filled' | 'placed' | 'canceled' | 'rejected' | 'expired' | 'requote';
   readonly volume: number;
   readonly filledVolume: number;
   readonly price: number;

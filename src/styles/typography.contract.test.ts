@@ -71,11 +71,13 @@ describe('enterprise typography contract', () => {
   it('loads the bundled variable font, including real italic glyphs, before global CSS', () => {
     const normalFontImport = authenticatedStylesSource.indexOf("import '@fontsource-variable/plus-jakarta-sans';");
     const italicFontImport = authenticatedStylesSource.indexOf("import '@fontsource-variable/plus-jakarta-sans/wght-italic.css';");
+    const jetbrainsMonoImport = authenticatedStylesSource.indexOf("import '@fontsource/jetbrains-mono/400.css';");
     const globalCssImport = authenticatedStylesSource.indexOf("import './index.css';");
 
     expect(normalFontImport).toBeGreaterThan(-1);
     expect(italicFontImport).toBeGreaterThan(normalFontImport);
-    expect(globalCssImport).toBeGreaterThan(italicFontImport);
+    expect(jetbrainsMonoImport).toBeGreaterThan(italicFontImport);
+    expect(globalCssImport).toBeGreaterThan(jetbrainsMonoImport);
   });
 
   it('uses one canonical sans stack across the authenticated shell and login', () => {

@@ -39,7 +39,8 @@ html:root.rtx-advanced-font-large { --rtx-ui-font-size: 13px; }
       .rtx-terminal-loading, .rtx-terminal-loading *,
       .rtx-journal-spacer-row, .rtx-journal-spacer-row *,
       .rtx-order-dialog__spinner-button, .rtx-order-dialog__close,
-      .navigator-tree-item__icon, .navigator-tree-item__chevron
+      .navigator-tree-item__icon, .navigator-tree-item__chevron,
+      .orrnn-code-surface, .orrnn-code-surface *
     )) {
       font-family: var(--rtx-type-family, var(--rtx-ui-font-family)) !important;
       font-size: var(--rtx-ui-font-size) !important;

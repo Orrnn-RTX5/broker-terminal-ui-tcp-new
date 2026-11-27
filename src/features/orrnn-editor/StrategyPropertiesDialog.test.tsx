@@ -575,4 +575,58 @@ describe('StrategyPropertiesDialog', () => {
       expect(collectText()).not.toMatch(forbidden);
     }
   });
+
+  it('applies distinct per-symbol .set presets cleanly to the same compiled manifest without recompilation', async () => {
+    const manifest = createFullManifest();
+    const onConfirmXau = vi.fn();
+    const onConfirmEur = vi.fn();
+
+    const { rerender } = render(
+      <StrategyPropertiesDialog
+        isOpen
+        manifest={manifest}
+        symbol="XAUUSD"
+        timeframe="M15"
+        mode="attach"
+        onConfirm={onConfirmXau}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const xauPreset = new File(['magic=44101\nlotSize=0.15\n'], 'yoforex_xau.set', { type: 'text/plain' });
+    fireEvent.change(screen.getByTestId('strategy-props-file-input'), { target: { files: [xauPreset] } });
+    await waitFor(() => {
+      expect((screen.getByTestId('input-control-magic') as HTMLInputElement).value).toBe('44101');
+    });
+    fireEvent.click(screen.getByTestId('strategy-props-ok'));
+    expect(onConfirmXau).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inputs: expect.objectContaining({ magic: 44101, lotSize: 0.15 }),
+      }),
+    );
+
+    rerender(
+      <StrategyPropertiesDialog
+        isOpen
+        manifest={manifest}
+        symbol="EURUSD"
+        timeframe="M15"
+        mode="attach"
+        onConfirm={onConfirmEur}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const eurPreset = new File(['magic=44202\nlotSize=0.02\n'], 'yoforex_eur.set', { type: 'text/plain' });
+    fireEvent.change(screen.getByTestId('strategy-props-file-input'), { target: { files: [eurPreset] } });
+    await waitFor(() => {
+      expect((screen.getByTestId('input-control-magic') as HTMLInputElement).value).toBe('44202');
+    });
+    fireEvent.click(screen.getByTestId('strategy-props-ok'));
+    expect(onConfirmEur).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inputs: expect.objectContaining({ magic: 44202, lotSize: 0.02 }),
+      }),
+    );
+  });
 });

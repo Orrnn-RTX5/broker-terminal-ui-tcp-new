@@ -24,7 +24,7 @@ interface ExpertItem {
     id: string;
     name: string;
     description: string;
-    type: 'Advisor' | 'Indicator' | 'Script' | 'Service';
+    type: 'Advisor' | 'Algo' | 'Indicator' | 'Script' | 'Service';
     rating: number;
     date: string;
     price: string;

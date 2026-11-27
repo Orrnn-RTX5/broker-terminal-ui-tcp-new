@@ -567,22 +567,49 @@ interface CborCursor {
   pos: number;
 }
 
+function compareCursorRanges(
+  bytes: Uint8Array,
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number,
+): number {
+  const aLen = aEnd - aStart;
+  const bLen = bEnd - bStart;
+  const minLen = Math.min(aLen, bLen);
+  for (let i = 0; i < minLen; i++) {
+    const diff = bytes[aStart + i] - bytes[bStart + i];
+    if (diff !== 0) return diff;
+  }
+  return aLen - bLen;
+}
+
 function readCborArg(cursor: CborCursor, addl: number): number {
   if (addl <= 23) return addl;
   if (addl === 24) {
     if (cursor.pos + 1 > cursor.bytes.length) throw new SignatureVerificationError('Truncated CBOR uint8');
-    return cursor.bytes[cursor.pos++];
+    const v = cursor.bytes[cursor.pos++];
+    if (v < 24) {
+      throw new SignatureVerificationError(`Non-canonical CBOR uint8 argument: ${v}`);
+    }
+    return v;
   }
   if (addl === 25) {
     if (cursor.pos + 2 > cursor.bytes.length) throw new SignatureVerificationError('Truncated CBOR uint16');
     const v = cursor.view.getUint16(cursor.pos, false);
     cursor.pos += 2;
+    if (v <= 0xff) {
+      throw new SignatureVerificationError(`Non-canonical CBOR uint16 argument: ${v}`);
+    }
     return v;
   }
   if (addl === 26) {
     if (cursor.pos + 4 > cursor.bytes.length) throw new SignatureVerificationError('Truncated CBOR uint32');
     const v = cursor.view.getUint32(cursor.pos, false);
     cursor.pos += 4;
+    if (v <= 0xffff) {
+      throw new SignatureVerificationError(`Non-canonical CBOR uint32 argument: ${v}`);
+    }
     return v;
   }
   if (addl === 27) {
@@ -590,6 +617,9 @@ function readCborArg(cursor: CborCursor, addl: number): number {
     const hi = cursor.view.getUint32(cursor.pos, false);
     const lo = cursor.view.getUint32(cursor.pos + 4, false);
     cursor.pos += 8;
+    if (hi === 0) {
+      throw new SignatureVerificationError(`Non-canonical CBOR uint64 argument: ${lo}`);
+    }
     return hi * 0x100000000 + lo;
   }
   throw new SignatureVerificationError('Invalid or indefinite CBOR encoding');
@@ -669,8 +699,12 @@ function decodeCborItem(cursor: CborCursor, depth = 0): unknown {
             continue;
           }
           if (b0 === 24 && p + 1 < bLen) {
+            const v = b[p + 1];
+            if (v < 24) {
+              throw new SignatureVerificationError(`Non-canonical CBOR uint8 argument: ${v}`);
+            }
             cursor.pos = p + 2;
-            arr[i] = b[p + 1];
+            arr[i] = v;
             continue;
           }
         }
@@ -684,12 +718,28 @@ function decodeCborItem(cursor: CborCursor, depth = 0): unknown {
         throw new SignatureVerificationError(`CBOR map length ${len} exceeds security cap`);
       }
       const obj: Record<string, unknown> = {};
+      let prevKeyStart = -1;
+      let prevKeyEnd = -1;
       for (let i = 0; i < len; i++) {
+        const keyStart = cursor.pos;
         const key = decodeCborItem(cursor, depth + 1);
+        const keyEnd = cursor.pos;
         if (typeof key !== 'string') throw new SignatureVerificationError('CBOR map key must be string');
         if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
           throw new SignatureVerificationError(`Forbidden CBOR object key '${key}'`);
         }
+        if (i > 0) {
+          const cmp = compareCursorRanges(cursor.bytes, prevKeyStart, prevKeyEnd, keyStart, keyEnd);
+          if (cmp >= 0) {
+            throw new SignatureVerificationError(
+              cmp === 0
+                ? `Duplicate CBOR map key '${key}'`
+                : 'CBOR map keys are not strictly sorted by canonical CBOR byte order',
+            );
+          }
+        }
+        prevKeyStart = keyStart;
+        prevKeyEnd = keyEnd;
         const val = decodeCborItem(cursor, depth + 1);
         Object.defineProperty(obj, key, {
           value: val,
@@ -708,18 +758,35 @@ function decodeCborItem(cursor: CborCursor, depth = 0): unknown {
         if (cursor.pos + 2 > cursor.bytes.length) throw new SignatureVerificationError('Truncated CBOR float16');
         const bits = cursor.view.getUint16(cursor.pos, false);
         cursor.pos += 2;
-        return decodeFloat16(bits);
+        const f16 = decodeFloat16(bits);
+        if (Number.isNaN(f16) && bits !== 0x7e00) {
+          throw new SignatureVerificationError(`Non-canonical CBOR float16 NaN: 0x${bits.toString(16)}`);
+        }
+        return f16;
       }
       if (addl === 26) {
         if (cursor.pos + 4 > cursor.bytes.length) throw new SignatureVerificationError('Truncated CBOR float32');
+        const f32Bits = cursor.view.getUint32(cursor.pos, false);
         const val = cursor.view.getFloat32(cursor.pos, false);
         cursor.pos += 4;
+        if (Number.isNaN(val)) {
+          throw new SignatureVerificationError('Non-canonical CBOR float32 NaN');
+        }
+        if (float32BitsToFloat16(f32Bits) >= 0) {
+          throw new SignatureVerificationError('Non-canonical CBOR float32 representable as float16');
+        }
         return val;
       }
       if (addl === 27) {
         if (cursor.pos + 8 > cursor.bytes.length) throw new SignatureVerificationError('Truncated CBOR float64');
         const val = cursor.view.getFloat64(cursor.pos, false);
         cursor.pos += 8;
+        if (Number.isNaN(val)) {
+          throw new SignatureVerificationError('Non-canonical CBOR float64 NaN');
+        }
+        if (Object.is(Math.fround(val), val)) {
+          throw new SignatureVerificationError('Non-canonical CBOR float64 representable as narrower float');
+        }
         return val;
       }
       throw new SignatureVerificationError(`Unsupported CBOR simple/float value: ${addl}`);

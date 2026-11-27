@@ -1021,7 +1021,7 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-market-watch .rtx-marke
 }
 
 /* Functional outlines stay distinct from quiet structural panel borders. */
-html.rtx-advanced-view.rtx-skin-untitled-light :where(input:not(.mw-input):not(.rtx-toolbar-search__input), select, textarea):not(:where(.rtx-desktop-shell .rtx-login-overlay *)),
+html.rtx-advanced-view.rtx-skin-untitled-light :where(input:not(.mw-input):not(.rtx-toolbar-search__input), select, textarea:not(.orrnn-code-textarea):not(.inputarea)):not(:where(.rtx-desktop-shell .rtx-login-overlay *, .orrnn-code-surface *)),
 html.rtx-advanced-view.rtx-skin-untitled-light :is(.rtx-login-dialog, .rtx-dom-dialog, .rtx-modify-dialog, .rtx-cp-shell,
   .rtx-options-dialog, .rtx-symbols-dialog, .rtx-chart-template-dialog) :is(input, select, textarea) {
   background: var(--rtx-light-field) !important;
@@ -1030,7 +1030,7 @@ html.rtx-advanced-view.rtx-skin-untitled-light :is(.rtx-login-dialog, .rtx-dom-d
   box-shadow: none !important;
 }
 
-html.rtx-advanced-view.rtx-skin-untitled-light :where(input:not(.mw-input):not(.rtx-toolbar-search__input), select, textarea):not(:where(.rtx-desktop-shell .rtx-login-overlay *))::placeholder {
+html.rtx-advanced-view.rtx-skin-untitled-light :where(input:not(.mw-input):not(.rtx-toolbar-search__input), select, textarea:not(.orrnn-code-textarea):not(.inputarea)):not(:where(.rtx-desktop-shell .rtx-login-overlay *, .orrnn-code-surface *))::placeholder {
   color: var(--rtx-light-text-muted) !important;
   opacity: 1 !important;
 }
@@ -1040,11 +1040,11 @@ html.rtx-advanced-view.rtx-skin-untitled-light :is(.rtx-login-dialog, .rtx-dom-d
   border-color: var(--rtx-light-control-border-hover) !important;
 }
 
-html.rtx-advanced-view.rtx-skin-untitled-light input:is([type="checkbox"], [type="radio"]):not(:where(.rtx-desktop-shell .rtx-login-overlay *)) {
+html.rtx-advanced-view.rtx-skin-untitled-light input:is([type="checkbox"], [type="radio"]):not(:where(.rtx-desktop-shell .rtx-login-overlay *, .orrnn-code-surface *)) {
   accent-color: var(--rtx-light-accent) !important;
 }
 
-html.rtx-advanced-view.rtx-skin-untitled-light :where(input:not(.mw-input):not(.rtx-toolbar-search__input), select, textarea):not(:where(.rtx-desktop-shell .rtx-login-overlay *)):focus,
+html.rtx-advanced-view.rtx-skin-untitled-light :where(input:not(.mw-input):not(.rtx-toolbar-search__input), select, textarea:not(.orrnn-code-textarea):not(.inputarea)):not(:where(.rtx-desktop-shell .rtx-login-overlay *, .orrnn-code-surface *)):focus,
 html.rtx-advanced-view.rtx-skin-untitled-light :is(.rtx-login-dialog,
   .rtx-order-dialog,
   .rtx-dom-dialog,
