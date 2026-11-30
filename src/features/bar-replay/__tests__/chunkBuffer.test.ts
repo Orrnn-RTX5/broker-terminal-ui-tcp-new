@@ -287,4 +287,103 @@ describe('ReplayChunkBuffer', () => {
     expect(loadRes.actualCursorSec).toBe(earliestSec);
     buffer.dispose();
   });
+
+  it('hydrates synchronously in 0 network calls when warm seed bars cover the cut point', async () => {
+    const startSec = 1_700_000_000;
+    const allBars = makeM1Bars(startSec, 400);
+    const cutCursor = allBars[150].time;
+    const nowSec = allBars[allBars.length - 1].time;
+    const fetcher = createDatasetFetcher(allBars);
+
+    const buffer = new ReplayChunkBuffer({
+      symbol: 'EURUSD',
+      baseTimeframe: 'M1',
+      fetcher,
+      nowSecProvider: () => nowSec,
+      prefetchThresholdBars: 100,
+    });
+
+    const hydrated = buffer.tryHydrateFromSeed(cutCursor, allBars, 200);
+    expect(hydrated).not.toBeNull();
+    expect(hydrated?.actualCursorSec).toBe(cutCursor);
+    expect(hydrated?.clampedToEarliest).toBe(false);
+    // 249 bars remain ahead (>= 100 threshold) -> zero network fetches fired!
+    expect(fetcher.fetchCandles).not.toHaveBeenCalled();
+
+    const visible = buffer.getBaseBarsUpTo(cutCursor);
+    expect(visible).toHaveLength(151);
+    expect(visible.every((bar) => bar.time <= cutCursor)).toBe(true);
+    expect(buffer.getRemainingBarsAhead(cutCursor)).toBe(249);
+    buffer.dispose();
+  });
+
+  it('unlocks immediately on warmup without blocking on slow forward lookahead when awaitForwardBuffer is false', async () => {
+    const startSec = 1_700_000_000;
+    const allBars = makeM1Bars(startSec, 300);
+    const cutCursor = allBars[120].time;
+    const nowSec = allBars[allBars.length - 1].time;
+
+    let resolveForward: ((bars: Candle[]) => void) | null = null;
+    const fetcher: ReplayHistoryFetcher = {
+      fetchCandles: vi.fn((opts) => {
+        if (opts.from === undefined) {
+          return Promise.resolve(allBars.filter((b) => b.time <= (opts.to ?? nowSec)));
+        }
+        return new Promise<Candle[]>((resolve) => {
+          resolveForward = resolve;
+        });
+      }),
+    };
+
+    const buffer = new ReplayChunkBuffer({
+      symbol: 'EURUSD',
+      baseTimeframe: 'M1',
+      fetcher,
+      nowSecProvider: () => nowSec,
+      prefetchThresholdBars: 50,
+    });
+
+    // Must resolve IMMEDIATELY once warmup returns, even while forward fetch is still pending!
+    const initial = await buffer.loadInitialWindow(cutCursor, 120, { awaitForwardBuffer: false });
+    expect(initial.actualCursorSec).toBe(cutCursor);
+    expect(resolveForward).not.toBeNull();
+    expect(buffer.getBaseBarsUpTo(cutCursor)).toHaveLength(121);
+
+    // Completing the background forward fetch seamlessly populates lookahead bars.
+    resolveForward!(allBars.filter((b) => b.time > cutCursor));
+    await vi.waitFor(() => {
+      expect(buffer.getRemainingBarsAhead(cutCursor)).toBe(179);
+    });
+    buffer.dispose();
+  });
+
+  it('recovers with a bounded range query if backend ignores to-only warmup filter', async () => {
+    const startSec = 1_700_000_000;
+    const allBars = makeM1Bars(startSec, 300);
+    const cutCursor = allBars[100].time;
+    const nowSec = allBars[allBars.length - 1].time;
+
+    const fetcher: ReplayHistoryFetcher = {
+      fetchCandles: vi.fn(async (opts) => {
+        // Simulate a backend that ignores `to` when `from` is omitted and returns newest bars.
+        if (opts.from === undefined) {
+          return allBars.slice(200);
+        }
+        return allBars.filter((b) => b.time >= opts.from! && (opts.to === undefined || b.time <= opts.to));
+      }),
+    };
+
+    const buffer = new ReplayChunkBuffer({
+      symbol: 'EURUSD',
+      baseTimeframe: 'M1',
+      fetcher,
+      nowSecProvider: () => nowSec,
+    });
+
+    const res = await buffer.loadInitialWindow(cutCursor, 100, { awaitForwardBuffer: false });
+    expect(res.actualCursorSec).toBe(cutCursor);
+    expect(res.clampedToEarliest).toBe(false);
+    expect(buffer.getBaseBarsUpTo(cutCursor)).toHaveLength(101);
+    buffer.dispose();
+  });
 });

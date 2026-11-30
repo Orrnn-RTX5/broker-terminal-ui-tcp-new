@@ -66,6 +66,8 @@ export interface ReplayControllerOptions {
   prefetchThresholdBars?: number;
   retryDelaysMs?: readonly number[];
   maxEmptyForwardWindows?: number;
+  /** Optional read-only in-memory base-bar provider for instant zero-latency cut hydration. */
+  seedBarsProvider?: (symbol: string, baseTimeframe: ReplayBaseTimeframe) => readonly Candle[];
   onStateChange?: (state: ReplayControllerState) => void;
   onCandlesChange?: (output: ReplayDataOutput) => void;
   onStepBaseBars?: (stepBars: Candle[], cursorSec: number) => void;
@@ -121,6 +123,7 @@ export class ReplayController {
   private readonly prefetchThresholdBars?: number;
   private readonly retryDelaysMs?: readonly number[];
   private readonly maxEmptyForwardWindows?: number;
+  private readonly seedBarsProvider?: (symbol: string, baseTimeframe: ReplayBaseTimeframe) => readonly Candle[];
 
   private readonly onStateChange?: (state: ReplayControllerState) => void;
   private readonly onCandlesChange?: (output: ReplayDataOutput) => void;
@@ -158,6 +161,7 @@ export class ReplayController {
     this.prefetchThresholdBars = options.prefetchThresholdBars;
     this.retryDelaysMs = options.retryDelaysMs;
     this.maxEmptyForwardWindows = options.maxEmptyForwardWindows;
+    this.seedBarsProvider = options.seedBarsProvider;
 
     this.onStateChange = options.onStateChange;
     this.onCandlesChange = options.onCandlesChange;
@@ -230,6 +234,7 @@ export class ReplayController {
   async startAtTime(
     requestedTimeSec: number,
     warmupBars: number = REPLAY_DEFAULT_WARMUP_BARS,
+    extraSeedBars?: readonly Candle[],
   ): Promise<{ actualCursorSec: number; clampedToEarliest: boolean }> {
     if (this.disposed) {
       return { actualCursorSec: Math.floor(requestedTimeSec), clampedToEarliest: false };
@@ -240,17 +245,57 @@ export class ReplayController {
     this.cancelProbeWork();
     const epoch = ++this.sessionEpoch;
     this.errorMessage = null;
-    this.status = 'buffering';
-    this.emitState();
 
     const baseTimeframe = getReplayBaseTimeframe(this.timeframe);
-    const nextBuffer = this.createBuffer(baseTimeframe);
     const previousBuffer = this.buffer;
+    const carriedBars = previousBuffer && previousBuffer.baseTimeframe === baseTimeframe
+      ? previousBuffer.getAllBufferedBarsSnapshot()
+      : [];
+    const providerSeed = this.seedBarsProvider?.(this.symbol, baseTimeframe) ?? [];
+    const combinedSeedBars: Candle[] = [];
+    if (carriedBars.length > 0) combinedSeedBars.push(...carriedBars);
+    if (providerSeed.length > 0) combinedSeedBars.push(...providerSeed);
+    if (extraSeedBars && extraSeedBars.length > 0) combinedSeedBars.push(...extraSeedBars);
+
+    const nextBuffer = this.createBuffer(baseTimeframe);
     this.buffer = nextBuffer;
     previousBuffer?.dispose();
 
+    // Fast path: hydrate synchronously from warm in-memory base bars (< 2 ms)
+    // without flashing 'buffering' or disabling the Play button.
+    const seededResult = combinedSeedBars.length > 0
+      ? nextBuffer.tryHydrateFromSeed(requestedTimeSec, combinedSeedBars, warmupBars)
+      : null;
+
+    if (seededResult) {
+      this.cursorSec = seededResult.actualCursorSec;
+      const baseBars = nextBuffer.getBaseBarsUpTo(this.cursorSec);
+      this.candles = aggregateBaseBarsUpToCursor(
+        baseBars,
+        this.timeframe,
+        this.cursorSec,
+        this.boundaryOffsetSeconds,
+      );
+      this.status = 'paused';
+      this.errorMessage = null;
+
+      this.emitCandles(false);
+      this.emitState();
+
+      return {
+        actualCursorSec: seededResult.actualCursorSec,
+        clampedToEarliest: seededResult.clampedToEarliest,
+      };
+    }
+
+    this.status = 'buffering';
+    this.emitState();
+
     try {
-      const result = await nextBuffer.loadInitialWindow(requestedTimeSec, warmupBars);
+      // Cold path: unlock Play as soon as warmup arrives while forward bars prefetch in background.
+      const result = await nextBuffer.loadInitialWindow(requestedTimeSec, warmupBars, {
+        awaitForwardBuffer: false,
+      });
       if (this.disposed || epoch !== this.sessionEpoch) {
         if (this.buffer !== nextBuffer) {
           nextBuffer.dispose();
@@ -655,7 +700,11 @@ export class ReplayController {
     this.probeBuffer = candidateBuffer;
 
     try {
-      const loadResult = await candidateBuffer.loadInitialWindow(cursor);
+      const seedBars = this.seedBarsProvider?.(this.symbol, nextBase);
+      const loadResult = await candidateBuffer.loadInitialWindow(cursor, REPLAY_DEFAULT_WARMUP_BARS, {
+        awaitForwardBuffer: false,
+        seedBars,
+      });
       if (this.probeBuffer === candidateBuffer) {
         this.probeBuffer = null;
       }

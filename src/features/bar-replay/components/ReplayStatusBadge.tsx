@@ -29,8 +29,8 @@ const getNoticeAccentColor = (kind: ReplayNotice['kind']): string => {
  * Minimal, TradingView-clean Replay indicator.
  *
  * Keeps the chart completely uncluttered during normal playback:
- * - Shows only a tiny circular accent `<<` replay indicator icon (matching TV's minimal badge)
- *   plus compact inline text ONLY when in a transient state (`Buffering…`, `End of replay`, `Error`).
+ * - Shows only a tiny circular accent `<<` replay indicator icon while replay is active
+ *   (hidden once replay ends or is idle), plus compact inline text ONLY for `Buffering…` / `Error`.
  * - Renders the bottom-left `"Data point unavailable"` notice or error toast when triggered.
  */
 export const ReplayStatusBadge: React.FC<ReplayStatusBadgeProps> = ({
@@ -44,11 +44,11 @@ export const ReplayStatusBadge: React.FC<ReplayStatusBadgeProps> = ({
     event.stopPropagation();
   }, []);
 
-  const showIndicator = status !== 'idle';
+  const showIndicator = status !== 'idle' && status !== 'ended';
   if (!showIndicator && !notice) return null;
 
   const noticeAccent = notice ? getNoticeAccentColor(notice.kind) : 'var(--drawing-tool-accent)';
-  const showStateText = status === 'buffering' || status === 'ended' || status === 'error';
+  const showStateText = status === 'buffering' || status === 'error';
 
   return (
     <>
@@ -77,7 +77,6 @@ export const ReplayStatusBadge: React.FC<ReplayStatusBadgeProps> = ({
 
           {showStateText && (
             <span
-              data-testid={status === 'ended' ? 'bar-replay-ended-badge' : undefined}
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium shadow-sm"
               style={{
                 backgroundColor: 'var(--ctx-bg, var(--bg-elevated))',
@@ -86,7 +85,6 @@ export const ReplayStatusBadge: React.FC<ReplayStatusBadgeProps> = ({
               }}
             >
               {status === 'buffering' && <span>{tr('Buffering…')}</span>}
-              {status === 'ended' && <span>{tr('End of replay')}</span>}
               {status === 'error' && (
                 <>
                   <AlertCircle size={11} strokeWidth={2} aria-hidden="true" />

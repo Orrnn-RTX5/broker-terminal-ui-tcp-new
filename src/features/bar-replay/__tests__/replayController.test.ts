@@ -473,6 +473,77 @@ describe('ReplayController', () => {
 
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('cuts instantly without entering buffering when warm seed bars cover the cut point, and reuses buffer on re-cut', async () => {
+    const startSec = 1_700_000_000;
+    const m1Bars = makeBars(startSec, 400, 60);
+    const nowSec = m1Bars[m1Bars.length - 1].time;
+    const fetcher = createMultiTfFetcher({ M1: m1Bars });
+    const statuses: string[] = [];
+
+    const controller = new ReplayController({
+      symbol: 'EURUSD',
+      timeframe: 'M5',
+      fetcher,
+      nowSecProvider: () => nowSec,
+      prefetchThresholdBars: 50,
+      seedBarsProvider: () => m1Bars,
+      onStateChange: (s) => statuses.push(s.status),
+    });
+
+    controller.enterSelectionMode();
+    const cut1 = await controller.startAtTime(m1Bars[150].time);
+    expect(cut1.actualCursorSec).toBe(m1Bars[150].time);
+    expect(controller.getStatus()).toBe('paused');
+    expect(statuses).not.toContain('buffering');
+    expect(fetcher.fetchCandles).not.toHaveBeenCalled();
+
+    // Re-cutting to another bar on the same symbol/base also hits warm buffer with 0 fetches
+    const cut2 = await controller.startAtTime(m1Bars[220].time);
+    expect(cut2.actualCursorSec).toBe(m1Bars[220].time);
+    expect(controller.getStatus()).toBe('paused');
+    expect(statuses).not.toContain('buffering');
+    expect(fetcher.fetchCandles).not.toHaveBeenCalled();
+
+    controller.dispose();
+  });
+
+  it('unlocks Play immediately after cold warmup without waiting on a slow forward chunk', async () => {
+    const startSec = 1_700_000_000;
+    const m1Bars = makeBars(startSec, 200, 60);
+    const cutCursor = m1Bars[100].time;
+    const nowSec = m1Bars[m1Bars.length - 1].time;
+
+    let releaseForward: (() => void) | null = null;
+    const fetcher: ReplayHistoryFetcher = {
+      fetchCandles: vi.fn((opts) => {
+        if (opts.from === undefined) {
+          return Promise.resolve(m1Bars.filter((b) => b.time <= (opts.to ?? nowSec)));
+        }
+        return new Promise<Candle[]>((resolve) => {
+          releaseForward = () => resolve(m1Bars.filter((b) => b.time >= opts.from! && b.time <= (opts.to ?? nowSec)));
+        });
+      }),
+    };
+
+    const controller = new ReplayController({
+      symbol: 'EURUSD',
+      timeframe: 'M5',
+      fetcher,
+      nowSecProvider: () => nowSec,
+    });
+
+    controller.enterSelectionMode();
+    const res = await controller.startAtTime(cutCursor, 100);
+    // Play button is IMMEDIATELY ready ('paused') while forward chunk is still in flight!
+    expect(res.actualCursorSec).toBe(cutCursor);
+    expect(controller.getStatus()).toBe('paused');
+    expect(releaseForward).not.toBeNull();
+
+    releaseForward!();
+    await Promise.resolve();
+    controller.dispose();
+  });
 });
 
 describe('useReplayStore orchestration', () => {

@@ -10,7 +10,16 @@ export const REPLAY_D1_WINDOW_SECONDS = 365 * 24 * 60 * 60; // 1 year (<= 365 D1
 export const REPLAY_PREFETCH_THRESHOLD_BARS = 240;
 export const REPLAY_DEFAULT_WARMUP_BARS = 500;
 export const REPLAY_MAX_FETCH_LIMIT = 5000;
+export const REPLAY_INITIAL_FORWARD_LIMIT = 1500;
+export const REPLAY_BACKGROUND_FORWARD_LIMIT = 3000;
 export const REPLAY_DEFAULT_RETRY_DELAYS_MS = [250, 500, 1000] as const;
+
+export interface ReplayInitialLoadOptions {
+  /** When false, starts forward lookahead prefetch in the background instead of blocking initial readiness. */
+  awaitForwardBuffer?: boolean;
+  /** Optional read-only in-memory base bars to try hydrating synchronously before hitting the network. */
+  seedBars?: readonly Candle[];
+}
 
 export interface ReplayChunkBufferOptions {
   symbol: string;
@@ -169,6 +178,11 @@ export class ReplayChunkBuffer {
     return this.bars.length;
   }
 
+  /** Read-only defensive clone of all currently buffered base bars (for instant re-cut reuse). */
+  getAllBufferedBarsSnapshot(): Candle[] {
+    return this.bars.map((bar) => ({ ...bar }));
+  }
+
   getEarliestBufferedTimeSec(): number | null {
     return this.bars.length > 0 ? this.bars[0].time : null;
   }
@@ -253,13 +267,99 @@ export class ReplayChunkBuffer {
   }
 
   /**
-   * Loads the initial warmup history ending at `requestedCursorSec` plus one
-   * forward window so Play can start immediately without waiting.
+   * Attempts a zero-latency synchronous hydration from read-only in-memory base
+   * bars (e.g. previous replay buffer or warm session `candleCache`) when they
+   * already cover `requestedCursorSec` with adequate warmup history.
+   *
+   * Never marks `reachedDataEnd` from seed alone and automatically starts a
+   * non-blocking background forward prefetch whenever lookahead is low.
+   */
+  tryHydrateFromSeed(
+    requestedCursorSec: number,
+    seedBars: readonly Candle[],
+    warmupBars: number = REPLAY_DEFAULT_WARMUP_BARS,
+  ): ReplayInitialLoadResult | null {
+    if (this.disposed || seedBars.length === 0 || !Number.isFinite(requestedCursorSec)) {
+      return null;
+    }
+
+    const nowSec = this.nowSecProvider();
+    const clampedRequest = Math.min(Math.floor(requestedCursorSec), nowSec);
+    const sorted = mergeAscendingUnique([], seedBars);
+    if (sorted.length === 0) return null;
+
+    const endIdx = upperBoundTime(sorted, clampedRequest);
+    if (endIdx <= 0) return null;
+
+    const latestBefore = sorted[endIdx - 1];
+    const newestSeed = sorted[sorted.length - 1];
+    const straddlesCut = sorted[0].time <= clampedRequest && newestSeed.time >= clampedRequest;
+    const maxRightEdgeLagSec = this.baseTimeframe === 'D1' ? 4 * 86_400 : 15 * 60;
+    const coversRightEdge = (
+      sorted[0].time <= clampedRequest
+      && (clampedRequest - latestBefore.time) <= maxRightEdgeLagSec
+    );
+    if (!straddlesCut && !coversRightEdge) {
+      return null;
+    }
+
+    const minWarmupNeeded = Math.min(
+      Math.max(1, Math.floor(warmupBars)),
+      this.baseTimeframe === 'D1' ? 15 : 60,
+    );
+    if (endIdx < minWarmupNeeded) {
+      return null;
+    }
+
+    this.cancelPending();
+    this.bars = [];
+    this.loadedFromSec = null;
+    this.loadedToSec = null;
+    this.reachedDataEnd = false;
+    this.reachedDataStart = false;
+    this.lastError = null;
+
+    const actualCursorSec = latestBefore.time;
+    this.ingestBars(sorted, actualCursorSec);
+    this.prefetchForwardIfNeeded(actualCursorSec);
+
+    return {
+      actualCursorSec,
+      clampedToEarliest: false,
+      earliestTimeSec: this.bars[0].time,
+      latestBufferedTimeSec: this.bars[this.bars.length - 1].time,
+      reachedDataEnd: this.reachedDataEnd,
+    };
+  }
+
+  /**
+   * Loads the initial warmup history ending at `requestedCursorSec` plus
+   * forward lookahead. When `options.awaitForwardBuffer === false`, returns as
+   * soon as warmup is ready so the Play button unlocks immediately while
+   * forward bars stream in the background.
    */
   async loadInitialWindow(
     requestedCursorSec: number,
     warmupBars: number = REPLAY_DEFAULT_WARMUP_BARS,
+    options?: ReplayInitialLoadOptions,
   ): Promise<ReplayInitialLoadResult> {
+    const awaitForward = options?.awaitForwardBuffer !== false;
+
+    if (options?.seedBars && options.seedBars.length > 0) {
+      const hydrated = this.tryHydrateFromSeed(requestedCursorSec, options.seedBars, warmupBars);
+      if (hydrated) {
+        if (awaitForward) {
+          await this.ensureForwardBuffer(hydrated.actualCursorSec);
+        }
+        return {
+          ...hydrated,
+          earliestTimeSec: this.bars[0].time,
+          latestBufferedTimeSec: this.bars[this.bars.length - 1].time,
+          reachedDataEnd: this.reachedDataEnd,
+        };
+      }
+    }
+
     this.cancelPending();
     this.bars = [];
     this.loadedFromSec = null;
@@ -270,22 +370,35 @@ export class ReplayChunkBuffer {
 
     const nowSec = this.nowSecProvider();
     const clampedRequest = Math.min(Math.floor(requestedCursorSec), nowSec);
+    const warmupLimit = Math.min(REPLAY_MAX_FETCH_LIMIT, Math.max(warmupBars, 200));
 
     // 1. Fetch warmup history ending at requestedCursorSec.
-    const warmup = await this.fetchWithRetry({
+    let warmup = await this.fetchWithRetry({
       to: clampedRequest,
-      limit: Math.min(REPLAY_MAX_FETCH_LIMIT, Math.max(warmupBars, 200)),
+      limit: warmupLimit,
     });
+    let warmupBefore = warmup.filter((bar) => bar && Number.isFinite(bar.time) && bar.time <= clampedRequest);
+
+    // Some broker endpoints ignore `to` unless `from` is also supplied; retry once with a bounded range.
+    if (warmup.length > 0 && warmupBefore.length === 0) {
+      const baseStepSec = this.baseTimeframe === 'D1' ? 86_400 : 60;
+      const rangeFrom = Math.max(0, clampedRequest - Math.max(warmupLimit, 500) * baseStepSec * 2);
+      const ranged = await this.fetchWithRetry({
+        from: rangeFrom,
+        to: clampedRequest,
+        limit: warmupLimit,
+      });
+      warmup = [...ranged, ...warmup];
+      warmupBefore = ranged.filter((bar) => bar && Number.isFinite(bar.time) && bar.time <= clampedRequest);
+    }
 
     let clampedToEarliest = false;
-    let actualCursorSec = clampedRequest;
+    let actualCursorSec: number;
 
-    if (warmup.length > 0) {
-      this.ingestBars(warmup, clampedRequest);
-      const latestWarmup = this.bars[this.bars.length - 1];
-      if (latestWarmup) {
-        actualCursorSec = Math.min(clampedRequest, latestWarmup.time);
-      }
+    if (warmupBefore.length > 0) {
+      warmupBefore.sort((a, b) => a.time - b.time);
+      actualCursorSec = warmupBefore[warmupBefore.length - 1].time;
+      this.ingestBars(warmup, actualCursorSec);
     } else {
       // Requested cursor is earlier than available data (or inside an early gap).
       // Probe forward from requestedCursorSec to find the first available bar.
@@ -299,7 +412,7 @@ export class ReplayChunkBuffer {
       } else {
         // Fallback: fetch latest available bars without `to` constraint.
         const latest = await this.fetchWithRetry({
-          limit: Math.min(REPLAY_MAX_FETCH_LIMIT, Math.max(warmupBars, 200)),
+          limit: warmupLimit,
         });
         if (latest.length === 0) {
           throw new Error('No historical data available for this symbol');
@@ -312,8 +425,12 @@ export class ReplayChunkBuffer {
       }
     }
 
-    // 2. Load initial forward lookahead window after actualCursorSec.
-    await this.ensureForwardBuffer(actualCursorSec);
+    // 2. Load forward lookahead window (blocking only when explicitly requested).
+    if (awaitForward) {
+      await this.ensureForwardBuffer(actualCursorSec);
+    } else {
+      this.prefetchForwardIfNeeded(actualCursorSec);
+    }
 
     return {
       actualCursorSec,
@@ -402,13 +519,17 @@ export class ReplayChunkBuffer {
           return { reachedDataEnd: true };
         }
 
+        const fetchLimit = this.getRemainingBarsAhead(cursorSec) === 0
+          ? REPLAY_INITIAL_FORWARD_LIMIT
+          : REPLAY_BACKGROUND_FORWARD_LIMIT;
+
         let emptyWindows = 0;
         while (!this.disposed && windowStart <= nowSec && emptyWindows < this.maxEmptyForwardWindows) {
           const windowEnd = Math.min(nowSec, windowStart + this.windowSeconds);
           const fetched = await this.fetchWithRetry({
             from: windowStart,
             to: windowEnd,
-            limit: REPLAY_MAX_FETCH_LIMIT,
+            limit: fetchLimit,
           });
 
           const strictlyNew = fetched.filter((bar) => bar.time >= windowStart && bar.time <= nowSec);
@@ -418,7 +539,7 @@ export class ReplayChunkBuffer {
             this.ingestBars(strictlyNew, cursorSec);
             if (windowEnd >= nowSec && this.getRemainingBarsAhead(cursorSec) < this.prefetchThresholdBars) {
               // We reached wall-clock now; no newer bars can exist beyond this chunk.
-              if (strictlyNew.length < REPLAY_MAX_FETCH_LIMIT) {
+              if (strictlyNew.length < fetchLimit) {
                 this.reachedDataEnd = true;
               }
             }
@@ -499,14 +620,27 @@ export class ReplayChunkBuffer {
   }
 
   private async fetchForwardFrom(startSec: number, nowSec: number): Promise<Candle[]> {
-    let from = startSec;
-    for (let attempt = 0; attempt < this.maxEmptyForwardWindows && from <= nowSec; attempt += 1) {
-      const to = Math.min(nowSec, from + this.windowSeconds);
-      const batch = await this.fetchWithRetry({ from, to, limit: REPLAY_MAX_FETCH_LIMIT });
-      const valid = batch.filter((bar) => bar.time >= startSec && bar.time <= nowSec);
-      if (valid.length > 0) return valid;
-      from = to + 1;
+    const firstTo = Math.min(nowSec, startSec + this.windowSeconds);
+    const firstBatch = await this.fetchWithRetry({
+      from: startSec,
+      to: firstTo,
+      limit: REPLAY_INITIAL_FORWARD_LIMIT,
+    });
+    const firstValid = firstBatch.filter((bar) => bar.time >= startSec && bar.time <= nowSec);
+    if (firstValid.length > 0) return firstValid;
+
+    // If the first bounded window was empty and more time remains up to nowSec,
+    // probe the remaining span in ONE bounded request instead of chaining multiple empty windows.
+    if (firstTo < nowSec) {
+      const spanBatch = await this.fetchWithRetry({
+        from: firstTo + 1,
+        to: nowSec,
+        limit: REPLAY_INITIAL_FORWARD_LIMIT,
+      });
+      const spanValid = spanBatch.filter((bar) => bar.time >= startSec && bar.time <= nowSec);
+      if (spanValid.length > 0) return spanValid;
     }
+
     return [];
   }
 

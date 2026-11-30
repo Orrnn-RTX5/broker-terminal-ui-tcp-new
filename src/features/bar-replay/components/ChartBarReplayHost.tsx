@@ -109,7 +109,7 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
             timeframe={effectiveTimeframe}
             candles={getCandlesForSelection()}
             onSelectBarTime={(timeSec) => {
-              void selectBarTime(timeSec);
+              void selectBarTime(timeSec, getCandlesForSelection());
             }}
             onCancel={() => {
               if (cursorSec !== null) {

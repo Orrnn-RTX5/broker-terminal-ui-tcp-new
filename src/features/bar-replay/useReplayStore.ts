@@ -3,12 +3,16 @@ import {
   getCommittedBrokerAccountSessionScope,
   getCommittedBrokerAccountSessionScopeKey,
 } from '../../services/brokerSession';
+import { candleAggregationService } from '../../services/candleAggregationService';
+import { candleCache } from '../../services/candleCache';
 import { chartDataService } from '../../services/chartDataService';
 import type { Candle, ChartType, Timeframe } from '../../types/chart';
 import {
+  getReplayBaseTimeframe,
   getReplayUnsupportedReason,
   getSupportedUpdateIntervals,
 } from './aggregation';
+import { REPLAY_INITIAL_FORWARD_LIMIT } from './chunkBuffer';
 import { isBarReplayEnabled, isReplayTradingEnabled } from './flags';
 import {
   registerReplayLiveTradingBlock,
@@ -29,6 +33,7 @@ import {
   resolveReplaySymbolSnapshot,
 } from './symbolSnapshotResolver';
 import type {
+  ReplayBaseTimeframe,
   ReplayBrokerOverrides,
   ReplayChartSnapshot,
   ReplayDataOutput,
@@ -136,7 +141,7 @@ export interface ReplayStoreState {
   continueSavedSession: () => Promise<void>;
   startNewSession: () => void;
   enterSelectionMode: () => void;
-  selectBarTime: (timeSec: number) => Promise<void>;
+  selectBarTime: (timeSec: number, chartCandlesHint?: readonly Candle[]) => Promise<void>;
   selectDateTime: (timeSec: number) => Promise<void>;
   selectFirstAvailableDay: () => Promise<void>;
   selectRandomBar: () => Promise<void>;
@@ -215,8 +220,156 @@ let activeController: ReplayController | null = null;
 let activeBroker: SimulatedReplayBroker | null = null;
 let activeAccountScopeKey = 'anonymous';
 let activeFetcher: ReplayHistoryFetcher = defaultReplayHistoryFetcher;
+let activeUseProductionWarmCache = true;
 let activeBoundaryOffsetSeconds = 0;
 let nextNoticeId = 1;
+
+interface ReplayPrewarmSlot {
+  symbol: string;
+  baseTimeframe: ReplayBaseTimeframe;
+  bars: Candle[];
+  controller: AbortController | null;
+  promise: Promise<void> | null;
+}
+
+let activePrewarm: ReplayPrewarmSlot | null = null;
+
+const cancelActivePrewarm = (): void => {
+  if (!activePrewarm) return;
+  activePrewarm.controller?.abort();
+  activePrewarm = null;
+};
+
+const normalizeWarmSymbol = (symbol: string): string => symbol.trim().toUpperCase();
+
+/**
+ * Read-only defensive snapshot of already-loaded in-memory base bars (`M1` or `D1`)
+ * from RTX5's session `candleCache`, `candleAggregationService`, and isolated replay
+ * selection prewarm buffer. Never mutates live chart caches.
+ */
+const readWarmBaseBars = (symbol: string, baseTimeframe: ReplayBaseTimeframe): Candle[] => {
+  const normalizedSymbol = normalizeWarmSymbol(symbol);
+  if (!normalizedSymbol) return [];
+
+  const collected: Candle[] = [];
+
+  try {
+    const scope = chartDataService.getCandleCacheScope();
+    const cached = candleCache.getLatestForSymbolTimeframe(scope, symbol, baseTimeframe);
+    if (cached && cached.candles.length > 0) {
+      for (let i = 0; i < cached.candles.length; i += 1) {
+        const bar = cached.candles[i];
+        collected.push({
+          time: bar.time,
+          open: bar.open,
+          high: bar.high,
+          low: bar.low,
+          close: bar.close,
+          volume: bar.volume,
+          ...(bar.tickVolume !== undefined ? { tickVolume: bar.tickVolume } : {}),
+          ...(bar.realVolume !== undefined ? { realVolume: bar.realVolume } : {}),
+          ...(bar.closed !== undefined ? { closed: bar.closed } : {}),
+        });
+      }
+    }
+  } catch {
+    // Ignore cache lookup errors safely.
+  }
+
+  try {
+    const hydrated = candleAggregationService.getCandlesForHydration(
+      symbol,
+      baseTimeframe,
+      activeBoundaryOffsetSeconds,
+    );
+    if (hydrated.length > 0) {
+      for (let i = 0; i < hydrated.length; i += 1) {
+        const bar = hydrated[i];
+        collected.push({
+          time: bar.time,
+          open: bar.open,
+          high: bar.high,
+          low: bar.low,
+          close: bar.close,
+          volume: bar.volume,
+          ...(bar.isComplete !== undefined ? { closed: bar.isComplete } : {}),
+        });
+      }
+    }
+  } catch {
+    // Ignore aggregator lookup errors safely.
+  }
+
+  if (
+    activePrewarm
+    && activePrewarm.symbol === normalizedSymbol
+    && activePrewarm.baseTimeframe === baseTimeframe
+    && activePrewarm.bars.length > 0
+  ) {
+    for (let i = 0; i < activePrewarm.bars.length; i += 1) {
+      collected.push({ ...activePrewarm.bars[i] });
+    }
+  }
+
+  return collected;
+};
+
+/**
+ * Starts a single lightweight cancellable background warm-up fetch of the base
+ * timeframe while the trader is aiming the scissors cut line on a cold symbol.
+ * No-ops immediately if session caches already hold warm base bars.
+ */
+const prewarmBaseHistoryForSelection = (symbol: string, timeframe: Timeframe): void => {
+  if (!activeUseProductionWarmCache) return;
+  const normalizedSymbol = normalizeWarmSymbol(symbol);
+  if (!normalizedSymbol) return;
+  const baseTimeframe = getReplayBaseTimeframe(timeframe);
+
+  if (
+    activePrewarm
+    && activePrewarm.symbol === normalizedSymbol
+    && activePrewarm.baseTimeframe === baseTimeframe
+    && (activePrewarm.bars.length > 0 || activePrewarm.promise !== null)
+  ) {
+    return;
+  }
+
+  if (readWarmBaseBars(symbol, baseTimeframe).length >= 200) {
+    return;
+  }
+
+  cancelActivePrewarm();
+  const abortController = new AbortController();
+  const slot: ReplayPrewarmSlot = {
+    symbol: normalizedSymbol,
+    baseTimeframe,
+    bars: [],
+    controller: abortController,
+    promise: null,
+  };
+  activePrewarm = slot;
+
+  slot.promise = activeFetcher
+    .fetchCandles({
+      symbol,
+      timeframe: baseTimeframe,
+      limit: REPLAY_INITIAL_FORWARD_LIMIT,
+      signal: abortController.signal,
+    })
+    .then((bars) => {
+      if (activePrewarm !== slot || abortController.signal.aborted) return;
+      slot.bars = Array.isArray(bars) ? bars.map((bar) => ({ ...bar })) : [];
+    })
+    .catch(() => {
+      // Background prewarm failures are silent; cut path will fetch normally if needed.
+    })
+    .finally(() => {
+      if (activePrewarm === slot) {
+        slot.controller = null;
+        slot.promise = null;
+      }
+    });
+};
 
 const createIdleBrokerFields = () => ({
   simQuote: null as ReplayPriceQuote | null,
@@ -280,6 +433,7 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
       updateInterval: params.updateInterval,
       autoSelectInterval: params.autoSelectInterval,
       boundaryOffsetSeconds: activeBoundaryOffsetSeconds,
+      seedBarsProvider: activeUseProductionWarmCache ? readWarmBaseBars : undefined,
       onStateChange: (controllerState: ReplayControllerState) => {
         if (activeController !== controller) return;
         set({
@@ -399,6 +553,7 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
 
       activeAccountScopeKey = options.accountScopeKey || resolveDefaultAccountScopeKey();
       activeFetcher = options.fetcher ?? defaultReplayHistoryFetcher;
+      activeUseProductionWarmCache = !options.fetcher;
       activeBoundaryOffsetSeconds = options.boundaryOffsetSeconds ?? 0;
 
       // Tier-1 hard transport kill-switch engaged immediately before any replay UI mounts.
@@ -450,6 +605,7 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
 
       if (!savedSession) {
         controller.enterSelectionMode();
+        prewarmBaseHistoryForSelection(options.symbol, options.timeframe);
       }
     },
 
@@ -495,19 +651,67 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
     startNewSession: () => {
       set({ resumePromptSession: null, datePickerOpen: false, notice: null });
       activeController?.enterSelectionMode();
+      const state = get();
+      if (state.symbol && state.timeframe) {
+        prewarmBaseHistoryForSelection(state.symbol, state.timeframe);
+      }
     },
 
     enterSelectionMode: () => {
       set({ resumePromptSession: null, datePickerOpen: false });
       activeController?.enterSelectionMode();
+      const state = get();
+      if (state.symbol && state.timeframe) {
+        prewarmBaseHistoryForSelection(state.symbol, state.timeframe);
+      }
     },
 
-    selectBarTime: async (timeSec) => {
+    selectBarTime: async (timeSec, chartCandlesHint) => {
       const controller = activeController;
       if (!controller) return;
       set({ datePickerOpen: false, resumePromptSession: null });
+
+      const state = get();
+      const baseTf = state.timeframe ? getReplayBaseTimeframe(state.timeframe) : null;
+      // When the active chart is already on the base timeframe (e.g. M1), its rendered
+      // candles are exact 1:1 base bars — clone defensively for instant 0ms hydration.
+      const matchingChartSeed = (
+        activeUseProductionWarmCache
+        && baseTf !== null
+        && state.timeframe === baseTf
+        && chartCandlesHint
+        && chartCandlesHint.length > 0
+      )
+        ? chartCandlesHint.map((bar) => ({ ...bar }))
+        : undefined;
+
+      // If a selection-mode prewarm request is already in-flight for this symbol/base
+      // and the chosen cut point is recent, reuse it instead of opening a duplicate fetch.
+      if (
+        activeUseProductionWarmCache
+        && state.symbol
+        && baseTf !== null
+        && !matchingChartSeed
+        && activePrewarm?.promise
+      ) {
+        const samePrewarm = (
+          activePrewarm.symbol === normalizeWarmSymbol(state.symbol)
+          && activePrewarm.baseTimeframe === baseTf
+        );
+        const nowSec = Math.floor(Date.now() / 1000);
+        const recentWindowSec = baseTf === 'D1' ? 3 * 365 * 86_400 : 12 * 3600;
+        const isRecentCut = nowSec - timeSec <= recentWindowSec;
+        if (samePrewarm && isRecentCut && readWarmBaseBars(state.symbol, baseTf).length < 60) {
+          set({ status: 'buffering' });
+          await activePrewarm.promise;
+          if (activeController !== controller || controller.getStatus() === 'idle') return;
+        } else if (samePrewarm && !isRecentCut) {
+          cancelActivePrewarm();
+        }
+      }
+
       try {
-        await controller.startAtTime(timeSec);
+        await controller.startAtTime(timeSec, undefined, matchingChartSeed);
       } catch {
         // Error state & notice already emitted by ReplayController.
       }
@@ -636,7 +840,8 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
         }
       }
 
-      // 3. Stop controller, abort in-flight fetches, clear buffers, and discard simulated broker.
+      // 3. Stop controller, abort in-flight fetches & prewarm, clear buffers, and discard simulated broker.
+      cancelActivePrewarm();
       const controllerToDispose = activeController;
       activeController = null;
       controllerToDispose?.dispose();
