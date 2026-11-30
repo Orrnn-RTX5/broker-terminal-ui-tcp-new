@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { IChartApi, ISeriesApi, Time } from 'lightweight-charts';
+import { LineStyle, type IChartApi, type ISeriesApi, type Time } from 'lightweight-charts';
 import {
   attachCompilerWorkerPort,
   type CompilerWorkerPortLike,
@@ -721,6 +721,90 @@ plot(ta.sma(close, len))
     expect(onApply).toHaveBeenCalledTimes(1);
     expect(onApply.mock.calls[0][0].inputs).toEqual({ len: 14, show_band: true });
     expect(resolveOrrnnColorToken('token:info')).toBeTruthy();
+  });
+
+  it('applies updateIndicatorAppearance style/timeframe overrides with zero worker re-execution and isolates off-scale overlay telemetry', async () => {
+    const indMock = createMockIndicatorWorker();
+    cleanups.push(indMock.cleanup);
+
+    const host = new OrrnnIndicatorHost(() => indMock.port);
+    const { chart, baseSeries, createdSeries } = createMockLwcChart();
+    const bars = generateBars(40);
+    (baseSeries as unknown as { setData: (d: unknown[]) => void }).setData(bars);
+    host.setChart(chart, baseSeries);
+    host.setBars(bars);
+    host.setMarketContext('EURUSD', 'M1');
+    cleanups.push(() => host.dispose());
+
+    const compiled = compileOrrnnSource(`//@orrnn=1
+indicator("Telemetry & Style Guard", overlay = true)
+let len = input.int(10, title = "Length", min = 2)
+let basis = ta.sma(close, len)
+let regimeFlag = close >= close[1] ? 1.0 : -1.0
+plot(basis, title = "Basis", color = color.blue, linewidth = 2)
+plot(regimeFlag, title = "Regime Flag", color = color.orange, linewidth = 1)
+`, { scriptId: 'telemetry_style_guard' });
+    expect(compiled.ok && compiled.rx5Bytes).toBeTruthy();
+
+    const hosted = await host.addOrReplaceIndicator({
+      instanceId: 'appearance-inst-1',
+      scriptId: 'telemetry_style_guard',
+      title: 'Telemetry & Style Guard',
+      rx5Bytes: compiled.rx5Bytes!,
+      skipSync: true,
+    });
+    expect(hosted.outputs?.plots).toHaveLength(2);
+
+    // Off-scale telemetry plot (-1..1 vs ~100 price bars) must isolate to hidden orrnn-overlay-aux scale
+    const basisSeries = createdSeries[1];
+    const telemetrySeries = createdSeries[2];
+    expect(basisSeries.options.visible).toBe(true);
+    expect(telemetrySeries.options.priceScaleId).toBe('orrnn-overlay-aux');
+    expect(telemetrySeries.options.visible).toBe(false);
+
+    const workerPostSpy = vi.spyOn(indMock.port, 'postMessage');
+
+    // Timeframe scope mismatch (M1 not in [H1, H4]) + plot_0 style overrides must not re-run worker
+    const hiddenOk = host.updateIndicatorAppearance('appearance-inst-1', {
+      styleOverrides: {
+        plot_0: { color: 'token:tv_aqua', lineWidth: 4, visible: true, lineStyle: 'dashed' },
+      },
+      visibleTimeframes: ['H1', 'H4'],
+    });
+    expect(hiddenOk).toBe(true);
+    expect(workerPostSpy).not.toHaveBeenCalled();
+    expect(basisSeries.options.visible).toBe(false);
+    expect(basisSeries.options.lineWidth).toBe(4);
+    expect(basisSeries.options.lineStyle).toBe(LineStyle.Dashed);
+    expect(basisSeries.options.color).toBe(resolveOrrnnColorToken('token:tv_aqua'));
+
+    // Explicitly hiding plot_0 while M1 is allowed hides only plot_0 while keeping telemetry hidden
+    const explicitPlotHideOk = host.updateIndicatorAppearance('appearance-inst-1', {
+      styleOverrides: {
+        plot_0: { color: 'token:tv_orange', lineWidth: 2, visible: false, lineStyle: 'dotted' },
+      },
+      visibleTimeframes: ['M1', 'H1'],
+    });
+    expect(explicitPlotHideOk).toBe(true);
+    expect(workerPostSpy).not.toHaveBeenCalled();
+    expect(basisSeries.options.visible).toBe(false);
+    expect(basisSeries.options.lineStyle).toBe(LineStyle.Dotted);
+    expect(basisSeries.options.color).toBe(resolveOrrnnColorToken('token:tv_orange'));
+
+    // Restoring M1 + plot_0.visible=true shows basis again while keeping off-scale telemetry hidden
+    const visibleOk = host.updateIndicatorAppearance('appearance-inst-1', {
+      styleOverrides: {
+        plot_0: { color: 'token:tv_orange', lineWidth: 2, visible: true, lineStyle: 'dotted' },
+      },
+      visibleTimeframes: ['M1', 'H1'],
+    });
+    expect(visibleOk).toBe(true);
+    expect(workerPostSpy).not.toHaveBeenCalled();
+    expect(basisSeries.options.visible).toBe(true);
+    expect(basisSeries.options.lineStyle).toBe(LineStyle.Dotted);
+    expect(basisSeries.options.color).toBe(resolveOrrnnColorToken('token:tv_orange'));
+    expect(telemetrySeries.options.visible).toBe(false);
+    expect(host.updateIndicatorAppearance('nonexistent-inst', { visible: false })).toBe(false);
   });
 
   it('enforces STRICT UI STYLE RULE: zero hardcoded hex colors, functional color calls, or injected font-face rules in STEP-10 files', () => {

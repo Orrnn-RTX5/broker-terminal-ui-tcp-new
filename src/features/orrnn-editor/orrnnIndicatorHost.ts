@@ -274,6 +274,15 @@ function toLwcLineWidth(width?: number): 1 | 2 | 3 | 4 {
   return 4;
 }
 
+function resolvePlotStyleOverride(
+  overrides: Record<string, PlotStyleOverride> | undefined,
+  plotId: string,
+  plotIndex: number,
+): PlotStyleOverride | undefined {
+  if (!overrides) return undefined;
+  return overrides[plotId] ?? overrides[`plot_${plotIndex}`];
+}
+
 export interface RenderedPrimitiveSnapshot {
   paneIndex: number;
   boxes: BoxOutput[];
@@ -961,6 +970,13 @@ export interface HostedIndicatorEntry {
   lastElapsedMs: number;
 }
 
+export interface PlotStyleOverride {
+  color: string;
+  lineWidth: number;
+  visible: boolean;
+  lineStyle?: 'solid' | 'dashed' | 'dotted';
+}
+
 interface InternalIndicatorSlot {
   instanceId: string;
   scriptId: string;
@@ -968,6 +984,8 @@ interface InternalIndicatorSlot {
   manifest: Rx5Manifest;
   inputs: Record<string, number | boolean | string>;
   visible: boolean;
+  styleOverrides?: Record<string, PlotStyleOverride>;
+  visibleTimeframes?: string[];
   paneApi: IPaneApi<Time> | null;
   paneIndex: number;
   seriesList: Array<ISeriesApi<SeriesType, Time>>;
@@ -1347,6 +1365,8 @@ export class OrrnnIndicatorHost {
     rx5Bytes: Uint8Array;
     inputs?: Record<string, number | boolean | string>;
     visible?: boolean;
+    styleOverrides?: Record<string, PlotStyleOverride>;
+    visibleTimeframes?: string[];
     bars?: readonly BarInput[];
     symbol?: string;
     timeframe?: string;
@@ -1413,6 +1433,8 @@ export class OrrnnIndicatorHost {
       manifest,
       inputs: mergedInputs,
       visible: params.visible !== false,
+      styleOverrides: params.styleOverrides ? { ...params.styleOverrides } : undefined,
+      visibleTimeframes: params.visibleTimeframes ? params.visibleTimeframes.slice() : undefined,
       paneApi,
       paneIndex,
       seriesList: [],
@@ -1455,6 +1477,28 @@ export class OrrnnIndicatorHost {
 
     this.notify();
     return this.toEntry(slot);
+  }
+
+  updateIndicatorAppearance(
+    instanceId: string,
+    opts: {
+      visible?: boolean;
+      scopeMode?: 'symbol_all_tf' | 'symbol_tf';
+      styleOverrides?: Record<string, PlotStyleOverride>;
+      visibleTimeframes?: string[];
+    },
+  ): boolean {
+    const slot = this.slots.get(instanceId);
+    if (!slot) return false;
+    if (opts.visible !== undefined) slot.visible = opts.visible;
+    if (opts.scopeMode !== undefined) slot.scopeMode = opts.scopeMode;
+    if (opts.styleOverrides !== undefined) slot.styleOverrides = { ...opts.styleOverrides };
+    if (opts.visibleTimeframes !== undefined) slot.visibleTimeframes = opts.visibleTimeframes.slice();
+    if (slot.lastOutputs) {
+      this.renderSlotOutputs(slot, slot.lastOutputs);
+    }
+    this.notify();
+    return true;
   }
 
   async updateIndicator(
@@ -1766,19 +1810,24 @@ export class OrrnnIndicatorHost {
     plot: PlotSeriesOutput,
     resolveColor: (raw?: string) => string = resolveOrrnnColorToken,
     offScaleTelemetry = false,
+    effectiveVisible = true,
+    resolvedStyleOverride?: PlotStyleOverride,
   ): ISeriesApi<SeriesType, Time> | null {
     const existing = slot.plotSeriesMap.get(plot.id);
     if (existing) return existing;
     if (!this.chart) return null;
 
-    const color = resolveColor(plot.color);
-    const suppressAutoscale = color === 'transparent' || offScaleTelemetry;
+    const styleOv = resolvedStyleOverride ?? slot.styleOverrides?.[plot.id];
+    const color = resolveColor(styleOv?.color ?? plot.color);
+    const lineWidth = toLwcLineWidth(styleOv?.lineWidth ?? plot.lineWidth);
+    const lineStyle = toLwcLineStyle(styleOv?.lineStyle ?? plot.lineStyle);
+    const suppressAutoscale = color === 'transparent' || (offScaleTelemetry && styleOv?.visible !== true);
     const commonOpts = {
       title: plot.title,
-      visible: offScaleTelemetry ? false : slot.visible,
+      visible: effectiveVisible,
       lastValueVisible: false,
       priceLineVisible: false,
-      ...(offScaleTelemetry ? { priceScaleId: 'orrnn-overlay-aux' } : {}),
+      ...(offScaleTelemetry && styleOv?.visible !== true ? { priceScaleId: 'orrnn-overlay-aux' } : {}),
       ...(suppressAutoscale ? { autoscaleInfoProvider: () => null } : {}),
     };
 
@@ -1792,7 +1841,7 @@ export class OrrnnIndicatorHost {
     } else if (plot.style === 'area') {
       series = this.chart.addSeries(
         AreaSeries,
-        { ...commonOpts, lineColor: color, lineWidth: toLwcLineWidth(plot.lineWidth) },
+        { ...commonOpts, lineColor: color, lineWidth, lineStyle },
         slot.paneIndex,
       );
     } else {
@@ -1801,7 +1850,8 @@ export class OrrnnIndicatorHost {
         {
           ...commonOpts,
           color,
-          lineWidth: toLwcLineWidth(plot.lineWidth),
+          lineWidth,
+          lineStyle,
           lineType: plot.style === 'step' ? LineType.WithSteps : LineType.Simple,
           pointMarkersVisible: plot.style === 'circles',
           lineVisible: plot.style !== 'circles',
@@ -1851,8 +1901,17 @@ export class OrrnnIndicatorHost {
       Number.isFinite(overlayBaseMax) &&
       overlayBaseMin > 0;
 
+    const activeTf = (this.currentTimeframe || slot.timeframe || '').trim();
+    const tfAllowed =
+      !slot.visibleTimeframes ||
+      slot.visibleTimeframes.length === 0 ||
+      !activeTf ||
+      slot.visibleTimeframes.includes(activeTf);
+    const effectiveSlotVisible = slot.visible && tfAllowed;
+
     // Update or create plot series
-    for (const plot of outputs.plots) {
+    for (let plotIdx = 0; plotIdx < outputs.plots.length; plotIdx++) {
+      const plot = outputs.plots[plotIdx];
       const pts = plot.points;
       let isOffScaleTelemetry = false;
       if (hasOverlayPriceBounds && pts.length > 0) {
@@ -1872,18 +1931,30 @@ export class OrrnnIndicatorHost {
         }
       }
 
+      const styleOv = resolvePlotStyleOverride(slot.styleOverrides, plot.id, plotIdx);
+      const effectivePlotVisible = isOffScaleTelemetry
+        ? Boolean(styleOv?.visible === true && effectiveSlotVisible)
+        : effectiveSlotVisible && (styleOv ? styleOv.visible : true);
+      const effectiveColor = resolveCachedColor(styleOv?.color ?? plot.color);
+      const effectiveWidth = toLwcLineWidth(styleOv?.lineWidth ?? plot.lineWidth);
+      const effectiveLineStyle = toLwcLineStyle(styleOv?.lineStyle ?? plot.lineStyle);
+
       const existed = slot.plotSeriesMap.has(plot.id);
-      const series = this.ensurePlotSeries(slot, plot, resolveCachedColor, isOffScaleTelemetry);
+      const series = this.ensurePlotSeries(slot, plot, resolveCachedColor, isOffScaleTelemetry, effectivePlotVisible, styleOv);
       if (series) {
         if (existed) {
-          if (isOffScaleTelemetry) {
+          if (isOffScaleTelemetry && styleOv?.visible !== true) {
             series.applyOptions({
               visible: false,
               priceScaleId: 'orrnn-overlay-aux',
               autoscaleInfoProvider: () => null,
             });
+          } else if (plot.style === 'histogram' || plot.style === 'columns') {
+            series.applyOptions({ visible: effectivePlotVisible, color: effectiveColor });
+          } else if (plot.style === 'area') {
+            series.applyOptions({ visible: effectivePlotVisible, lineColor: effectiveColor, lineWidth: effectiveWidth, lineStyle: effectiveLineStyle });
           } else {
-            series.applyOptions({ visible: slot.visible });
+            series.applyOptions({ visible: effectivePlotVisible, color: effectiveColor, lineWidth: effectiveWidth, lineStyle: effectiveLineStyle });
           }
         }
         const plotDefaultColor = plot.color;
@@ -1955,23 +2026,28 @@ export class OrrnnIndicatorHost {
       }
       slot.priceLines = [];
     }
-    if (slot.visible && outputs.hlines.length > 0) {
-      slot.priceLines = outputs.hlines.map((hl: HLineOutput) =>
-        hostSeries.createPriceLine({
-          price: hl.price,
-          color: resolveCachedColor(hl.color),
-          lineWidth: toLwcLineWidth(hl.lineWidth),
-          lineStyle: toLwcLineStyle(hl.lineStyle),
-          axisLabelVisible: true,
-          title: hl.title,
-        }),
-      );
+    if (effectiveSlotVisible && outputs.hlines.length > 0) {
+      slot.priceLines = [];
+      outputs.hlines.forEach((hl: HLineOutput, idx: number) => {
+        const hlOv = slot.styleOverrides?.['hline_' + idx];
+        if (hlOv && !hlOv.visible) return;
+        slot.priceLines.push(
+          hostSeries.createPriceLine({
+            price: hl.price,
+            color: resolveCachedColor(hlOv?.color ?? hl.color),
+            lineWidth: toLwcLineWidth(hlOv?.lineWidth ?? hl.lineWidth),
+            lineStyle: toLwcLineStyle(hlOv?.lineStyle ?? hl.lineStyle),
+            axisLabelVisible: true,
+            title: hl.title,
+          }),
+        );
+      });
     }
 
     // Update Markers via LWC v5 createSeriesMarkers
     if (outputs.markers.length > 0 || slot.markersPlugin) {
       const lwcMarkers: SeriesMarker<Time>[] =
-        outputs.markers.length > 0 && slot.visible
+        outputs.markers.length > 0 && effectiveSlotVisible
           ? outputs.markers.map((m: MarkerOutput) => ({
               time: m.time as Time,
               position: m.position,
@@ -2008,12 +2084,12 @@ export class OrrnnIndicatorHost {
     }
     if (slot.drawingsPrimitive) {
       let plotsById: Record<string, PlotSeriesOutput> | undefined;
-      if (slot.visible && fills.length > 0) {
+      if (effectiveSlotVisible && fills.length > 0) {
         plotsById = {};
         for (const p of outputs.plots) plotsById[p.id] = p;
       }
       slot.drawingsPrimitive.setSnapshot(
-        slot.visible
+        effectiveSlotVisible
           ? {
               paneIndex: slot.paneIndex,
               boxes: outputs.boxes,

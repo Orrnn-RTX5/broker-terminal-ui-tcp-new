@@ -43,7 +43,7 @@ import {
   type AlgoBotInstance,
   type LiveBotsService,
 } from '../live-bots/liveBotsService';
-import { IndicatorInputsDialog } from './IndicatorInputsDialog';
+import { IndicatorInputsDialog, type IndicatorPlotStyleOverride } from './IndicatorInputsDialog';
 import {
   StrategyPropertiesDialog,
   type StrategyPropertiesResult,
@@ -381,6 +381,12 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
   const [strategyPropsForceKey, setStrategyPropsForceKey] = useState<string | null>(null);
   const [inputOverridesByScript, setInputOverridesByScript] = useState<
     Record<string, Record<string, number | boolean | string>>
+  >({});
+  const [styleOverridesByScript, setStyleOverridesByScript] = useState<
+    Record<string, Record<string, IndicatorPlotStyleOverride>>
+  >({});
+  const [visibleTimeframesByScript, setVisibleTimeframesByScript] = useState<
+    Record<string, string[]>
   >({});
   const [visibleOnChart, setVisibleOnChart] = useState(true);
   const [scopeMode, setScopeMode] = useState<IndicatorScopeMode>('symbol_all_tf');
@@ -765,7 +771,13 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
   }, [activeScript, runCompile, updateActiveScript]);
 
   const handleApplyToChart = useCallback(
-    async (overrideInputs?: Record<string, number | boolean | string>, nextVisible?: boolean, nextScope?: IndicatorScopeMode) => {
+    async (
+      overrideInputs?: Record<string, number | boolean | string>,
+      nextVisible?: boolean,
+      nextScope?: IndicatorScopeMode,
+      nextStyleOverrides?: Record<string, IndicatorPlotStyleOverride>,
+      nextVisibleTimeframes?: string[],
+    ) => {
       if (!activeScript) return;
       setIsApplying(true);
       setStatusMessage(null);
@@ -803,6 +815,8 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
           rx5Bytes: compiled.rx5Bytes,
           inputs: overrideInputs ?? activeInputOverrides,
           visible: nextVisible ?? visibleOnChart,
+          styleOverrides: nextStyleOverrides ?? styleOverridesByScript[activeScript.scriptId],
+          visibleTimeframes: nextVisibleTimeframes ?? visibleTimeframesByScript[activeScript.scriptId],
           symbol,
           timeframe,
           scopeMode: nextScope ?? scopeMode,
@@ -824,11 +838,13 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
       onScriptApplied,
       runCompile,
       scopeMode,
+      styleOverridesByScript,
       symbol,
       syncService,
       timeframe,
       updateActiveScript,
       visibleOnChart,
+      visibleTimeframesByScript,
     ],
   );
 
@@ -1201,6 +1217,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
 
   const diagnostics = activeScript?.lastCompile?.diagnostics ?? [];
   const compiledManifest = activeScript?.lastCompile?.manifest ?? null;
+  const compiledVisualSchema = activeScript?.lastCompile?.visualSchema ?? null;
   const errorLineSet = useMemo(() => {
     const set = new Set<number>();
     for (const diag of diagnostics) {
@@ -2387,19 +2404,49 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
       <IndicatorInputsDialog
         isOpen={inputsDialogOpen}
         manifest={compiledManifest}
+        visualSchema={compiledVisualSchema}
         initialValues={activeInputOverrides}
         initialVisible={visibleOnChart}
         initialScopeMode={scopeMode}
-        onApply={({ inputs, visible, scopeMode: nextScope }) => {
+        initialStyleOverrides={activeScript ? styleOverridesByScript[activeScript.scriptId] : undefined}
+        initialVisibleTimeframes={activeScript ? visibleTimeframesByScript[activeScript.scriptId] : undefined}
+        onApply={({ inputs, visible, scopeMode: nextScope, styleOverrides, visibleTimeframes }) => {
+          const prevInputs = activeScript ? inputOverridesByScript[activeScript.scriptId] ?? {} : {};
+          const inputsUnchanged = JSON.stringify(prevInputs) === JSON.stringify(inputs);
           if (activeScript) {
             setInputOverridesByScript((prev) => ({
               ...prev,
               [activeScript.scriptId]: inputs,
             }));
+            if (styleOverrides !== undefined) {
+              setStyleOverridesByScript((prev) => ({
+                ...prev,
+                [activeScript.scriptId]: styleOverrides,
+              }));
+            }
+            if (visibleTimeframes !== undefined) {
+              setVisibleTimeframesByScript((prev) => ({
+                ...prev,
+                [activeScript.scriptId]: visibleTimeframes,
+              }));
+            }
           }
           setVisibleOnChart(visible);
           setScopeMode(nextScope);
-          void handleApplyToChart(inputs, visible, nextScope);
+          if (activeScript && inputsUnchanged && indicatorHost) {
+            const instanceId = deriveIndicatorInstanceUuid(activeScript.scriptId, symbol);
+            if (
+              indicatorHost.updateIndicatorAppearance(instanceId, {
+                visible,
+                scopeMode: nextScope,
+                styleOverrides,
+                visibleTimeframes,
+              })
+            ) {
+              return;
+            }
+          }
+          void handleApplyToChart(inputs, visible, nextScope, styleOverrides, visibleTimeframes);
         }}
         onClose={() => setInputsDialogOpen(false)}
       />
