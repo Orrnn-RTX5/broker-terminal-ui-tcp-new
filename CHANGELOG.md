@@ -1,5 +1,21 @@
 # Changelog - Broker-Terminal-UI-TCP
 
+## [1.2.22] - 2026-11-30 (VERSION file; terminal UI)
+### Added
+- **Bar Replay (Phase 1 — Historical Playback & Chart Isolation):**
+  - Feature-flagged historical bar replay engine (`ReplayController`, `ReplayChunkBuffer`, `ReplayAggregator`, `useReplayStore`) with a 4-channel live-order kill-switch (`liveOrderGuard`) ensuring live broker orders can never fire during replay.
+  - Interactive scissors cut selector overlay with pan-friendly chart navigation, date/time picker modal, session persistence/resume modal, keyboard shortcuts, and an RTX5-styled minimal replay control bar (`ReplayToolbar`) with Play/Pause, Step Forward, speed selector, Jump-to-Bar, and Go-to-Realtime controls.
+  - Full chart isolation binding (`useChartBarReplayBinding`) with synchronized candle countdown and last-price line updates.
+- **Bar Replay (Phase 2 — Simulated Trading & RTX5 Bottom Dock Panel):**
+  - In-memory simulated replay broker (`SimulatedReplayBroker`) supporting virtual market/limit/stop orders, SL/TP triggers, partial/full close, spread/commission accounting, equity/margin/PnL calculation, and session performance summary modal.
+  - Dedicated **Replay Trading** tab in `BottomDock` styled to native RTX5 aesthetics (`ReplayTradingTab`) plus `[SIM]` chart trade overlays (`ReplayTradeOverlays`) and clean TradingView-style chart surface (removed redundant chart quick-trade box).
+### Performance & UX
+- **Instant warm-cache cut & non-blocking forward prefetch:** synchronous hydration from in-memory warm candle cache (`tryHydrateFromSeed`) eliminates cut latency (0 network fetches when warm), selection-mode prewarming prefetches base history while aiming the scissors, and cold cuts unlock Play immediately after warmup while forward bars stream in the background.
+- **Re-cut buffer reuse & backend compatibility:** re-cutting carries existing buffered bars forward, and a bounded `{from, to}` fallback handles broker history backends that ignore `to`-only warmup filters.
+- **Clean replay completion state:** hides the `End of replay` status badge once playback finishes (`status === 'ended'`).
+### Tests
+- Added unit and integration test suites across `src/features/bar-replay/__tests__/` covering feature flags, live-order guard, bar aggregation, chunk buffering (warm-cache hydration & non-blocking prefetch), session storage, replay controller, simulated broker, and UI integration (80 tests passing).
+
 ## [1.2.21] - 2026-11-30 (VERSION file; terminal UI)
 ### Fixed
 - Saved logins: hardened storage (no passwords or tokens stored), fixed wrongly rejected passwords, one-time notice to re-enter the password after this update (all languages).
