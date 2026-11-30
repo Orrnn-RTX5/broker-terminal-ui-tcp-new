@@ -2,8 +2,8 @@ import { API_V2_BASE_URL, isLocalViteDevServer } from '../config/api';
 import { ApiError, apiClient, removeToken, setRefreshToken, setToken, type ApiRequestOptions } from './client';
 import { normalizeBrokerAuthLoginPayload } from './authLoginPayload';
 import { getRuntimeBrokerConfiguration, isDesktopBackendTarget } from '../config/backendTarget.js';
-import { isWebTerminalSsoEnabled } from '../startup/webTerminalSso';
-import { assertWebTcpLoginRoute } from '../services/desktopBrokerRouting';
+import { isWebTcpTerminal, isWebTerminalSsoEnabled } from '../startup/webTerminalSso';
+import { assertWebTcpLoginRoute, getDesktopTcpRoute } from '../services/desktopBrokerRouting';
 import { normalizeCandleApiQueryParams } from '../utils/candleApi';
 import { requirePositionCloseTicket } from './positionClose';
 import { createTradeOrderUuid, isTradeOrderUuidV4 } from './tradeSocket';
@@ -305,20 +305,23 @@ export const authV2Api = {
    * broker_id, when given, must match the configured broker, as it does for login.
    */
   exchangeWebTerminalSso: async (token: string, options?: ApiRequestOptions & { persistSession?: boolean }, broker_id?: string): Promise<AuthTokenResponse> => {
-    // Real Electron desktop builds have no configured broker. Browser terminals, including the
-    // web-tcp terminal (a desktop backend target), pin one in the runtime configuration.
+    // Web deployments own their authentication endpoints. An older web-tcp deployment
+    // without a runtime pin can use directory metadata for its acknowledged native route
+    // through the same-origin relay.
     const configuration = isWebTerminalSsoEnabled(isDesktopBackendTarget()) ? getRuntimeBrokerConfiguration() : null;
-    if (configuration && (!configuration.valid
-      || (broker_id && broker_id.trim() !== configuration.brokerId))) {
+    const sameOriginRelay = isWebTcpTerminal() && options?.baseUrl === `${window.location.origin}/api/v2`;
+    const nativeRoute = sameOriginRelay && !configuration?.brokerId ? getDesktopTcpRoute() : null;
+    const unpinnedRelay = Boolean(broker_id && nativeRoute?.brokerId === broker_id && nativeRoute.tcpAddr);
+    if (configuration && !unpinnedRelay && (!configuration.valid
+      || (broker_id && broker_id !== configuration.brokerId))) {
       throw new Error('This terminal only accepts accounts for its configured broker.');
     }
-    const shouldSkipDynamicUrl = (Boolean(options?.baseUrl) || Boolean(options?.skipDynamicUrl)) && !isLocalViteDevServer();
+    const brokerId = unpinnedRelay ? broker_id : configuration?.brokerId;
+    const shouldSkipDynamicUrl = sameOriginRelay || ((Boolean(options?.baseUrl) || Boolean(options?.skipDynamicUrl)) && !isLocalViteDevServer());
     const { persistSession = true, ...requestOverrides } = options ?? {};
-    // Send the same configured broker that the login form sends to /auth/login.
-    // Real desktop builds have no configured broker, so the body carries only the token there.
     const response = await apiClient.post<AuthTokenResponse>(
       '/auth/sso/exchange',
-      configuration ? { token, broker_id: configuration.brokerId } : { token },
+      brokerId ? { token, broker_id: brokerId } : { token },
       v2Options({
         ...requestOverrides,
         skipAuth: true,
@@ -330,7 +333,7 @@ export const authV2Api = {
       if (JSON.stringify(getRuntimeBrokerConfiguration()) !== JSON.stringify(configuration)) {
         throw new Error('The broker configuration changed during login. Please log in again.');
       }
-      if (response.broker_id && response.broker_id.trim() !== configuration.brokerId) {
+      if (response.broker_id && response.broker_id !== brokerId) {
         throw new Error('The account belongs to a different broker.');
       }
     }

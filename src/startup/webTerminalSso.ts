@@ -63,6 +63,9 @@ export const captureWebTerminalSso = (target: Record<string, unknown>): WebTermi
 
 let pendingCapture: WebTerminalSsoCapture | null = null;
 
+export const WEB_TERMINAL_SSO_PENDING_MESSAGE = 'Signing you in...';
+export const WEB_TERMINAL_SSO_BROKER_WAIT_MS = 15_000;
+
 /** Called once from main.tsx, before any other module is evaluated. */
 export const captureWebTerminalSsoAtStartup = (): void => {
   if (typeof window === 'undefined') return;
@@ -82,17 +85,22 @@ export const takePendingWebTerminalSso = (): WebTerminalSsoCapture | null => {
 export type WebTerminalSsoStart = 'wait' | 'start' | 'no-broker';
 
 /**
- * Decides whether the pending token may be taken now. The token is single use, so it is
- * taken only once a broker is known. `brokerDirectorySettled` is true once the broker
- * lookup has finished, with or without a result. A settled lookup with no broker means
- * the terminal can never sign in from this link, so the token must be left untouched.
+ * Starts the exchange only when a broker is known. A settled lookup with no broker
+ * lets the caller discard the handoff without sending the token.
  */
 export const resolveWebTerminalSsoStart = (state: {
   readonly hasBroker: boolean;
   readonly brokerDirectorySettled: boolean;
+  readonly requireHealthCheck?: boolean;
+  readonly healthStatus?: 'checking' | 'online' | 'offline' | null;
 }): WebTerminalSsoStart => {
-  if (state.hasBroker) return 'start';
-  return state.brokerDirectorySettled ? 'no-broker' : 'wait';
+  if (!state.hasBroker) {
+    return state.brokerDirectorySettled ? 'no-broker' : 'wait';
+  }
+  if (!state.requireHealthCheck) return 'start';
+  if (state.healthStatus === 'online') return 'start';
+  if (state.healthStatus === 'offline') return 'no-broker';
+  return 'wait';
 };
 
 /**

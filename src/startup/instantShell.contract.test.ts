@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fetchEarlyPublicStartup } from './earlyPublicStartup';
+import { WEB_TERMINAL_SSO_PENDING_MESSAGE } from './webTerminalSso';
 
 const readSource = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8');
 
@@ -18,6 +19,8 @@ const runInstantShell = ({
   viteDev = false,
   viteMode = 'web',
   electron = false,
+  webTcp = false,
+  ssoPending = false,
   animationFrames = [],
   afterPaintTasks = [],
   fetch,
@@ -32,6 +35,8 @@ const runInstantShell = ({
   viteDev?: boolean;
   viteMode?: string;
   electron?: boolean;
+  webTcp?: boolean;
+  ssoPending?: boolean;
   animationFrames?: FrameRequestCallback[];
   afterPaintTasks?: Array<() => void>;
   fetch?: (...args: unknown[]) => unknown;
@@ -58,6 +63,8 @@ const runInstantShell = ({
     RUNTIME_CONFIG: fixtureConfig,
     location: { protocol, hostname },
     electronAPI: electron ? {} : undefined,
+    rtx5Electron: webTcp ? { platform: 'web-tcp' } : undefined,
+    ...(ssoPending ? { __RTX_WEB_TERMINAL_SSO_TOKEN__: 'fixture-handoff' } : {}),
     addEventListener: () => undefined,
     requestAnimationFrame: (callback: FrameRequestCallback) => animationFrames.push(callback),
     setTimeout: (callback: () => void) => afterPaintTasks.push(callback),
@@ -393,6 +400,20 @@ describe('instant startup shell source contract', () => {
     expect(html).not.toContain('Enter Account ID');
     expect(html).not.toContain('Enter Password');
     expect(html).not.toContain('html[data-rtx-initial-view="login"] [data-rtx-static-shell] > .rtx-instant-login');
+  });
+
+  it.each([false, true])('shows the SSO handoff in the static shell before React (web-tcp=%s)', webTcp => {
+    const shell = runInstantShell({ webTcp, ssoPending: true });
+    const html = readSource('index.html');
+    const staticMarkup = new DOMParser().parseFromString(html, 'text/html');
+    shell.body.innerHTML = staticMarkup.body.innerHTML;
+    const script = html.match(/<script>\s*(\(function applyBootBrand[\s\S]*?)<\/script>/)?.[1];
+    if (!script) throw new Error('Boot presentation script missing');
+    runInNewContext(script, { document: shell });
+
+    expect(shell.querySelector('[data-rtx-boot-message-slot]')?.textContent).toBe(WEB_TERMINAL_SSO_PENDING_MESSAGE);
+    expect(shell.querySelector('.rtx-terminal-loading')?.getAttribute('data-terminal-loading-message-visible')).toBe('true');
+    expect(shell.querySelector('form')).toBeNull();
   });
 
   it('uses a shared login entry without adding an anonymous loading surface', () => {

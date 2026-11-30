@@ -13,6 +13,7 @@ import { TerminalLoadFallback } from './startup/TerminalLoadFallback';
 import { preloadTradingChartRuntime } from './startup/tradingChartRuntime';
 import { ensureConfiguredWebSession } from './startup/configuredWebSession';
 import { hasPendingWebTerminalSso, isWebTerminalSsoEnabled } from './startup/webTerminalSso';
+import { readStoredActiveAccountLogin } from './app/session/sessionIdentity';
 
 type AppModule = typeof import('./App');
 type AuthenticatedStylesModule = typeof import('./authenticatedStyles');
@@ -202,7 +203,7 @@ export const hasStoredSessionCandidate = (): boolean => {
   if (typeof window === 'undefined') return false;
   if (!ensureConfiguredWebSession()) return false;
 
-  const accountId = window.localStorage.getItem('rtx_saved_username')
+  const accountId = readStoredActiveAccountLogin() || window.localStorage.getItem('rtx_saved_username')
     || window.localStorage.getItem('rtx_last_login');
   const token = window.localStorage.getItem('auth_token')
     || window.sessionStorage.getItem('auth_token');

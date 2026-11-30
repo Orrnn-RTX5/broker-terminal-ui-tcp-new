@@ -2,6 +2,7 @@ import { useEffect, useState, type ComponentProps } from 'react';
 import { isDesktopBackendTarget } from '../config/backendTarget.js';
 import { useUiTranslation } from '../hooks/useUiTranslation';
 import { TerminalLoadFallback } from './TerminalLoadFallback';
+import { hasPendingWebTerminalSso, isWebTerminalSsoEnabled, WEB_TERMINAL_SSO_PENDING_MESSAGE } from './webTerminalSso';
 
 type WelcomeModule = typeof import('../components/WelcomeTerminal');
 type WelcomeProps = ComponentProps<WelcomeModule['WelcomeTerminal']>;
@@ -63,6 +64,9 @@ export function DeferredWelcomeTerminal(props: WelcomeProps) {
     );
   }
 
-  // Preserve the existing desktop pre-login surface without a loader flash.
+  if (hasPendingWebTerminalSso() && isWebTerminalSsoEnabled(isDesktopBackendTarget())) {
+    return <TerminalLoadFallback message={WEB_TERMINAL_SSO_PENDING_MESSAGE} showMessage />;
+  }
+
   return null;
 }

@@ -26,6 +26,7 @@ import {
   normalizeBrokerInfoForTarget,
 } from '../config/backendTarget.js';
 import { isCleartextDowngradeAllowedHost } from '../config/urlSecurity';
+import { readStoredActiveAccountLogin, WEB_TERMINAL_SSO_SESSION_KEY } from '../app/session/sessionIdentity';
 import { brokerDisplayName, isBrokerName } from './brokerDisplayName';
 import { normalizeBrokerThemeColor } from './brokerThemeColor';
 import {
@@ -881,6 +882,7 @@ export function persistBrokerSessionDiscovery(
       'token_expires_at',
       'api_base_url',
       'account_login',
+      WEB_TERMINAL_SSO_SESSION_KEY,
       'feed_broker_id',
       'broker_name',
       'logo_url',
@@ -1071,6 +1073,13 @@ export function getRefreshToken(): string | null {
 /** Current account login (numeric MT5 login). */
 export function getAccountLogin(): number | null {
   if (typeof window === 'undefined') return null;
+
+  const activeLogin = readStoredActiveAccountLogin();
+  const committed = committedBrokerAccountSessionScope;
+  if (activeLogin && (!committed.authenticated
+    || (committed.accountId === activeLogin && committed.brokerId === readCurrentBrokerId()))) {
+    return Number(activeLogin);
+  }
 
   // Zustand persists accountId in localStorage under 'trading-app-storage'
   const storeRaw = getLocalStorageItem('trading-app-storage');

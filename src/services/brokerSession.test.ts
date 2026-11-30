@@ -4,6 +4,8 @@ import {
   buildBrokerApiV2,
   buildBrokerWsFeedUri,
   buildBrokerWsV2Uri,
+  commitBrokerAccountSessionScope,
+  getAccountLogin,
   getBrokerWsHost,
   getServerUrl,
   onSessionChange,
@@ -20,6 +22,24 @@ describe('broker websocket URL builder', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it('preserves password account routing when stored and committed identities disagree', () => {
+    localStorage.setItem('broker_id', 'test-broker');
+    localStorage.setItem('account_login', '111111');
+    localStorage.setItem('trading-app-storage', JSON.stringify({ state: { accountId: '222222' } }));
+    localStorage.setItem('rtx_saved_username', '333333');
+    localStorage.setItem('rtx_last_login', '444444');
+    commitBrokerAccountSessionScope({ authenticated: true, accountId: '555555' });
+    try {
+      expect(getAccountLogin()).toBe(222222);
+      localStorage.removeItem('trading-app-storage');
+      expect(getAccountLogin()).toBe(333333);
+      localStorage.removeItem('rtx_saved_username');
+      expect(getAccountLogin()).toBe(444444);
+    } finally {
+      commitBrokerAccountSessionScope({ authenticated: false, accountId: null });
+    }
   });
 
   it('preserves saved HTTPS broker server_url in desktop runtime', () => {

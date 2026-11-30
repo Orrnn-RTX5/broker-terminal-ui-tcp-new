@@ -1,11 +1,11 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { webcrypto } from 'node:crypto';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBrokerChrome } from '../services/brokerPresentation';
 import {
   WEB_TERMINAL_SSO_HANDOFF_KEY,
-  WEB_TERMINAL_SSO_NO_BROKER_MESSAGE,
+  WEB_TERMINAL_SSO_FAILURE_MESSAGES,
   captureWebTerminalSsoAtStartup,
   hasPendingWebTerminalSso,
   takePendingWebTerminalSso,
@@ -89,16 +89,36 @@ describe('web SSO link on the login screen', () => {
     expect(hasPendingWebTerminalSso()).toBe(false);
   });
 
-  it('keeps the single-use token and shows a message when no broker can be resolved', async () => {
+  it('discards the handoff and offers sign-in when plain web has no broker', async () => {
     runtimeWindow.__RTX_RUNTIME_CONFIG__ = webRuntimeConfig();
     windowBag()[WEB_TERMINAL_SSO_HANDOFF_KEY] = TOKEN;
     captureWebTerminalSsoAtStartup();
 
     render(<WelcomeTerminal onLogin={vi.fn()} />);
 
-    expect(await screen.findByText(WEB_TERMINAL_SSO_NO_BROKER_MESSAGE)).toBeInTheDocument();
+    expect(await screen.findByText(WEB_TERMINAL_SSO_FAILURE_MESSAGES.expired)).toBeVisible();
     expect(runtime.exchange).not.toHaveBeenCalled();
-    expect(hasPendingWebTerminalSso()).toBe(true);
+    expect(hasPendingWebTerminalSso()).toBe(false);
+    expect(screen.queryByRole('button', { name: 'Login' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to sign in' }));
     expect(screen.getByRole('button', { name: 'Login' })).toBeInTheDocument();
+  });
+
+  it.each([` ${BROKER_ID} `, 'other-broker'])('rejects plain-web password login with response broker ID %j as in base', async brokerId => {
+    runtimeWindow.__RTX_RUNTIME_CONFIG__ = webRuntimeConfig(BROKER_ID);
+    runtime.login.mockResolvedValue({ access_token: 'fixture-password-access', account_login: 12345, broker_id: brokerId });
+    const onLogin = vi.fn();
+    render(<WelcomeTerminal onLogin={onLogin} />);
+    const login = screen.getByRole('button', { name: 'Login' });
+    await waitFor(() => expect(login).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Account ID'), { target: { value: '12345' } });
+    fireEvent.change(screen.getByLabelText('Password', { selector: 'input' }), { target: { value: 'fixture-password' } });
+    fireEvent.submit(login.closest('form')!);
+
+    await screen.findByText('The broker did not return the requested account.');
+    expect(runtime.login).toHaveBeenCalledOnce();
+    expect(runtime.exchange).not.toHaveBeenCalled();
+    expect(onLogin).not.toHaveBeenCalled();
+    expect(localStorage.getItem('auth_token')).toBeNull();
   });
 });

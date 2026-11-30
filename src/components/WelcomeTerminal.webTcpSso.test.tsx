@@ -3,12 +3,13 @@ import { webcrypto } from 'node:crypto';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient, removeToken } from '../api/client';
+import { readStoredActiveAccountLogin, WEB_TERMINAL_SSO_SESSION_KEY } from '../app/session/sessionIdentity';
 import { applyBrokerChrome } from '../services/brokerPresentation';
-import { getCommittedBrokerAccountSessionScope, persistBrokerSessionDiscovery } from '../services/brokerSession';
+import { getAccountLogin, getCommittedBrokerAccountSessionScope, persistBrokerSessionDiscovery } from '../services/brokerSession';
 import { saveLogin } from '../services/savedLogins';
-import { beginLoginPerformanceMeasurement } from '../startup/performanceBudget';
 import {
   WEB_TERMINAL_SSO_HANDOFF_KEY,
+  WEB_TERMINAL_SSO_PENDING_MESSAGE,
   captureWebTerminalSsoAtStartup,
   hasPendingWebTerminalSso,
   takePendingWebTerminalSso,
@@ -16,8 +17,8 @@ import {
 import { WelcomeTerminal, type BrokerServerItem } from './WelcomeTerminal';
 
 // The web-tcp terminal (web-terminal-server) is a desktop backend target pinned to one broker.
-// Its broker comes from the desktop directory and its health check. Real Electron builds never
-// start SSO. The directory, health check, exchange and saved-login hook are mocked, so no request
+// Real Electron builds never start SSO. The directory, health check, exchange
+// and saved-login hook are mocked, so no request
 // leaves the test.
 const runtime = vi.hoisted(() => ({
   login: vi.fn(),
@@ -174,10 +175,19 @@ describe('web-tcp SSO link on the login screen', () => {
     runtime.loadStore.mockResolvedValue({ useAppStore });
     runtime.persist.mockImplementation(persistBrokerSessionDiscovery);
     const auth = mode === 'SSO' ? runtime.exchange : runtime.login;
-    auth.mockResolvedValue({ access_token: loginAccess, account_login: 12345, broker_id: BROKER_ID,
+    const response = { access_token: loginAccess, account_login: 12345, broker_id: BROKER_ID,
       ...(withRefresh ? { refresh_token: loginRefresh, expires_at: expiry } : { expires_at: 'invalid-expiry' }),
-    });
+    };
+    let finishPasswordLogin: (() => void) | undefined;
+    if (mode === 'password') {
+      auth.mockImplementation(() => new Promise(resolve => {
+        finishPasswordLogin = () => resolve(response);
+      }));
+    } else {
+      auth.mockResolvedValue(response);
+    }
     if (mode === 'SSO') armLink();
+    else localStorage.setItem(WEB_TERMINAL_SSO_SESSION_KEY, JSON.stringify([BROKER_ID, '54321']));
 
     const tokenUpdates = vi.fn(() => ({
       accountId: getCommittedBrokerAccountSessionScope().accountId,
@@ -201,14 +211,24 @@ describe('web-tcp SSO link on the login screen', () => {
         fireEvent.change(screen.getByLabelText('Account ID'), { target: { value: '12345' } });
         fireEvent.change(screen.getByLabelText('Password', { selector: 'input' }), { target: { value: 'fixture-password' } });
         fireEvent.submit(login.closest('form')!);
+        if (mode === 'password') {
+          await waitFor(() => expect(auth).toHaveBeenCalledOnce());
+          localStorage.setItem('rtx_saved_username', '67890');
+          localStorage.setItem('rtx_last_login', '98765');
+          localStorage.setItem('account_login', '54321');
+          await act(async () => finishPasswordLogin?.());
+        }
       }
       await waitFor(() => expect(onLogin).toHaveBeenCalledOnce());
+      expect(onLogin).toHaveBeenCalledWith('12345', expect.objectContaining({ accountId: '12345' }));
+      expect(getAccountLogin()).toBe(12345);
       expect(tokenUpdates).toHaveBeenCalledOnce();
       expect(tokenUpdates.mock.results[0]?.value).toEqual({
         accountId: '12345', access: loginAccess, refresh: withRefresh ? loginRefresh : null, expiry: withRefresh ? String(expiry) : null,
       });
       expect(sessionStorage.getItem('token_expires_at')).toBeNull();
       expectOnlyCanonicalCopies(loginAccess, withRefresh ? loginRefresh : undefined);
+      expect(readStoredActiveAccountLogin()).toBe(mode === 'SSO' ? '12345' : null);
       if (withRefresh) {
         fetchMock.mockClear();
         const result = await Promise.allSettled([apiClient.get('/api/v2/account', { baseUrl: origin, skipDynamicUrl: true })]);
@@ -218,9 +238,76 @@ describe('web-tcp SSO link on the login screen', () => {
           method: 'POST', body: JSON.stringify({ refresh_token: loginRefresh }),
         }));
         expectOnlyCanonicalCopies(rotatedAccess, rotatedRefresh);
+        expect(readStoredActiveAccountLogin()).toBe(mode === 'SSO' ? '12345' : null);
+      }
+      if (mode === 'password') {
+        expect(localStorage.getItem(WEB_TERMINAL_SSO_SESSION_KEY)).toBeNull();
+        localStorage.setItem('trading-app-storage', JSON.stringify({ state: { accountId: '67890' } }));
+        localStorage.setItem('rtx_saved_username', '98765');
+        expect(getAccountLogin()).toBe(67890);
+        localStorage.removeItem('trading-app-storage');
+        expect(getAccountLogin()).toBe(98765);
       }
     } finally {
       window.removeEventListener('auth:token-updated', tokenUpdates);
+      removeToken();
+      useAppStore.getState().setAuthenticated(false);
+    }
+  });
+
+  it.each([` ${BROKER_ID} `, 'other-broker'])('rejects password login with response broker ID %j', async brokerId => {
+    runtime.login.mockResolvedValue({ access_token: 'fixture-password-access', account_login: 12345, broker_id: brokerId });
+    const onLogin = vi.fn();
+    render(<WelcomeTerminal onLogin={onLogin} />);
+    const login = screen.getByRole('button', { name: 'Login' });
+    await waitFor(() => expect(login).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Account ID'), { target: { value: '12345' } });
+    fireEvent.change(screen.getByLabelText('Password', { selector: 'input' }), { target: { value: 'fixture-password' } });
+    fireEvent.submit(login.closest('form')!);
+
+    await screen.findByText('The broker did not return the requested account.');
+    expect(runtime.login).toHaveBeenCalledOnce();
+    expect(runtime.exchange).not.toHaveBeenCalled();
+    expect(runtime.loadStore).not.toHaveBeenCalled();
+    expect(onLogin).not.toHaveBeenCalled();
+    expect(localStorage.getItem('auth_token')).toBeNull();
+  });
+
+  it('chooses the response account on password login when stored identities disagree, matching base', async () => {
+    const origin = window.location.origin;
+    runtimeWindow.__RTX_RUNTIME_CONFIG__ = { ...webTcpRuntimeConfig(), API_HOST: origin, API_HOST_EXT: origin, TCP_SERVER_ADDR: TCP_ADDR };
+    window.dispatchEvent(new Event('rtx5:native-route-acknowledged'));
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/broker/servers')) return json([{ ...webTcpBroker, server_url: origin }]);
+      if (url.endsWith('/health')) return json({ status: 'ok' });
+      return json({}, 404);
+    });
+    const { useAppStore } = await import('../store/useAppStore');
+    runtime.loadStore.mockResolvedValue({ useAppStore });
+    runtime.persist.mockImplementation(persistBrokerSessionDiscovery);
+    localStorage.setItem('broker_id', BROKER_ID);
+    localStorage.setItem('account_login', '54321');
+    localStorage.setItem(WEB_TERMINAL_SSO_SESSION_KEY, JSON.stringify([BROKER_ID, '54321']));
+    localStorage.setItem('rtx_saved_username', '67890');
+    localStorage.setItem('rtx_last_login', '98765');
+    localStorage.setItem('trading-app-storage', JSON.stringify({ state: { accountId: '44444' } }));
+    runtime.login.mockResolvedValue({ access_token: 'fixture-password-access', account_login: 12345, broker_id: BROKER_ID });
+
+    const onLogin = vi.fn();
+    try {
+      render(<WelcomeTerminal onLogin={onLogin} />);
+      const login = screen.getByRole('button', { name: 'Login' });
+      await waitFor(() => expect(login).toBeEnabled());
+      fireEvent.change(screen.getByLabelText('Account ID'), { target: { value: 'fixture-user' } });
+      fireEvent.change(screen.getByLabelText('Password', { selector: 'input' }), { target: { value: 'fixture-password' } });
+      fireEvent.submit(login.closest('form')!);
+
+      await waitFor(() => expect(onLogin).toHaveBeenCalledOnce());
+      expect(onLogin).toHaveBeenCalledWith('12345', expect.objectContaining({ accountId: '12345' }));
+      expect(getAccountLogin()).toBe(12345);
+      expect(readStoredActiveAccountLogin()).toBeNull();
+      expect(localStorage.getItem(WEB_TERMINAL_SSO_SESSION_KEY)).toBeNull();
+    } finally {
       removeToken();
       useAppStore.getState().setAuthenticated(false);
     }
@@ -287,58 +374,48 @@ describe('web-tcp SSO link on the login screen', () => {
     expect(hasPendingWebTerminalSso()).toBe(false);
   });
 
-  it('does not spend the link while the broker health check has not passed', async () => {
+  it('uses the pinned web-tcp route even when the password form health check fails', async () => {
     healthStatus = 500;
     armLink();
+    const onLogin = vi.fn();
 
-    render(<WelcomeTerminal onLogin={vi.fn()} />);
+    render(<WelcomeTerminal onLogin={onLogin} />);
 
-    await waitForHealthCheck();
-    await settle();
-    expect(runtime.exchange).not.toHaveBeenCalled();
-    expect(hasPendingWebTerminalSso()).toBe(true);
+    expect(screen.getByText(WEB_TERMINAL_SSO_PENDING_MESSAGE)).toBeVisible();
+    await waitFor(() => expect(onLogin).toHaveBeenCalledOnce());
+    expect(runtime.exchange).toHaveBeenCalledOnce();
+    expect(hasPendingWebTerminalSso()).toBe(false);
   });
 
-  it('keeps the link pending when a broker guard fails, then exchanges it once the guard passes', async () => {
-    // The health check is held open so the broker search text can change after the broker is
-    // selected and before the check passes. The guard then sees a search text that does not match.
-    let releaseHealth: () => void = () => undefined;
+  it('keeps a pinned exchange current when discovery returns a different form URL', async () => {
+    let finishDirectory!: () => void;
+    let finishExchange!: () => void;
     fetchMock.mockImplementation(async (url: string) => {
-      if (url.endsWith('/broker/servers')) return json([webTcpBroker]);
-      if (url.endsWith('/health')) {
-        await new Promise<void>(resolve => { releaseHealth = resolve; });
-        return json({ status: 'ok' }, 200);
+      if (url.endsWith('/broker/servers')) {
+        await new Promise<void>(resolve => { finishDirectory = resolve; });
+        return json([{ ...webTcpBroker, server_url: 'https://directory-broker.example.test' }]);
       }
+      if (url.endsWith('/health')) return json({ status: 'ok' });
       return json({}, 404);
     });
+    runtime.exchange.mockImplementation(() => new Promise(resolve => {
+      finishExchange = () => resolve({ access_token: 'fixture-access', account_login: 12345, broker_id: BROKER_ID });
+    }));
     armLink();
+    const onLogin = vi.fn();
 
-    render(<WelcomeTerminal onLogin={vi.fn()} />);
-
-    await waitForHealthCheck();
-    const search = screen.getByRole('combobox');
-    fireEvent.change(search, { target: { value: 'Another broker' } });
-    await act(async () => { releaseHealth(); });
-    await settle();
-
-    expect(runtime.exchange).not.toHaveBeenCalled();
-    expect(hasPendingWebTerminalSso()).toBe(true);
-
-    // Each guard pass starts with beginLoginPerformanceMeasurement. The failed pass sets loading and
-    // error state, which re-renders the form. That must not start another pass while the search text
-    // still mismatches, so the count stays at one after a wait.
-    const passesAfterFailure = vi.mocked(beginLoginPerformanceMeasurement).mock.calls.length;
-    expect(passesAfterFailure).toBe(1);
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 200));
-    });
-    expect(vi.mocked(beginLoginPerformanceMeasurement).mock.calls.length).toBe(passesAfterFailure);
-    expect(runtime.exchange).not.toHaveBeenCalled();
-
-    fireEvent.change(search, { target: { value: webTcpBroker.broker_name } });
+    render(<WelcomeTerminal onLogin={onLogin} />);
 
     await waitFor(() => expect(runtime.exchange).toHaveBeenCalledOnce());
-    expect(runtime.exchange).toHaveBeenCalledWith(TOKEN, expect.objectContaining({ skipDynamicUrl: true }), BROKER_ID);
+    await waitFor(() => expect(finishDirectory).toBeTypeOf('function'));
+    await act(async () => finishDirectory());
+    await waitForHealthCheck();
+    expect(screen.getByText(WEB_TERMINAL_SSO_PENDING_MESSAGE)).toBeVisible();
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    await act(async () => finishExchange());
+
+    await waitFor(() => expect(onLogin).toHaveBeenCalledOnce());
+    expect(runtime.exchange).toHaveBeenCalledOnce();
     expect(hasPendingWebTerminalSso()).toBe(false);
   });
 
