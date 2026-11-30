@@ -110,6 +110,8 @@ type DesktopClient struct {
 	superAdminTCP            string
 	activeBrokerID           string
 	activeBrokerName         string
+	loopbackBrokerID         string
+	loopbackTCPAddr          string
 	otaChannel               string
 	disableOTA               bool
 	cachedBrokers            []DiscoveredBroker
@@ -387,6 +389,10 @@ func Run(cfg AppConfig) {
 		disableOTA:       disableOTA,
 		binHub:           newClientBinaryMarketHub(),
 	}
+	if isLoopbackTCPAddr(dc.targetTCPAddr) && dc.activeBrokerID != "" {
+		dc.loopbackBrokerID = dc.activeBrokerID
+		dc.loopbackTCPAddr = dc.targetTCPAddr
+	}
 	if !disableOTA {
 		dc.initOTAEngine(exePath, dc.masterPubHex)
 	}
@@ -652,6 +658,34 @@ func (p *pingStrikes) ping(s *rtx5tcp.MuxSession, timeout time.Duration, limit i
 	return rtt, err
 }
 
+func isLoopbackTCPAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		host = strings.TrimSpace(addr)
+	}
+	host = strings.Trim(strings.ToLower(host), "[]")
+	if host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isMuxSessionOpen(sess *rtx5tcp.MuxSession) bool {
+	if sess == nil {
+		return false
+	}
+	select {
+	case <-sess.Done():
+		return false
+	default:
+		return true
+	}
+}
+
 func (c *DesktopClient) resolveBrokerFromCache(brokerID, brokerName, tcpAddr string) (string, string, string) {
 	findMatch := func(list []DiscoveredBroker) (DiscoveredBroker, bool) {
 		for _, b := range list {
@@ -713,8 +747,38 @@ func (c *DesktopClient) resolveBrokerFromCache(brokerID, brokerName, tcpAddr str
 
 func (c *DesktopClient) switchBrokerTarget(brokerID, brokerName, tcpAddr string) {
 	brokerID, brokerName, tcpAddr = c.resolveBrokerFromCache(brokerID, brokerName, tcpAddr)
-	c.orderFastLaneUnsupported.Store(false)
 	c.mu.Lock()
+	prevID := c.activeBrokerID
+	prevTCP := c.targetTCPAddr
+	if c.loopbackBrokerID == "" && c.activeBrokerID != "" && isLoopbackTCPAddr(prevTCP) {
+		c.loopbackBrokerID = c.activeBrokerID
+		c.loopbackTCPAddr = prevTCP
+	}
+	if brokerID != "" && isLoopbackTCPAddr(tcpAddr) {
+		c.loopbackBrokerID = brokerID
+		c.loopbackTCPAddr = tcpAddr
+	} else if brokerID != "" && c.loopbackBrokerID != "" && strings.EqualFold(brokerID, c.loopbackBrokerID) && isLoopbackTCPAddr(c.loopbackTCPAddr) && !isLoopbackTCPAddr(tcpAddr) {
+		// Keep local loopback endpoint intact when directory discovery advertises a remote/stale LAN/WAN address for the same local broker.
+		tcpAddr = c.loopbackTCPAddr
+	}
+	effectiveTCP := prevTCP
+	if tcpAddr != "" {
+		effectiveTCP = tcpAddr
+	}
+	effectiveID := prevID
+	if brokerID != "" {
+		effectiveID = brokerID
+	}
+	sameTarget := strings.EqualFold(effectiveID, prevID) && strings.EqualFold(effectiveTCP, prevTCP)
+	if sameTarget && isMuxSessionOpen(c.activeMux) {
+		if brokerName != "" {
+			c.activeBrokerName = brokerName
+		}
+		c.mu.Unlock()
+		return
+	}
+
+	c.orderFastLaneUnsupported.Store(false)
 	if tcpAddr != "" {
 		c.targetTCPAddr = tcpAddr
 	}
@@ -1408,12 +1472,20 @@ func (c *DesktopClient) serveBrokerDirectoryPayload(w http.ResponseWriter, r *ht
 
 	c.mu.RLock()
 	curTCP := c.targetTCPAddr
+	lbID := c.loopbackBrokerID
+	lbTCP := c.loopbackTCPAddr
+	if lbID == "" && c.activeBrokerID != "" && isLoopbackTCPAddr(curTCP) {
+		lbID = c.activeBrokerID
+		lbTCP = curTCP
+	}
 	c.mu.RUnlock()
 
 	items := make([]map[string]any, 0, len(list))
 	for _, b := range list {
 		tcpAddr := b.TCPAddr
-		if tcpAddr == "" {
+		if lbID != "" && strings.EqualFold(b.BrokerID, lbID) && isLoopbackTCPAddr(lbTCP) {
+			tcpAddr = lbTCP
+		} else if tcpAddr == "" {
 			tcpAddr = curTCP
 		}
 		displayServer := b.BrokerName

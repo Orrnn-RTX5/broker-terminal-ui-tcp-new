@@ -25,6 +25,14 @@ import {
     uint8ToBase64,
 } from '../../features/orrnn-editor/orrnnCompilerService';
 import {
+    BUILTIN_CATALOG_CATEGORIES,
+    BUILTIN_INDICATOR_CATALOG,
+    getBuiltinScriptId,
+    loadBuiltinIndicatorSource,
+    loadBuiltinRx5Bytes,
+    type BuiltinIndicatorCatalogEntry,
+} from '../../features/orrnn-editor/orrnnBuiltinCatalog';
+import {
     LOCAL_ORRNN_CHANGED_EVENT,
     decodeLocalRx5ManifestTitle,
     deleteLocalOrrnnScript,
@@ -1389,6 +1397,16 @@ export const NavigatorPanel: React.FC = () => {
         () => workspaceScripts.filter((script) => script.mode === 'algo' || script.mode === 'strategy'),
         [workspaceScripts],
     );
+    const { builtinCatalogGroups, builtinReadyCount } = useMemo(() => {
+        const grouped = BUILTIN_CATALOG_CATEGORIES.map((cat) => ({
+            ...cat,
+            items: BUILTIN_INDICATOR_CATALOG.filter(
+                (entry) => entry.categoryCode === cat.code && entry.status === 'native_ready',
+            ),
+        })).filter((cat) => cat.items.length > 0);
+        const readyTotal = grouped.reduce((sum, group) => sum + group.items.length, 0);
+        return { builtinCatalogGroups: grouped, builtinReadyCount: readyTotal };
+    }, []);
 
     const openScriptInEditor = useCallback((script: WorkspaceScriptEntry, applyToChart = false) => {
         openNavigatorBottomDockTab('Script Editor');
@@ -1420,6 +1438,51 @@ export const NavigatorPanel: React.FC = () => {
                 symbol: activeTarget.symbol,
             },
         });
+    }, []);
+
+    const attachBuiltinCatalogIndicator = useCallback(async (entry: BuiltinIndicatorCatalogEntry) => {
+        const bridge = getActiveChartIndicatorBridge();
+        if (!bridge) {
+            window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
+                detail: { message: 'Open a chart first to attach an indicator.', type: 'error' },
+            }));
+            return;
+        }
+        try {
+            let rx5Bytes = entry.hasNativeRx5 ? await loadBuiltinRx5Bytes(entry.id) : null;
+            if (!rx5Bytes || rx5Bytes.byteLength === 0) {
+                const source = await loadBuiltinIndicatorSource(entry.id);
+                if (!source) {
+                    throw new Error(`No indicator source available for ${entry.name}.`);
+                }
+                const { compileOrrnnSource } = await import('../../features/orrnn-editor/orrnnCompilerCore');
+                const compiled = compileOrrnnSource(source, {
+                    scriptId: entry.scriptId || getBuiltinScriptId(entry.id),
+                    authorId: 'orrnn-builtin',
+                });
+                if (!compiled.ok || !compiled.rx5Bytes) {
+                    throw new Error(compiled.diagnostics[0]?.message || `Failed to compile ${entry.name}.`);
+                }
+                rx5Bytes = compiled.rx5Bytes;
+            }
+            const targetSymbol = (bridge.getSymbol() || 'EURUSD').trim().toUpperCase() || 'EURUSD';
+            const targetTimeframe = (bridge.getTimeframe() || 'M1').trim() || 'M1';
+            const scriptId = entry.scriptId || getBuiltinScriptId(entry.id);
+            await bridge.getOrrnnHost().addOrReplaceIndicator({
+                instanceId: deriveIndicatorInstanceUuid(scriptId, targetSymbol),
+                scriptId,
+                rx5Bytes,
+                symbol: targetSymbol,
+                timeframe: targetTimeframe,
+            });
+        } catch (err) {
+            window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
+                detail: {
+                    message: err instanceof Error ? err.message : `Failed to attach ${entry.name}.`,
+                    type: 'error',
+                },
+            }));
+        }
     }, []);
 
     const resolveScriptRx5Bytes = useCallback(async (script: WorkspaceScriptEntry): Promise<Uint8Array | null> => {
@@ -2196,6 +2259,37 @@ export const NavigatorPanel: React.FC = () => {
                             tooltip={tr("Double-click to add to active chart")}
                             onItemDoubleClick={() => handleAddBuiltInIndicator('stochastic', 'Stochastic', 'stochastic', { kPeriod: 14, dPeriod: 3 })}
                         />
+                    </TreeItem>
+                    <TreeItem
+                        label={tr(`Built-in Library (${builtinReadyCount})`)}
+                        icon={<Icon name="folder" size="sm" className="text-teal-300" />}
+                        tooltip={tr("Expand 12 native indicator categories — double-click any indicator to attach to active chart")}
+                    >
+                        <TreeItem
+                            label={tr("Browse All & Search (Ctrl+I)...")}
+                            icon={<Icon name="search" size="sm" className="text-sky-300" />}
+                            tooltip={tr("Open full Indicator Library dialog")}
+                            onItemClick={() => commandBus.dispatch({ type: 'OPEN_INDICATOR_LIST', payload: {} })}
+                        />
+                        {builtinCatalogGroups.map((group, groupIdx) => (
+                            <TreeItem
+                                key={group.code}
+                                label={`${group.name} (${group.items.length})`}
+                                icon={<Icon name="folder" size="sm" className="text-amber-300" />}
+                                isLast={groupIdx === builtinCatalogGroups.length - 1}
+                            >
+                                {group.items.map((entry, itemIdx) => (
+                                    <TreeItem
+                                        key={entry.id}
+                                        label={entry.name}
+                                        icon={<Rx5FileIcon kind="indicator" compiled />}
+                                        isLast={itemIdx === group.items.length - 1}
+                                        tooltip={`${entry.description} — double-click to attach`}
+                                        onItemDoubleClick={() => void attachBuiltinCatalogIndicator(entry)}
+                                    />
+                                ))}
+                            </TreeItem>
+                        ))}
                     </TreeItem>
                     <TreeItem label="Custom (.rx5)" icon={<Icon name="folder" size="sm" className="text-sky-300" />} defaultOpen isLast>
                         {indicatorScripts.map((script, idx) => {

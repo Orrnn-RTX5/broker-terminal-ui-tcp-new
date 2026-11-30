@@ -139,3 +139,71 @@ func TestOnDemandBrokerDirectoryRefreshAndSwitchBroker(t *testing.T) {
 		t.Fatalf("unexpected /runtime-config.js after switch: %s", jsBody)
 	}
 }
+
+func TestLoopbackBrokerPreservedAgainstStaleDirectorySwitch(t *testing.T) {
+	dc := &DesktopClient{
+		cfg: AppConfig{
+			Kind:        KindTerminal,
+			WindowTitle: "RTX5 Terminal Test",
+			PeerRole:    rtx5tcp.RoleTraderTerminalClient,
+		},
+		localOrigin:      "http://127.0.0.1:18431",
+		dataDir:          t.TempDir(),
+		localHost:        "127.0.0.1",
+		localPort:        18431,
+		fastOrderOrigin:  "http://127.0.0.1:18441",
+		fastOrderPort:    18441,
+		targetTCPAddr:    "127.0.0.1:4443",
+		activeBrokerID:   "gamma",
+		activeBrokerName: "Gamma Ltd",
+		loopbackBrokerID: "gamma",
+		loopbackTCPAddr:  "127.0.0.1:4443",
+		cachedBrokers: []DiscoveredBroker{
+			{
+				BrokerID:   "gamma",
+				BrokerName: "Gamma Ltd",
+				TCPAddr:    "192.168.1.73:4443",
+				Plan:       "Starter-TCP",
+				Online:     true,
+			},
+			{
+				BrokerID:   "orrnn",
+				BrokerName: "Orrnn",
+				TCPAddr:    "51.195.188.172:4443",
+				Plan:       "Professional-TCP",
+				Online:     true,
+			},
+		},
+		cachedBrokersAt: time.Now(),
+		binHub:          newClientBinaryMarketHub(),
+	}
+
+	// Directory payload for local loopback broker must advertise 127.0.0.1:4443 instead of stale LAN IP.
+	reqDir := httptest.NewRequest(http.MethodGet, "/api/v2/broker/servers", nil)
+	recDir := httptest.NewRecorder()
+	dc.serveHTTP(recDir, reqDir)
+	var rows []map[string]any
+	if err := json.Unmarshal(recDir.Body.Bytes(), &rows); err != nil {
+		t.Fatalf("unmarshal directory: %v", err)
+	}
+	if len(rows) == 0 || rows[0]["tcp_addr"] != "127.0.0.1:4443" {
+		t.Fatalf("expected loopback tcp_addr preserved in directory, got %+v", rows)
+	}
+
+	// Switching within the same local broker with a stale directory TCP address must preserve 127.0.0.1:4443.
+	body, _ := json.Marshal(map[string]string{
+		"broker_id":   "gamma",
+		"broker_name": "Gamma Ltd",
+		"tcp_addr":    "192.168.1.73:4443",
+	})
+	reqSw := httptest.NewRequest(http.MethodPost, "/api/tcp-client/switch-broker", bytes.NewReader(body))
+	recSw := httptest.NewRecorder()
+	dc.serveHTTP(recSw, reqSw)
+	var swResp map[string]any
+	if err := json.Unmarshal(recSw.Body.Bytes(), &swResp); err != nil {
+		t.Fatalf("unmarshal switch response: %v", err)
+	}
+	if swResp["target_tcp"] != "127.0.0.1:4443" {
+		t.Fatalf("expected target_tcp to remain 127.0.0.1:4443, got %+v", swResp)
+	}
+}
