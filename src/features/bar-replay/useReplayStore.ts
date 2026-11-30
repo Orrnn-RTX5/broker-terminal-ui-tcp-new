@@ -1,0 +1,773 @@
+import { create } from 'zustand';
+import {
+  getCommittedBrokerAccountSessionScope,
+  getCommittedBrokerAccountSessionScopeKey,
+} from '../../services/brokerSession';
+import { chartDataService } from '../../services/chartDataService';
+import type { Candle, ChartType, Timeframe } from '../../types/chart';
+import {
+  getReplayUnsupportedReason,
+  getSupportedUpdateIntervals,
+} from './aggregation';
+import { isBarReplayEnabled, isReplayTradingEnabled } from './flags';
+import {
+  registerReplayLiveTradingBlock,
+  unregisterReplayLiveTradingBlock,
+} from './liveOrderGuard';
+import {
+  ReplayController,
+  type ReplayControllerNotice,
+  type ReplayControllerState,
+} from './replayController';
+import { loadReplaySession, saveReplaySession } from './sessionStorage';
+import {
+  DEFAULT_REPLAY_INITIAL_BALANCE,
+  SimulatedReplayBroker,
+} from './simulatedBroker';
+import {
+  createDefaultReplayOverrides,
+  resolveReplaySymbolSnapshot,
+} from './symbolSnapshotResolver';
+import type {
+  ReplayBrokerOverrides,
+  ReplayChartSnapshot,
+  ReplayDataOutput,
+  ReplayHistoryFetcher,
+  ReplayNotice,
+  ReplayPriceQuote,
+  ReplaySavedSession,
+  ReplaySessionSummary,
+  ReplaySpeed,
+  ReplayStatus,
+  ReplaySymbolSnapshot,
+  ReplayUpdateInterval,
+  SimulatedAccountMetrics,
+  SimulatedClosedTrade,
+  SimulatedPendingOrder,
+  SimulatedPendingOrderType,
+  SimulatedPosition,
+  SimulatedSide,
+} from './types';
+
+export const REPLAY_NOTICE_SYMBOL_CHANGED = 'Bar Replay exited because the symbol changed';
+
+export interface OpenReplayOptions {
+  panelId: string;
+  symbol: string;
+  timeframe: Timeframe;
+  chartType: ChartType;
+  visibleRange?: { from: number; to: number } | null;
+  accountScopeKey?: string;
+  isSymbolAvailable?: (symbol: string) => boolean;
+  fetcher?: ReplayHistoryFetcher;
+  boundaryOffsetSeconds?: number;
+}
+
+export interface ExitReplayOptions {
+  saveSession?: boolean;
+  showSummary?: boolean;
+  exitNotice?: Omit<ReplayNotice, 'id'> | null;
+}
+
+export type SimActionResult<T = unknown> =
+  | { ok: true; data: T }
+  | { ok: false; error: string };
+
+export interface SimPlaceMarketOrderInput {
+  side: SimulatedSide;
+  volume: number;
+  sl?: number | null;
+  tp?: number | null;
+}
+
+export interface SimPlacePendingOrderInput {
+  type: SimulatedPendingOrderType;
+  volume: number;
+  price: number;
+  sl?: number | null;
+  tp?: number | null;
+}
+
+export interface SimModifyPositionInput {
+  positionId: string;
+  sl?: number | null;
+  tp?: number | null;
+}
+
+export interface SimModifyPendingOrderInput {
+  orderId: string;
+  price?: number;
+  sl?: number | null;
+  tp?: number | null;
+}
+
+export interface ReplayStoreState {
+  activePanelId: string | null;
+  symbol: string | null;
+  timeframe: Timeframe | null;
+  status: ReplayStatus;
+  cursorSec: number | null;
+  speed: ReplaySpeed;
+  updateInterval: ReplayUpdateInterval;
+  autoSelectInterval: boolean;
+  availableIntervals: ReplayUpdateInterval[];
+  candles: Candle[];
+  latestCandle: Candle | null;
+  dataRevision: number;
+  lastUpdateIncremental: boolean;
+  notice: ReplayNotice | null;
+  datePickerOpen: boolean;
+  resumePromptSession: ReplaySavedSession | null;
+  summaryModal: ReplaySessionSummary | null;
+  settingsOpen: boolean;
+  canStepBack: boolean;
+  originalSnapshot: ReplayChartSnapshot | null;
+
+  simQuote: ReplayPriceQuote | null;
+  simSymbolSnapshot: ReplaySymbolSnapshot | null;
+  simOverrides: ReplayBrokerOverrides;
+  simMetrics: SimulatedAccountMetrics | null;
+  simPositions: SimulatedPosition[];
+  simPendingOrders: SimulatedPendingOrder[];
+  simClosedTrades: SimulatedClosedTrade[];
+  simRevision: number;
+
+  openReplay: (options: OpenReplayOptions) => void;
+  continueSavedSession: () => Promise<void>;
+  startNewSession: () => void;
+  enterSelectionMode: () => void;
+  selectBarTime: (timeSec: number) => Promise<void>;
+  selectDateTime: (timeSec: number) => Promise<void>;
+  selectFirstAvailableDay: () => Promise<void>;
+  selectRandomBar: () => Promise<void>;
+  play: () => void;
+  pause: () => void;
+  togglePlayPause: () => void;
+  stepForward: () => Promise<boolean>;
+  stepBack: () => Promise<boolean>;
+  setSpeed: (speed: ReplaySpeed) => void;
+  setUpdateInterval: (interval: ReplayUpdateInterval) => void;
+  setAutoSelectInterval: (auto: boolean) => void;
+  switchTimeframe: (nextTimeframe: Timeframe) => Promise<boolean>;
+  handleSymbolChanged: (nextSymbol: string) => void;
+  jumpToRealtime: () => void;
+  exitReplay: (options?: ExitReplayOptions) => void;
+  setDatePickerOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean) => void;
+  dismissNotice: () => void;
+  dismissSummaryModal: () => void;
+  loadEarlierReplayHistory: (beforeSec: number) => Promise<Candle[]>;
+
+  simPlaceMarketOrder: (params: SimPlaceMarketOrderInput) => SimActionResult<SimulatedPosition>;
+  simPlacePendingOrder: (params: SimPlacePendingOrderInput) => SimActionResult<SimulatedPendingOrder>;
+  simModifyPosition: (
+    input: string | SimModifyPositionInput,
+    patch?: { sl?: number | null; tp?: number | null },
+  ) => SimActionResult<SimulatedPosition>;
+  simClosePosition: (
+    input: string | { positionId: string; volume?: number },
+    volumeOrOptions?: number | { volume?: number },
+  ) => SimActionResult<SimulatedClosedTrade>;
+  simCloseAllPositions: () => SimActionResult<SimulatedClosedTrade[]>;
+  simModifyPendingOrder: (
+    input: string | SimModifyPendingOrderInput,
+    patch?: { price?: number; sl?: number | null; tp?: number | null },
+  ) => SimActionResult<SimulatedPendingOrder>;
+  simCancelPendingOrder: (input: string | { orderId: string }) => SimActionResult<boolean>;
+  simUpdateOverrides: (overrides: Partial<ReplayBrokerOverrides>) => SimActionResult<ReplayBrokerOverrides>;
+  simResetAccount: (overrides?: Partial<ReplayBrokerOverrides>) => SimActionResult<SimulatedAccountMetrics>;
+}
+
+/**
+ * Default read-only history fetcher for Bar Replay.
+ * Wraps `chartDataService.fetchCandles` directly and returns defensive copies
+ * so live `candleCache` and `candleAggregationService` are never mutated.
+ */
+export const createDefaultReplayHistoryFetcher = (): ReplayHistoryFetcher => ({
+  fetchCandles: async (options) => {
+    const raw = await chartDataService.fetchCandles({
+      symbol: options.symbol,
+      timeframe: options.timeframe,
+      count: options.limit,
+      from: options.from,
+      to: options.to,
+      signal: options.signal,
+    });
+    if (!Array.isArray(raw)) return [];
+    return raw.map((bar) => ({
+      time: bar.time,
+      open: bar.open,
+      high: bar.high,
+      low: bar.low,
+      close: bar.close,
+      volume: bar.volume,
+      ...(bar.tickVolume !== undefined ? { tickVolume: bar.tickVolume } : {}),
+      ...(bar.realVolume !== undefined ? { realVolume: bar.realVolume } : {}),
+      ...(bar.closed !== undefined ? { closed: bar.closed } : {}),
+    }));
+  },
+});
+
+const defaultReplayHistoryFetcher = createDefaultReplayHistoryFetcher();
+
+// Isolated non-reactive runtime instances (discarded completely on replay exit).
+let activeController: ReplayController | null = null;
+let activeBroker: SimulatedReplayBroker | null = null;
+let activeAccountScopeKey = 'anonymous';
+let activeFetcher: ReplayHistoryFetcher = defaultReplayHistoryFetcher;
+let activeBoundaryOffsetSeconds = 0;
+let nextNoticeId = 1;
+
+const createIdleBrokerFields = () => ({
+  simQuote: null as ReplayPriceQuote | null,
+  simSymbolSnapshot: null as ReplaySymbolSnapshot | null,
+  simOverrides: createDefaultReplayOverrides(DEFAULT_REPLAY_INITIAL_BALANCE),
+  simMetrics: null as SimulatedAccountMetrics | null,
+  simPositions: [] as SimulatedPosition[],
+  simPendingOrders: [] as SimulatedPendingOrder[],
+  simClosedTrades: [] as SimulatedClosedTrade[],
+  simRevision: 0,
+});
+
+const readBrokerSnapshot = (broker: SimulatedReplayBroker | null, prevRevision: number) => {
+  if (!broker) {
+    return createIdleBrokerFields();
+  }
+  return {
+    simQuote: broker.getQuote(),
+    simSymbolSnapshot: broker.getSymbolSnapshot(),
+    simOverrides: broker.getOverrides(),
+    simMetrics: broker.getMetrics(),
+    simPositions: broker.getPositions(),
+    simPendingOrders: broker.getPendingOrders(),
+    simClosedTrades: broker.getClosedTrades(),
+    simRevision: prevRevision + 1,
+  };
+};
+
+const createNotice = (notice: ReplayControllerNotice): ReplayNotice => ({
+  id: nextNoticeId++,
+  kind: notice.kind,
+  message: notice.message,
+  placement: notice.placement,
+});
+
+const resolveDefaultAccountScopeKey = (): string => {
+  try {
+    return getCommittedBrokerAccountSessionScopeKey(getCommittedBrokerAccountSessionScope()) || 'anonymous';
+  } catch {
+    return 'anonymous';
+  }
+};
+
+export const useReplayStore = create<ReplayStoreState>((set, get) => {
+  const syncBrokerToStore = () => {
+    set((prev) => readBrokerSnapshot(activeBroker, prev.simRevision));
+  };
+
+  const buildController = (params: {
+    symbol: string;
+    timeframe: Timeframe;
+    speed?: ReplaySpeed;
+    updateInterval?: ReplayUpdateInterval;
+    autoSelectInterval?: boolean;
+  }): ReplayController => {
+    const controller = new ReplayController({
+      symbol: params.symbol,
+      timeframe: params.timeframe,
+      fetcher: activeFetcher,
+      speed: params.speed,
+      updateInterval: params.updateInterval,
+      autoSelectInterval: params.autoSelectInterval,
+      boundaryOffsetSeconds: activeBoundaryOffsetSeconds,
+      onStateChange: (controllerState: ReplayControllerState) => {
+        if (activeController !== controller) return;
+        set({
+          symbol: controllerState.symbol,
+          timeframe: controllerState.timeframe,
+          status: controllerState.status,
+          cursorSec: controllerState.cursorSec,
+          speed: controllerState.speed,
+          updateInterval: controllerState.updateInterval,
+          autoSelectInterval: controllerState.autoSelectInterval,
+          availableIntervals: controllerState.availableIntervals,
+          canStepBack: controllerState.canStepBack,
+        });
+      },
+      onCandlesChange: (output: ReplayDataOutput) => {
+        if (activeController !== controller) return;
+        if (!output.incremental && output.latestCandle && activeBroker) {
+          activeBroker.seedPrice(output.latestCandle);
+        }
+        set((prev) => ({
+          candles: output.candles,
+          latestCandle: output.latestCandle,
+          cursorSec: output.cursorSec,
+          dataRevision: prev.dataRevision + 1,
+          lastUpdateIncremental: output.incremental,
+          ...(!output.incremental && activeBroker
+            ? readBrokerSnapshot(activeBroker, prev.simRevision)
+            : {}),
+        }));
+      },
+      onStepBaseBars: (stepBars: Candle[]) => {
+        if (activeController !== controller || !activeBroker || stepBars.length === 0) return;
+        for (let i = 0; i < stepBars.length; i += 1) {
+          activeBroker.syncFromBar(stepBars[i]);
+        }
+        syncBrokerToStore();
+      },
+      onNotice: (controllerNotice: ReplayControllerNotice) => {
+        if (activeController !== controller) return;
+        set({ notice: createNotice(controllerNotice) });
+      },
+    });
+    return controller;
+  };
+
+  const initFreshBroker = (symbol: string): SimulatedReplayBroker => {
+    const snapshot = resolveReplaySymbolSnapshot(symbol);
+    const overrides = createDefaultReplayOverrides(DEFAULT_REPLAY_INITIAL_BALANCE);
+    return new SimulatedReplayBroker(snapshot, overrides);
+  };
+
+  const runSimMutation = <T>(fn: (broker: SimulatedReplayBroker, isPlaying: boolean) => T): SimActionResult<T> => {
+    if (!isReplayTradingEnabled()) {
+      return { ok: false, error: 'Simulated replay trading is disabled' };
+    }
+    const state = get();
+    if (!activeBroker || state.status === 'idle') {
+      return { ok: false, error: 'Simulated replay broker is not active' };
+    }
+    try {
+      const data = fn(activeBroker, state.status === 'playing');
+      syncBrokerToStore();
+      return { ok: true, data };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Simulated order failed';
+      return { ok: false, error: message };
+    }
+  };
+
+  return {
+    activePanelId: null,
+    symbol: null,
+    timeframe: null,
+    status: 'idle',
+    cursorSec: null,
+    speed: 1,
+    updateInterval: 'auto',
+    autoSelectInterval: true,
+    availableIntervals: ['auto', 'M1'],
+    candles: [],
+    latestCandle: null,
+    dataRevision: 0,
+    lastUpdateIncremental: false,
+    notice: null,
+    datePickerOpen: false,
+    resumePromptSession: null,
+    summaryModal: null,
+    settingsOpen: false,
+    canStepBack: false,
+    originalSnapshot: null,
+
+    ...createIdleBrokerFields(),
+
+    openReplay: (options) => {
+      if (!isBarReplayEnabled()) return;
+
+      const unsupported = getReplayUnsupportedReason({
+        symbol: options.symbol,
+        chartType: options.chartType,
+        timeframe: options.timeframe,
+      });
+      if (unsupported) {
+        set({
+          notice: createNotice({
+            kind: 'warning',
+            message: unsupported,
+            placement: 'top',
+          }),
+        });
+        return;
+      }
+
+      // Cleanly tear down any existing session before opening a new one.
+      if (get().status !== 'idle' || activeController) {
+        get().exitReplay({ saveSession: true, showSummary: false });
+      }
+
+      activeAccountScopeKey = options.accountScopeKey || resolveDefaultAccountScopeKey();
+      activeFetcher = options.fetcher ?? defaultReplayHistoryFetcher;
+      activeBoundaryOffsetSeconds = options.boundaryOffsetSeconds ?? 0;
+
+      // Tier-1 hard transport kill-switch engaged immediately before any replay UI mounts.
+      registerReplayLiveTradingBlock(options.panelId);
+
+      activeBroker = initFreshBroker(options.symbol);
+      const controller = buildController({
+        symbol: options.symbol,
+        timeframe: options.timeframe,
+      });
+      activeController = controller;
+
+      const savedSession = loadReplaySession(activeAccountScopeKey, {
+        isSymbolAvailable: options.isSymbolAvailable,
+      });
+
+      const controllerState = controller.getState();
+      const snapshot: ReplayChartSnapshot = {
+        panelId: options.panelId,
+        symbol: options.symbol,
+        timeframe: options.timeframe,
+        chartType: options.chartType,
+        visibleRange: options.visibleRange ?? null,
+      };
+
+      set((prev) => ({
+        activePanelId: options.panelId,
+        symbol: controllerState.symbol,
+        timeframe: controllerState.timeframe,
+        status: 'selecting',
+        cursorSec: null,
+        speed: controllerState.speed,
+        updateInterval: controllerState.updateInterval,
+        autoSelectInterval: controllerState.autoSelectInterval,
+        availableIntervals: controllerState.availableIntervals,
+        candles: [],
+        latestCandle: null,
+        dataRevision: 0,
+        lastUpdateIncremental: false,
+        notice: null,
+        datePickerOpen: false,
+        resumePromptSession: savedSession,
+        summaryModal: null,
+        settingsOpen: false,
+        canStepBack: false,
+        originalSnapshot: snapshot,
+        ...readBrokerSnapshot(activeBroker, prev.simRevision),
+      }));
+
+      if (!savedSession) {
+        controller.enterSelectionMode();
+      }
+    },
+
+    continueSavedSession: async () => {
+      const saved = get().resumePromptSession;
+      if (!saved) return;
+
+      set({ resumePromptSession: null, datePickerOpen: false, notice: null });
+
+      // Rebuild controller & broker to match the saved session's symbol, timeframe, speed, and interval.
+      const prevController = activeController;
+      activeController = null;
+      prevController?.dispose();
+
+      activeBroker = initFreshBroker(saved.symbol);
+      const controller = buildController({
+        symbol: saved.symbol,
+        timeframe: saved.timeframe,
+        speed: saved.speed,
+        updateInterval: saved.updateInterval,
+        autoSelectInterval: saved.autoSelectInterval,
+      });
+      activeController = controller;
+
+      const initialState = controller.getState();
+      set((prev) => ({
+        symbol: initialState.symbol,
+        timeframe: initialState.timeframe,
+        speed: initialState.speed,
+        updateInterval: initialState.updateInterval,
+        autoSelectInterval: initialState.autoSelectInterval,
+        availableIntervals: initialState.availableIntervals,
+        ...readBrokerSnapshot(activeBroker, prev.simRevision),
+      }));
+
+      try {
+        await controller.startAtTime(saved.cursorSec);
+      } catch {
+        // ReplayController already transitioned state to 'error' and emitted notice.
+      }
+    },
+
+    startNewSession: () => {
+      set({ resumePromptSession: null, datePickerOpen: false, notice: null });
+      activeController?.enterSelectionMode();
+    },
+
+    enterSelectionMode: () => {
+      set({ resumePromptSession: null, datePickerOpen: false });
+      activeController?.enterSelectionMode();
+    },
+
+    selectBarTime: async (timeSec) => {
+      const controller = activeController;
+      if (!controller) return;
+      set({ datePickerOpen: false, resumePromptSession: null });
+      try {
+        await controller.startAtTime(timeSec);
+      } catch {
+        // Error state & notice already emitted by ReplayController.
+      }
+    },
+
+    selectDateTime: async (timeSec) => {
+      const controller = activeController;
+      if (!controller) return;
+      set({ datePickerOpen: false, resumePromptSession: null });
+      try {
+        await controller.startAtTime(timeSec);
+      } catch {
+        // Error state & notice already emitted by ReplayController.
+      }
+    },
+
+    selectFirstAvailableDay: async () => {
+      const controller = activeController;
+      if (!controller) return;
+      set({ datePickerOpen: false, resumePromptSession: null });
+      await controller.startAtFirstAvailable();
+    },
+
+    selectRandomBar: async () => {
+      const controller = activeController;
+      if (!controller) return;
+      set({ datePickerOpen: false, resumePromptSession: null });
+      await controller.startAtRandomBar();
+    },
+
+    play: () => {
+      activeController?.play();
+    },
+
+    pause: () => {
+      activeController?.pause();
+    },
+
+    togglePlayPause: () => {
+      activeController?.togglePlayPause();
+    },
+
+    stepForward: async () => {
+      if (!activeController) return false;
+      return activeController.stepForward();
+    },
+
+    stepBack: async () => {
+      if (!activeController) return false;
+      return activeController.stepBack();
+    },
+
+    setSpeed: (speed) => {
+      activeController?.setSpeed(speed);
+    },
+
+    setUpdateInterval: (interval) => {
+      activeController?.setUpdateInterval(interval);
+    },
+
+    setAutoSelectInterval: (auto) => {
+      activeController?.setAutoSelectInterval(auto);
+    },
+
+    switchTimeframe: async (nextTimeframe) => {
+      if (!activeController) return false;
+      return activeController.switchTimeframe(nextTimeframe);
+    },
+
+    handleSymbolChanged: (nextSymbol) => {
+      const state = get();
+      if (state.status === 'idle') return;
+      const currentSym = (state.symbol ?? '').trim().toUpperCase();
+      const incomingSym = (nextSymbol ?? '').trim().toUpperCase();
+      if (!incomingSym || currentSym === incomingSym) return;
+
+      get().exitReplay({
+        saveSession: true,
+        showSummary: true,
+        exitNotice: {
+          kind: 'info',
+          message: REPLAY_NOTICE_SYMBOL_CHANGED,
+          placement: 'top',
+        },
+      });
+    },
+
+    jumpToRealtime: () => {
+      get().exitReplay({ saveSession: true, showSummary: true });
+    },
+
+    exitReplay: (options) => {
+      const state = get();
+      const panelId = state.activePanelId;
+      const shouldSave = options?.saveSession !== false;
+      const shouldShowSummary = options?.showSummary !== false;
+
+      // 1. Auto-save replay cursor/settings (never chart style or simulated trades).
+      if (
+        shouldSave
+        && state.symbol
+        && state.timeframe
+        && state.cursorSec !== null
+        && Number.isFinite(state.cursorSec)
+      ) {
+        saveReplaySession(activeAccountScopeKey, {
+          symbol: state.symbol,
+          timeframe: state.timeframe,
+          cursorSec: state.cursorSec,
+          status: 'paused',
+          speed: state.speed,
+          updateInterval: state.updateInterval,
+          autoSelectInterval: state.autoSelectInterval,
+        });
+      }
+
+      // 2. Capture summary modal if simulated trading activity occurred during this session.
+      let summary: ReplaySessionSummary | null = null;
+      if (shouldShowSummary && activeBroker) {
+        const hasActivity = (
+          activeBroker.getClosedTrades().length > 0
+          || activeBroker.getPositions().length > 0
+        );
+        if (hasActivity) {
+          summary = activeBroker.buildSessionSummary();
+        }
+      }
+
+      // 3. Stop controller, abort in-flight fetches, clear buffers, and discard simulated broker.
+      const controllerToDispose = activeController;
+      activeController = null;
+      controllerToDispose?.dispose();
+      activeBroker = null;
+
+      // 4. Unblock live order transport kill-switch for this panel.
+      if (panelId) {
+        unregisterReplayLiveTradingBlock(panelId);
+      }
+
+      const nextNotice = options?.exitNotice ? createNotice(options.exitNotice) : null;
+
+      set((prev) => ({
+        activePanelId: null,
+        symbol: null,
+        timeframe: null,
+        status: 'idle',
+        cursorSec: null,
+        speed: 1,
+        updateInterval: 'auto',
+        autoSelectInterval: true,
+        availableIntervals: getSupportedUpdateIntervals([]),
+        candles: [],
+        latestCandle: null,
+        dataRevision: 0,
+        lastUpdateIncremental: false,
+        notice: nextNotice,
+        datePickerOpen: false,
+        resumePromptSession: null,
+        summaryModal: summary ?? (state.status === 'idle' ? prev.summaryModal : null),
+        settingsOpen: false,
+        canStepBack: false,
+        originalSnapshot: null,
+        ...createIdleBrokerFields(),
+      }));
+    },
+
+    setDatePickerOpen: (open) => {
+      set({ datePickerOpen: open });
+    },
+
+    setSettingsOpen: (open) => {
+      set({ settingsOpen: open });
+    },
+
+    dismissNotice: () => {
+      set({ notice: null });
+    },
+
+    dismissSummaryModal: () => {
+      set({ summaryModal: null });
+    },
+
+    loadEarlierReplayHistory: async (beforeSec) => {
+      if (!activeController) return [];
+      return activeController.loadEarlierHistory(beforeSec);
+    },
+
+    simPlaceMarketOrder: (params) => runSimMutation((broker, isPlaying) => broker.placeMarketOrder({
+      side: params.side,
+      volume: params.volume,
+      sl: params.sl,
+      tp: params.tp,
+      isPlaying,
+    })),
+
+    simPlacePendingOrder: (params) => runSimMutation((broker, isPlaying) => broker.placePendingOrder({
+      type: params.type,
+      volume: params.volume,
+      price: params.price,
+      sl: params.sl,
+      tp: params.tp,
+      isPlaying,
+    })),
+
+    simModifyPosition: (input, patch) => {
+      const positionId = typeof input === 'string' ? input : input.positionId;
+      const sl = typeof input === 'string' ? patch?.sl : input.sl;
+      const tp = typeof input === 'string' ? patch?.tp : input.tp;
+      return runSimMutation((broker, isPlaying) => broker.modifyPosition(positionId, {
+        sl,
+        tp,
+        isPlaying,
+      }));
+    },
+
+    simClosePosition: (input, volumeOrOptions) => {
+      const positionId = typeof input === 'string' ? input : input.positionId;
+      const volume = typeof input === 'string'
+        ? (typeof volumeOrOptions === 'number' ? volumeOrOptions : volumeOrOptions?.volume)
+        : input.volume;
+      return runSimMutation((broker, isPlaying) => broker.closePosition(positionId, {
+        volume,
+        isPlaying,
+        reason: 'manual',
+      }));
+    },
+
+    simCloseAllPositions: () => runSimMutation((broker, isPlaying) => broker.closeAllPositions({
+      isPlaying,
+      reason: 'manual',
+    })),
+
+    simModifyPendingOrder: (input, patch) => {
+      const orderId = typeof input === 'string' ? input : input.orderId;
+      const price = typeof input === 'string' ? patch?.price : input.price;
+      const sl = typeof input === 'string' ? patch?.sl : input.sl;
+      const tp = typeof input === 'string' ? patch?.tp : input.tp;
+      return runSimMutation((broker, isPlaying) => broker.modifyPendingOrder(orderId, {
+        price,
+        sl,
+        tp,
+        isPlaying,
+      }));
+    },
+
+    simCancelPendingOrder: (input) => {
+      const orderId = typeof input === 'string' ? input : input.orderId;
+      return runSimMutation((broker, isPlaying) => broker.cancelPendingOrder(orderId, {
+        isPlaying,
+      }));
+    },
+
+    simUpdateOverrides: (overrides) => runSimMutation((broker) => {
+      broker.updateOverrides(overrides);
+      return broker.getOverrides();
+    }),
+
+    simResetAccount: (overrides) => runSimMutation((broker) => {
+      broker.resetAccount(overrides);
+      return broker.getMetrics();
+    }),
+  };
+});

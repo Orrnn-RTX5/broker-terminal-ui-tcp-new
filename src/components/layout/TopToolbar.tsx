@@ -35,6 +35,9 @@ import { useDockLayoutStore } from '../../store/useDockLayoutStore';
 import type { DesktopFeedSnapshot } from './desktopToolbarStatus';
 import { TopToolbarSearch } from './TopToolbarSearch';
 import { toPublicAssetPath } from '../welcomeHeroAssets';
+import { TopToolbarReplayControl } from '../../features/bar-replay/components/TopToolbarReplayControl';
+import { isBarReplayEnabled } from '../../features/bar-replay/flags';
+import { useReplayStore } from '../../features/bar-replay/useReplayStore';
 
 interface TopToolbarProps {
     chartType: ChartType;
@@ -1043,6 +1046,11 @@ const MainToolbar = ({
                                     document.body,
                                 )}
                             </div>
+                            <TopToolbarReplayControl
+                                symbol={symbol}
+                                timeframe={(toolbarState.timeframe || timeframe) as Timeframe}
+                                chartType={toolbarState.chartType || chartType}
+                            />
                         </MT5Group>
 
                         {/* Group 8: Horizontal MT-style timeframe strip */}
@@ -1053,9 +1061,32 @@ const MainToolbar = ({
                                     timeframe={(toolbarState.timeframe || timeframe) as Timeframe}
                                     advancedViewEnabled={advancedViewEnabled}
                                     onSelect={(nextTimeframe) => {
-                                        onTimeframeChange(nextTimeframe);
                                         const target = getActiveChartCommandTarget(symbol, timeframe);
                                         const panelId = getPanelIdFromChartContextId(target.targetContextId);
+                                        if (isBarReplayEnabled()) {
+                                            const replay = useReplayStore.getState();
+                                            const targetPanelKey = panelId || 'main-chart';
+                                            if (
+                                                replay.status !== 'idle'
+                                                && replay.status !== 'selecting'
+                                                && replay.activePanelId === targetPanelKey
+                                            ) {
+                                                void replay.switchTimeframe(nextTimeframe).then((switched) => {
+                                                    if (!switched) return;
+                                                    onTimeframeChange(nextTimeframe);
+                                                    dispatchCommand({
+                                                        type: 'SET_TIMEFRAME',
+                                                        payload: {
+                                                            timeframe: nextTimeframe,
+                                                            ...(target.targetContextId ? { targetContextId: target.targetContextId } : {}),
+                                                            ...(panelId ? { panelId } : {}),
+                                                        },
+                                                    });
+                                                });
+                                                return;
+                                            }
+                                        }
+                                        onTimeframeChange(nextTimeframe);
                                         dispatchCommand({
                                             type: 'SET_TIMEFRAME',
                                             payload: {

@@ -15,6 +15,7 @@ import { useTemplates, useTemplateStore } from '../store/useTemplateStore';
 import type { ChartTemplate } from '../store/useTemplateStore';
 import type { ChartGridLineStyle, ChartGridType } from '../store/useChartSettingsStore';
 import { stripFloatPrecisionNoise } from '../utils/symbolUtils';
+import { isReplayLiveTradingBlocked, REPLAY_TRADING_DISABLED_TOOLTIP } from '../features/bar-replay/liveOrderGuard';
 import {
     CandlestickChart, BarChart2, LineChart, AreaChart, Search,
     Grid3X3, RefreshCw, Camera, Settings, ChevronRight,
@@ -262,11 +263,12 @@ interface MenuItemProps {
     checked?: boolean;
     radio?: boolean;
     disabled?: boolean;
+    title?: string;
     highlight?: boolean; // red highlight like "Sell Limit"
 }
 
 const MenuItem = React.forwardRef<HTMLDivElement, MenuItemProps>((
-    { icon, label, shortcut, onClick, hasSubmenu, active, checked, radio, disabled }
+    { icon, label, shortcut, onClick, hasSubmenu, active, checked, radio, disabled, title }
     , ref) => {
     const tr = useUiTranslation();
     const bg = active ? C_ITEM_ACTIVE_BG : 'transparent';
@@ -279,6 +281,7 @@ const MenuItem = React.forwardRef<HTMLDivElement, MenuItemProps>((
             aria-checked={checked}
             aria-label={tr(label)}
             aria-disabled={disabled || undefined}
+            title={title}
             tabIndex={disabled ? -1 : 0}
             style={{
                 display: 'flex',
@@ -293,12 +296,12 @@ const MenuItem = React.forwardRef<HTMLDivElement, MenuItemProps>((
                 letterSpacing: '0.01em',
                 color: fg,
                 background: bg,
-                cursor: disabled ? 'default' : 'pointer',
+                cursor: disabled ? 'not-allowed' : 'pointer',
                 userSelect: 'none',
-                pointerEvents: disabled ? 'none' : undefined,
+                pointerEvents: disabled && !title ? 'none' : undefined,
                 transition: 'all 0.12s cubic-bezier(0.4, 0, 0.2, 1)',
             }}
-            onMouseEnter={e => { if (!active) (e.currentTarget as HTMLDivElement).style.background = C_HOVER; }}
+            onMouseEnter={e => { if (!disabled && !active) (e.currentTarget as HTMLDivElement).style.background = C_HOVER; }}
             onMouseLeave={e => { (e.currentTarget as HTMLDivElement).style.background = active ? C_ITEM_ACTIVE_BG : 'transparent'; }}
             onClick={e => { e.stopPropagation(); if (!disabled && onClick) onClick(); }}
             onKeyDown={e => {
@@ -743,6 +746,9 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
                         : <ArrowDown size={13} strokeWidth={2} style={{ color: 'var(--ctx-red, #ff4d4f)' }} />
                 );
 
+                const replayBlocked = isReplayLiveTradingBlocked();
+                const replayDisabledTip = replayBlocked ? tr(REPLAY_TRADING_DISABLED_TOOLTIP) : undefined;
+
                 return (
                     <>
                         {primaryOrder && formattedPrice ? (
@@ -750,6 +756,8 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
                                 icon={renderOrderArrowIcon(primaryOrder.side)}
                                 label={`${tr(primaryOrder.orderType)} ${pendingVolumeLabel}`}
                                 shortcut={formattedPrice.text}
+                                disabled={replayBlocked}
+                                title={replayDisabledTip}
                                 onClick={() => closeThen(() => { submitPendingLimitOrOpenDialog(primaryOrder); })}
                             />
                         ) : (
@@ -758,11 +766,21 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
                                 label={tr("Pending Order")}
                                 shortcut="F9"
                                 highlight={false}
+                                disabled={replayBlocked}
+                                title={replayDisabledTip}
                                 onClick={() => closeThen(() => { onOpenNewOrder(); })}
                             />
                         )}
 
                         {/* ── Trading submenu ── */}
+                        {replayBlocked ? (
+                            <MenuItem
+                                icon={<TrendingUp size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
+                                label={tr("Trading")}
+                                disabled
+                                title={replayDisabledTip}
+                            />
+                        ) : (
                         <Submenu
                             label={tr("Trading")}
                             icon={<TrendingUp size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
@@ -835,6 +853,7 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
                                 </>
                             )}
                         </Submenu>
+                        )}
                     </>
                 );
             })()}
@@ -846,6 +865,8 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
                 icon={<ArrowUpDown size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-icon, #8a8a9a)' }} />}
                 label={tr("Depth Of Market")}
                 shortcut="Alt+B"
+                disabled={isReplayLiveTradingBlocked()}
+                title={isReplayLiveTradingBlocked() ? tr(REPLAY_TRADING_DISABLED_TOOLTIP) : undefined}
                 onClick={() => closeThen(() => { onOpenDOM(); })}
             />
 
