@@ -202,12 +202,16 @@ func TestProxyOverBinaryTCPForApp_OriginRewrite(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.appKind+"_"+tc.reqOrigin, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "https://terminal.independent.test/api/v2/instruments", nil)
+			method, service, route := http.MethodGet, "gateway", "/api/v2/instruments"
+			if tc.appKind == "superadmin" {
+				method, service, route = http.MethodPost, "control-plane", "/api/v1/admin/auth/login"
+			}
+			req := httptest.NewRequest(method, "https://terminal.independent.test"+route, nil)
 			if tc.reqOrigin != "" {
 				req.Header.Set("Origin", tc.reqOrigin)
 			}
 			rec := httptest.NewRecorder()
-			srv.proxyOverBinaryTCPForApp(rec, req, link, tc.appKind, "gateway", "/api/v2/instruments")
+			srv.proxyOverBinaryTCPForApp(rec, req, link, tc.appKind, service, route)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 			}

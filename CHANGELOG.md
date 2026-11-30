@@ -1,5 +1,9 @@
 # Changelog - Broker-Terminal-UI-TCP
 
+## [1.2.25] - 2026-11-30 (VERSION file; terminal UI)
+### Fixed
+- Web suite `superadmin_feed` sends the SA admin auth opener and terminal desktop public logo lookup sends the bootstrap opener; OTA packager hashes, zips, and reads artifacts before dialing the SA hub.
+
 ## [1.2.24] - 2026-11-30 (VERSION file; terminal UI)
 ### Fixed
 - Web Terminal SSO: one-click login from a broker portal now signs in and opens the account (web-tcp runtime).

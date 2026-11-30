@@ -70,12 +70,12 @@ type rpcChunk struct {
 }
 
 type wsTunnelStream struct {
-	id      uint32
-	ackCh   chan WSOpenAckMeta
-	msgCh   chan wsFrameMsg
-	closed  atomic.Bool
+	id        uint32
+	ackCh     chan WSOpenAckMeta
+	msgCh     chan wsFrameMsg
+	closed    atomic.Bool
 	closeOnce sync.Once
-	doneCh  chan struct{}
+	doneCh    chan struct{}
 }
 
 type wsFrameMsg struct {
@@ -86,29 +86,30 @@ type wsFrameMsg struct {
 // MuxSession runs a symmetrical, full-duplex multiplexed stream engine over an Encrypted Binary TCP TunnelConn.
 // Both sides (Client<->Broker or Broker<->SuperAdmin) can initiate RPCs, SSE streams, WebSockets, and Control Frames!
 type MuxSession struct {
-	tunnel          *TunnelConn
-	isServer        bool
-	nextStreamID    atomic.Uint32
-	resolver        TargetResolver
-	onControl       ControlFrameHandler
-	httpClient      *http.Client
+	tunnel        *TunnelConn
+	isServer      bool
+	nextStreamID  atomic.Uint32
+	resolver      TargetResolver
+	onControl     ControlFrameHandler
+	httpClient    *http.Client
+	restrictedRPC bool
 
-	rpcMu           sync.Mutex
-	rpcWaiters      map[uint32]*rpcWaiter
+	rpcMu      sync.Mutex
+	rpcWaiters map[uint32]*rpcWaiter
 
-	wsMu            sync.Mutex
-	wsStreams       map[uint32]*wsTunnelStream
+	wsMu      sync.Mutex
+	wsStreams map[uint32]*wsTunnelStream
 
-	pingMu          sync.Mutex
-	pingWaiters     map[uint32]chan struct{}
-	lastRTTMicros   atomic.Int64
+	pingMu        sync.Mutex
+	pingWaiters   map[uint32]chan struct{}
+	lastRTTMicros atomic.Int64
 
 	binOrderMu      sync.Mutex
 	binOrderWaiters map[uint32]chan []byte
 	binOrderGate    atomic.Value // optional func() (bool, string)
 
-	doneCh          chan struct{}
-	closeOnce       sync.Once
+	doneCh    chan struct{}
+	closeOnce sync.Once
 }
 
 func NewMuxSession(tunnel *TunnelConn, isServer bool, resolver TargetResolver, onControl ControlFrameHandler) *MuxSession {
@@ -169,8 +170,8 @@ func (s *MuxSession) allocStreamID() uint32 {
 	return s.nextStreamID.Add(2) - 2
 }
 
-func (s *MuxSession) Tunnel() *TunnelConn     { return s.tunnel }
-func (s *MuxSession) Done() <-chan struct{}   { return s.doneCh }
+func (s *MuxSession) Tunnel() *TunnelConn   { return s.tunnel }
+func (s *MuxSession) Done() <-chan struct{} { return s.doneCh }
 
 func (s *MuxSession) Close() error {
 	var err error
@@ -654,6 +655,10 @@ func (s *MuxSession) handleInboundRPC(sid uint32, payload []byte) {
 		s.sendRPCError(sid, http.StatusBadRequest, "malformed RPC metadata")
 		return
 	}
+	s.handleResolvedRPC(sid, reqMeta)
+}
+
+func (s *MuxSession) handleResolvedRPC(sid uint32, reqMeta RPCRequestMeta) {
 	baseURL, trustedOrigin, err := s.resolver(reqMeta.TargetService, reqMeta.PathWithQuery)
 	if err != nil {
 		s.sendRPCError(sid, http.StatusBadGateway, err.Error())
@@ -770,6 +775,9 @@ func (s *MuxSession) handleInboundRPC(sid uint32, payload []byte) {
 }
 
 func (s *MuxSession) sendRPCError(sid uint32, code int, msg string) {
+	if s.restrictedRPC {
+		msg = "upstream request failed"
+	}
 	hdrBytes, _ := json.Marshal(RPCResponseMeta{
 		StatusCode: code,
 		Headers:    map[string][]string{"Content-Type": {"application/json"}},

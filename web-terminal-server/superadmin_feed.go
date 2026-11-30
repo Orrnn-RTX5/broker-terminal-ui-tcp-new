@@ -21,8 +21,7 @@ import (
 //
 // Session lifecycle: every :9100 dial starts a new "epoch" (cache cleared). When the session ends, its epoch is
 // cancelled and every attached tab is closed, so a tab never keeps showing the last prices as if live; the browser
-// reconnects and gets the new session's snapshot. One shared, ref-counted redialer keeps the session up while any
-// tab is open.
+// reconnects with its current token and gets the new session's snapshot.
 //
 // Broker terminals never touch any of this: their stream path is the unchanged brokerLink.attachSub.
 
@@ -95,16 +94,21 @@ func (c *WebTerminalServer) superAdminHub() *webBinaryMarketHub {
 }
 
 // superAdminControlFrame is the :9100 session's control handler (runs on the mux read loop).
-func (c *WebTerminalServer) superAdminControlFrame(_ *rtx5tcp.MuxSession, frameType uint8, _ uint32, _ uint8, payload []byte) {
-	c.superAdminHub().handleControlFrame(frameType, payload)
+func (c *WebTerminalServer) superAdminControlFrame(s *rtx5tcp.MuxSession, frameType uint8, _ uint32, _ uint8, payload []byte) {
+	f := &c.saFeed
+	f.epMu.Lock()
+	if f.cur == s {
+		c.superAdminHub().handleControlFrame(frameType, payload)
+	}
+	f.epMu.Unlock()
 }
 
 // ---- session epoch --------------------------------------------------------------------------------------------
 
 // beginSession starts a new epoch for session s: the hub cache is cleared and the previous epoch (if any) ends.
 func (f *superAdminFeed) beginSession(h *webBinaryMarketHub, s *rtx5tcp.MuxSession) {
-	h.clearMarketCache()
 	f.epMu.Lock()
+	h.clearMarketCache()
 	if f.epCancel != nil {
 		f.epCancel()
 	}
@@ -118,6 +122,7 @@ func (f *superAdminFeed) endSession(s *rtx5tcp.MuxSession) {
 	f.epMu.Lock()
 	if f.cur == s && f.epCancel != nil {
 		f.epCancel()
+		f.cur = nil
 	}
 	f.epMu.Unlock()
 }
@@ -168,17 +173,17 @@ func (h *webBinaryMarketHub) detachDirect(s *webBinaryStreamSub) {
 // ---- :9100 session upkeep -------------------------------------------------------------------------------------
 
 // ensureSuperAdminSession makes sure the feeding :9100 session is up (dialling it when needed).
-func (c *WebTerminalServer) ensureSuperAdminSession(ctx context.Context) error {
+func (c *WebTerminalServer) ensureSuperAdminSession(ctx context.Context, token string) error {
 	if c.saFeed.ensureFn != nil {
 		return c.saFeed.ensureFn()
 	}
-	_, err := c.getOrDialSuperAdminSession(ctx, true)
+	_, err := c.getOrDialSuperAdminFeed(ctx, token)
 	return err
 }
 
 // acquireSuperAdminRedialer registers one open Super Admin tab with the shared redialer (started by the first
 // tab, stopped by the last) and returns the release func (safe to call more than once).
-func (c *WebTerminalServer) acquireSuperAdminRedialer() func() {
+func (c *WebTerminalServer) acquireSuperAdminRedialer(token string) func() {
 	f := &c.saFeed
 	f.rdMu.Lock()
 	f.rdTabs++
@@ -187,7 +192,7 @@ func (c *WebTerminalServer) acquireSuperAdminRedialer() func() {
 		f.rdStop = cancel
 		f.rdStarts.Add(1)
 		f.rdRunning.Add(1)
-		go c.superAdminRedialLoop(ctx)
+		go c.superAdminRedialLoop(ctx, token)
 	}
 	f.rdMu.Unlock()
 	var once sync.Once
@@ -204,7 +209,7 @@ func (c *WebTerminalServer) acquireSuperAdminRedialer() func() {
 	}
 }
 
-func (c *WebTerminalServer) superAdminRedialLoop(ctx context.Context) {
+func (c *WebTerminalServer) superAdminRedialLoop(ctx context.Context, token string) {
 	f := &c.saFeed
 	defer f.rdRunning.Add(-1)
 	gap := f.rdGap
@@ -220,7 +225,7 @@ func (c *WebTerminalServer) superAdminRedialLoop(ctx context.Context) {
 		case <-t.C:
 			f.rdEnsureOK.Add(1)
 			dctx, cancel := context.WithTimeout(ctx, saStreamDialWait)
-			_ = c.ensureSuperAdminSession(dctx)
+			_ = c.ensureSuperAdminSession(dctx, token)
 			cancel()
 		}
 	}
@@ -238,7 +243,7 @@ func bearerToken(r *http.Request) string {
 }
 
 // superAdminVerdict checks the request's Super Admin token. No token is saInvalid; a fault while checking is
-// saUnavailable (fail closed, but answered 503 and never cached). The token is never logged or stored.
+// saUnavailable (fail closed, but answered 503 and never cached). The verification cache retains hashes only.
 func (c *WebTerminalServer) superAdminVerdict(r *http.Request) saVerdict {
 	tok := bearerToken(r)
 	if tok == "" || len(tok) > 4096 {
@@ -373,10 +378,12 @@ func (s *statusRecorder) Flush() {}
 // superAdminAuthStatus asks the control plane (over the :9100 session) for the status of the token's admin
 // session. The dial and the request both end with ctx.
 func (c *WebTerminalServer) superAdminAuthStatus(ctx context.Context, token string) (int, error) {
-	sess, err := c.getOrDialSuperAdminSession(ctx, true)
+	sess, err := c.dialSuperAdmin(ctx, c.configuredSuperAdminAuthority(), "")
 	if err != nil {
 		return 0, err
 	}
+	defer sess.Close()
+	go sess.ServeLoop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, saAuthCheckPath, nil)
 	if err != nil {
 		return 0, err

@@ -586,6 +586,7 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 	isSA := resolveWebAppKind(r) == "superadmin"
 	tabCtx := r.Context()
 	var link *brokerLink
+	var saToken string
 	if isSA {
 		// Super Admin tab: unfiltered :9100 hub feed, only for a valid Super Admin token (never trust the app
 		// kind alone: it is client-settable).
@@ -599,8 +600,19 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 			http.Error(w, "cannot verify session", http.StatusServiceUnavailable)
 			return
 		}
-		dctx, dcancel := context.WithTimeout(r.Context(), saStreamDialWait)
-		err := s.ensureSuperAdminSession(dctx)
+		saToken = bearerToken(r)
+		if s.saFeed.ensureFn == nil {
+			expiry, valid := superAdminBearerExpiry(saToken)
+			if !valid {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			var cancel context.CancelFunc
+			tabCtx, cancel = context.WithDeadline(tabCtx, expiry)
+			defer cancel()
+		}
+		dctx, dcancel := context.WithTimeout(tabCtx, saStreamDialWait)
+		err := s.ensureSuperAdminSession(dctx, saToken)
 		dcancel()
 		if err != nil {
 			w.Header().Set("Retry-After", "2")
@@ -642,15 +654,30 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 		// The tab ends with its request or with the :9100 session (so it never shows stale prices as live); one
 		// shared redialer keeps the session up while any Super Admin tab is open.
 		var stopTab func()
-		tabCtx, stopTab = s.superAdminTabContext(r.Context())
+		tabCtx, stopTab = s.superAdminTabContext(tabCtx)
 		defer stopTab()
-		defer s.acquireSuperAdminRedialer()()
+		defer s.acquireSuperAdminRedialer(saToken)()
 	} else {
 		snaps, depthSnaps = link.attachSub(sub)
 		defer sub.pend.discard() // runs after detachSub: frees the pending map when the tab closes
 		defer link.detachSub(sub)
 	}
 
+	rc := http.NewResponseController(w)
+	tabExpiry, hasTabExpiry := tabCtx.Deadline()
+	streamWriteDeadline := func(now time.Time) time.Time {
+		deadline := now.Add(webStreamWriteDeadline)
+		if isSA && hasTabExpiry && tabExpiry.Before(deadline) {
+			return tabExpiry
+		}
+		return deadline
+	}
+	if isSA {
+		if tabCtx.Err() != nil {
+			return
+		}
+		_ = rc.SetWriteDeadline(streamWriteDeadline(time.Now()))
+	}
 	bytesSent := 0
 	const chunk = 64
 	for start := 0; start < len(snaps); start += chunk {
@@ -697,12 +724,11 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 	defer keepAlive.Stop()
 	noopPing := []byte{rtx5tcp.FramePing, 0x00, 0x00, 0x00}
 
-	rc := http.NewResponseController(w)
 	var deadlineSet time.Time
 	refreshDeadline := func() {
 		if now := time.Now(); now.Sub(deadlineSet) >= webStreamWriteDeadlineRefresh {
 			deadlineSet = now
-			_ = rc.SetWriteDeadline(now.Add(webStreamWriteDeadline)) // unsupported writers just ignore it
+			_ = rc.SetWriteDeadline(streamWriteDeadline(now))
 		}
 	}
 

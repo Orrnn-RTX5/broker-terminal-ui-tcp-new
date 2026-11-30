@@ -491,6 +491,76 @@ func collectRemoteOTAHashes(sess *rtx5tcp.MuxSession) (map[string]bool, int, err
 	return remoteHashes, status, nil
 }
 
+var readPackagerFile = os.ReadFile
+
+type preparedPushArtifact struct {
+	name    string
+	path    string
+	sha256  string
+	size    int64
+	data    []byte
+	readErr error
+}
+
+type preparedPushBundle struct {
+	artifacts []preparedPushArtifact
+	readErr   error
+	ymls      map[string][]byte
+	manifests map[string][]byte
+}
+
+func preparePushBundle(outDir string) preparedPushBundle {
+	bundle := preparedPushBundle{
+		ymls:      make(map[string][]byte),
+		manifests: make(map[string][]byte),
+	}
+	dirEntries, err := os.ReadDir(outDir)
+	if err != nil {
+		bundle.readErr = err
+		return bundle
+	}
+	for _, de := range dirEntries {
+		if de.IsDir() {
+			continue
+		}
+		name := de.Name()
+		lower := strings.ToLower(name)
+		if strings.HasSuffix(lower, ".zip") || (strings.HasPrefix(lower, "rtx5-") && strings.HasSuffix(lower, ".exe")) {
+			fullPath := filepath.Join(outDir, name)
+			shaHex, sz, herr := rtx5tcp.ComputeFileSHA256(fullPath)
+			if herr != nil {
+				continue
+			}
+			bundle.artifacts = append(bundle.artifacts, preparedPushArtifact{
+				name:   name,
+				path:   fullPath,
+				sha256: strings.ToLower(strings.TrimSpace(shaHex)),
+				size:   sz,
+			})
+		}
+	}
+	sort.Slice(bundle.artifacts, func(i, j int) bool {
+		if bundle.artifacts[i].size != bundle.artifacts[j].size {
+			return bundle.artifacts[i].size < bundle.artifacts[j].size
+		}
+		return bundle.artifacts[i].name < bundle.artifacts[j].name
+	})
+	if len(bundle.artifacts) > 0 {
+		bundle.artifacts[0].data, bundle.artifacts[0].readErr = readPackagerFile(bundle.artifacts[0].path)
+	}
+	for _, ymlName := range []string{"latest.yml", "beta.yml", "alpha.yml"} {
+		if b, rerr := readPackagerFile(filepath.Join(outDir, ymlName)); rerr == nil && len(b) > 0 {
+			bundle.ymls[ymlName] = b
+		}
+	}
+	for _, mName := range []string{"manifest.json", "manifest-production.json", "manifest-beta.json", "manifest-alpha.json"} {
+		if b, rerr := readPackagerFile(filepath.Join(outDir, mName)); rerr == nil && len(b) > 0 {
+			bundle.manifests[mName] = b
+		}
+	}
+	return bundle
+}
+
 func uploadOTAFileOverTCP(sess *rtx5tcp.MuxSession, masterPriv ed25519.PrivateKey, filename string, fileBytes []byte) (int, string, error) {
 	sum := sha256.Sum256(fileBytes)
 	sha256Hex := strings.ToLower(hex.EncodeToString(sum[:]))
@@ -506,7 +576,7 @@ func uploadOTAFileOverTCP(sess *rtx5tcp.MuxSession, masterPriv ed25519.PrivateKe
 		"X-RTX5-OTA-Signature": {sigHex},
 	}
 
-	status, _, respBody, err := sess.RoundTripRPC("ota", http.MethodPost, "/api/tcp-security/ota/upload", hdrs, fileBytes, 180*time.Second)
+	status, _, respBody, err := sess.RoundTripRPC("ota", http.MethodPost, "/api/tcp-security/ota/upload", hdrs, fileBytes, rtx5tcp.OTAUploadTimeout)
 	if err != nil {
 		return status, sha256Hex, err
 	}
@@ -532,10 +602,19 @@ func pushOTAReleaseOverBinaryTCP(outDir string, pushAddr string, masterPrivHex s
 	}
 	masterPriv := ed25519.PrivateKey(privBytes)
 
+	// Hash and read the first artifact and release metadata before dialing so
+	// the hub tunnel sees its first RPC right after the release opener.
+	prepared := preparePushBundle(outDir)
+
 	pushStart := time.Now()
 	tc, err := rtx5tcp.DialTunnel(pushAddr, rtx5tcp.RoleSuperAdminClient, 10*time.Second)
 	if err != nil {
 		fmt.Printf("[OTA-TCP-PUSH] [WARN] Super Admin Hub %s unreachable over Encrypted Binary TCP (%v); local OTA artifacts remain ready in %s\n", pushAddr, err, outDir)
+		return
+	}
+	if err := tc.WriteSuperAdminRelease(masterPriv); err != nil {
+		_ = tc.Close()
+		fmt.Printf("[OTA-TCP-PUSH] [WARN] Could not send release proof; local OTA artifacts remain ready in %s\n", outDir)
 		return
 	}
 	sess := rtx5tcp.NewMuxSession(tc, false, nil, nil)
@@ -554,46 +633,10 @@ func pushOTAReleaseOverBinaryTCP(outDir string, pushAddr string, masterPrivHex s
 		return
 	}
 
-	dirEntries, err := os.ReadDir(outDir)
-	if err != nil {
-		fmt.Printf("[OTA-TCP-PUSH] [WARN] ReadDir %s failed: %v\n", outDir, err)
+	if prepared.readErr != nil {
+		fmt.Printf("[OTA-TCP-PUSH] [WARN] ReadDir %s failed: %v\n", outDir, prepared.readErr)
 		return
 	}
-
-	type artifactCandidate struct {
-		name   string
-		path   string
-		sha256 string
-		size   int64
-	}
-	var artifacts []artifactCandidate
-	for _, de := range dirEntries {
-		if de.IsDir() {
-			continue
-		}
-		name := de.Name()
-		lower := strings.ToLower(name)
-		if strings.HasSuffix(lower, ".zip") || (strings.HasPrefix(lower, "rtx5-") && strings.HasSuffix(lower, ".exe")) {
-			fullPath := filepath.Join(outDir, name)
-			shaHex, sz, herr := rtx5tcp.ComputeFileSHA256(fullPath)
-			if herr != nil {
-				continue
-			}
-			artifacts = append(artifacts, artifactCandidate{
-				name:   name,
-				path:   fullPath,
-				sha256: strings.ToLower(strings.TrimSpace(shaHex)),
-				size:   sz,
-			})
-		}
-	}
-
-	sort.Slice(artifacts, func(i, j int) bool {
-		if artifacts[i].size != artifacts[j].size {
-			return artifacts[i].size < artifacts[j].size
-		}
-		return artifacts[i].name < artifacts[j].name
-	})
 
 	uploadedArtifacts := 0
 	uploadedManifests := 0
@@ -601,13 +644,19 @@ func pushOTAReleaseOverBinaryTCP(outDir string, pushAddr string, masterPrivHex s
 	skippedCount := 0
 	var skippedBytes int64
 
-	for _, art := range artifacts {
+	for i := range prepared.artifacts {
+		art := &prepared.artifacts[i]
 		if remoteHashes[art.sha256] {
+			art.data = nil
 			skippedCount++
 			skippedBytes += art.size
 			continue
 		}
-		fileBytes, rerr := os.ReadFile(art.path)
+		fileBytes, rerr := art.data, art.readErr
+		art.data = nil
+		if fileBytes == nil && rerr == nil {
+			fileBytes, rerr = readPackagerFile(art.path)
+		}
 		if rerr != nil {
 			fmt.Printf("[OTA-TCP-PUSH] [WARN] Read %s failed: %v\n", art.name, rerr)
 			continue
@@ -630,8 +679,7 @@ func pushOTAReleaseOverBinaryTCP(outDir string, pushAddr string, masterPrivHex s
 
 	// Upload channel metadata YAML files before manifests if present
 	for _, ymlName := range []string{"latest.yml", "beta.yml", "alpha.yml"} {
-		ymlPath := filepath.Join(outDir, ymlName)
-		if ymlBytes, rerr := os.ReadFile(ymlPath); rerr == nil && len(ymlBytes) > 0 {
+		if ymlBytes := prepared.ymls[ymlName]; len(ymlBytes) > 0 {
 			status, _, _ := uploadOTAFileOverTCP(sess, masterPriv, ymlName, ymlBytes)
 			if status == http.StatusNotFound {
 				fmt.Printf("[OTA-TCP-PUSH] [WARN] Remote Super Admin Hub %s returned 404 on /api/tcp-security/ota/upload (hub not yet upgraded); skipping TCP push.\n", pushAddr)
@@ -648,9 +696,8 @@ func pushOTAReleaseOverBinaryTCP(outDir string, pushAddr string, masterPrivHex s
 		"manifest-alpha.json",
 	}
 	for _, mName := range manifestFiles {
-		mPath := filepath.Join(outDir, mName)
-		mBytes, rerr := os.ReadFile(mPath)
-		if rerr != nil || len(mBytes) == 0 {
+		mBytes := prepared.manifests[mName]
+		if len(mBytes) == 0 {
 			continue
 		}
 		status, shaHex, uerr := uploadOTAFileOverTCP(sess, masterPriv, mName, mBytes)
@@ -718,7 +765,7 @@ func buildWebTerminalLinuxZip(prodRoot, ciWebBin, stageDir, outZipPath string) (
 	if err != nil {
 		return "", nil, fmt.Errorf("zip %s: %w", filepath.Base(outZipPath), err)
 	}
-	zipBytes, err := os.ReadFile(outZipPath)
+	zipBytes, err := readPackagerFile(outZipPath)
 	if err != nil {
 		return "", nil, fmt.Errorf("read %s: %w", outZipPath, err)
 	}
@@ -730,67 +777,85 @@ func buildWebTerminalLinuxZip(prodRoot, ciWebBin, stageDir, outZipPath string) (
 }
 
 func runCIPartialOTAPush(prodRoot, pushAddr, masterPrivHex, masterPubHex, ciApp, ciDist, ciExe, ciWebBin, ver, releaseID string, now time.Time) {
+	if err := runCIPartialOTAPushErr(prodRoot, pushAddr, masterPrivHex, masterPubHex, ciApp, ciDist, ciExe, ciWebBin, ver, releaseID, now); err != nil {
+		log.Fatalf("[CI-OTA] %v", err)
+	}
+}
+
+func prepareCILinuxZip(zipName string, binaries [][2]string) (treeSHA string, zipBytes []byte, err error) {
+	stageDir, err := os.MkdirTemp("", "rtx5-ci-linux-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("mkdirtemp: %w", err)
+	}
+	defer os.RemoveAll(stageDir)
+
+	for _, bin := range binaries {
+		if berr := buildLinuxGoBinary(bin[0], filepath.Join(stageDir, "server-engines", bin[1])); berr != nil {
+			return "", nil, berr
+		}
+	}
+	tmpZip := filepath.Join(stageDir, zipName)
+	treeSHA, zerr := zipSubdirsDeterministic(stageDir, []string{"server-engines"}, tmpZip)
+	if zerr != nil {
+		return "", nil, fmt.Errorf("zip %s: %w", zipName, zerr)
+	}
+	zipBytes, rerr := readPackagerFile(tmpZip)
+	if rerr != nil {
+		return "", nil, fmt.Errorf("read %s: %w", tmpZip, rerr)
+	}
+	return treeSHA, zipBytes, nil
+}
+
+func runCIPartialOTAPushErr(prodRoot, pushAddr, masterPrivHex, masterPubHex, ciApp, ciDist, ciExe, ciWebBin, ver, releaseID string, now time.Time) error {
 	if pushAddr == "" {
 		pushAddr = "185.126.217.108:9100"
 	}
 	privBytes, err := hex.DecodeString(strings.TrimSpace(masterPrivHex))
 	if err != nil || len(privBytes) != ed25519.PrivateKeySize {
-		log.Fatalf("[CI-OTA] invalid Ed25519 master private key")
+		return fmt.Errorf("invalid Ed25519 master private key")
 	}
 	masterPriv := ed25519.PrivateKey(privBytes)
 
-	tc, err := rtx5tcp.DialTunnel(pushAddr, rtx5tcp.RoleSuperAdminClient, 15*time.Second)
-	if err != nil {
-		log.Fatalf("[CI-OTA] dial %s failed: %v", pushAddr, err)
-	}
-	sess := rtx5tcp.NewMuxSession(tc, false, nil, nil)
-	defer sess.Close()
-	go func() {
-		_ = sess.ServeLoop()
-	}()
-
-	var uploadedZipName, uploadedSHA, uploadedTreeSHA string
-	var uploadedSize int64
-	if ciDist != "" && (ciApp == "superadmin" || ciApp == "admin" || ciApp == "manager" || ciApp == "terminal") {
-		tmpZip := filepath.Join(os.TempDir(), ciApp+"-ui.zip")
+	// Prepare, zip, hash, and read all artifacts before dialing the hub so the
+	// first RPC follows the release opener immediately.
+	var uploadedZipName, uploadedTreeSHA string
+	var zipBytes []byte
+	isUIApp := ciApp == "superadmin" || ciApp == "admin" || ciApp == "manager" || ciApp == "terminal"
+	if ciDist != "" && isUIApp {
+		tmpDir, terr := os.MkdirTemp("", "rtx5-ci-ui-*")
+		if terr != nil {
+			return fmt.Errorf("mkdirtemp: %w", terr)
+		}
+		defer os.RemoveAll(tmpDir)
+		tmpZip := filepath.Join(tmpDir, ciApp+"-ui.zip")
 		treeSHA, terr := rtx5tcp.ComputeFSTreeSHA256(os.DirFS(ciDist))
 		if terr != nil {
-			log.Fatalf("[CI-OTA] tree hash %s: %v", ciDist, terr)
+			return fmt.Errorf("tree hash %s: %w", ciDist, terr)
 		}
 		if zerr := zipDirectoryDeterministic(ciDist, tmpZip); zerr != nil {
-			log.Fatalf("[CI-OTA] zip %s: %v", ciDist, zerr)
+			return fmt.Errorf("zip %s: %w", ciDist, zerr)
 		}
-		zipBytes, rerr := os.ReadFile(tmpZip)
+		var rerr error
+		zipBytes, rerr = readPackagerFile(tmpZip)
 		if rerr != nil {
-			log.Fatalf("[CI-OTA] read %s: %v", tmpZip, rerr)
+			return fmt.Errorf("read %s: %w", tmpZip, rerr)
 		}
 		uploadedZipName = ciApp + "-ui.zip"
-		_, shaHex, uerr := uploadOTAFileOverTCP(sess, masterPriv, uploadedZipName, zipBytes)
-		if uerr != nil {
-			log.Fatalf("[CI-OTA] upload %s failed: %v", uploadedZipName, uerr)
-		}
-		uploadedSHA = shaHex
 		uploadedTreeSHA = treeSHA
-		uploadedSize = int64(len(zipBytes))
-		fmt.Printf("[CI-OTA] Uploaded %s (%.2f MB | sha256=%s)\n", uploadedZipName, float64(uploadedSize)/(1024*1024), shaHex[:12])
 	} else if ciApp == "web-terminal-linux" {
-		stageDir := filepath.Join(os.TempDir(), "rtx5-ci-web-terminal-linux")
-		defer os.RemoveAll(stageDir)
-
+		tmpDir, terr := os.MkdirTemp("", "rtx5-ci-web-terminal-*")
+		if terr != nil {
+			return fmt.Errorf("mkdirtemp: %w", terr)
+		}
+		defer os.RemoveAll(tmpDir)
+		stageDir := filepath.Join(tmpDir, "stage")
 		uploadedZipName = "web-terminal-linux.zip"
-		tmpZip := filepath.Join(os.TempDir(), uploadedZipName)
-		treeSHA, zipBytes, berr := buildWebTerminalLinuxZip(prodRoot, ciWebBin, stageDir, tmpZip)
+		tmpZip := filepath.Join(tmpDir, uploadedZipName)
+		var berr error
+		uploadedTreeSHA, zipBytes, berr = buildWebTerminalLinuxZip(prodRoot, ciWebBin, stageDir, tmpZip)
 		if berr != nil {
-			log.Fatalf("[CI-OTA] %v", berr)
+			return berr
 		}
-		_, shaHex, uerr := uploadOTAFileOverTCP(sess, masterPriv, uploadedZipName, zipBytes)
-		if uerr != nil {
-			log.Fatalf("[CI-OTA] upload %s failed: %v", uploadedZipName, uerr)
-		}
-		uploadedSHA = shaHex
-		uploadedTreeSHA = treeSHA
-		uploadedSize = int64(len(zipBytes))
-		fmt.Printf("[CI-OTA] Uploaded %s (%.2f MB | sha256=%s)\n", uploadedZipName, float64(uploadedSize)/(1024*1024), shaHex[:12])
 	} else if ciApp == "version-only" || ciApp == "superadmin-linux" || ciApp == "broker-linux" {
 		saControlPlaneDir := filepath.Join(prodRoot, "services", "rtx5-superadmin-control-plane")
 		saHubDir := filepath.Join(prodRoot, "services", "superadmin-tcp-hub")
@@ -800,85 +865,77 @@ func runCIPartialOTAPush(prodRoot, pushAddr, masterPrivHex, masterPubHex, ciApp,
 		if _, err1 := os.Stat(filepath.Join(saControlPlaneDir, "main.go")); err1 == nil {
 			if _, err2 := os.Stat(filepath.Join(saHubDir, "main.go")); err2 == nil {
 				ciApp = "superadmin-linux"
-				stageDir := filepath.Join(os.TempDir(), "rtx5-ci-superadmin-linux")
-				_ = os.RemoveAll(stageDir)
-				defer os.RemoveAll(stageDir)
-
 				fmt.Printf("[CI-OTA] Compiling stripped Linux amd64 SuperAdmin backend binaries (rtx5-superadmin-control-plane + superadmin-tcp-hub)...\n")
-				if berr := buildLinuxGoBinary(saControlPlaneDir, filepath.Join(stageDir, "server-engines", "rtx5-superadmin-control-plane")); berr != nil {
-					log.Fatalf("[CI-OTA] %v", berr)
-				}
-				if berr := buildLinuxGoBinary(saHubDir, filepath.Join(stageDir, "server-engines", "superadmin-tcp-hub")); berr != nil {
-					log.Fatalf("[CI-OTA] %v", berr)
-				}
-
 				uploadedZipName = "superadmin-linux-backend.zip"
-				tmpZip := filepath.Join(os.TempDir(), uploadedZipName)
-				treeSHA, zerr := zipSubdirsDeterministic(stageDir, []string{"server-engines"}, tmpZip)
-				if zerr != nil {
-					log.Fatalf("[CI-OTA] zip %s: %v", uploadedZipName, zerr)
+				var berr error
+				uploadedTreeSHA, zipBytes, berr = prepareCILinuxZip(uploadedZipName, [][2]string{
+					{saControlPlaneDir, "rtx5-superadmin-control-plane"},
+					{saHubDir, "superadmin-tcp-hub"},
+				})
+				if berr != nil {
+					return berr
 				}
-				zipBytes, rerr := os.ReadFile(tmpZip)
-				if rerr != nil {
-					log.Fatalf("[CI-OTA] read %s: %v", tmpZip, rerr)
-				}
-				_, shaHex, uerr := uploadOTAFileOverTCP(sess, masterPriv, uploadedZipName, zipBytes)
-				if uerr != nil {
-					log.Fatalf("[CI-OTA] upload %s failed: %v", uploadedZipName, uerr)
-				}
-				uploadedSHA = shaHex
-				uploadedTreeSHA = treeSHA
-				uploadedSize = int64(len(zipBytes))
-				fmt.Printf("[CI-OTA] Uploaded %s (%.2f MB | sha256=%s)\n", uploadedZipName, float64(uploadedSize)/(1024*1024), shaHex[:12])
 			}
 		} else if _, err1 := os.Stat(filepath.Join(brkAccessDir, "main.go")); err1 == nil {
 			if _, err2 := os.Stat(filepath.Join(brkGatewayDir, "main.go")); err2 == nil {
 				ciApp = "broker-linux"
-				stageDir := filepath.Join(os.TempDir(), "rtx5-ci-broker-linux")
-				_ = os.RemoveAll(stageDir)
-				defer os.RemoveAll(stageDir)
-
 				fmt.Printf("[CI-OTA] Compiling stripped Linux amd64 Broker backend binaries (broker-tcp-access-server + rtx5-gateway)...\n")
-				if berr := buildLinuxGoBinary(brkAccessDir, filepath.Join(stageDir, "server-engines", "broker-tcp-access-server")); berr != nil {
-					log.Fatalf("[CI-OTA] %v", berr)
-				}
-				if berr := buildLinuxGoBinary(brkGatewayDir, filepath.Join(stageDir, "server-engines", "rtx5-gateway")); berr != nil {
-					log.Fatalf("[CI-OTA] %v", berr)
-				}
-
 				uploadedZipName = "broker-linux-backend.zip"
-				tmpZip := filepath.Join(os.TempDir(), uploadedZipName)
-				treeSHA, zerr := zipSubdirsDeterministic(stageDir, []string{"server-engines"}, tmpZip)
-				if zerr != nil {
-					log.Fatalf("[CI-OTA] zip %s: %v", uploadedZipName, zerr)
+				var berr error
+				uploadedTreeSHA, zipBytes, berr = prepareCILinuxZip(uploadedZipName, [][2]string{
+					{brkAccessDir, "broker-tcp-access-server"},
+					{brkGatewayDir, "rtx5-gateway"},
+				})
+				if berr != nil {
+					return berr
 				}
-				zipBytes, rerr := os.ReadFile(tmpZip)
-				if rerr != nil {
-					log.Fatalf("[CI-OTA] read %s: %v", tmpZip, rerr)
-				}
-				_, shaHex, uerr := uploadOTAFileOverTCP(sess, masterPriv, uploadedZipName, zipBytes)
-				if uerr != nil {
-					log.Fatalf("[CI-OTA] upload %s failed: %v", uploadedZipName, uerr)
-				}
-				uploadedSHA = shaHex
-				uploadedTreeSHA = treeSHA
-				uploadedSize = int64(len(zipBytes))
-				fmt.Printf("[CI-OTA] Uploaded %s (%.2f MB | sha256=%s)\n", uploadedZipName, float64(uploadedSize)/(1024*1024), shaHex[:12])
 			}
 		}
 	}
 
+	var exeName string
+	var exeBytes []byte
+	if ciExe != "" && isUIApp {
+		var rerr error
+		exeBytes, rerr = readPackagerFile(ciExe)
+		if rerr != nil {
+			return fmt.Errorf("read %s: %w", ciExe, rerr)
+		}
+		exeName = filepath.Base(ciExe)
+	}
+
+	tc, err := rtx5tcp.DialTunnel(pushAddr, rtx5tcp.RoleSuperAdminClient, 15*time.Second)
+	if err != nil {
+		return fmt.Errorf("dial %s failed: %w", pushAddr, err)
+	}
+	if err := tc.WriteSuperAdminRelease(masterPriv); err != nil {
+		_ = tc.Close()
+		return fmt.Errorf("send release proof: %w", err)
+	}
+	sess := rtx5tcp.NewMuxSession(tc, false, nil, nil)
+	defer sess.Close()
+	go func() {
+		_ = sess.ServeLoop()
+	}()
+
+	var uploadedSHA string
+	var uploadedSize int64
+	if uploadedZipName != "" && len(zipBytes) > 0 {
+		_, shaHex, uerr := uploadOTAFileOverTCP(sess, masterPriv, uploadedZipName, zipBytes)
+		if uerr != nil {
+			return fmt.Errorf("upload %s failed: %w", uploadedZipName, uerr)
+		}
+		uploadedSHA = shaHex
+		uploadedSize = int64(len(zipBytes))
+		fmt.Printf("[CI-OTA] Uploaded %s (%.2f MB | sha256=%s)\n", uploadedZipName, float64(uploadedSize)/(1024*1024), shaHex[:12])
+	}
+
 	var uploadedExeName, uploadedExeSHA string
 	var uploadedExeSize int64
-	if ciExe != "" && (ciApp == "superadmin" || ciApp == "admin" || ciApp == "manager" || ciApp == "terminal") {
-		exeBytes, rerr := os.ReadFile(ciExe)
-		if rerr != nil {
-			log.Fatalf("[CI-OTA] read %s: %v", ciExe, rerr)
-		}
-		exeName := filepath.Base(ciExe)
+	if exeName != "" && len(exeBytes) > 0 {
 		_, shaHex, uerr := uploadOTAFileOverTCP(sess, masterPriv, exeName, exeBytes)
 		if uerr != nil {
-			log.Fatalf("[CI-OTA] upload %s failed: %v", exeName, uerr)
+			return fmt.Errorf("upload %s failed: %w", exeName, uerr)
 		}
 		uploadedExeName = exeName
 		uploadedExeSHA = shaHex
@@ -906,10 +963,10 @@ func runCIPartialOTAPush(prodRoot, pushAddr, masterPrivHex, masterPubHex, ciApp,
 		m.ReleaseID = releaseID
 		m.PublishedAt = now.Unix()
 		if err := rtx5tcp.SignOTAManifest(&m, masterPrivHex); err != nil {
-			log.Fatalf("[CI-OTA] sign manifest (%s): %v", ch, err)
+			return fmt.Errorf("sign manifest (%s): %w", ch, err)
 		}
 		if err := rtx5tcp.VerifyOTAManifest(&m, masterPubHex); err != nil {
-			log.Fatalf("[CI-OTA] verify manifest (%s): %v", ch, err)
+			return fmt.Errorf("verify manifest (%s): %w", ch, err)
 		}
 		rawM, _ := json.MarshalIndent(&m, "", "  ")
 		rawM = append(rawM, '\n')
@@ -919,13 +976,14 @@ func runCIPartialOTAPush(prodRoot, pushAddr, masterPrivHex, masterPubHex, ciApp,
 		}
 		for _, fn := range targets {
 			if _, shaHex, uerr := uploadOTAFileOverTCP(sess, masterPriv, fn, rawM); uerr != nil {
-				log.Fatalf("[CI-OTA] upload %s failed: %v", fn, uerr)
+				return fmt.Errorf("upload %s failed: %w", fn, uerr)
 			} else {
 				fmt.Printf("[CI-OTA] Uploaded %s (v%s | %s | sha256=%s)\n", fn, ver, releaseID, shaHex[:12])
 			}
 		}
 	}
 	fmt.Printf("[CI-OTA] Successfully published %s (v%s) to %s over Encrypted Binary TCP!\n", releaseID, ver, pushAddr)
+	return nil
 }
 
 func main() {
@@ -1243,4 +1301,3 @@ func main() {
 
 	pushOTAReleaseOverBinaryTCP(outDir, pushAddr, auth.Ed25519MasterPrivHex, releaseID, ver)
 }
-
