@@ -1,15 +1,19 @@
-import React from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NavigatorPanel } from './NavigatorPanel';
-import { rememberAccountSession, useAppStore, type SavedAccount } from '../../store/useAppStore';
+import { rememberAccountSession, SAVED_ACCOUNTS_STORAGE_KEY, useAppStore, type SavedAccount } from '../../store/useAppStore';
 import { clearCachedAccountSessions } from '../../services/accountSessionCache';
 import { commitBrokerAccountSessionScope } from '../../services/brokerSession';
+import { forgetSavedLoginsForBroker, saveLogin } from '../../services/savedLogins';
+import { createWebCredentialDeployment } from '../../services/webCredentialDeployment';
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
+import { webcrypto } from 'node:crypto';
 
 const tradeMocks = vi.hoisted(() => ({
   login: vi.fn(),
+  directory: vi.fn(),
 }));
 
 vi.mock('../../api/trade', () => ({
@@ -17,10 +21,9 @@ vi.mock('../../api/trade', () => ({
   authV2Api: { login: tradeMocks.login },
 }));
 vi.mock('../../services/api', () => ({ api: { auth: { logout: vi.fn() } } }));
-vi.mock('../../services/brokerDirectory', () => ({ getCachedBrokerDirectory: () => null, loadAppBrokerDirectory: vi.fn() }));
+vi.mock('../../services/brokerDirectory', () => ({ getCachedBrokerDirectory: tradeMocks.directory, loadAppBrokerDirectory: vi.fn() }));
 vi.mock('../../startup/runAfterTerminalReady', () => ({ runAfterTerminalReady: () => () => undefined }));
 vi.mock('../../startup/terminalFeatures', () => ({ openAccountFeature: { Component: () => null } }));
-vi.mock('../ui/ContextMenu', () => ({ ContextMenu: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../LoginDialog', () => ({
   LoginDialog: ({ isOpen }: { isOpen: boolean }) => (isOpen ? <div role="dialog" aria-label="Account login" /> : null),
 }));
@@ -28,9 +31,29 @@ vi.mock('../ChangePasswordDialog', () => ({ ChangePasswordDialog: () => null }))
 
 const css = readFileSync(resolve(process.cwd(), 'src/components/layout/NavigatorPanel.css'), 'utf8');
 
+const webPasswordScope = (brokerId: string, serverUrl: string) => ({
+  brokerId, serverUrl,
+  webDeployment: createWebCredentialDeployment({ brokerId, apiHost: serverUrl, apiHostExt: serverUrl, wsHost: serverUrl.replace(/^https:/, 'wss:') }),
+});
+
+const installDesktopScope = (brokerId: string, serverUrl: string) => {
+  const runtime = window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, string> };
+  runtime.__RTX_RUNTIME_CONFIG__ = { BACKEND_TARGET: 'desktop', BROKER_ID: brokerId, API_HOST: serverUrl };
+  tradeMocks.directory.mockReturnValue([{ broker_id: brokerId, server_url: serverUrl, active: true }]);
+};
+
+const authenticate = (login: string, token: string, refreshToken?: string, expiresAt?: number, account?: SavedAccount) => {
+  localStorage.setItem('auth_token', token);
+  useAppStore.getState().setAuthenticated(true, login, token, refreshToken, expiresAt, account);
+};
+
 describe('Navigator account type icons', () => {
   beforeEach(() => {
     tradeMocks.login.mockReset();
+    tradeMocks.directory.mockReset().mockReturnValue(null);
+    // Passwords live in the encrypted vault (IndexedDB), never in the session cache.
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('crypto', webcrypto);
     clearCachedAccountSessions();
     localStorage.clear();
     sessionStorage.clear();
@@ -40,6 +63,7 @@ describe('Navigator account type icons', () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     delete (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, string> }).__RTX_RUNTIME_CONFIG__;
     document.documentElement.classList.remove('rtx-skin-untitled-light');
     clearCachedAccountSessions();
@@ -148,15 +172,22 @@ describe('Navigator account type icons', () => {
     expect(enterpriseLightCss).toContain('.navigator-tree-item__row[data-account-active="false"] .navigator-tree-item__label');
   });
 
-  it('switches between authenticated demo and real accounts on double-click without requiring login again', () => {
+  it('switches between demo and real accounts using their opted-in passwords', async () => {
     const brokerId = 'alpha-broker';
     const serverUrl = 'https://alpha.example';
+    installDesktopScope(brokerId, serverUrl);
     localStorage.setItem('broker_id', brokerId);
     localStorage.setItem('broker_name', 'Alpha');
     localStorage.setItem('server_url', serverUrl);
     localStorage.setItem('rtx_broker_server', 'Alpha');
 
-    useAppStore.getState().setAuthenticated(true, '200003', 'token-demo-200003', 'refresh-200003', Date.now() + 3600_000, {
+    await saveLogin({ brokerId, serverUrl }, '200003', 'demo-fixture');
+    await saveLogin({ brokerId, serverUrl }, '200091', 'real-fixture');
+    tradeMocks.login.mockImplementation(async ({ username }: { username: string }) => ({
+      access_token: `issued-${username}`, account_login: Number(username), broker_id: brokerId,
+    }));
+
+    authenticate('200003', 'token-demo-200003', 'refresh-200003', Date.now() + 3600_000, {
       login: 200003,
       name: 'Demo Trader',
       server: 'Alpha',
@@ -166,7 +197,7 @@ describe('Navigator account type icons', () => {
       isLive: false,
       lastUsed: 1,
     });
-    useAppStore.getState().setAuthenticated(true, '200091', 'token-real-200091', 'refresh-200091', Date.now() + 3600_000, {
+    authenticate('200091', 'token-real-200091', 'refresh-200091', Date.now() + 3600_000, {
       login: 200091,
       name: 'Real Trader',
       server: 'Alpha',
@@ -185,14 +216,14 @@ describe('Navigator account type icons', () => {
     expect(realRow).toHaveAttribute('data-account-active', 'true');
 
     fireEvent.doubleClick(demoRow);
-    expect(useAppStore.getState().accountId).toBe('200003');
-    expect(useAppStore.getState().authToken).toBe('token-demo-200003');
+    await waitFor(() => expect(useAppStore.getState().accountId).toBe('200003'));
+    expect(useAppStore.getState().authToken).toBe('issued-200003');
     expect(screen.getByText('200003: Demo Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'true');
     expect(screen.getByText('200091: Real Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'false');
 
     fireEvent.doubleClick(screen.getByText('200091: Real Trader').closest('.navigator-tree-item__row')!);
-    expect(useAppStore.getState().accountId).toBe('200091');
-    expect(useAppStore.getState().authToken).toBe('token-real-200091');
+    await waitFor(() => expect(useAppStore.getState().accountId).toBe('200091'));
+    expect(useAppStore.getState().authToken).toBe('issued-200091');
     expect(screen.getByText('200091: Real Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'true');
     expect(screen.getByText('200003: Demo Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'false');
     expect(screen.queryByRole('dialog', { name: 'Account login' })).not.toBeInTheDocument();
@@ -200,19 +231,24 @@ describe('Navigator account type icons', () => {
 
   it.each(['alpha-broker', 'beta-broker'])(
     'supports 10 accounts on %s where switching from account 1 to account 10 enables 10 and disables 1..9 in grey without login dialog',
-    brokerId => {
+    async brokerId => {
       const brokerLabel = `${brokerId.toUpperCase()} Server`;
       const serverUrl = `https://${brokerId}.example`;
+      installDesktopScope(brokerId, serverUrl);
       localStorage.setItem('broker_id', brokerId);
       localStorage.setItem('broker_name', brokerLabel);
       localStorage.setItem('server_url', serverUrl);
       localStorage.setItem('rtx_broker_server', brokerLabel);
 
       const logins = Array.from({ length: 10 }, (_, idx) => 300001 + idx);
+      await saveLogin({ brokerId, serverUrl }, String(logins[0]), 'first-fixture');
+      await saveLogin({ brokerId, serverUrl }, String(logins[9]), 'tenth-fixture');
+      tradeMocks.login.mockImplementation(async ({ username }: { username: string }) => ({
+        access_token: `issued-${brokerId}-${username}`, account_login: Number(username), broker_id: brokerId,
+      }));
       for (const [idx, login] of logins.entries()) {
         const isReal = idx % 2 === 0;
-        useAppStore.getState().setAuthenticated(
-          true,
+        authenticate(
           String(login),
           `token-${brokerId}-${login}`,
           `refresh-${brokerId}-${login}`,
@@ -232,8 +268,7 @@ describe('Navigator account type icons', () => {
 
       // Connect to Account 1 initially
       const firstLogin = logins[0];
-      useAppStore.getState().setAuthenticated(
-        true,
+      authenticate(
         String(firstLogin),
         `token-${brokerId}-${firstLogin}`,
         `refresh-${brokerId}-${firstLogin}`,
@@ -261,8 +296,8 @@ describe('Navigator account type icons', () => {
       // Double-clicking Account 10 connects Account 10 and disables Accounts 1..9 in grey
       fireEvent.doubleClick(getRow(9));
       const tenthLogin = logins[9];
-      expect(useAppStore.getState().accountId).toBe(String(tenthLogin));
-      expect(useAppStore.getState().authToken).toBe(`token-${brokerId}-${tenthLogin}`);
+      await waitFor(() => expect(useAppStore.getState().accountId).toBe(String(tenthLogin)));
+      expect(useAppStore.getState().authToken).toBe(`issued-${brokerId}-${tenthLogin}`);
       expect(screen.queryByRole('dialog', { name: 'Account login' })).not.toBeInTheDocument();
 
       for (let i = 0; i < 10; i++) {
@@ -274,8 +309,8 @@ describe('Navigator account type icons', () => {
 
       // Double-clicking Account 1 switches back to Account 1 and disables Accounts 2..10 in grey
       fireEvent.doubleClick(getRow(0));
-      expect(useAppStore.getState().accountId).toBe(String(firstLogin));
-      expect(useAppStore.getState().authToken).toBe(`token-${brokerId}-${firstLogin}`);
+      await waitFor(() => expect(useAppStore.getState().accountId).toBe(String(firstLogin)));
+      expect(useAppStore.getState().authToken).toBe(`issued-${brokerId}-${firstLogin}`);
       expect(screen.queryByRole('dialog', { name: 'Account login' })).not.toBeInTheDocument();
 
       for (let i = 0; i < 10; i++) {
@@ -287,7 +322,7 @@ describe('Navigator account type icons', () => {
     },
   );
 
-  it('connects a newly created demo account on double-click using remembered credentials without opening the login screen', async () => {
+  it('connects a demo with an opted-in password and prompts for an account without one', async () => {
     const brokerId = 'alpha-broker';
     const serverUrl = 'https://alpha.example';
     (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, string> }).__RTX_RUNTIME_CONFIG__ = {
@@ -306,7 +341,7 @@ describe('Navigator account type icons', () => {
     localStorage.setItem('rtx_broker_server', 'Alpha');
 
     // User logged in with a Real account
-    useAppStore.getState().setAuthenticated(true, '200091', 'token-real-200091', 'refresh-200091', Date.now() + 3600_000, {
+    authenticate('200091', 'token-real-200091', 'refresh-200091', Date.now() + 3600_000, {
       login: 200091,
       name: 'Real Trader',
       server: 'Alpha',
@@ -317,13 +352,8 @@ describe('Navigator account type icons', () => {
       lastUsed: 2,
     });
 
-    // User created a Demo account (saved in savedAccounts + password remembered in session cache, no JWT yet)
-    rememberAccountSession({
-      brokerId,
-      serverUrl,
-      login: 400001,
-      password: 'Demo-Master-Pass-1',
-    });
+    // The account is bookmarked and its password was saved by an explicit opt-in.
+    await saveLogin(webPasswordScope(brokerId, serverUrl), '400001', 'Demo-Master-Pass-1');
     useAppStore.getState().addSavedAccount({
       login: 400001,
       name: 'New Demo',
@@ -360,17 +390,17 @@ describe('Navigator account type icons', () => {
     expect(screen.getByText('400001: New Demo').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'true');
     expect(screen.getByText('200091: Real Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'false');
 
-    // Double-clicking Real account switches back immediately using cached session without calling login API or opening dialog
+    // The former real session has no opted-in password.
     fireEvent.doubleClick(screen.getByText('200091: Real Trader').closest('.navigator-tree-item__row')!);
-    expect(useAppStore.getState().accountId).toBe('200091');
-    expect(useAppStore.getState().authToken).toBe('token-real-200091');
+    expect(await screen.findByRole('dialog', { name: 'Account login' })).toBeInTheDocument();
+    expect(useAppStore.getState().accountId).toBe('400001');
+    expect(useAppStore.getState().authToken).toBe('issued-demo-token-400001');
     expect(tradeMocks.login).toHaveBeenCalledOnce();
-    expect(screen.queryByRole('dialog', { name: 'Account login' })).not.toBeInTheDocument();
-    expect(screen.getByText('200091: Real Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'true');
-    expect(screen.getByText('400001: New Demo').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'false');
+    expect(screen.getByText('200091: Real Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'false');
+    expect(screen.getByText('400001: New Demo').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'true');
   });
 
-  it('refreshes an unverified cached token via remembered password on double-click instead of reusing a stale token that triggers 401 logout', async () => {
+  it('signs in with the remembered password when switching to a saved account reference', async () => {
     const brokerId = 'alpha-broker';
     const serverUrl = 'https://alpha.example';
     (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, string> }).__RTX_RUNTIME_CONFIG__ = {
@@ -388,14 +418,13 @@ describe('Navigator account type icons', () => {
     localStorage.setItem('server_url', serverUrl);
     localStorage.setItem('rtx_broker_server', 'Alpha');
 
-    // Account 200091 has a stale token without expiresAt, plus a remembered password (surviving across reloads via localStorage)
+    // Account 200091 has a saved reference and a remembered password.
     rememberAccountSession({
       brokerId,
       serverUrl,
       login: 200091,
-      authToken: 'stale-token-200091',
-      password: 'DemoPassword123',
     });
+    await saveLogin(webPasswordScope(brokerId, serverUrl), '200091', 'DemoPassword123');
     sessionStorage.clear(); // Simulate browser tab reload clearing sessionStorage
 
     useAppStore.getState().addSavedAccount({
@@ -410,7 +439,7 @@ describe('Navigator account type icons', () => {
     });
 
     // Account 200003 is currently connected
-    useAppStore.getState().setAuthenticated(true, '200003', 'valid-token-200003', 'refresh-200003', Date.now() + 3600_000, {
+    authenticate('200003', 'valid-token-200003', 'refresh-200003', Date.now() + 3600_000, {
       login: 200003,
       name: 'Real Trader',
       server: 'Alpha',
@@ -450,7 +479,7 @@ describe('Navigator account type icons', () => {
     expect(screen.getByText('200003: Real Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'false');
   });
 
-  it('opens interactive login when silent login fails and does not install the unverified cached token', async () => {
+  it('opens interactive login when the saved account password fails', async () => {
     const brokerId = 'alpha-broker';
     const serverUrl = 'https://alpha.example';
     (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, string> }).__RTX_RUNTIME_CONFIG__ = {
@@ -472,9 +501,8 @@ describe('Navigator account type icons', () => {
       brokerId,
       serverUrl,
       login: 200091,
-      authToken: 'stale-token-200091',
-      password: 'DemoPassword123',
     });
+    await saveLogin(webPasswordScope(brokerId, serverUrl), '200091', 'DemoPassword123');
 
     useAppStore.getState().addSavedAccount({
       login: 200091,
@@ -486,7 +514,7 @@ describe('Navigator account type icons', () => {
       isLive: false,
       lastUsed: 1,
     });
-    useAppStore.getState().setAuthenticated(true, '200003', 'valid-token-200003', 'refresh-200003', Date.now() + 3600_000, {
+    authenticate('200003', 'valid-token-200003', 'refresh-200003', Date.now() + 3600_000, {
       login: 200003,
       name: 'Real Trader',
       server: 'Alpha',
@@ -516,4 +544,165 @@ describe('Navigator account type icons', () => {
     expect(screen.getByText('200003: Real Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'true');
     expect(screen.getByText('200091: Demo Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'false');
   });
+  const setupSwitchRace = async () => {
+    const brokerId = 'Fixture';
+    const serverUrl = 'https://switch.example';
+    const runtime = window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, string> };
+    runtime.__RTX_RUNTIME_CONFIG__ = {
+      CONFIG_SOURCE: 'deployment', BACKEND_TARGET: 'web', BROKER_ID: brokerId,
+      API_HOST: serverUrl, API_HOST_EXT: serverUrl, WS_HOST: 'wss://switch.example',
+      DEFAULT_MT5_SERVER: 'Fixture', DISCOVERY_BASE_URL: 'https://directory.example',
+    };
+    localStorage.setItem('broker_id', brokerId);
+    localStorage.setItem('server_url', serverUrl);
+    const account = (login: number, name: string) => ({ login, name, server: 'Fixture', brokerId, serverUrl, isLive: false, lastUsed: 1 });
+    authenticate('10001', 'active-token', undefined, undefined, account(10001, 'Active'));
+    useAppStore.getState().addSavedAccount(account(10002, 'First'));
+    useAppStore.getState().addSavedAccount(account(10003, 'Second'));
+    await saveLogin(webPasswordScope(brokerId, serverUrl), '10002', 'first-fixture');
+    render(<NavigatorPanel />);
+    return { brokerId, serverUrl };
+  };
+
+  const select = (name: string) => fireEvent.doubleClick(screen.getByText(name).closest('.navigator-tree-item__row')!);
+
+  it('does not sign in using references from another broker or server', async () => {
+    const { brokerId, serverUrl } = await setupSwitchRace();
+    rememberAccountSession({ brokerId: 'Other', serverUrl, login: 10003, expiresAt: Date.now() + 60_000 });
+    rememberAccountSession({ brokerId, serverUrl: 'https://elsewhere.example', login: 10003, expiresAt: Date.now() + 60_000 });
+    select('10003: Second');
+    expect(await screen.findByRole('dialog', { name: 'Account login' })).toBeInTheDocument();
+    expect(useAppStore.getState()).toMatchObject({ accountId: '10001', authToken: 'active-token' });
+    expect(tradeMocks.login).not.toHaveBeenCalled();
+  });
+
+  it('does not submit a saved password after logout during the vault read', async () => {
+    await setupSwitchRace();
+    const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+    let resume!: () => void;
+    const read = vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...args) => {
+      await new Promise<void>(resolve => { resume = resolve; });
+      return decrypt(...args);
+    });
+    select('10002: First');
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    act(() => useAppStore.getState().logout());
+    await act(async () => resume());
+    await screen.findByText('10002: First');
+    expect(tradeMocks.login).not.toHaveBeenCalled();
+    expect(useAppStore.getState()).toMatchObject({ isAuthenticated: false, authToken: null });
+    read.mockRestore();
+  });
+
+  it('discards the pending login response after a competing switch commits', async () => {
+    const { brokerId, serverUrl } = await setupSwitchRace();
+    let complete!: (response: object) => void;
+    await saveLogin(webPasswordScope(brokerId, serverUrl), '10003', 'second-fixture');
+    tradeMocks.login
+      .mockImplementationOnce(() => new Promise<object>(resolve => { complete = resolve; }))
+      .mockResolvedValueOnce({ access_token: 'winning-token', broker_id: brokerId, account_login: 10003 });
+    select('10002: First');
+    await waitFor(() => expect(tradeMocks.login).toHaveBeenCalledOnce());
+    select('10003: Second');
+    await waitFor(() => expect(useAppStore.getState().accountId).toBe('10003'));
+    await act(async () => complete({ access_token: 'obsolete-token', broker_id: brokerId, account_login: 10002 }));
+    expect(useAppStore.getState()).toMatchObject({ accountId: '10003', authToken: 'winning-token' });
+    expect(tradeMocks.login.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(JSON.stringify(localStorage) + JSON.stringify(sessionStorage)).not.toContain('first-fixture');
+  });
+
+  it('discards a switch when cross-tab Logout and Forget clears the session before the vault transaction callback', async () => {
+    const { brokerId } = await setupSwitchRace();
+    vi.resetModules();
+    const { forgetAllSavedLogins: remoteForget } = await import('../../services/savedLogins');
+    let complete!: (response: object) => void;
+    tradeMocks.login.mockImplementation(() => new Promise<object>(resolve => { complete = resolve; }));
+    select('10002: First');
+    await waitFor(() => expect(tradeMocks.login).toHaveBeenCalledOnce());
+    const dispatch = window.dispatchEvent.bind(window);
+    const dispatchSpy = vi.spyOn(window, 'dispatchEvent').mockImplementation(event => (
+      event.type === 'rtx5_saved_login_revision' ? true : dispatch(event)
+    ));
+    let wipe: Promise<void> | undefined;
+    const get = IDBObjectStore.prototype.get;
+    const getSpy = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (this: IDBObjectStore, key) {
+      const request = get.call(this, key);
+      if (key === 'autofill-revision') {
+        getSpy.mockRestore();
+        request.addEventListener('success', () => {
+          localStorage.removeItem('auth_token');
+          localStorage.removeItem('account_login');
+          wipe = remoteForget();
+        }, { once: true });
+      }
+      return request;
+    });
+    try {
+      await act(async () => complete({ access_token: 'late-fixture-token', broker_id: brokerId, account_login: 10002 }));
+      await waitFor(() => expect(tradeMocks.login.mock.calls[0][1].signal.aborted).toBe(true));
+      expect(wipe).toBeDefined();
+      await wipe;
+      expect(localStorage.getItem('auth_token')).toBeNull();
+      expect(localStorage.getItem('account_login')).toBeNull();
+      expect(useAppStore.getState().accountId).toBe('10001');
+    } finally {
+      getSpy.mockRestore();
+      dispatchSpy.mockRestore();
+    }
+  });
+
+  it('cancels the matching switch as soon as Delete is confirmed', async () => {
+    const { brokerId } = await setupSwitchRace();
+    let complete!: (response: object) => void;
+    tradeMocks.login.mockImplementation(() => new Promise<object>(resolve => { complete = resolve; }));
+    const row = screen.getByText('10002: First').closest('.navigator-tree-item__row')!;
+    fireEvent.doubleClick(row);
+    await waitFor(() => expect(tradeMocks.login).toHaveBeenCalledOnce());
+    const { signal } = tradeMocks.login.mock.calls[0][1];
+    fireEvent.contextMenu(row);
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'DeleteDelete' }));
+    expect(signal.aborted).toBe(false);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    expect(signal.aborted).toBe(true);
+    await act(async () => complete({ access_token: 'late-fixture-token', broker_id: brokerId, account_login: 10002 }));
+    await waitFor(() => expect(useAppStore.getState().savedAccounts.some(account => account.login === 10002)).toBe(false));
+    expect(localStorage.getItem('auth_token')).toBe('active-token');
+  });
+
+  it.each(['vault event', 'delayed vault event', 'missing bookmark'] as const)(
+    'discards a delayed saved-account switch response after Forget via %s', async mode => {
+      const { brokerId } = await setupSwitchRace();
+      let complete!: (response: object) => void;
+      tradeMocks.login.mockImplementation(() => new Promise<object>(resolve => { complete = resolve; }));
+      select('10002: First');
+      await waitFor(() => expect(tradeMocks.login).toHaveBeenCalledOnce());
+      const dispatch = window.dispatchEvent.bind(window);
+      const dispatchSpy = vi.spyOn(window, 'dispatchEvent').mockImplementation(event => (
+        event.type === 'rtx5_saved_login_revision' ? true : dispatch(event)
+      ));
+      const remaining = () => JSON.stringify(useAppStore.getState().savedAccounts.filter(account => account.login !== 10002));
+      try {
+        if (mode !== 'missing bookmark') await forgetSavedLoginsForBroker(brokerId, '10002');
+        if (mode === 'vault event') {
+          dispatch(new StorageEvent('storage', { key: 'rtx5_saved_login_revision', storageArea: localStorage }));
+          expect(tradeMocks.login.mock.calls[0][1].signal.aborted).toBe(true);
+        }
+        if (mode !== 'delayed vault event') localStorage.setItem(SAVED_ACCOUNTS_STORAGE_KEY, remaining());
+        await act(async () => complete({ access_token: 'late-fixture-token', broker_id: brokerId, account_login: 10002 }));
+        await waitFor(() => expect(tradeMocks.login.mock.calls[0][1].signal.aborted).toBe(true));
+        await screen.findByText('10002: First');
+        expect(useAppStore.getState()).toMatchObject({ accountId: '10001', authToken: 'active-token' });
+        expect(localStorage.getItem('auth_token')).not.toBe('late-fixture-token');
+        if (mode === 'delayed vault event') localStorage.setItem(SAVED_ACCOUNTS_STORAGE_KEY, remaining());
+        act(() => {
+          dispatch(new StorageEvent('storage', { key: SAVED_ACCOUNTS_STORAGE_KEY, storageArea: localStorage }));
+        });
+        expect(useAppStore.getState().savedAccounts.some(account => account.login === 10002)).toBe(false);
+        expect(screen.queryByText('10002: First')).not.toBeInTheDocument();
+      } finally {
+        dispatchSpy.mockRestore();
+      }
+    },
+  );
+
 });

@@ -1,7 +1,9 @@
+import { assertWebTcpLoginRoute, desktopLoginRouteHeaders, desktopPipelineSuspended, retryDesktopRouteStatus, switchDesktopTcpBroker } from '../services/desktopBrokerRouting';
 import { useUiTranslation } from '../hooks/useUiTranslation';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useDesktopStartupReady } from '../startup/useDesktopStartupReady';
 import { useSavedLogin } from '../hooks/useSavedLogin';
+import { SavedLoginOpenError } from '../services/savedLogins';
 import { getAuthenticatedAccountName } from '../utils/accountDisplayName';
 import { resolveTradingAccountType } from '../services/tradingAccountType';
 /**
@@ -12,6 +14,7 @@ import { resolveTradingAccountType } from '../services/tradingAccountType';
 import React, { useCallback, useState, useEffect, useRef } from 'react';
 import './WelcomeTerminal.css';
 import { normalizeBrokerServerUrl, updateDynamicUrls, toLocalDevProxyUrl } from '../config/api';
+import { captureBrokerPasswordRoute } from '../services/brokerPasswordRoute';
 import {
     getBackendTarget,
     isConfiguredBrokerEndpoint,
@@ -30,7 +33,6 @@ import {
     getDirectoryBrokerServerUrl,
     isDirectoryBrokerSelectable,
     isBrokerSuspended,
-    switchDesktopTcpBroker,
 } from '../services/brokerDiscovery';
 import { loadAppBrokerDirectory } from '../services/brokerDirectory';
 import { resolveServerDisplayLabel, useKnownBrokerServerName } from '../services/brokerServerIdentity';
@@ -45,6 +47,7 @@ import { openAccountFeature } from '../startup/terminalFeatures';
 import {
     WEB_TERMINAL_SSO_NO_BROKER_MESSAGE,
     hasPendingWebTerminalSso,
+    isWebTcpTerminal,
     isWebTerminalSsoEnabled,
     resolveWebTerminalSsoStart,
     runWebTerminalSsoExchange,
@@ -133,7 +136,6 @@ interface WelcomeTerminalProps {
     onPreloadTerminalPresentation?: () => Promise<unknown> | void;
 }
 
-const buildBrokerApiV2BaseUrl = (value: string): string => `${toLocalDevProxyUrl(normalizeBrokerServerUrl(value).replace(/\/$/, ''))}/api/v2`;
 const RTX5_GREEN = '#80c33f';
 const LOGIN_FIELD_BORDER = '#24424a';
 const LOGIN_FIELD_FOCUS = '#35d8b2';
@@ -563,8 +565,8 @@ const schedulePostLoginBookkeeping = (task: () => void): void => {
     const run = () => {
         try {
             task();
-        } catch (error) {
-            console.warn('[WelcomeTerminal] Deferred login bookkeeping failed:', error);
+        } catch {
+            console.warn('[WelcomeTerminal] Deferred login bookkeeping failed.');
         }
     };
 
@@ -620,14 +622,16 @@ export function WelcomeTerminal({
         setBrokerList(rows);
     }, []);
     const [selectedBroker, setSelectedBroker] = useState<BrokerServerItem | null>(startupBroker);
-    const brokerSelectionSeqRef = useRef(0);
-    const { login: username, password, setLogin: setUsername, setPassword, savePassword, setSavePassword, available: passwordSavingAvailable, restoring, storageError, persistPassword } = useSavedLogin(
+    const autofillRoute = selectedBroker ? captureBrokerPasswordRoute(
+        selectedBroker.broker_id,
+        isDesktopBrokerSelection ? selectedBroker.server_url! : resolveBrokerExtApiUrl(selectedBroker),
+        selectedBroker.tcp_addr,
+    ) : null;
+    const { login: username, password, setLogin: setUsername, setPassword, savePassword, setSavePassword, available: passwordSavingAvailable, restoring, storageError, needsPasswordReentry, preparePasswordPersistence, captureCredentialGuard } = useSavedLogin(
         true,
         initialUsername,
-        selectedBroker ? {
-            brokerId: selectedBroker.broker_id,
-            serverUrl: isDesktopBrokerSelection ? selectedBroker.server_url! : resolveBrokerExtApiUrl(selectedBroker),
-        } : null,
+        autofillRoute?.scope ?? null,
+        { isScopeCurrent: autofillRoute?.isScopeCurrent },
     );
     const { copied: passwordCopied, copy: copyPassword, reset: resetPasswordCopy } = useCopyFeedback();
     useEffect(() => {
@@ -758,19 +762,24 @@ export function WelcomeTerminal({
             setHealthStatus('checking');
         }
 
-        let timedOut = false;
         const timeoutId = setTimeout(() => {
-            timedOut = true;
+            if (healthAbortRef.current !== controller || controller.signal.aborted) return;
+            setHealthStatus('offline');
             controller.abort();
         }, 8000);
 
         try {
+            if (isDesktopBrokerSelection && desktopPipelineSuspended() && !await retryDesktopRouteStatus()) {
+                throw new Error('The desktop broker route could not be verified.');
+            }
+            if (controller.signal.aborted) return;
             const cleanUrl = normalizeBrokerServerUrl(serverUrl).replace(/\/$/, '');
             const healthPath = isDesktopBrokerSelection ? '/health' : '/api/v2/time';
             const healthUrl = `${cleanUrl}${healthPath}`;
             if (!isConfiguredBrokerEndpoint(healthUrl)) throw new Error('Broker health URL does not match this deployment.');
             const response = await fetch(toLocalDevProxyUrl(healthUrl), {
                 signal: controller.signal, cache: 'no-store', redirect: 'error', credentials: 'omit',
+                headers: isDesktopBrokerSelection ? desktopLoginRouteHeaders(broker.tcp_addr, healthUrl, broker.broker_id) : undefined,
             });
             if (healthAbortRef.current !== controller || controller.signal.aborted) return;
             setHealthStatus(response.ok ? 'online' : 'offline');
@@ -779,7 +788,7 @@ export function WelcomeTerminal({
                 writeBrokerPresentationCache(broker, Date.now());
             }
         } catch (err: unknown) {
-            if (healthAbortRef.current === controller && (timedOut || !isAbortError(err))) {
+            if (healthAbortRef.current === controller && !isAbortError(err)) {
                 setHealthStatus('offline');
             }
         } finally {
@@ -826,7 +835,6 @@ export function WelcomeTerminal({
     }, []);
 
     const applySelectedBroker = useCallback((broker: BrokerServerItem) => {
-        const selectionSeq = ++brokerSelectionSeqRef.current;
         const normalizedBroker = normalizeBrokerInfoForTarget(broker) as BrokerServerItem;
         const serverUrl = isDesktopBrokerSelection ? getDirectoryBrokerServerUrl(broker) : resolveBrokerBackendUrl(normalizedBroker);
         const displayServer = formatBrokerDisplayServer(broker) || normalizedBroker.display_server || broker.broker_name;
@@ -846,14 +854,6 @@ export function WelcomeTerminal({
         setSearchQuery(getBrokerInputLabel(nextBroker));
         writeBrokerPresentationCache(nextBroker);
         const healthTargetUrl = isDesktopBrokerSelection ? serverUrl : resolveBrokerExtApiUrl(normalizedBroker);
-        if (isDesktopBrokerSelection && nextBroker.tcp_addr) {
-            void switchDesktopTcpBroker(nextBroker).finally(() => {
-                if (brokerSelectionSeqRef.current !== selectionSeq) return;
-                void runHealthCheck(healthTargetUrl, nextBroker);
-                void hydrateBrokerPresentation(nextBroker, serverUrl);
-            });
-            return;
-        }
         void runHealthCheck(healthTargetUrl, nextBroker);
         if (serverUrl) {
             void hydrateBrokerPresentation(nextBroker, serverUrl);
@@ -985,6 +985,7 @@ export function WelcomeTerminal({
         if (restoring && !ssoSignIn) return;
         if (ssoSignIn && !hasPendingWebTerminalSso()) return;
         const isSsoSignIn = ssoSignIn;
+        const operation = captureCredentialGuard(!isSsoSignIn);
         submittingRef.current = true;
         beginLoginPerformanceMeasurement();
         setLoading(true);
@@ -1005,41 +1006,54 @@ export function WelcomeTerminal({
             )) {
                 throw new Error('Select an available broker and wait for the server check before logging in.');
             }
+            if (!isSsoSignIn && (!username.trim() || !password.trim())) {
+                throw new Error('Login and password are required');
+            }
 
-            // Every guard has passed, so the one-time token is spent now. If it was already
-            // taken by an earlier pass, this run stops quietly.
-            const ssoCapture = ssoSignIn ? takePendingWebTerminalSso() : null;
-            if (ssoSignIn && !ssoCapture) return;
-
+            if (isDesktopBrokerSelection && desktopPipelineSuspended() && !await operation.retryDesktopRoute()) {
+                if (operation.isFormCurrent()) setError('Could not connect to the selected broker.');
+                return;
+            }
             const submitBroker = normalizeBrokerInfoForTarget(selectedBroker) as BrokerServerItem;
             const brokerServerUrl = isDesktopBrokerSelection ? selectedBroker.server_url! : resolveBrokerBackendUrl(submitBroker);
             const brokerExtApiUrl = isDesktopBrokerSelection ? brokerServerUrl : resolveBrokerExtApiUrl(submitBroker);
+            const tcpAddr = selectedBroker.tcp_addr || submitBroker.tcp_addr;
+            assertWebTcpLoginRoute(submitBroker.broker_id);
+            // A guard failure leaves the single-use link pending.
+            const ssoCapture = ssoSignIn ? takePendingWebTerminalSso() : null;
+            if (ssoSignIn && !ssoCapture) return;
+            const passwordRoute = captureBrokerPasswordRoute(submitBroker.broker_id, brokerExtApiUrl, tcpAddr);
+            const persistPassword = isSsoSignIn ? null : preparePasswordPersistence(passwordRoute.scope, username.trim());
             const {
                 authV2Api,
                 persistBrokerSessionDiscovery,
             } = await preloadLoginTransportRuntime();
 
-            if (isDesktopBrokerSelection && (selectedBroker.tcp_addr || submitBroker.tcp_addr)) {
-                await switchDesktopTcpBroker({
-                    broker_id: submitBroker.broker_id || selectedBroker.broker_id,
-                    broker_name: selectedBroker.broker_name || submitBroker.broker_name,
-                    tcp_addr: selectedBroker.tcp_addr || submitBroker.tcp_addr,
-                });
-            }
-
+            if (!operation.isCurrent()) return;
+            const { validateSavedPassword } = operation;
+            if (validateSavedPassword && !await validateSavedPassword(passwordRoute.scope, passwordRoute.isScopeCurrent)) return;
             markAuthenticationRequestStarted();
             const authenticationPromise = ssoCapture
                 ? runWebTerminalSsoExchange(ssoCapture, (ssoToken) => authV2Api.exchangeWebTerminalSso(ssoToken, {
-                    baseUrl: buildBrokerApiV2BaseUrl(brokerExtApiUrl),
+                    baseUrl: passwordRoute.baseUrl,
                     skipDynamicUrl: true,
+                    signal: operation.signal,
+                    persistSession: false,
                 }, submitBroker.broker_id))
                 : authV2Api.login({
                     username,
                     password,
                     broker_id: submitBroker.broker_id,
                 }, {
-                    baseUrl: buildBrokerApiV2BaseUrl(brokerExtApiUrl),
+                    baseUrl: passwordRoute.baseUrl,
                     skipDynamicUrl: true,
+                    headers: isDesktopBrokerSelection ? desktopLoginRouteHeaders(tcpAddr, passwordRoute.loginEndpoint, submitBroker.broker_id) : undefined,
+                    signal: operation.signal,
+                    persistSession: false,
+                    ...(validateSavedPassword && {
+                        credentialRouteIsCurrent: () => operation.isCurrent() && passwordRoute.isScopeCurrent(),
+                        validateCredentialRetry: () => validateSavedPassword(passwordRoute.scope, passwordRoute.isScopeCurrent),
+                    }),
                 });
 
             // Dispatch the small, critical authentication request before a
@@ -1052,6 +1066,11 @@ export function WelcomeTerminal({
             void onPreloadTerminalPresentation?.();
 
             const data = await authenticationPromise;
+            if (!operation.isCurrent()) return;
+            if (!isSsoSignIn && ((data.broker_id && data.broker_id !== submitBroker.broker_id)
+                || (/^\d+$/.test(username.trim()) && data.account_login != null && String(data.account_login) !== username.trim()))) {
+                throw new Error('The broker did not return the requested account.');
+            }
 
             const token = data.access_token || data.token;
             if (!token) throw new Error('No authentication token received');
@@ -1062,136 +1081,158 @@ export function WelcomeTerminal({
             // can finish concurrently instead of delaying that import.
             const loginStoreRuntimePromise = loadAuthenticatedLoginStoreRuntime();
             void loginStoreRuntimePromise.catch(() => undefined);
-            if (!isSsoSignIn) {
-                try {
-                    await persistPassword({ brokerId: submitBroker.broker_id, serverUrl: brokerExtApiUrl }, String(data.account_login ?? username.trim()), password);
-                } catch {
-                    throw new Error('Unable to save the password. Turn off Save password to log in without saving it.');
-                }
+            const persistenceError = savePassword
+                ? 'Unable to save the password. Turn off Save password to log in without saving it.'
+                : 'Unable to remove the old saved password. Try again.';
+            let retireLegacyPassword;
+            let passwordSaveUnavailable = false;
+            try {
+                retireLegacyPassword = await persistPassword?.(password, String(data.account_login ?? username.trim()), operation.isCurrent);
+            } catch (error) {
+                if (!(error instanceof SavedLoginOpenError)) throw new Error(persistenceError, { cause: error });
+                passwordSaveUnavailable = true;
             }
-            await feedbackPaintPromise;
+            const toastRuntimePromise = passwordSaveUnavailable || (savePassword && retireLegacyPassword)
+                ? import('../store/useTerminalToastStore').catch(() => undefined)
+                : undefined;
+            const [{ useAppStore }] = await Promise.all([loginStoreRuntimePromise, terminalReadyPromise]);
+            const toastRuntime = toastRuntimePromise && await toastRuntimePromise;
+            if (!operation.isCurrent()) return;
 
             const displayServerLabel = formatBrokerDisplayServer(selectedBroker)
                 || String(selectedBroker.display_server || submitBroker.display_server || submitBroker.broker_name || '').trim();
 
-            persistBrokerSessionDiscovery({
-                ...data,
-                access_token: token,
-                broker_id: data.broker_id || submitBroker.broker_id,
-                broker_name: selectedBroker.broker_name || submitBroker.broker_name,
-                display_server: displayServerLabel || submitBroker.broker_name,
-                broker_server: displayServerLabel || submitBroker.broker_name,
-                ...(selectedBroker.tcp_addr ? { tcp_addr: selectedBroker.tcp_addr } : {}),
-                backend_url: isDesktopBrokerSelection ? brokerServerUrl : data.backend_url || brokerServerUrl,
-                market_api_url: isDesktopBrokerSelection ? brokerExtApiUrl : data.market_api_url || brokerExtApiUrl,
-                server_url: isDesktopBrokerSelection ? brokerServerUrl : data.server_url || data.broker_server || brokerServerUrl,
-                ws_url: data.ws_url || submitBroker.ws_url,
-                feed_url: data.feed_url || submitBroker.feed_url || submitBroker.feed_ws_url,
-                feed_ws_url: data.feed_ws_url || submitBroker.feed_ws_url,
-                feed_status_url: data.feed_status_url || submitBroker.feed_status_url,
-                logo_url: data.logo_url?.trim() || submitBroker.logo_url,
-                theme_color: submitBroker.theme_color,
-            }, { notifySessionChange: false });
-            if (displayServerLabel) {
-                localStorage.setItem('rtx_broker_server', displayServerLabel);
-            }
-            localStorage.setItem(
-                LAST_AUTHENTICATED_BROKER_ID_KEY,
-                String(data.broker_id || submitBroker.broker_id),
-            );
-            updateDynamicUrls();
-            markPostAuthenticationPhase('auth-session-persist');
-
             const accountId = data.account_login ?? username;
-            const expiresInSec = Number((data as { expires_in?: unknown }).expires_in);
+            const expiresInSec = Number(data.expires_in);
             const rawExpiresAt = data.expires_at
                 ?? (Number.isFinite(expiresInSec) && expiresInSec > 0 ? Date.now() + expiresInSec * 1000 : undefined);
-            const sessionHandoff = createAuthenticatedSessionHandoff({
-                accountId,
-                token,
-                expiresAt: rawExpiresAt,
-            });
+            const sessionHandoff = createAuthenticatedSessionHandoff({ accountId, token, expiresAt: rawExpiresAt });
             if (!sessionHandoff) throw new Error('Authentication session handoff is invalid');
 
-            if (sessionHandoff.expiresAt) localStorage.setItem('token_expires_at', String(sessionHandoff.expiresAt));
-
-            const { useAppStore } = await loginStoreRuntimePromise;
-            markPostAuthenticationPhase('auth-store-runtime');
-            const appStore = useAppStore.getState();
-            const loginNum = parseInt(String(accountId), 10);
-            const tradingAccountType = resolveTradingAccountType(data);
-            const loginStoreModule = await loginStoreRuntimePromise;
-            const resolvedSessionBrokerId = data.broker_id || submitBroker.broker_id;
-            const resolvedSessionServerUrl = isDesktopBrokerSelection ? brokerServerUrl : (data.server_url || data.broker_server || brokerServerUrl || brokerExtApiUrl);
-            loginStoreModule.rememberAccountSession?.({
-                brokerId: resolvedSessionBrokerId,
-                serverUrl: resolvedSessionServerUrl,
-                login: String(accountId),
-                authToken: token,
-                refreshToken: data.refresh_token,
-                expiresAt: sessionHandoff.expiresAt ?? undefined,
-                password: isSsoSignIn ? undefined : password,
-            });
-            if (submitBroker.broker_id !== resolvedSessionBrokerId || brokerExtApiUrl !== resolvedSessionServerUrl) {
-                loginStoreModule.rememberAccountSession?.({
-                    brokerId: submitBroker.broker_id,
-                    serverUrl: brokerExtApiUrl,
-                    login: String(accountId),
-                    authToken: token,
-                    refreshToken: data.refresh_token,
-                    expiresAt: sessionHandoff.expiresAt ?? undefined,
-                    password: isSsoSignIn ? undefined : password,
-                });
-            }
-            appStore.setAuthenticated(
-                true,
-                String(accountId),
-                token,
-                data.refresh_token,
-                sessionHandoff.expiresAt ?? undefined,
-                !isNaN(loginNum) ? {
-                    login: loginNum,
-                    name: getAuthenticatedAccountName(data),
-                    server: displayServerLabel || submitBroker.broker_name || '',
-                    ...(tradingAccountType ? { accountType: tradingAccountType, isLive: tradingAccountType === 'real' } : {}),
-                    lastUsed: Date.now(),
-                } : undefined,
-            );
-            markPostAuthenticationPhase('auth-store-commit');
-
-            // The terminal module was prepared while the broker request was in
-            // flight. Keep the real login UI mounted until both authentication
-            // and preparation finish, then cross to a complete viewport.
-            await terminalReadyPromise;
-            markPostAuthenticationPhase('auth-terminal-ready');
-            onLogin(String(accountId), sessionHandoff);
-            markPostAuthenticationPhase('auth-handoff');
-            scheduleAuthenticatedShellPaintMeasurement();
-
-            // These values are useful on the next visit but are not required
-            // to render or connect the authenticated viewport. Keep their
-            // synchronous storage writes out of the first terminal paint.
-            schedulePostLoginBookkeeping(() => {
-                localStorage.setItem('rtx_last_login', String(accountId));
-                // An SSO link does not change the saved-username choice made on the form.
-                if (!isSsoSignIn) {
-                    if (rememberMe || savePassword) {
-                        localStorage.setItem('rtx_saved_username', String(accountId));
-                    } else {
-                        localStorage.removeItem('rtx_saved_username');
+            const prepareCommit = retireLegacyPassword && (async (isCurrent: () => boolean) => {
+                try {
+                    await retireLegacyPassword(isCurrent);
+                    return isCurrent();
+                } catch (error) {
+                    if (error instanceof SavedLoginOpenError) {
+                        passwordSaveUnavailable = true;
+                        return isCurrent();
                     }
+                    if (isCurrent()) setError(persistenceError);
+                    return false;
                 }
-                localStorage.removeItem('rtx_saved_password');
             });
+
+            const commit = () => {
+                persistBrokerSessionDiscovery({
+                    ...data,
+                    access_token: token,
+                    broker_id: submitBroker.broker_id,
+                    broker_name: selectedBroker.broker_name || submitBroker.broker_name,
+                    display_server: displayServerLabel || submitBroker.broker_name,
+                    broker_server: displayServerLabel || submitBroker.broker_name,
+                    ...(selectedBroker.tcp_addr ? { tcp_addr: selectedBroker.tcp_addr } : {}),
+                    backend_url: brokerServerUrl,
+                    market_api_url: brokerExtApiUrl,
+                    server_url: brokerServerUrl,
+                    ws_url: data.ws_url || submitBroker.ws_url,
+                    feed_url: data.feed_url || submitBroker.feed_url || submitBroker.feed_ws_url,
+                    feed_ws_url: data.feed_ws_url || submitBroker.feed_ws_url,
+                    feed_status_url: data.feed_status_url || submitBroker.feed_status_url,
+                    logo_url: data.logo_url?.trim() || submitBroker.logo_url,
+                    theme_color: submitBroker.theme_color,
+                }, { notifySessionChange: false, notifyAuthTokenUpdate: false });
+                sessionStorage.removeItem('auth_token');
+                for (const [key, value] of [['refresh_token', data.refresh_token], ['token_expires_at', sessionHandoff.expiresAt]] as const) {
+                    sessionStorage.removeItem(key);
+                    if (value) localStorage.setItem(key, String(value));
+                    else localStorage.removeItem(key);
+                }
+                if (displayServerLabel) {
+                    localStorage.setItem('rtx_broker_server', displayServerLabel);
+                }
+                localStorage.setItem(
+                    LAST_AUTHENTICATED_BROKER_ID_KEY,
+                    String(data.broker_id || submitBroker.broker_id),
+                );
+                updateDynamicUrls();
+                markPostAuthenticationPhase('auth-session-persist');
+
+                markPostAuthenticationPhase('auth-store-runtime');
+                const appStore = useAppStore.getState();
+                const loginNum = parseInt(String(accountId), 10);
+                const tradingAccountType = resolveTradingAccountType(data);
+                appStore.setAuthenticated(
+                    true,
+                    String(accountId),
+                    token,
+                    data.refresh_token,
+                    sessionHandoff.expiresAt ?? undefined,
+                    !isNaN(loginNum) ? {
+                        login: loginNum,
+                        name: getAuthenticatedAccountName(data),
+                        server: displayServerLabel || submitBroker.broker_name || '',
+                        ...(tradingAccountType ? { accountType: tradingAccountType, isLive: tradingAccountType === 'real' } : {}),
+                        lastUsed: Date.now(),
+                    } : undefined,
+                );
+                const sessionGeneration = passwordSaveUnavailable ? toastRuntime?.getCommittedBrokerAccountSessionGeneration() : undefined;
+                window.dispatchEvent(new Event('auth:token-updated'));
+                markPostAuthenticationPhase('auth-store-commit');
+
+                // The terminal module was prepared while the broker request was in
+                // flight. Keep the real login UI mounted until both authentication
+                // and preparation finish, then cross to a complete viewport.
+                markPostAuthenticationPhase('auth-terminal-ready');
+                onLogin(String(accountId), sessionHandoff);
+                if (sessionGeneration !== undefined) toastRuntime?.useTerminalToastStore.getState().enqueue({
+                    severity: 'warning',
+                    title: tr('Save password'),
+                    message: tr('Your password was not saved.'),
+                }, {
+                    brokerId: submitBroker.broker_id.trim(),
+                    accountId: String(accountId).trim(),
+                    generation: sessionGeneration,
+                });
+                markPostAuthenticationPhase('auth-handoff');
+                scheduleAuthenticatedShellPaintMeasurement();
+
+                // These values are useful on the next visit but are not required
+                // to render or connect the authenticated viewport. Keep their
+                // synchronous storage writes out of the first terminal paint.
+                schedulePostLoginBookkeeping(() => {
+                    localStorage.setItem('rtx_last_login', String(accountId));
+                    // An SSO link does not change the saved-username choice made on the form.
+                    if (!isSsoSignIn) {
+                        if (rememberMe || savePassword) {
+                            localStorage.setItem('rtx_saved_username', String(accountId));
+                        } else {
+                            localStorage.removeItem('rtx_saved_username');
+                        }
+                    }
+                    localStorage.removeItem('rtx_saved_password');
+                });
+            };
+            if (isDesktopBrokerSelection && tcpAddr && !isWebTcpTerminal()) {
+                const switched = await switchDesktopTcpBroker({
+                    broker_id: submitBroker.broker_id,
+                    broker_name: selectedBroker.broker_name || submitBroker.broker_name,
+                    tcp_addr: tcpAddr,
+                }, operation.isCurrent, commit, operation.isFormCurrent, prepareCommit, operation.commitSavedPassword);
+                if (!switched && operation.isFormCurrent()) setError(current => current || 'Could not connect to the selected broker.');
+            } else {
+                if (prepareCommit && !await prepareCommit(operation.isCurrent)) return;
+                if (operation.commitSavedPassword) {
+                    await operation.commitSavedPassword(() => operation.isCurrent() && passwordRoute.isScopeCurrent(), commit);
+                } else commit();
+            }
 
         } catch (err: unknown) {
+            if (!operation.isCurrent()) return;
             const errorMessage = getErrorMessage(err, 'Authentication failed');
-            // An SSO failure is never logged, so the link token cannot reach the console.
-            if (!isSsoSignIn && errorMessage !== 'Please select a broker server.') {
-                console.error('[WelcomeTerminal] Auth error:', err);
-            }
             setError(errorMessage);
         } finally {
+            operation.dispose();
             submittingRef.current = false;
             setLoading(false);
         }
@@ -1730,6 +1771,7 @@ export function WelcomeTerminal({
                                     <label htmlFor="wtSavePassword">{tr("Save password")}</label>
                                 </div>
                                 {storageError && <div className="rtx-inline-status" role="status">{tr(storageError)}</div>}
+                                {needsPasswordReentry && <div className="rtx-inline-status" role="status">{tr("Please re-enter your password once after this update.")}</div>}
 
                                 <button
                                     type="submit"

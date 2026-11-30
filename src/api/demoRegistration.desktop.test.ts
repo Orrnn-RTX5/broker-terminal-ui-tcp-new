@@ -111,11 +111,11 @@ describe('desktop demo registration through the broker Manager', () => {
     expect(authV2Api.login).not.toHaveBeenCalled();
   });
 
-  it('names the created login when the following login fails', async () => {
+  it('names the created login but drops a credential echoed by the following login error', async () => {
     vi.mocked(apiClient.post).mockResolvedValue({ login: 300125 });
-    vi.mocked(authV2Api.login).mockRejectedValue(new Error('Invalid credentials'));
+    vi.mocked(authV2Api.login).mockRejectedValue(new Error(`Rejected ${input.password}`));
     await expect(registerDesktopBrokerDemoAccount(input, target)).rejects.toThrow(
-      'Demo account 300125 was created, but logging in to it failed (Invalid credentials). Log in with account 300125',
+      'Demo account 300125 was created, but logging in to it failed. Log in with account 300125 and the password you chose.',
     );
   });
 

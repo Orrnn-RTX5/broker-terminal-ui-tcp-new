@@ -8,7 +8,7 @@ import { getActiveChartSource } from './activeChartSource';
 import i18n from '../i18n';
 import { translateUi as tr } from '../hooks/useUiTranslation';
 import { getAccessToken, getServerUrl } from './brokerSession';
-import { isConfiguredBrokerEndpoint } from '../config/backendTarget.js';
+import { brokerBearerHeaders } from '../api/brokerRequestGuard';
 import { toLocalDevProxyUrl } from '../config/localDevProxy';
 
 export type PageSize = 'A4' | 'Letter' | 'Legal' | 'A3';
@@ -226,10 +226,10 @@ class ChartPrinterService {
     try {
       const endpoint = `${getServerUrl()}/api/accounts/${encodeURIComponent(accountScope)}/print-preferences`;
       const token = getAccessToken();
-      if (!token || !isConfiguredBrokerEndpoint(endpoint)) return { ...fallback };
+      if (!token) return { ...fallback };
       const response = await fetch(
         toLocalDevProxyUrl(endpoint),
-        { redirect: 'error', headers: { Authorization: `Bearer ${token}` } },
+        { redirect: 'error', headers: brokerBearerHeaders(toLocalDevProxyUrl(endpoint), token) },
       );
       if (response.ok) {
         const prefs = this.normalizePreferences(await response.json(), fallback);
@@ -261,13 +261,13 @@ class ChartPrinterService {
     try {
       const endpoint = `${getServerUrl()}/api/accounts/${encodeURIComponent(accountScope)}/print-preferences`;
       const token = getAccessToken();
-      if (!token || !isConfiguredBrokerEndpoint(endpoint)) return { local, remote: false };
+      if (!token) return { local, remote: false };
       const response = await fetch(
         toLocalDevProxyUrl(endpoint),
         {
           method: 'POST',
           redirect: 'error',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          headers: { 'Content-Type': 'application/json', ...brokerBearerHeaders(toLocalDevProxyUrl(endpoint), token) },
           body: JSON.stringify(normalizedPreferences),
         },
       );

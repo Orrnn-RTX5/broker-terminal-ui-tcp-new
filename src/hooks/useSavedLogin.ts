@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { forgetSavedLogin, loadSavedLogin, saveLogin, savedLoginScopeKey, supportsSavedLogins, type SavedLoginScope } from '../services/savedLogins';
-import { getCachedAccountSession } from '../services/accountSessionCache';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { consumeLegacyPasswordReentryNotice, migrateLegacyAccountSessionPasswords } from '../services/accountSessionCache';
+import { captureBrokerLoginOperation } from '../services/desktopBrokerRouting';
+import { forgetSavedLogin, hasLegacySavedLogin, loadSavedLogin, prepareSavedLoginWrite, readSavedLoginRevision, removeLegacySavedLogins, runAtSavedLoginRevision, SavedLoginOpenError, savedLoginScopeKey, subscribeToSavedLoginRevision, supportsSavedLogins, type SavedLoginScope } from '../services/savedLogins';
 
 export interface UseSavedLoginOptions {
   /** When false, an empty login stays blank instead of restoring the last-used saved account. */
   restoreEmptyLogin?: boolean;
+  isScopeCurrent?: () => boolean;
 }
 
 export function useSavedLogin(
@@ -15,95 +17,218 @@ export function useSavedLogin(
 ) {
   const restoreEmptyLogin = options.restoreEmptyLogin !== false;
   const [login, updateLogin] = useState(initialLogin);
-  const [password, updatePassword] = useState('');
+  const [credential, updatePassword] = useState<{ value: string; owner: string; revision?: string; enteredManually?: boolean } | null>(null);
   const [savePassword, updateSavePassword] = useState(false);
+  const consentRevision = useRef<Promise<string> | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
+  const [reentryNoticeOwner, setReentryNoticeOwner] = useState('');
   const available = supportsSavedLogins();
   const edits = useRef(0);
-  const restored = useRef(false);
+  const restoreGeneration = useRef(0);
+  const pendingOperation = useRef<{ controller: AbortController; usesAutofill: boolean } | null>(null);
+  const cancelCredentialOperation = useCallback(() => pendingOperation.current?.controller.abort(), []);
+  const invalidateVaultForm = useCallback(() => {
+    if (pendingOperation.current?.usesAutofill) pendingOperation.current.controller.abort();
+    restoreGeneration.current += 1;
+    consentRevision.current = null;
+    updatePassword(current => current?.revision === undefined ? current : null);
+    updateSavePassword(false);
+    setRestoring(false);
+  }, []);
   const userEditedLogin = useRef(false);
-  const previousScope = useRef('');
-  const scopeKey = scope?.serverUrl ? savedLoginScopeKey(scope) : '';
+  let scopeKey = '';
+  try {
+    if (scope?.brokerId && scope.serverUrl) scopeKey = savedLoginScopeKey(scope);
+  } catch {
+    // The selected server is still unverified.
+  }
+  const owner = JSON.stringify([open, initialLogin, scopeKey, login.trim()]);
+  const password = credential?.owner === owner ? credential.value : '';
+  const passwordRevision = credential?.owner === owner ? credential.revision : undefined;
+  const renderedOwner = useRef(owner);
+  const currentScopeCheck = useRef(options.isScopeCurrent);
+  const initialInputs = JSON.stringify([open, initialLogin, scopeKey]);
+  useLayoutEffect(() => {
+    currentScopeCheck.current = options.isScopeCurrent;
+  }, [options.isScopeCurrent]);
+  useLayoutEffect(() => {
+    renderedOwner.current = owner;
+    return cancelCredentialOperation;
+  }, [cancelCredentialOperation, owner]);
+
+  const previousInputs = useRef(initialInputs);
+  useLayoutEffect(() => {
+    if (previousInputs.current === initialInputs) return;
+    previousInputs.current = initialInputs;
+    edits.current += 1;
+    consentRevision.current = null;
+    updatePassword(null);
+    updateSavePassword(false);
+    setReentryNoticeOwner('');
+  }, [initialInputs]);
 
   useEffect(() => {
     edits.current += 1;
+    consentRevision.current = null;
     userEditedLogin.current = false;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- resets form credentials and edit guards synchronously when dialog open, initialLogin, or restoreEmptyLogin inputs change before the restore effect runs
     updateLogin(initialLogin);
-    updatePassword('');
+    updatePassword(null);
     updateSavePassword(false);
     setStorageError(null);
-    restored.current = false;
   }, [open, initialLogin, restoreEmptyLogin]);
 
   useEffect(() => {
+    if (open) return subscribeToSavedLoginRevision(invalidateVaultForm);
+  }, [open, invalidateVaultForm]);
+
+  useEffect(() => {
     let cancelled = false;
-    if (previousScope.current && previousScope.current.toLowerCase() !== scopeKey.toLowerCase()) {
-      edits.current += 1;
-      updatePassword('');
-      updateSavePassword(false);
-      restored.current = false;
-    }
-    previousScope.current = scopeKey;
-    if (!open || !scopeKey || !available || (!login.trim() && (!restoreEmptyLogin || userEditedLogin.current))) {
+    const account = login.trim();
+    if (!open || !scopeKey || (!account && (!available || !restoreEmptyLogin || userEditedLogin.current))) {
       setRestoring(false);
       return;
     }
     const version = edits.current;
+    const generation = restoreGeneration.current;
+    const isRestoreCurrent = () => !cancelled && edits.current === version && restoreGeneration.current === generation
+      && currentScopeCheck.current?.() !== false;
     setRestoring(true);
-    const [brokerId, serverUrl] = JSON.parse(scopeKey) as [string, string];
-    void loadSavedLogin({ brokerId, serverUrl }, login).then(saved => {
-      if (cancelled || edits.current !== version) return;
-      if (saved) {
+    const [brokerId, serverUrl, routing] = JSON.parse(scopeKey) as [string, string, Omit<SavedLoginScope, 'brokerId' | 'serverUrl'>?];
+    void migrateLegacyAccountSessionPasswords().then(async () => {
+      if (!isRestoreCurrent() || !available) return null;
+      const revision = await readSavedLoginRevision();
+      if (!isRestoreCurrent()) return null;
+      const saved = await loadSavedLogin({ brokerId, serverUrl, ...routing }, login, isRestoreCurrent);
+      return saved && { ...saved, revision };
+    }).then(async saved => {
+      if (!isRestoreCurrent()) return;
+      // The encrypted vault is the only source of a saved password (the session cache holds none).
+      if (saved && (!login.trim() || saved.login === login.trim())) {
+        consumeLegacyPasswordReentryNotice(brokerId, saved.login, true);
         updateLogin(saved.login);
-        updatePassword(saved.password);
+        updatePassword({ value: saved.password, owner: JSON.stringify([open, initialLogin, scopeKey, saved.login]), revision: saved.revision });
+        consentRevision.current = Promise.resolve(saved.revision);
         updateSavePassword(true);
-        restored.current = true;
-        return;
-      }
-      const trimmedLogin = login.trim();
-      if (trimmedLogin) {
-        const cached = getCachedAccountSession({ brokerId, serverUrl, login: trimmedLogin });
-        if (cached?.password) {
-          updatePassword(cached.password);
-          restored.current = true;
+      } else if (account) {
+        if (consumeLegacyPasswordReentryNotice(brokerId, account, false)) {
+          setReentryNoticeOwner(owner);
+          return;
+        }
+        const hasLegacyRecord = await hasLegacySavedLogin(brokerId, account);
+        if (isRestoreCurrent() && consumeLegacyPasswordReentryNotice(brokerId, account, false, hasLegacyRecord)) {
+          setReentryNoticeOwner(owner);
         }
       }
     }).catch(() => {
-      if (!cancelled && edits.current === version) setStorageError('Unable to restore the saved password. Enter it again.');
+      if (isRestoreCurrent()) setStorageError('Unable to restore the saved password. Enter it again.');
     }).finally(() => { if (!cancelled) setRestoring(false); });
     return () => { cancelled = true; };
-  }, [open, scopeKey, login, available, restoreEmptyLogin]);
+  }, [open, scopeKey, login, available, restoreEmptyLogin, initialLogin, owner]);
 
   const setLogin = useCallback((value: string) => {
+    cancelCredentialOperation();
     edits.current += 1;
     userEditedLogin.current = true;
-    restored.current = false;
+    consentRevision.current = null;
     updateSavePassword(false);
+    updatePassword(null);
     updateLogin(value);
     setStorageError(null);
-  }, []);
+    setReentryNoticeOwner('');
+  }, [cancelCredentialOperation]);
   const setPassword = useCallback((value: string) => {
+    cancelCredentialOperation();
     edits.current += 1;
-    restored.current = false;
     setRestoring(false);
-    updatePassword(value);
+    const ownerAtEdit = renderedOwner.current;
+    updatePassword(current => ({
+      value, owner: ownerAtEdit, enteredManually: true, revision: current?.owner === ownerAtEdit ? current.revision : undefined,
+    }));
     setStorageError(null);
-  }, []);
+  }, [cancelCredentialOperation]);
   const setSavePassword = (value: boolean) => {
+    cancelCredentialOperation();
     edits.current += 1;
     const version = edits.current;
+    const revision = value && available
+      ? (passwordRevision === undefined ? readSavedLoginRevision() : Promise.resolve(passwordRevision))
+      : null;
+    consentRevision.current = revision;
+    void revision?.catch(() => undefined);
     updateSavePassword(value);
     setStorageError(null);
-    if (!value && scope) void forgetSavedLogin(scope, login).catch(() => {
+    if (!value && scope) void forgetSavedLogin(scope, login, true).catch(() => {
       if (edits.current === version) setStorageError('Unable to remove the saved password. Try again.');
     });
   };
-  const persistPassword = async (submitScope: SavedLoginScope, account: string, secret: string) => {
-    if (!available) return;
-    if (savePassword) await saveLogin(submitScope, account, secret);
-    else if (restored.current) await forgetSavedLogin(submitScope, account);
+  const preparePasswordPersistence = (submitScope: SavedLoginScope, account: string, allowSave = true) => {
+    const revision = consentRevision.current;
+    const enteredManually = credential?.owner === owner && credential.enteredManually === true;
+    const optedIn = allowSave && savePassword;
+    const write = optedIn && available && revision && submitScope.serverUrl && savedLoginScopeKey(submitScope) === scopeKey
+      ? prepareSavedLoginWrite(submitScope, account, false, !/^\d+$/.test(account), revision, enteredManually)
+      : undefined;
+    return async (password: string, canonicalLogin: string, stillCurrent: () => boolean) => {
+      if (!optedIn) {
+        if (enteredManually && stillCurrent()) return (isCommitCurrent: () => boolean) =>
+          removeLegacySavedLogins(submitScope.brokerId, canonicalLogin, isCommitCurrent).catch(() => undefined);
+        return;
+      }
+      if (!available && stillCurrent()) throw new SavedLoginOpenError('Saved password storage is unavailable.');
+      const hasLegacy = enteredManually && await hasLegacySavedLogin(submitScope.brokerId, canonicalLogin).catch(() => false);
+      if (!stillCurrent()) return;
+      if (!hasLegacy) {
+        await write?.(password, canonicalLogin, stillCurrent);
+        return;
+      }
+      // Legacy entries are retired only after login preparation succeeds.
+      return async (isCommitCurrent: () => boolean) => {
+        if (write) await write(password, canonicalLogin, isCommitCurrent);
+        else throw new Error('The old saved password could not be replaced.');
+      };
+    };
   };
-  return { login, password, setLogin, setPassword, savePassword, setSavePassword, available, restoring, storageError, persistPassword };
+  const captureCredentialGuard = (usesPassword = true) => {
+    cancelCredentialOperation();
+    const form = new AbortController();
+    const revisionAtCapture = usesPassword ? passwordRevision : undefined;
+    pendingOperation.current = { controller: form, usesAutofill: revisionAtCapture !== undefined };
+    const operation = captureBrokerLoginOperation();
+    const version = edits.current;
+    const isFormCurrent = () => !form.signal.aborted && open && renderedOwner.current === owner && edits.current === version;
+    const isCurrent = () => isFormCurrent() && operation.isCurrent();
+    return {
+      isFormCurrent,
+      isCurrent,
+      validateSavedPassword: revisionAtCapture === undefined ? undefined : async (submitScope: SavedLoginScope, isScopeCurrent = () => true) => {
+        if (!submitScope.serverUrl || savedLoginScopeKey(submitScope) !== scopeKey) {
+          if (isFormCurrent()) invalidateVaultForm();
+          return false;
+        }
+        const revision = await readSavedLoginRevision();
+        if (revision === revisionAtCapture && isScopeCurrent()) return isCurrent();
+        if (isFormCurrent()) invalidateVaultForm();
+        return false;
+      },
+      commitSavedPassword: revisionAtCapture === undefined ? undefined : async (isCommitCurrent: () => boolean, commit: () => void) => {
+        const applied = await runAtSavedLoginRevision(revisionAtCapture, () => {
+          if (!isCommitCurrent()) return false;
+          commit();
+          return true;
+        });
+        if (!applied && isFormCurrent()) invalidateVaultForm();
+        return applied;
+      },
+      retryDesktopRoute: async () => isFormCurrent() && await operation.retryDesktopRoute() && isFormCurrent(),
+      signal: AbortSignal.any([form.signal, operation.signal]),
+      dispose: () => {
+        operation.dispose();
+        if (pendingOperation.current?.controller === form) pendingOperation.current = null;
+      },
+    };
+  };
+  const needsPasswordReentry = reentryNoticeOwner === owner;
+  return { login, password, captureCredentialGuard, cancelCredentialOperation, setLogin, setPassword, savePassword, setSavePassword, available, restoring, storageError, needsPasswordReentry, preparePasswordPersistence };
 }

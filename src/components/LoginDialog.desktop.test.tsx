@@ -5,9 +5,13 @@ import { LoginDialog } from './LoginDialog';
 const runtime = vi.hoisted(() => ({ login: vi.fn(), persist: vi.fn() }));
 vi.mock('../hooks/useUiTranslation', () => ({ useUiTranslation: () => (text: string) => text }));
 vi.mock('../api/trade', () => ({ authV2Api: { login: runtime.login } }));
-vi.mock('../services/brokerSession', () => ({ persistBrokerSessionDiscovery: runtime.persist }));
+vi.mock('../services/brokerSession', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/brokerSession')>(),
+  persistBrokerSessionDiscovery: runtime.persist,
+}));
 vi.mock('../store/useAppStore', () => ({ useAppStore: { getState: () => ({ accountId: '' }) } }));
-vi.mock('../config/api', () => ({
+vi.mock('../config/api', async importOriginal => ({
+  ...await importOriginal<typeof import('../config/api')>(),
   BROKER_DISCOVERY_URL: 'https://directory.test',
   normalizeBrokerServerUrl: (url: string) => url,
   toLocalDevProxyUrl: (url: string) => url,

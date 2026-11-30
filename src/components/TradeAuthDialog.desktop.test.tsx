@@ -192,11 +192,11 @@ describe('desktop trading authentication', () => {
     await waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith('200001'));
     expect(mocks.login).toHaveBeenCalledWith(
       { username: '200001', password: 'test-password', broker_id: 'achiever' },
-      { baseUrl: 'https://achiever.test/api/v2', skipDynamicUrl: true, persistSession: false },
+      expect.objectContaining({ baseUrl: 'https://achiever.test/api/v2', skipDynamicUrl: true, persistSession: false, signal: expect.any(AbortSignal) }),
     );
     expect(mocks.persist).toHaveBeenLastCalledWith(expect.objectContaining({
       broker_id: 'achiever', server_url: 'https://achiever.test', access_token: 'desktop-test-token',
-    }), { notifySessionChange: false });
+    }), { notifySessionChange: false, notifyAuthTokenUpdate: false });
     expect(mocks.setAuthenticated).toHaveBeenCalledExactlyOnceWith(
       true, '200001', 'desktop-test-token', undefined, undefined,
       expect.objectContaining({ login: 200001, server: 'Achiever Financials', isLive: true }),
@@ -306,7 +306,7 @@ describe('desktop demo account from the trade login', () => {
     await waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith('300001'));
     expect(fetchMock).toHaveBeenCalledWith('/api/tcp-client/status', { cache: 'no-store' });
     expect(registerDesktopBrokerDemoAccount).toHaveBeenCalledExactlyOnceWith(
-      { name: 'Demo User', email: 'demo@example.com', password: 'Password1', phone: '+44 20 7946 0000' }, { brokerId: 'Nexa', serverUrl: 'http://127.0.0.1:18504' },
+      { name: 'Demo User', email: 'demo@example.com', password: 'Password1', phone: '+44 20 7946 0000' }, { brokerId: 'Nexa', serverUrl: 'http://127.0.0.1:18504', tcpAddr: '10.0.0.2:4443' }, expect.any(AbortSignal),
     );
     const routing = {
       broker_id: 'Nexa', broker_name: 'Nexa', tcp_addr: '10.0.0.2:4443',
@@ -377,8 +377,7 @@ describe('desktop demo account from the trade login', () => {
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Demo account 300009 was created');
     expect(alert).toHaveTextContent('you were not logged in');
-    // The request went to the shared local address, so the message names both possible brokers.
-    expect(alert).toHaveTextContent('at Nexa or at the broker server you switched to');
+    expect(alert).toHaveTextContent('Log in at Nexa');
     expect(mocks.persist).not.toHaveBeenCalled();
     expect(mocks.setToken).not.toHaveBeenCalled();
     expect(mocks.setAuthenticated).not.toHaveBeenCalled();
@@ -438,7 +437,7 @@ describe('desktop demo account from the trade login', () => {
 
     await waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith('300003'));
     expect(registerDesktopBrokerDemoAccount).toHaveBeenCalledExactlyOnceWith(
-      { name: 'Demo User', email: 'demo@example.com', password: 'Password1', phone: '+44 20 7946 0000', accountMode: 'netting' }, { brokerId: 'Nexa', serverUrl: 'http://127.0.0.1:18504' },
+      { name: 'Demo User', email: 'demo@example.com', password: 'Password1', phone: '+44 20 7946 0000', accountMode: 'netting' }, { brokerId: 'Nexa', serverUrl: 'http://127.0.0.1:18504', tcpAddr: '10.0.0.2:4443' }, expect.any(AbortSignal),
     );
   });
 

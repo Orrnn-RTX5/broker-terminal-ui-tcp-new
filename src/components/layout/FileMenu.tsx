@@ -72,6 +72,7 @@ export interface FileMenuProps {
     brokerLogoUrl?: string;
     brokerServerUrl?: string;
     onLogout?: () => void;
+    onLogoutAll?: () => void;
     onDialogOpenChange?: (open: boolean) => void;
     onInteractPin?: () => void;
     onExit?: () => void;
@@ -116,6 +117,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
     brokerLogoUrl,
     brokerServerUrl,
     onLogout,
+    onLogoutAll,
     onDialogOpenChange,
     onInteractPin,
     onExit,
@@ -663,6 +665,19 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                 </button>
                             )}
                         </div>
+                        {onLogoutAll && (
+                            <button
+                                type="button"
+                                role="menuitem"
+                                data-file-menu-item="logout-all"
+                                onMouseEnter={closeFileSubmenus}
+                                onClick={onLogoutAll}
+                                className="mx-1 flex min-h-[30px] items-center gap-3 rounded-sm px-2 py-1.5 text-left text-[14px] text-rose-400 hover:bg-[#2a2e39] [.rtx-advanced-view_&]:text-[#b42318] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6]"
+                            >
+                                <Icon name="log-out" size="sm" />
+                                <span>{tr('Log out and forget saved passwords')}</span>
+                            </button>
+                        )}
                         <div className="rtx-menu-divider" role="separator"></div>
                     </>
                 )}

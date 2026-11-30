@@ -1,3 +1,4 @@
+import { clearCachedAccountSessions } from './accountSessionCache';
 /**
  * Shared Broker + Session Inputs (Section 1 of WebSocket Flow)
  *
@@ -21,13 +22,15 @@ import {
   getPublicWsTarget,
   getRuntimeConfiguredBrokerId,
   getRuntimeBrokerConfiguration,
-  isConfiguredBrokerEndpoint,
   isDesktopBackendTarget,
   normalizeBrokerInfoForTarget,
 } from '../config/backendTarget.js';
 import { isCleartextDowngradeAllowedHost } from '../config/urlSecurity';
 import { brokerDisplayName, isBrokerName } from './brokerDisplayName';
 import { normalizeBrokerThemeColor } from './brokerThemeColor';
+import {
+  CONFIGURED_WEB_SESSION_KEY, checkWebCredentialDeployment, createWebCredentialDeployment, normalizeConfiguredHttpBase,
+} from './webCredentialDeployment';
 
 export type SessionChangeReason =
   | 'token_rotation'
@@ -51,38 +54,52 @@ const emitAuthTokenUpdated = (): void => {
 // parsing, and `.join('|')` allocations on every sub-millisecond order click.
 
 const COMMITTED_SESSION_SCOPE_STORAGE_KEY = 'rtx_committed_broker_account_scope_v1';
+const NATIVE_CREDENTIAL_TARGET_KEY = 'rtx_native_credential_target_v1';
 const IS_VITEST_ENV = import.meta.env?.MODE === 'test';
+
+const ROUTING_STORAGE_KEYS = new Set(['broker_id', 'rtx_broker_id', 'server_url', 'backend_url',
+  'market_api_url', 'rtx_broker_server', 'ws_url', 'feed_url', 'api_base_url', 'account_login']);
 
 const HOT_CACHE_WATCHED_STORAGE_KEYS = new Set<string>([
   'auth_token',
   'refresh_token',
+  'token_expires_at',
   'broker_id',
   'rtx_broker_id',
   'server_url',
   'backend_url',
   'market_api_url',
   'rtx_broker_server',
+  CONFIGURED_WEB_SESSION_KEY,
   COMMITTED_SESSION_SCOPE_STORAGE_KEY,
+  NATIVE_CREDENTIAL_TARGET_KEY,
 ]);
+
+const notifyRoutingChanged = (): void => {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('rtx5:broker-routing-changed'));
+};
+
+const readNativeCredentialTarget = (): { brokerId: string; tcpAddr: string } | null => {
+  if (typeof window === 'undefined') return null;
+  const runtime = window as Window & {
+    __RTX5_RUNTIME_CONFIG__?: Record<string, unknown>;
+    __RTX_RUNTIME_CONFIG__?: Record<string, unknown>;
+  };
+  const config = runtime.__RTX5_RUNTIME_CONFIG__ || runtime.__RTX_RUNTIME_CONFIG__;
+  const brokerId = String(config?.BROKER_ID ?? '');
+  const tcpAddr = String(config?.TCP_SERVER_ADDR ?? '');
+  return tcpAddr ? { brokerId, tcpAddr } : null;
+};
+
+const invalidateInteractiveLogin = (): void => {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('rtx5:login-owner-changed'));
+};
 
 let hotAuthCacheValid = false;
 let hotCachedCredentialsBound = false;
 let hotCachedAccessToken: string | null = null;
 let hotCachedRefreshToken: string | null = null;
-let hotCachedRuntimeCfgRef: unknown = undefined;
-let hotCachedRtx5RuntimeCfgRef: unknown = undefined;
 let legacyCommittedScopeStorageChecked = false;
-
-const readRuntimeConfigRefs = (): { rtxCfg: unknown; rtx5Cfg: unknown } => {
-  if (typeof window === 'undefined') {
-    return { rtxCfg: undefined, rtx5Cfg: undefined };
-  }
-  const w = window as unknown as Record<string, unknown>;
-  return {
-    rtxCfg: w.__RTX_RUNTIME_CONFIG__ ?? w.RUNTIME_CONFIG ?? w.__RUNTIME_CONFIG__,
-    rtx5Cfg: w.__RTX5_RUNTIME_CONFIG__,
-  };
-};
 
 const canUseHotAuthCache = (): boolean => {
   if (typeof window === 'undefined') return false;
@@ -119,7 +136,8 @@ const installStorageMutationHooks = (): void => {
         if (HOT_CACHE_WATCHED_STORAGE_KEYS.has(normalizedKey)) {
           invalidateBrokerSessionHotCache(normalizedKey === COMMITTED_SESSION_SCOPE_STORAGE_KEY);
         }
-        return origSetItem.call(this, key, value);
+        origSetItem.call(this, key, value);
+        if (HOT_CACHE_WATCHED_STORAGE_KEYS.has(normalizedKey) || ROUTING_STORAGE_KEYS.has(normalizedKey)) notifyRoutingChanged();
       };
     }
 
@@ -129,14 +147,16 @@ const installStorageMutationHooks = (): void => {
         if (HOT_CACHE_WATCHED_STORAGE_KEYS.has(normalizedKey)) {
           invalidateBrokerSessionHotCache(normalizedKey === COMMITTED_SESSION_SCOPE_STORAGE_KEY);
         }
-        return origRemoveItem.call(this, key);
+        origRemoveItem.call(this, key);
+        if (HOT_CACHE_WATCHED_STORAGE_KEYS.has(normalizedKey) || ROUTING_STORAGE_KEYS.has(normalizedKey)) notifyRoutingChanged();
       };
     }
 
     if (typeof origClear === 'function') {
       proto.clear = function patchedClear(this: Storage): void {
         invalidateBrokerSessionHotCache(true);
-        return origClear.call(this);
+        origClear.call(this);
+        notifyRoutingChanged();
       };
     }
 
@@ -154,8 +174,16 @@ const installStorageMutationHooks = (): void => {
     if (!event.key || HOT_CACHE_WATCHED_STORAGE_KEYS.has(event.key)) {
       invalidateBrokerSessionHotCache(!event.key || event.key === COMMITTED_SESSION_SCOPE_STORAGE_KEY);
     }
+    if (!event.key || HOT_CACHE_WATCHED_STORAGE_KEYS.has(event.key) || ROUTING_STORAGE_KEYS.has(event.key)) notifyRoutingChanged();
+    if (!event.key || ROUTING_STORAGE_KEYS.has(event.key) || event.key === 'auth_token') invalidateInteractiveLogin();
   });
   window.addEventListener('auth:token-updated', () => {
+    invalidateBrokerSessionHotCache();
+  });
+  window.addEventListener('rtx5:native-route-acknowledged', () => {
+    invalidateBrokerSessionHotCache();
+  });
+  window.addEventListener('rtx5:broker-routing-changed', () => {
     invalidateBrokerSessionHotCache();
   });
 };
@@ -214,19 +242,23 @@ const computeCommittedScopeKey = (scope: CommittedBrokerAccountSessionScope): st
   `${scope.authenticated ? 'authenticated' : 'anonymous'}|${scope.accountId || ''}|${scope.brokerId}|${scope.serverUrl}`;
 
 const committedSessionScopeListeners = new Set<CommittedSessionScopeCallback>();
-let committedBrokerAccountSessionScope: CommittedBrokerAccountSessionScope = {
+let committedBrokerAccountSessionScope: CommittedBrokerAccountSessionScope = Object.freeze({
   authenticated: false,
   accountId: null,
   brokerId: '',
   serverUrl: '',
-};
+});
 let committedBrokerAccountSessionScopeKey: string = computeCommittedScopeKey(committedBrokerAccountSessionScope);
+let committedBrokerAccountSessionGeneration = 0;
+
+export const getCommittedBrokerAccountSessionGeneration = (): number => committedBrokerAccountSessionGeneration;
 
 const normalizeCommittedScopeText = (value: unknown): string =>
   String(value ?? '').trim();
 
 const normalizeCommittedServerUrl = (value: unknown): string => {
   const raw = String(value ?? '').trim().replace(/\/+$/, '');
+  if (!raw) return '';
   try {
     const url = new URL(raw);
     return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
@@ -247,12 +279,12 @@ export const createCommittedBrokerAccountSessionScope = (
 ): CommittedBrokerAccountSessionScope => {
   const authenticated = Boolean(input.authenticated);
   const accountId = authenticated ? String(input.accountId ?? '').trim() || null : null;
-  return {
+  return Object.freeze({
     authenticated,
     accountId,
     brokerId: normalizeCommittedScopeText(input.brokerId ?? readCurrentBrokerId()),
     serverUrl: normalizeCommittedServerUrl(input.serverUrl ?? getServerUrl()),
-  };
+  });
 };
 
 export const getCommittedBrokerAccountSessionScope = (): CommittedBrokerAccountSessionScope => {
@@ -267,8 +299,10 @@ export const getCommittedBrokerAccountSessionScope = (): CommittedBrokerAccountS
     }
   }
   if (!committedBrokerAccountSessionScope.authenticated && !committedBrokerAccountSessionScope.brokerId) {
-    const initial = createCommittedBrokerAccountSessionScope({ authenticated: false, accountId: null });
-    if (initial.brokerId || initial.serverUrl) {
+    const brokerId = readCurrentBrokerId();
+    const serverUrl = normalizeCommittedServerUrl(getServerUrl());
+    if (brokerId || serverUrl) {
+      const initial = Object.freeze({ authenticated: false, accountId: null, brokerId, serverUrl });
       committedBrokerAccountSessionScope = initial;
       committedBrokerAccountSessionScopeKey = computeCommittedScopeKey(initial);
     }
@@ -295,8 +329,11 @@ export const commitBrokerAccountSessionScope = (
     return previous;
   }
 
+  committedBrokerAccountSessionGeneration += 1;
   committedBrokerAccountSessionScope = next;
   committedBrokerAccountSessionScopeKey = nextKey;
+  invalidateInteractiveLogin();
+  notifyRoutingChanged();
   committedSessionScopeListeners.forEach(listener => {
     try { listener(next); } catch (error) { console.error('[BrokerSession] committed scope listener error:', error); }
   });
@@ -443,6 +480,8 @@ export function onSessionChange(cb: SessionChangeCallback): () => void {
 
 export function emitSessionChange(reason: SessionChangeReason): void {
   invalidateBrokerSessionHotCache();
+  if (reason !== 'token_rotation') invalidateInteractiveLogin();
+  notifyRoutingChanged();
   console.log(`[BrokerSession] Session change: ${reason}`);
   sessionChangeListeners.forEach((cb) => {
     try { cb(reason); } catch (e) { console.error('[BrokerSession] listener error:', e); }
@@ -781,7 +820,7 @@ const pickPersistedWsUrl = (
 
 export function persistBrokerSessionDiscovery(
   input: BrokerSessionDiscoveryInput,
-  options: { notifySessionChange?: boolean | 'routing-changes' } = {},
+  options: { notifySessionChange?: boolean | 'routing-changes'; notifyAuthTokenUpdate?: boolean } = {},
 ): void {
   if (typeof window === 'undefined') return;
 
@@ -816,8 +855,13 @@ export function persistBrokerSessionDiscovery(
   const wsCandidateUrl = normalizeOptionalWsUrl(normalizedInput.ws_url);
   const backendUrl = pickPersistedMarketOrigin(backendCandidateUrl, hasToken, hasExplicitValidMarketUrl, currentMarketOrigin, sameBroker);
   const serverUrl = pickPersistedMarketOrigin(serverCandidateUrl, hasToken, hasExplicitValidMarketUrl, currentMarketOrigin, sameBroker);
+  const native = hasToken && isDesktopBackendTarget() ? readNativeCredentialTarget() : null;
+  if (native && (native.brokerId !== brokerId || serverUrl !== window.location.origin)) {
+    throw new Error('The broker session does not match the acknowledged desktop route.');
+  }
   const wsUrl = pickPersistedWsUrl(wsCandidateUrl, hasToken, hasExplicitValidMarketUrl, currentMarketOrigin, sameBroker);
-  const brokerChanged = !sameBroker || hasBrokerServerChanged(serverUrl);
+  const brokerChanged = !sameBroker || hasBrokerServerChanged(serverUrl)
+    || Boolean(native && getLocalStorageItem(NATIVE_CREDENTIAL_TARGET_KEY) !== native.tcpAddr);
   const feedUrl = pickPersistedFeedUrl(
     normalizeOptionalWsUrl(normalizedInput.feed_url || normalizedInput.feed_ws_url),
     wsUrl,
@@ -828,14 +872,15 @@ export function persistBrokerSessionDiscovery(
   const logoUrl = String(normalizedInput.logo_url || '').trim();
   const themeColor = normalizeBrokerThemeColor(normalizedInput.theme_color);
   if (brokerChanged) {
+    clearCachedAccountSessions();
+    // Tokens and the active-session identity belong to the old broker and are cleared. The remembered
+    // login (rtx_saved_username, rtx_last_login) and the saved accounts are kept, as MT5 keeps them.
     [
       'auth_token',
       'refresh_token',
       'token_expires_at',
       'api_base_url',
       'account_login',
-      'rtx_last_login',
-      'rtx_saved_username',
       'feed_broker_id',
       'broker_name',
       'logo_url',
@@ -882,8 +927,11 @@ export function persistBrokerSessionDiscovery(
 
   // Publish credentials only after their broker routing has been committed.
   // Transition listeners must never observe broker B's token at broker A's URL.
-  if (token) setLocalStorageItem('auth_token', token);
-  if (token || brokerChanged) emitAuthTokenUpdated();
+  if (token) {
+    if (native) setLocalStorageItem(NATIVE_CREDENTIAL_TARGET_KEY, native.tcpAddr);
+    setLocalStorageItem('auth_token', token);
+  }
+  if ((token || brokerChanged) && options.notifyAuthTokenUpdate !== false) emitAuthTokenUpdated();
   // Login callers commit account identity and tokens together in the store.
   // Let that commit publish the transition once, with the complete identity,
   // instead of resetting market connections here and again at the store commit.
@@ -933,13 +981,23 @@ const computeCredentialsAreBoundToDeployment = (): boolean => {
     } catch {
       return false;
     }
-    // Desktop discovery may use an identity alias accepted by its backend.
-    // Existing transport/backend authorization retains that selected contract.
+    const native = readNativeCredentialTarget();
+    if (native) {
+      return brokerId === native.brokerId && server === window.location.origin
+        && getLocalStorageItem(NATIVE_CREDENTIAL_TARGET_KEY) === native.tcpAddr;
+    }
     return true;
   }
   const config = getRuntimeBrokerConfiguration();
   if (!config.valid || !config.brokerId || !config.apiHost) return false;
-  if (brokerId !== config.brokerId || !isConfiguredBrokerEndpoint(server, 'http')) return false;
+  const deployment = createWebCredentialDeployment(config);
+  if (brokerId !== deployment.brokerId || normalizeConfiguredHttpBase(server) !== deployment.backendUrl) return false;
+  const fingerprint = checkWebCredentialDeployment(getLocalStorageItem(CONFIGURED_WEB_SESSION_KEY), deployment);
+  if (!fingerprint.matches) return false;
+  const storedMarketUrls = [getLocalStorageItem('market_api_url'), getSessionStorageItem('market_api_url')]
+    .filter(value => value !== null);
+  if (storedMarketUrls.some(value => normalizeConfiguredHttpBase(value) !== deployment.marketApiUrl)
+    || (!fingerprint.complete && !storedMarketUrls.length && deployment.externalApiUrl !== deployment.backendUrl)) return false;
   const tokens = [
     getLocalStorageItem('auth_token') || getSessionStorageItem('auth_token'),
     getLocalStorageItem('refresh_token') || getSessionStorageItem('refresh_token'),
@@ -959,11 +1017,8 @@ const computeCredentialsAreBoundToDeployment = (): boolean => {
 };
 
 const ensureHotAuthCacheFresh = (): boolean => {
+  if (hotAuthCacheValid) return true;
   if (!canUseHotAuthCache()) return false;
-  const { rtxCfg, rtx5Cfg } = readRuntimeConfigRefs();
-  if (hotAuthCacheValid && rtxCfg === hotCachedRuntimeCfgRef && rtx5Cfg === hotCachedRtx5RuntimeCfgRef) {
-    return true;
-  }
   const bound = computeCredentialsAreBoundToDeployment();
   hotCachedCredentialsBound = bound;
   hotCachedAccessToken = bound
@@ -972,19 +1027,16 @@ const ensureHotAuthCacheFresh = (): boolean => {
   hotCachedRefreshToken = bound
     ? (getLocalStorageItem('refresh_token') || getSessionStorageItem('refresh_token') || null)
     : null;
-  hotCachedRuntimeCfgRef = rtxCfg;
-  hotCachedRtx5RuntimeCfgRef = rtx5Cfg;
   hotAuthCacheValid = true;
   return true;
 };
 
 /** Step 3 — Access token stored after successful login. */
 export function getAccessToken(): string | null {
-  if (typeof window === 'undefined') return null;
   if (ensureHotAuthCacheFresh()) {
     return hotCachedAccessToken;
   }
-  if (!computeCredentialsAreBoundToDeployment()) return null;
+  if (typeof window === 'undefined' || !computeCredentialsAreBoundToDeployment()) return null;
   return getLocalStorageItem('auth_token') || getSessionStorageItem('auth_token') || null;
 }
 
@@ -995,6 +1047,17 @@ export function credentialsAreBoundToDeployment(): boolean {
   }
   return computeCredentialsAreBoundToDeployment();
 }
+
+/** Resolve password ownership separately from the primary token-cache scope. */
+export const getCommittedPasswordServerUrl = (scope: CommittedBrokerAccountSessionScope): string => {
+  if (!scope.authenticated || !scope.brokerId || !scope.serverUrl) return '';
+  const current = createCommittedBrokerAccountSessionScope({ authenticated: true, accountId: scope.accountId });
+  if (scope.brokerId !== current.brokerId || scope.serverUrl !== current.serverUrl) return '';
+  if (isDesktopBackendTarget()) return scope.serverUrl;
+  const config = getRuntimeBrokerConfiguration();
+  return config.valid && scope.brokerId === config.brokerId && scope.serverUrl === config.apiHost
+    && computeCredentialsAreBoundToDeployment() ? config.apiHostExt : '';
+};
 
 export function getRefreshToken(): string | null {
   if (typeof window === 'undefined') return null;

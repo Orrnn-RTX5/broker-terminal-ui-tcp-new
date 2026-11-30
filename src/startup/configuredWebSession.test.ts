@@ -9,12 +9,15 @@ const runtimeWindow = window as Window & {
 };
 const TEST_URL = 'https://fxtrustbrokerbackend.orrnn.com';
 const ACHIEVER_URL = 'https://service.achieverfinancials.com';
-const configure = (brokerId = 'achiever-financials', apiUrl = ACHIEVER_URL) => {
-  runtimeWindow.__RTX_RUNTIME_CONFIG__ = { BACKEND_TARGET: 'web', BROKER_ID: brokerId, API_HOST: apiUrl, WS_HOST: apiUrl.replace(/^https:/, 'wss:'), DEFAULT_MT5_SERVER: `${brokerId}-Live` };
+const configure = (brokerId = 'achiever-financials', apiUrl = ACHIEVER_URL, externalApiUrl = apiUrl) => {
+  runtimeWindow.__RTX_RUNTIME_CONFIG__ = { BACKEND_TARGET: 'web', BROKER_ID: brokerId, API_HOST: apiUrl,
+    API_HOST_EXT: externalApiUrl, BROKER_ALLOWED_ORIGINS: externalApiUrl,
+    WS_HOST: apiUrl.replace(/^https:/, 'wss:'), DEFAULT_MT5_SERVER: `${brokerId}-Live` };
 };
-const storeSession = (brokerId = 'TEST', backendUrl = TEST_URL) => {
+const storeSession = (brokerId = 'TEST', backendUrl = TEST_URL, marketUrl = backendUrl) => {
   localStorage.setItem('broker_id', brokerId);
   localStorage.setItem('server_url', backendUrl);
+  localStorage.setItem('market_api_url', marketUrl);
   localStorage.setItem('auth_token', 'old-access');
   localStorage.setItem('refresh_token', 'old-refresh');
   localStorage.setItem('rtx_last_login', '200001');
@@ -48,9 +51,12 @@ describe('configured web broker session ownership', () => {
     storeSession();
     localStorage.setItem('feed_url', 'wss://fxtrustbrokerbackend.orrnn.com/ws/feed');
     expect(ensureConfiguredWebSession()).toBe(false);
-    for (const key of ['auth_token', 'refresh_token', 'rtx_saved_username', 'rtx_last_login', 'rtx_last_authenticated_broker_id']) {
+    for (const key of ['auth_token', 'refresh_token', 'rtx_last_authenticated_broker_id']) {
       expect(localStorage.getItem(key)).toBeNull();
     }
+    // The remembered login is not a credential: it stays so the login form remains prefilled.
+    expect(localStorage.getItem('rtx_saved_username')).toBe('200001');
+    expect(localStorage.getItem('rtx_last_login')).toBe('200001');
     expect(localStorage.getItem('feed_broker_id')).toBe('achiever-financials');
     expect(sessionStorage.getItem('auth_token')).toBeNull();
     expect(sessionStorage.getItem('feed_broker_id')).toBeNull();
@@ -59,8 +65,18 @@ describe('configured web broker session ownership', () => {
     expect(localStorage.getItem('feed_url')).toBe('wss://service.achieverfinancials.com/ws/feed');
   });
 
+  it('clears the active-session login identity (account_login) on a deployment change but keeps the remembered login', () => {
+    storeSession();
+    localStorage.setItem('account_login', '200001');
+    expect(ensureConfiguredWebSession()).toBe(false);
+    expect(localStorage.getItem('account_login')).toBeNull();
+    expect(localStorage.getItem('rtx_saved_username')).toBe('200001');
+    expect(localStorage.getItem('rtx_last_login')).toBe('200001');
+  });
+
   it('preserves matching legacy sessions and subsequent same-broker reloads', () => {
     storeSession('achiever-financials', `${ACHIEVER_URL}/`);
+    localStorage.setItem('rtx_broker_server', 'Preferred Server Label');
     expect(ensureConfiguredWebSession()).toBe(true);
     expect(ensureConfiguredWebSession()).toBe(true);
     expect(localStorage.getItem('auth_token')).toBe('old-access');
@@ -103,6 +119,50 @@ describe('configured web broker session ownership', () => {
     expect(localStorage.getItem('auth_token')).toBeNull();
   });
 
+  it('clears both access and refresh tokens when only the configured external API changes', () => {
+    const oldExternal = 'https://previous-ext.example';
+    const newExternal = 'https://next-ext.example';
+    configure('TEST', TEST_URL, oldExternal);
+    storeSession('TEST', TEST_URL, oldExternal);
+    sessionStorage.setItem('refresh_token', 'session-refresh');
+    expect(ensureConfiguredWebSession()).toBe(true);
+    configure('TEST', TEST_URL, newExternal);
+
+    expect(ensureConfiguredWebSession()).toBe(false);
+    for (const area of [localStorage, sessionStorage]) {
+      expect(area.getItem('auth_token')).toBeNull();
+      expect(area.getItem('refresh_token')).toBeNull();
+    }
+    expect(localStorage.getItem('market_api_url')).toBe(newExternal);
+    expect(JSON.parse(localStorage.getItem(CONFIGURED_WEB_SESSION_KEY)!)).toMatchObject({
+      backendUrl: TEST_URL, externalApiUrl: newExternal, marketApiUrl: newExternal,
+    });
+  });
+
+  it.each([undefined, 'https://previous-ext.example'])('rejects a legacy fingerprint without matching market ownership (%s)', (previousMarketUrl) => {
+    const external = 'https://next-ext.example';
+    configure('TEST', TEST_URL, external);
+    storeSession();
+    localStorage.setItem(CONFIGURED_WEB_SESSION_KEY, JSON.stringify({ brokerId: 'TEST', backendUrl: TEST_URL }));
+    if (previousMarketUrl) localStorage.setItem('market_api_url', previousMarketUrl);
+    else localStorage.removeItem('market_api_url');
+
+    expect(ensureConfiguredWebSession()).toBe(false);
+    expect(localStorage.getItem('auth_token')).toBeNull();
+    expect(localStorage.getItem('refresh_token')).toBeNull();
+  });
+
+  it('rejects a conflicting persisted market API even when the deployment fingerprint is current', () => {
+    configure('TEST', TEST_URL);
+    storeSession();
+    expect(ensureConfiguredWebSession()).toBe(true);
+    sessionStorage.setItem('market_api_url', 'https://unexpected-ext.example');
+
+    expect(ensureConfiguredWebSession()).toBe(false);
+    expect(localStorage.getItem('auth_token')).toBeNull();
+    expect(sessionStorage.getItem('market_api_url')).toBeNull();
+  });
+
   it('rejects a changed broker id even when the API host stays the same', () => {
     configure('TEST', TEST_URL);
     storeSession();
@@ -136,7 +196,8 @@ describe('configured web broker session ownership', () => {
     storeSession();
     const savedAccounts = [{ login: 200001, server: 'FX Trust' }];
     localStorage.setItem('trading-app-storage', JSON.stringify({ version: 1, state: {
-      accountId: '200001', isAuthenticated: true, authToken: 'legacy-token', savedAccounts,
+      accountId: '200001', isAuthenticated: true, authToken: 'legacy-token',
+      savedAccounts: [{ ...savedAccounts[0], password: 'legacy-fixture', authSecret: 'legacy-secret-fixture' }],
       timeframe: 'M5', selectedSymbol: 'XAUUSD',
     } }));
     localStorage.setItem('i18nextLng', 'hi');

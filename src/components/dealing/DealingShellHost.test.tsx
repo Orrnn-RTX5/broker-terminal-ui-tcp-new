@@ -15,7 +15,8 @@ const hostHarness = vi.hoisted(() => ({
   sessionListeners: new Set<(reason: SessionChangeReason) => void>(),
 }));
 
-vi.mock('../../services/binaryTcpOrderClient', () => ({
+vi.mock('../../services/binaryTcpOrderClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../services/binaryTcpOrderClient')>(),
   BINARY_ORDER_ENDPOINT: '/__rtx5_binary_order',
   isBinaryTcpOrderEnabled: () => hostHarness.binaryEnabled,
   resolveBinaryOrderEndpoint: () => '/__rtx5_binary_order',

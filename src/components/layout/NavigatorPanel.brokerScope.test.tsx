@@ -1,12 +1,19 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { webcrypto } from 'node:crypto';
+import { IDBFactory } from 'fake-indexeddb';
 import { NavigatorPanel } from './NavigatorPanel';
 import { SAVED_ACCOUNTS_STORAGE_KEY, useAppStore, type SavedAccount } from '../../store/useAppStore';
 import { commitBrokerAccountSessionScope } from '../../services/brokerSession';
-import { clearCachedAccountSessions, rememberAccountSession } from '../../services/accountSessionCache';
+import { clearCachedAccountSessions } from '../../services/accountSessionCache';
+import { saveLogin } from '../../services/savedLogins';
+import * as brokerPasswordRoutes from '../../services/brokerPasswordRoute';
+import { CONFIGURED_WEB_SESSION_KEY, createWebCredentialDeployment } from '../../services/webCredentialDeployment';
 
+const loginMock = vi.hoisted(() => vi.fn());
 vi.mock('../../api/trade', () => ({
+  authV2Api: { login: loginMock },
   brokerV2Api: {
     getServers: vi.fn().mockResolvedValue([]),
     getBrokers: vi.fn().mockResolvedValue({ brokers: [], count: 0 }),
@@ -76,6 +83,8 @@ describe('Navigator authenticated broker account visibility', () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
+    loginMock.mockReset();
     clearCachedAccountSessions();
     useAppStore.setState({ isAuthenticated: false, accountId: null, authToken: null, savedAccounts: [] });
     commitBrokerAccountSessionScope({ authenticated: false, accountId: null, brokerId: '', serverUrl: '' });
@@ -409,7 +418,7 @@ describe('Navigator authenticated broker account visibility', () => {
     expect(screen.queryByText(/Alpha owner/)).not.toBeInTheDocument();
   });
 
-  it('keeps saved Favorites available for interactive login after logout and hides the Accounts list', async () => {
+  it('keeps saved Favorites and the saved account list available after logout (other-deployment accounts marked, not hidden)', async () => {
     const accounts = [saved('Alpha owner', brokerA.server), saved('Beta owner', brokerB.server)];
     authenticate(brokerA, accounts);
     const persisted = localStorage.getItem(SAVED_ACCOUNTS_STORAGE_KEY);
@@ -420,8 +429,8 @@ describe('Navigator authenticated broker account visibility', () => {
     });
 
     expect(screen.getByText('Click to login...')).toBeInTheDocument();
-    expect(screen.queryByText('200003: Alpha owner')).not.toBeInTheDocument();
-    expect(screen.queryByText('200003: Beta owner')).not.toBeInTheDocument();
+    expect(screen.getByText('200003: Alpha owner')).toBeInTheDocument();
+    expect(screen.getByText('200003: Beta owner')).toBeInTheDocument();
     expect(favorites().getByText(/Alpha owner/)).toBeInTheDocument();
     fireEvent.click(favorites().getByText(/Beta owner/));
     expect(await screen.findByRole('dialog', { name: 'Account login' })).toHaveTextContent('200003 Beta-Live');
@@ -429,28 +438,79 @@ describe('Navigator authenticated broker account visibility', () => {
     expect(localStorage.getItem(SAVED_ACCOUNTS_STORAGE_KEY)).toBe(persisted);
   });
 
-  it('opens interactive login instead of installing a cached token when expiresAt was omitted and silent login is skipped', async () => {
+  it('opens interactive login even when a legacy cache contains an unexpired token', async () => {
     authenticate(brokerA, [saved('Alpha owner', brokerA.server), saved('Alpha other', brokerA.server, 200004)]);
-    rememberAccountSession({
-      brokerId: brokerA.id,
-      serverUrl: brokerA.url,
-      login: 200004,
-      authToken: 'cached-token-200004',
-      password: 'saved-password-200004',
-    });
+    localStorage.setItem('rtx_account_sessions_v3', JSON.stringify({
+      [JSON.stringify([brokerA.id, brokerA.url, '200004'])]: {
+        brokerId: brokerA.id,
+        serverUrl: brokerA.url,
+        login: '200004',
+        authToken: 'cached-token-200004',
+        expiresAt: Date.now() + 60_000,
+        updatedAt: Date.now(),
+      },
+    }));
     render(<NavigatorPanel />);
 
     await act(async () => {
       fireEvent.click(favorites().getByText(/Alpha other/));
     });
 
-    // No authV2Api in this suite, so the silent login is skipped. The omitted
-    // expiresAt must not be installed as a session.
     expect(await screen.findByRole('dialog', { name: 'Account login' })).toHaveTextContent('200004 Alpha-Live');
     expect(useAppStore.getState()).toMatchObject({
       isAuthenticated: true,
       accountId: '200003',
       authToken: 'shared-test-token',
     });
+  });
+
+  it.each([
+    { name: 'switches to a vault-only saved account on a verified split API deployment', provableScope: true },
+    { name: 'opens interactive login when the committed account lacks a provable vault route', provableScope: false },
+  ])('$name', async ({ provableScope }) => {
+    vi.stubGlobal('crypto', webcrypto);
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    const broker = { ...brokerA, url: 'https://primary.example' };
+    const apiHostExt = 'https://external.example';
+    const wsHost = 'wss://primary.example';
+    const deployment = { brokerId: broker.id, apiHost: broker.url, apiHostExt, wsHost };
+    (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__ = {
+      BACKEND_TARGET: 'web', BROKER_ID: broker.id, API_HOST: broker.url, API_HOST_EXT: apiHostExt,
+      WS_HOST: wsHost, DEFAULT_MT5_SERVER: broker.server, BROKER_ALLOWED_ORIGINS: apiHostExt,
+    };
+    localStorage.setItem('market_api_url', apiHostExt);
+    localStorage.setItem(CONFIGURED_WEB_SESSION_KEY, JSON.stringify(createWebCredentialDeployment(deployment)));
+    localStorage.setItem('auth_token', 'shared-test-token');
+    localStorage.setItem('account_login', '200003');
+    authenticate(broker, [
+      { ...saved('Active account', broker.server), brokerId: broker.id, serverUrl: broker.url },
+      { ...saved('Vault account', broker.server, 200004), brokerId: broker.id, serverUrl: broker.url },
+    ]);
+    await saveLogin({ brokerId: broker.id, serverUrl: apiHostExt, webDeployment: createWebCredentialDeployment(deployment) }, '200004', 'vault-only-fixture');
+    loginMock.mockResolvedValue({ access_token: 'switched-fixture-token', broker_id: broker.id, account_login: 200004 });
+    render(<NavigatorPanel />);
+    if (!provableScope) {
+      const unprovable = vi.spyOn(brokerPasswordRoutes, 'captureBrokerPasswordRoute').mockReturnValue({
+        scope: { brokerId: broker.id, serverUrl: '' }, baseUrl: apiHostExt + '/api/v2',
+        loginEndpoint: apiHostExt + '/api/v2/auth/login', isScopeCurrent: () => false,
+      });
+      try {
+        await act(async () => { fireEvent.doubleClick(favorites().getByText(/Vault account/)); });
+        expect(await screen.findByRole('dialog', { name: 'Account login' })).toHaveTextContent(`200004 ${broker.id}`);
+        expect(unprovable).toHaveBeenCalled();
+        expect(loginMock).not.toHaveBeenCalled();
+      } finally {
+        unprovable.mockRestore();
+      }
+      return;
+    }
+    await act(async () => { fireEvent.doubleClick(favorites().getByText(/Vault account/)); });
+    await vi.waitFor(() => expect(useAppStore.getState().accountId).toBe('200004'));
+    expect(loginMock).toHaveBeenCalledExactlyOnceWith(
+      { username: '200004', password: 'vault-only-fixture', broker_id: broker.id },
+      expect.objectContaining({ baseUrl: apiHostExt + '/api/v2', persistSession: false }),
+    );
+    expect(localStorage.getItem('refresh_token')).toBeNull();
+    expect(JSON.stringify(localStorage) + JSON.stringify(sessionStorage)).not.toContain('vault-only-fixture');
   });
 });

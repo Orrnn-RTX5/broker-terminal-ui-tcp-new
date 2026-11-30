@@ -363,7 +363,7 @@ describe('binaryTcpMarketStream 0x3A Kind 7 dealing bridge & 0x3B replay', () =>
       '/__rtx5_binary_account_sub',
       expect.objectContaining({ method: 'POST' }),
     );
-    expect(internals.boundAccountKey).toBe(`200001:${streamHarness.token}`);
+    expect(internals.boundAccountKey).toBe(`200001::${streamHarness.token}`);
 
     const replayEnv = encodeTradeEventKind7Envelope(200001, now, 'dealing.200001', {
       status: WIRE_DEALING_STATUS_IN_DEALING,

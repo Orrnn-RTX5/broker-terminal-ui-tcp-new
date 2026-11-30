@@ -1731,6 +1731,10 @@ func (c *WebTerminalServer) proxyOverBinaryTCP(w http.ResponseWriter, r *http.Re
 }
 
 func (c *WebTerminalServer) proxyOverBinaryTCPForApp(w http.ResponseWriter, r *http.Request, link *brokerLink, appKind string, targetService string, rewrittenPath string) {
+	if appKind == "terminal" && !c.matchesTerminalRoute(r.Header, link) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "The broker connection changed. Please sign in again."})
+		return
+	}
 	sess, err := c.getOrDialSessionForApp(link, appKind)
 	if err != nil || sess == nil {
 		if r.URL.Path == "/health" || r.URL.Path == "/readiness" {
@@ -1755,6 +1759,10 @@ func (c *WebTerminalServer) proxyOverBinaryTCPForApp(w http.ResponseWriter, r *h
 		return
 	}
 	clone := r.Clone(r.Context())
+	if appKind == "terminal" {
+		clone.Header.Del(expectedBrokerHeader)
+		clone.Header.Del(expectedTCPHeader)
+	}
 	clone.URL.Path = rewrittenPath
 	clone.RequestURI = ""
 	localLoopbackOrigin := "http://127.0.0.1:18403"

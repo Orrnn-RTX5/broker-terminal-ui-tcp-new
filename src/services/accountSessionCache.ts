@@ -1,22 +1,28 @@
+import { normalizeSavedLoginServerUrl } from './savedLogins';
+
 export interface CachedAccountSession {
   login: string;
   brokerId: string;
   serverUrl: string;
-  authToken: string;
-  refreshToken?: string;
   expiresAt?: number;
-  password?: string;
   updatedAt: number;
 }
 
-interface PersistedAccountSessionRecord extends Omit<CachedAccountSession, 'password'> {
-  password?: string;
-  authSecret?: string;
+// Passwords never enter this cache, localStorage or sessionStorage. They are kept only in the
+// encrypted vault (savedLogins: AES-GCM, non-extractable key). Older releases stored an
+// XOR-obfuscated copy (password / authSecret) in rtx_account_sessions_v2. Cleanup
+// discards it because v2 cannot establish password ownership.
+interface StoredAccountSessionRecord extends Partial<CachedAccountSession> {
+  password?: unknown;
+  authSecret?: unknown;
 }
 
 const LEGACY_SESSION_STORAGE_KEY = 'rtx_account_sessions_v1';
-const SESSION_STORAGE_KEY = 'rtx_account_sessions_v2';
-const EXPIRY_BUFFER_MS = 5_000;
+const XOR_STORAGE_KEY = 'rtx_account_sessions_v2';
+const REENTRY_NOTICE_PREFIX = 'rtx_legacy_password_reentry_v1:';
+const SESSION_STORAGE_KEY = 'rtx_account_sessions_v3';
+
+type StorageAreaName = 'localStorage' | 'sessionStorage';
 
 const memorySessions = new Map<string, CachedAccountSession>();
 let hasStorageWritten = false;
@@ -24,78 +30,32 @@ let hasStorageWritten = false;
 const normalizeKeyPart = (value: string | undefined | null): string =>
   String(value || '').trim();
 
-const encodeSessionSecret = (secret: string | undefined): string | undefined => {
-  if (!secret) return undefined;
+const getStorageArea = (name: StorageAreaName): Storage | null => {
   try {
-    const bytes = new TextEncoder().encode(secret);
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 1) {
-      binary += String.fromCharCode(bytes[i] ^ 0x5a);
-    }
-    return typeof btoa === 'function' ? btoa(binary) : undefined;
+    if (typeof window === 'undefined') return null;
+    return name === 'localStorage' ? window.localStorage : window.sessionStorage;
   } catch {
-    return undefined;
-  }
-};
-
-const decodeSessionSecret = (encoded: string | undefined): string | undefined => {
-  if (!encoded || typeof atob !== 'function') return undefined;
-  try {
-    const binary = atob(encoded);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i) ^ 0x5a;
-    }
-    return new TextDecoder().decode(bytes);
-  } catch {
-    return undefined;
+    return null;
   }
 };
 
 const normalizeSessionServerUrl = (value: string): string => {
-  const text = value.trim();
-  if (!text) return '';
   try {
-    const url = new URL(text);
-    if (url.protocol === 'https:' || url.protocol === 'http:') {
-      return `${url.origin}${url.pathname.replace(/\/+$/, '')}${url.search}${url.hash}`;
-    }
+    const normalized = normalizeSavedLoginServerUrl(value);
+    return new URL(normalized).search ? '' : normalized;
   } catch {
-    // Keep non-URL server identifiers as-is
+    return '';
   }
-  return text;
 };
 
 const buildExactKey = (brokerId: string, serverUrl: string, login: string): string =>
-  JSON.stringify([
-    normalizeKeyPart(brokerId).toLowerCase(),
-    normalizeSessionServerUrl(normalizeKeyPart(serverUrl)).toLowerCase(),
-    normalizeKeyPart(login),
-  ]);
+  JSON.stringify([brokerId, normalizeSessionServerUrl(serverUrl), login]);
 
-const buildBrokerKey = (brokerId: string, login: string): string =>
-  JSON.stringify([
-    normalizeKeyPart(brokerId).toLowerCase(),
-    '',
-    normalizeKeyPart(login),
-  ]);
-
-const buildServerKey = (serverUrl: string, login: string): string =>
-  JSON.stringify([
-    '',
-    normalizeSessionServerUrl(normalizeKeyPart(serverUrl)).toLowerCase(),
-    normalizeKeyPart(login),
-  ]);
+const ownsSession = (record: CachedAccountSession, brokerId: string, serverUrl: string, login: string): boolean =>
+  record.brokerId === brokerId && record.login === login
+  && normalizeSessionServerUrl(record.serverUrl || '') === normalizeSessionServerUrl(serverUrl);
 
 const syncMemoryWithStorage = (): void => {
-  if (typeof window !== 'undefined') {
-    try {
-      if (typeof localStorage !== 'undefined') localStorage.removeItem(LEGACY_SESSION_STORAGE_KEY);
-      if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(LEGACY_SESSION_STORAGE_KEY);
-    } catch {
-      // Ignore storage access errors
-    }
-  }
   if (!hasStorageWritten || typeof window === 'undefined') return;
   try {
     const hasSession = typeof sessionStorage !== 'undefined' && sessionStorage.getItem(SESSION_STORAGE_KEY) !== null;
@@ -109,355 +69,236 @@ const syncMemoryWithStorage = (): void => {
   }
 };
 
-const hydrateSessionRecord = (raw: PersistedAccountSessionRecord | undefined): CachedAccountSession | undefined => {
+const toSessionRecord = (raw: Partial<CachedAccountSession> | undefined): CachedAccountSession | undefined => {
   if (!raw || typeof raw !== 'object') return undefined;
-  const { authSecret, password, ...rest } = raw;
-  const resolvedPassword = password || decodeSessionSecret(authSecret);
-  return {
-    ...rest,
-    ...(resolvedPassword ? { password: resolvedPassword } : {}),
-  };
+  const { login, brokerId, expiresAt, updatedAt } = raw;
+  const serverUrl = typeof raw.serverUrl === 'string' ? normalizeSessionServerUrl(raw.serverUrl) : '';
+  if (typeof login !== 'string' || !login || typeof brokerId !== 'string' || !brokerId || !serverUrl) return undefined;
+  return { login, brokerId, serverUrl,
+    expiresAt: typeof expiresAt === 'number' && Number.isFinite(expiresAt) ? expiresAt : undefined,
+    updatedAt: typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : 0 };
+};
+
+/** Rewrite earlier v3 rows in place using only the allowed reference fields. */
+const readStorageArea = (name: StorageAreaName): Record<string, CachedAccountSession> => {
+  const storage = getStorageArea(name);
+  const records: Record<string, CachedAccountSession> = {};
+  if (!storage) return records;
+  try {
+    storage.removeItem(LEGACY_SESSION_STORAGE_KEY);
+    const raw = storage.getItem(SESSION_STORAGE_KEY);
+    if (raw === null) return records;
+
+    try {
+      const parsed = JSON.parse(raw) as Record<string, Partial<CachedAccountSession>> | null;
+      for (const [key, value] of Object.entries(parsed ?? {})) {
+        const record = toSessionRecord(value);
+        if (record && key === buildExactKey(record.brokerId, record.serverUrl, record.login)) records[key] = record;
+      }
+    } finally {
+      const sanitized = JSON.stringify(records);
+      if (sanitized !== raw) {
+        try {
+          storage.setItem(SESSION_STORAGE_KEY, sanitized);
+        } catch {
+          storage.removeItem(SESSION_STORAGE_KEY);
+        }
+      }
+    }
+  } catch {
+    // Malformed data or unavailable storage.
+  }
+  return records;
 };
 
 const readPersistedSessions = (): Record<string, CachedAccountSession> => {
-  if (typeof window === 'undefined') return {};
   const merged: Record<string, CachedAccountSession> = {};
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const rawLocal = localStorage.getItem(SESSION_STORAGE_KEY);
-      if (rawLocal) {
-        const parsedLocal = JSON.parse(rawLocal) as Record<string, PersistedAccountSessionRecord>;
-        if (parsedLocal && typeof parsedLocal === 'object') {
-          for (const [key, value] of Object.entries(parsedLocal)) {
-            const hydrated = hydrateSessionRecord(value);
-            if (hydrated) merged[key] = hydrated;
-          }
-        }
-      }
+  for (const area of storageAreas) {
+    for (const [key, record] of Object.entries(readStorageArea(area))) {
+      if (!merged[key] || record.updatedAt >= merged[key].updatedAt) merged[key] = record;
     }
-  } catch {
-    // Ignore localStorage parse errors
-  }
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      const rawSession = sessionStorage.getItem(SESSION_STORAGE_KEY);
-      if (rawSession) {
-        const parsedSession = JSON.parse(rawSession) as Record<string, PersistedAccountSessionRecord>;
-        if (parsedSession && typeof parsedSession === 'object') {
-          for (const [key, value] of Object.entries(parsedSession)) {
-            const hydrated = hydrateSessionRecord(value);
-            if (hydrated) {
-              merged[key] = {
-                ...(merged[key] || {}),
-                ...hydrated,
-                authToken: hydrated.authToken || merged[key]?.authToken || '',
-                ...((hydrated.password || merged[key]?.password)
-                  ? { password: hydrated.password || merged[key]?.password }
-                  : {}),
-              };
-            }
-          }
-        }
-      }
-    }
-  } catch {
-    // Ignore sessionStorage parse errors
   }
   return merged;
 };
 
 const writePersistedSessions = (records: Record<string, CachedAccountSession>): void => {
   if (typeof window === 'undefined') return;
-  const sessionScoped: Record<string, PersistedAccountSessionRecord> = {};
-  const localSanitized: Record<string, PersistedAccountSessionRecord> = {};
+  const sanitized: Record<string, CachedAccountSession> = {};
   for (const [key, value] of Object.entries(records)) {
-    if (!value) continue;
-    const { password, ...rest } = value;
-    const authSecret = encodeSessionSecret(password);
-    sessionScoped[key] = {
-      ...rest,
-      ...(authSecret ? { authSecret } : {}),
-    };
-    localSanitized[key] = {
-      ...rest,
-      ...(authSecret ? { authSecret } : {}),
-    };
+    const record = toSessionRecord(value);
+    if (record) sanitized[key] = record;
   }
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sessionScoped));
+  const serialized = JSON.stringify(sanitized);
+  for (const name of ['sessionStorage', 'localStorage'] as const) {
+    const storage = getStorageArea(name);
+    if (!storage) continue;
+    try {
+      storage.setItem(SESSION_STORAGE_KEY, serialized);
       hasStorageWritten = true;
+    } catch {
+      // Ignore storage quota or security errors
     }
-  } catch {
-    // Ignore storage quota or security errors
-  }
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(localSanitized));
-      hasStorageWritten = true;
-    }
-  } catch {
-    // Ignore storage quota or security errors
   }
 };
 
-const extractJwtExpiresAt = (token: string | undefined): number | undefined => {
-  if (!token || typeof atob !== 'function') return undefined;
-  const parts = token.split('.');
-  if (parts.length !== 3) return undefined;
-  try {
-    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
-    const payload = JSON.parse(atob(padded)) as { exp?: unknown };
-    const exp = Number(payload?.exp);
-    if (Number.isFinite(exp) && exp > 0) {
-      return exp > 1e12 ? exp : exp * 1000;
+type MigrationResult = { migrated: number; failed: number };
+const storageAreas = ['localStorage', 'sessionStorage'] as const;
+let migration: Promise<MigrationResult> | undefined;
+
+const reentryNoticeKey = (brokerId: string, login: string): string =>
+  REENTRY_NOTICE_PREFIX + JSON.stringify([brokerId, login]);
+
+export const consumeLegacyPasswordReentryNotice = (
+  brokerId: string, login: string, hasSavedPassword: boolean, hasLegacyVaultRecord = false,
+): boolean => {
+  const key = reentryNoticeKey(brokerId, login);
+  let showNotice = false;
+  let alreadyNotified = false;
+  for (const area of storageAreas) {
+    const storage = getStorageArea(area);
+    try {
+      const state = storage?.getItem(key);
+      if (state === 'notified') alreadyNotified = true;
+      if (!storage || state !== 'pending') continue;
+      if (hasSavedPassword) storage.removeItem(key);
+      else {
+        storage.setItem(key, 'notified');
+        showNotice = true;
+      }
+    } catch {
+      // Another storage area may be available.
     }
-  } catch {
-    // Ignore non-JWT tokens
   }
-  return undefined;
+  if (!hasSavedPassword && hasLegacyVaultRecord && !alreadyNotified && !showNotice) {
+    try {
+      (getStorageArea('localStorage') ?? getStorageArea('sessionStorage'))?.setItem(key, 'notified');
+    } catch {
+      // The current form can still show the notice.
+    }
+    showNotice = true;
+  }
+  return showNotice;
 };
 
-const isSessionFresh = (session: CachedAccountSession | undefined): boolean => {
-  if (!session || !session.authToken) return false;
-  const expiresAt = typeof session.expiresAt === 'number' && Number.isFinite(session.expiresAt)
-    ? session.expiresAt
-    : extractJwtExpiresAt(session.authToken);
-  if (typeof expiresAt === 'number' && Number.isFinite(expiresAt)) {
-    if (expiresAt <= Date.now() + EXPIRY_BUFFER_MS) return false;
+export const migrateLegacyAccountSessionPasswords = (): Promise<MigrationResult> => {
+  if (!migration) {
+    migration = Promise.resolve().then(() => {
+      // V2 could copy a password between brokers sharing a server/login. Even an
+      // exact surviving row cannot establish its origin. Record only the account
+      // identity for the notice, then discard v2 without decoding any password.
+      let failed = 0;
+      for (const area of storageAreas) {
+        const storage = getStorageArea(area);
+        try {
+          const serialized = storage?.getItem(XOR_STORAGE_KEY);
+          if (serialized) {
+            const records = JSON.parse(serialized) as Record<string, StoredAccountSessionRecord>;
+            for (const record of Object.values(records ?? {})) {
+              if (!record || typeof record.brokerId !== 'string' || !record.brokerId.trim()
+                || typeof record.login !== 'string' || !/^\d+$/.test(record.login)
+                || ![record.authSecret, record.password].some(value => typeof value === 'string' && value.length > 0)) continue;
+              const key = reentryNoticeKey(record.brokerId.trim(), record.login);
+              const notices = getStorageArea('localStorage') ?? storage;
+              if (!notices?.getItem(key)) notices?.setItem(key, 'pending');
+            }
+          }
+        } catch {
+          // Invalid legacy data or unavailable notice storage must not prevent cleanup.
+        }
+        try {
+          storage?.removeItem(XOR_STORAGE_KEY);
+        } catch {
+          failed += 1;
+        }
+      }
+      if (failed) console.warn('[accountSession] Legacy password cleanup failed.');
+      return { migrated: 0, failed };
+    }).finally(() => { migration = undefined; });
   }
-  return true;
+  return migration;
 };
+
+const startLegacyMigration = () => {
+  void migrateLegacyAccountSessionPasswords().catch(() => console.warn('[accountSession] Legacy password cleanup failed.'));
+};
+
+if (typeof window !== 'undefined') {
+  readPersistedSessions();
+  startLegacyMigration();
+}
 
 export const rememberAccountSession = (input: {
   brokerId?: string | null;
   serverUrl?: string | null;
   login?: string | number | null;
-  authToken?: string | null;
-  refreshToken?: string | null;
   expiresAt?: number | null;
-  password?: string | null;
 }): void => {
   syncMemoryWithStorage();
   const login = normalizeKeyPart(input.login != null ? String(input.login) : '');
-  const authToken = normalizeKeyPart(input.authToken);
-  const password = input.password ? String(input.password) : '';
   const brokerId = normalizeKeyPart(input.brokerId);
-  const serverUrl = normalizeKeyPart(input.serverUrl);
-  if (!login || (!authToken && !password) || (!brokerId && !serverUrl)) return;
+  const serverUrl = normalizeSessionServerUrl(normalizeKeyPart(input.serverUrl));
+  if (!login || !brokerId || !serverUrl) return;
 
   const exactKey = buildExactKey(brokerId, serverUrl, login);
-  const brokerKey = brokerId ? buildBrokerKey(brokerId, login) : '';
-  const serverKey = serverUrl ? buildServerKey(serverUrl, login) : '';
-
-  const existingMemory = memorySessions.get(exactKey)
-    || (brokerKey ? memorySessions.get(brokerKey) : undefined)
-    || (serverKey ? memorySessions.get(serverKey) : undefined);
-
-  const persisted = readPersistedSessions();
-  const existingPersisted = persisted[exactKey]
-    || (brokerKey ? persisted[brokerKey] : undefined)
-    || (serverKey ? persisted[serverKey] : undefined);
-
-  const resolvedAuthToken = authToken || existingMemory?.authToken || existingPersisted?.authToken || '';
-  const resolvedRefreshToken = input.refreshToken !== undefined
-    ? (input.refreshToken || undefined)
-    : (existingMemory?.refreshToken || existingPersisted?.refreshToken);
-  const jwtExpiresAt = extractJwtExpiresAt(resolvedAuthToken);
-  const existingTokenMatches = !authToken
-    || authToken === existingMemory?.authToken
-    || authToken === existingPersisted?.authToken;
-  const resolvedExpiresAt = typeof input.expiresAt === 'number' && Number.isFinite(input.expiresAt)
-    ? input.expiresAt
-    : (jwtExpiresAt ?? (existingTokenMatches ? (existingMemory?.expiresAt ?? existingPersisted?.expiresAt) : undefined));
-  const resolvedPassword = password || existingMemory?.password || existingPersisted?.password;
-
-  const entry: CachedAccountSession = {
-    login,
-    brokerId: brokerId || existingMemory?.brokerId || existingPersisted?.brokerId || '',
-    serverUrl: serverUrl || existingMemory?.serverUrl || existingPersisted?.serverUrl || '',
-    authToken: resolvedAuthToken,
-    ...(resolvedRefreshToken ? { refreshToken: resolvedRefreshToken } : {}),
-    ...(typeof resolvedExpiresAt === 'number' && Number.isFinite(resolvedExpiresAt) ? { expiresAt: resolvedExpiresAt } : {}),
-    ...(resolvedPassword ? { password: resolvedPassword } : {}),
-    updatedAt: Date.now(),
-  };
+  const entry = { login, brokerId, serverUrl, expiresAt: input.expiresAt ?? undefined, updatedAt: Date.now() };
 
   memorySessions.set(exactKey, entry);
-  if (brokerKey) {
-    memorySessions.set(brokerKey, entry);
-  }
-  if (serverKey) {
-    memorySessions.set(serverKey, entry);
-  }
-
+  const persisted = readPersistedSessions();
   persisted[exactKey] = entry;
-  if (brokerKey) {
-    persisted[brokerKey] = entry;
-  }
-  if (serverKey) {
-    persisted[serverKey] = entry;
-  }
   writePersistedSessions(persisted);
 };
 
-export const getCachedAccountSession = (query: {
+interface AccountSessionQuery {
   brokerId?: string | null;
   serverUrl?: string | null;
   login: string | number;
-}): CachedAccountSession | null => {
+}
+
+export const getCachedAccountSession = (query: AccountSessionQuery): CachedAccountSession | null => {
   syncMemoryWithStorage();
   const login = normalizeKeyPart(String(query.login));
   const brokerId = normalizeKeyPart(query.brokerId);
-  const serverUrl = normalizeKeyPart(query.serverUrl);
-  if (!login || (!brokerId && !serverUrl)) return null;
+  const serverUrl = normalizeSessionServerUrl(normalizeKeyPart(query.serverUrl));
+  if (!login || !brokerId || !serverUrl) return null;
 
   const exactKey = buildExactKey(brokerId, serverUrl, login);
-  const brokerKey = brokerId ? buildBrokerKey(brokerId, login) : '';
-  const serverKey = serverUrl ? buildServerKey(serverUrl, login) : '';
-
-  const fromMemory = memorySessions.get(exactKey)
-    || (brokerKey ? memorySessions.get(brokerKey) : undefined)
-    || (serverKey ? memorySessions.get(serverKey) : undefined);
-
   const persisted = readPersistedSessions();
-  const fromStorage = persisted[exactKey]
-    || (brokerKey ? persisted[brokerKey] : undefined)
-    || (serverKey ? persisted[serverKey] : undefined);
-
-  const combined: CachedAccountSession | undefined = fromMemory || fromStorage
-    ? {
-        ...(fromStorage || {}),
-        ...(fromMemory || {}),
-        authToken: fromMemory?.authToken || fromStorage?.authToken || '',
-        ...((fromMemory?.password || fromStorage?.password) ? { password: fromMemory?.password || fromStorage?.password } : {}),
-      } as CachedAccountSession
-    : undefined;
-
-  if (!combined) return null;
-
-  if (isSessionFresh(combined)) {
-    memorySessions.set(exactKey, combined);
-    if (brokerKey) memorySessions.set(brokerKey, combined);
-    if (serverKey) memorySessions.set(serverKey, combined);
-    return combined;
-  }
-
-  if (combined.password) {
-    return {
-      ...combined,
-      authToken: '',
-    };
-  }
-
-  return null;
+  const session = memorySessions.get(exactKey) || persisted[exactKey];
+  if (!session || !ownsSession(session, brokerId, serverUrl, login)) return null;
+  return session;
 };
 
-export const invalidateAccountSessionToken = (query: {
-  brokerId?: string | null;
-  serverUrl?: string | null;
-  login: string | number;
-}): void => {
-  syncMemoryWithStorage();
+export const forgetAccountSession = (query: AccountSessionQuery): void => {
   const login = normalizeKeyPart(String(query.login));
   const brokerId = normalizeKeyPart(query.brokerId);
-  const serverUrl = normalizeKeyPart(query.serverUrl);
-  if (!login) return;
+  const serverUrl = normalizeSessionServerUrl(normalizeKeyPart(query.serverUrl));
+  if (!login || !brokerId) return;
+  const matches = (record: CachedAccountSession) =>
+    record.login === login && record.brokerId === brokerId && (!serverUrl || ownsSession(record, brokerId, serverUrl, login));
 
-  const exactKey = buildExactKey(brokerId, serverUrl, login);
-  const brokerKey = brokerId ? buildBrokerKey(brokerId, login) : '';
-  const serverKey = serverUrl ? buildServerKey(serverUrl, login) : '';
-  const keys = [exactKey, brokerKey, serverKey].filter(Boolean);
-
-  for (const key of keys) {
-    const mem = memorySessions.get(key);
-    if (mem) {
-      if (mem.password) {
-        memorySessions.set(key, {
-          ...mem,
-          authToken: '',
-          refreshToken: undefined,
-          expiresAt: undefined,
-          updatedAt: Date.now(),
-        });
-      } else {
-        memorySessions.delete(key);
-      }
-    }
+  for (const [key, record] of memorySessions) {
+    if (matches(record)) memorySessions.delete(key);
   }
-
   const persisted = readPersistedSessions();
-  let modified = false;
   for (const [key, record] of Object.entries(persisted)) {
-    if (!record) continue;
-    const matchesKey = keys.includes(key) || (
-      record.login === login
-      && (!brokerId || !record.brokerId || record.brokerId.toLowerCase() === brokerId.toLowerCase())
-    );
-    if (!matchesKey) continue;
-    modified = true;
-    if (record.password) {
-      persisted[key] = {
-        ...record,
-        authToken: '',
-        refreshToken: undefined,
-        expiresAt: undefined,
-        updatedAt: Date.now(),
-      };
-    } else {
-      delete persisted[key];
-    }
+    if (matches(record)) delete persisted[key];
   }
-  if (modified) {
-    writePersistedSessions(persisted);
-  }
-};
-
-export const forgetAccountSession = (query: {
-  brokerId?: string | null;
-  serverUrl?: string | null;
-  login: string | number;
-}): void => {
-  syncMemoryWithStorage();
-  const login = normalizeKeyPart(String(query.login));
-  const brokerId = normalizeKeyPart(query.brokerId);
-  const serverUrl = normalizeKeyPart(query.serverUrl);
-  if (!login) return;
-
-  const exactKey = buildExactKey(brokerId, serverUrl, login);
-  const brokerKey = brokerId ? buildBrokerKey(brokerId, login) : '';
-  const serverKey = serverUrl ? buildServerKey(serverUrl, login) : '';
-  memorySessions.delete(exactKey);
-  if (brokerKey) memorySessions.delete(brokerKey);
-  if (serverKey) memorySessions.delete(serverKey);
-
-  const persisted = readPersistedSessions();
-  delete persisted[exactKey];
-  if (brokerKey) delete persisted[brokerKey];
-  if (serverKey) delete persisted[serverKey];
   writePersistedSessions(persisted);
 };
+
 
 export const clearCachedAccountSessions = (): void => {
   memorySessions.clear();
   hasStorageWritten = false;
-  if (typeof window !== 'undefined') {
+  for (const area of storageAreas) {
+    const storage = getStorageArea(area);
+    if (!storage) continue;
     try {
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.removeItem(SESSION_STORAGE_KEY);
-        sessionStorage.removeItem(LEGACY_SESSION_STORAGE_KEY);
-      }
+      storage.removeItem(SESSION_STORAGE_KEY);
+      storage.removeItem(LEGACY_SESSION_STORAGE_KEY);
     } catch {
-      // Ignore
-    }
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.removeItem(SESSION_STORAGE_KEY);
-        localStorage.removeItem(LEGACY_SESSION_STORAGE_KEY);
-      }
-    } catch {
-      // Ignore
+      // Storage can be unavailable in restricted browser contexts.
     }
   }
+  startLegacyMigration();
 };

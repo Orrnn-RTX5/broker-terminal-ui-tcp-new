@@ -2083,6 +2083,8 @@
   "Favorite account": "Favorite account",
   "Save password": "Save password",
   "Password saving is unavailable on this device.": "Password saving is unavailable on this device.",
+  "Your password was not saved.": "パスワードは保存されませんでした。",
+  "Please re-enter your password once after this update.": "この更新後、一度だけパスワードを再入力してください。",
   "LOW": "LOW",
   "HIGH": "HIGH",
   "Market Watch Trading": "Market Watch Trading",

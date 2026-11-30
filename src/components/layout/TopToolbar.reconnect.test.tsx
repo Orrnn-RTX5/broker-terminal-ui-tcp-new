@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { IDBFactory } from 'fake-indexeddb';
+import { webcrypto } from 'node:crypto';
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getTradeWebSocketClient } from '../../api/tradeSocket';
@@ -7,6 +9,8 @@ import { TopToolbar } from './TopToolbar';
 import { chartDataService, ChartDataService } from '../../services/chartDataService';
 import { refreshAllConnections } from '../../services/connectionRefresh';
 import { getQuoteSocketManager } from '../../services/quoteSocketManager';
+import { loadSavedLogin, saveLogin } from '../../services/savedLogins';
+import { useAppStore } from '../../store/useAppStore';
 
 const toolbarProps = (
   onRefreshConnection?: () => void,
@@ -22,6 +26,30 @@ const toolbarProps = (
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it('logs out and forgets all opt-in passwords through the separate File menu action', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('crypto', webcrypto);
+  const scope = { brokerId: 'fixture', serverUrl: 'https://fixture.example' };
+  await saveLogin(scope, '12345', 'fixture-password');
+  const prior = useAppStore.getState();
+  useAppStore.setState({ isAuthenticated: true, accountId: '12345' });
+  const completed = vi.fn();
+  window.addEventListener('rtx:logout', completed);
+  const toolbar = render(<TopToolbar {...toolbarProps()} />);
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'Open application menu' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Trading accounts' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Log out and forget saved passwords' }));
+    expect(completed).toHaveBeenCalledOnce();
+    await waitFor(async () => expect(await loadSavedLogin(scope, '12345')).toBeNull());
+  } finally {
+    toolbar.unmount();
+    window.removeEventListener('rtx:logout', completed);
+    useAppStore.setState({ isAuthenticated: prior.isAuthenticated, accountId: prior.accountId });
+  }
 });
 
 describe('TopToolbar full reconnect (T12)', () => {

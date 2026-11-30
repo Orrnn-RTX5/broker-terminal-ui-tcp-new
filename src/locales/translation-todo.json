@@ -150,6 +150,11 @@
     "Canceled",
     "Canceled Buy",
     "Canceled Sell",
-    "Zoom"
+    "Zoom",
+    "other server",
+    "Log out and forget saved passwords",
+    "Unable to remove saved passwords.",
+    "Unable to remove the saved account. Try again.",
+    "Bookmark removed. Any saved password was left in place because its broker could not be verified."
   ]
 }

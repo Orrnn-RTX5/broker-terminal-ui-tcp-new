@@ -1,8 +1,19 @@
 // @vitest-environment jsdom
 
+import { IDBFactory } from 'fake-indexeddb';
+import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrokerAPI } from './brokerApi';
 import { useAppStore } from '../store/useAppStore';
+import { getCachedAccountSession, rememberAccountSession } from '../services/accountSessionCache';
+import { loadSavedLogin, saveLogin } from '../services/savedLogins';
+
+const refreshRequests = (response: () => Promise<Response>) => {
+  const refresh = vi.fn(response);
+  vi.stubGlobal('fetch', vi.fn((url: string | URL | Request) => String(url).includes('/api/v2/auth/refresh')
+    ? refresh() : Promise.resolve(new Response('{}'))));
+  return refresh;
+};
 
 describe('logout during broker token refresh', () => {
   beforeEach(() => {
@@ -27,7 +38,7 @@ describe('logout during broker token refresh', () => {
 
   it('does not restore credentials when a pending refresh finishes after logout', async () => {
     let complete!: (response: Response) => void;
-    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { complete = resolve; })));
+    refreshRequests(() => new Promise<Response>(resolve => { complete = resolve; }));
     const pending = new BrokerAPI().checkAndProactiveRefresh();
 
     useAppStore.getState().logout();
@@ -41,7 +52,7 @@ describe('logout during broker token refresh', () => {
 
   it('does not clear a new login when the previous session refresh fails', async () => {
     let complete!: (response: Response) => void;
-    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { complete = resolve; })));
+    refreshRequests(() => new Promise<Response>(resolve => { complete = resolve; }));
     const pending = new BrokerAPI().checkAndProactiveRefresh();
 
     useAppStore.getState().logout();
@@ -56,8 +67,7 @@ describe('logout during broker token refresh', () => {
 
   it('still coalesces a valid refresh and commits its tokens', async () => {
     let complete!: (response: Response) => void;
-    const fetchMock = vi.fn(() => new Promise<Response>(resolve => { complete = resolve; }));
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = refreshRequests(() => new Promise<Response>(resolve => { complete = resolve; }));
     const api = new BrokerAPI();
     const first = api.checkAndProactiveRefresh();
     const second = api.checkAndProactiveRefresh();
@@ -72,8 +82,7 @@ describe('logout during broker token refresh', () => {
 
   it('gives a newly signed-in account its own refresh while the old refresh is still pending', async () => {
     const completions: Array<(response: Response) => void> = [];
-    const fetchMock = vi.fn(() => new Promise<Response>(resolve => { completions.push(resolve); }));
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = refreshRequests(() => new Promise<Response>(resolve => { completions.push(resolve); }));
     const api = new BrokerAPI();
     const previous = api.checkAndProactiveRefresh();
     useAppStore.getState().logout();
@@ -90,5 +99,44 @@ describe('logout during broker token refresh', () => {
 
     await expect(Promise.all([current, joined])).resolves.toEqual(['renewed-access', 'renewed-access']);
     expect(useAppStore.getState()).toMatchObject({ isAuthenticated: true, accountId: '200002', authToken: 'renewed-access' });
+  });
+
+  it('a forced session-expired logout clears tokens only and keeps the remembered login, saved accounts and the vault password', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('crypto', webcrypto);
+    const scope = { brokerId: 'Fixture', serverUrl: 'https://broker.example' };
+    const savedAccounts = JSON.stringify([
+      { login: 200001, name: 'demo', server: 'Fixture', brokerId: 'Fixture', serverUrl: 'https://broker.example', isLive: false, lastUsed: 1 },
+    ]);
+    localStorage.setItem('rtx_saved_accounts_v1', savedAccounts);
+    localStorage.setItem('rtx_saved_username', '200001');
+    localStorage.setItem('rtx_last_login', '200001');
+    await saveLogin(scope, '200001', 'fixture-password-not-real');
+
+    const foreign = { brokerId: 'Other', serverUrl: 'https://other.example', login: '200002' };
+    rememberAccountSession({ ...scope, login: '200001' });
+    rememberAccountSession(foreign);
+    for (const storage of [localStorage, sessionStorage]) {
+      storage.setItem('account_login', '200001');
+      storage.setItem('rtx_account_sessions_v1', '{"fixture":true}');
+    }
+
+    (new BrokerAPI() as unknown as { forceLogout: (reason?: string) => void }).forceLogout('session_expired');
+
+    for (const storage of [localStorage, sessionStorage]) {
+      expect(storage.getItem('account_login')).toBeNull();
+      expect(storage.getItem('rtx_account_sessions_v1')).toBeNull();
+      expect(storage.getItem('rtx_account_sessions_v2')).toBeNull();
+      expect(storage.getItem('rtx_account_sessions_v3')).toBeNull();
+    }
+    expect(getCachedAccountSession({ ...scope, login: '200001' })).toBeNull();
+    expect(getCachedAccountSession(foreign)).toBeNull();
+    expect(localStorage.getItem('auth_token')).toBeNull();
+    expect(localStorage.getItem('refresh_token')).toBeNull();
+    expect(sessionStorage.getItem('auth_token')).toBeNull();
+    expect(localStorage.getItem('rtx_saved_username')).toBe('200001');
+    expect(localStorage.getItem('rtx_last_login')).toBe('200001');
+    expect(localStorage.getItem('rtx_saved_accounts_v1')).toBe(savedAccounts);
+    expect(await loadSavedLogin(scope, '200001')).toEqual({ login: '200001', password: 'fixture-password-not-real' });
   });
 });

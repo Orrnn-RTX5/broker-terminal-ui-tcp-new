@@ -89,6 +89,12 @@ describe('deployment-bound order sockets', () => {
     expect(new URL(FakeWebSocket.instances[0].url).origin).toBe('wss://stream.independent-market.net');
   });
 
+  it('sends no credential to an allowed origin other than the configured private WebSocket', () => {
+    runtime.__RTX_RUNTIME_CONFIG__!.BROKER_ALLOWED_ORIGINS = 'https://stream.independent-market.net';
+    client({ url: 'wss://stream.independent-market.net/ws/v2?token=current-token' }).connect();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+
   it('sends no credentials when a captured connection opens after a broker switch', () => {
     const value = client({ reconnect: true }); value.connect();
     const captured = FakeWebSocket.instances[0];

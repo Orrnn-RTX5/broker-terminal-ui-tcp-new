@@ -106,8 +106,11 @@ func (c *DesktopClient) rebindBinaryAccountSub(sess *rtx5tcp.MuxSession) {
 			return
 		default:
 		}
+		c.mu.RLock()
 		v, ok := clientBinaryAccountSubs.Load(c)
-		if !ok {
+		isCurrent := c.activeMux == sess
+		c.mu.RUnlock()
+		if !ok || !isCurrent {
 			return
 		}
 		rawAccountSub, ok := v.([]byte)
@@ -135,7 +138,7 @@ func (c *DesktopClient) rebindBinaryAccountSub(sess *rtx5tcp.MuxSession) {
 func setBinaryOrderCORSHeaders(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, Cache-Control, Authorization")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, Cache-Control, Authorization, "+brokerRouteGenerationHeader)
 	w.Header().Set("Access-Control-Max-Age", "86400")
 	w.Header().Set("Timing-Allow-Origin", "*")
 }
@@ -171,6 +174,7 @@ func (c *DesktopClient) getOrDialOrderSession() (*rtx5tcp.MuxSession, error) {
 	c.mu.RLock()
 	sess = c.orderMux
 	target := c.targetTCPAddr
+	generation := c.brokerRouteGeneration
 	c.mu.RUnlock()
 	if sess != nil {
 		select {
@@ -188,6 +192,10 @@ func (c *DesktopClient) getOrDialOrderSession() (*rtx5tcp.MuxSession, error) {
 		return c.getOrDialSession()
 	}
 	newSess := rtx5tcp.NewMuxSession(tc, false, nil, nil)
+	if !c.installOrderMux(generation, newSess) {
+		_ = newSess.Close()
+		return nil, errBrokerRouteChanged
+	}
 	go func(s *rtx5tcp.MuxSession) {
 		_ = s.ServeLoop()
 		c.mu.Lock()
@@ -197,10 +205,40 @@ func (c *DesktopClient) getOrDialOrderSession() (*rtx5tcp.MuxSession, error) {
 		c.mu.Unlock()
 	}(newSess)
 
-	c.mu.Lock()
-	c.orderMux = newSess
-	c.mu.Unlock()
 	return newSess, nil
+}
+
+// The generation must still own the target when an asynchronous dial returns.
+func (c *DesktopClient) installOrderMux(generation uint64, sess *rtx5tcp.MuxSession) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.brokerRouteGeneration != generation {
+		return false
+	}
+	c.orderMux = sess
+	return true
+}
+
+func (c *DesktopClient) ownsOrderMux(route nativeBrokerRoute, sess *rtx5tcp.MuxSession, token string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if route.generation != c.brokerRouteGeneration || (sess != c.orderMux && sess != c.activeMux) {
+		return false
+	}
+	if token != "" {
+		c.setCachedOrderAuthToken(token)
+	}
+	return true
+}
+
+func (c *DesktopClient) cacheOrderTokenForRoute(route nativeBrokerRoute, token string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if route.generation != c.brokerRouteGeneration {
+		return false
+	}
+	c.setCachedOrderAuthToken(token)
+	return true
 }
 
 // serveLocalBinaryOrder handles POST /__rtx5_binary_order (application/octet-stream) on both
@@ -218,6 +256,12 @@ func (c *DesktopClient) serveLocalBinaryOrder(w http.ResponseWriter, r *http.Req
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST, OPTIONS")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	route, current := c.brokerRouteForRequest(r)
+	if !current {
+		rejectBrokerRoute(w)
 		return
 	}
 
@@ -245,9 +289,6 @@ func (c *DesktopClient) serveLocalBinaryOrder(w http.ResponseWriter, r *http.Req
 		})
 		return
 	}
-	if len(req.AuthToken) > 0 {
-		c.setCachedOrderAuthToken(req.AuthToken)
-	}
 	if err := req.Validate(); err != nil {
 		writeBinaryOrderFastResp(w, rtx5tcp.BinaryOrderFastResp{
 			Action:         req.Action,
@@ -263,7 +304,7 @@ func (c *DesktopClient) serveLocalBinaryOrder(w http.ResponseWriter, r *http.Req
 	}
 
 	sess, err := c.getOrDialOrderSession()
-	if err != nil || sess == nil {
+	if err != nil || sess == nil || !c.ownsOrderMux(route, sess, req.AuthToken) {
 		writeBinaryOrderFastResp(w, rtx5tcp.BinaryOrderFastResp{
 			Action:         req.Action,
 			Status:         503,
@@ -353,6 +394,11 @@ func releaseWSFrameBuf(bufPtr *[]byte) {
 // 132-byte tokenless (Mode A) or >=134-byte inline-token (Mode B) frames directly over
 // RoleTraderOrderFastLane via SendBinaryOrderRaw with concurrent pipelining.
 func (c *DesktopClient) serveLocalBinaryOrderWS(w http.ResponseWriter, r *http.Request) {
+	route, current := c.brokerRouteForRequest(r)
+	if !current {
+		rejectBrokerRoute(w)
+		return
+	}
 	wsConn, err := binaryOrderWSUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -422,7 +468,7 @@ func (c *DesktopClient) serveLocalBinaryOrderWS(w http.ResponseWriter, r *http.R
 		defer releaseWSFrameBuf(job.poolBuf)
 
 		sess, derr := c.getOrDialOrderSession()
-		if derr != nil || sess == nil {
+		if derr != nil || sess == nil || !c.ownsOrderMux(route, sess, "") {
 			var req rtx5tcp.BinaryOrderFastReq
 			_, _ = validateBinaryOrderHeaderZeroAlloc(job.rawPayload[:rtx5tcp.BinaryOrderFastReqHeaderSize], &req)
 			_ = writeWSErrorResp(job.reqID, rtx5tcp.BinaryOrderFastResp{
@@ -624,11 +670,11 @@ func (c *DesktopClient) serveLocalBinaryOrderWS(w http.ResponseWriter, r *http.R
 			}
 			if tokenLen == 0 {
 				connToken.Store("")
-				c.setCachedOrderAuthToken("")
+				c.cacheOrderTokenForRoute(route, "")
 			} else {
 				tok := string(msg[6 : 6+tokenLen])
 				connToken.Store(tok)
-				c.setCachedOrderAuthToken(tok)
+				c.cacheOrderTokenForRoute(route, tok)
 			}
 			releaseWSFrameBuf(pooledPtr)
 			continue
@@ -665,9 +711,9 @@ func (c *DesktopClient) serveLocalBinaryOrderWS(w http.ResponseWriter, r *http.R
 			if len(curConnTok) != tokenLen || string(tokBytes) != curConnTok {
 				tok := string(tokBytes)
 				connToken.Store(tok)
-				c.setCachedOrderAuthToken(tok)
+				c.cacheOrderTokenForRoute(route, tok)
 			} else if c.getCachedOrderAuthToken() != curConnTok {
-				c.setCachedOrderAuthToken(curConnTok)
+				c.cacheOrderTokenForRoute(route, curConnTok)
 			}
 
 			rawPayload := msg[4 : wsOrderModeBMinLen+tokenLen]
@@ -746,6 +792,12 @@ func (c *DesktopClient) serveLocalBinaryAccountSub(w http.ResponseWriter, r *htt
 		return
 	}
 
+	route, current := c.brokerRouteForRequest(r)
+	if !current {
+		rejectBrokerRoute(w)
+		return
+	}
+
 	var rawBody []byte
 	if r.Body != nil {
 		defer r.Body.Close()
@@ -767,6 +819,12 @@ func (c *DesktopClient) serveLocalBinaryAccountSub(w http.ResponseWriter, r *htt
 	cp := make([]byte, canonicalLen)
 	copy(cp, rawBody[:canonicalLen])
 
+	c.mu.RLock()
+	if route.generation != c.brokerRouteGeneration {
+		c.mu.RUnlock()
+		rejectBrokerRoute(w)
+		return
+	}
 	if sub.AccountLogin < 0 || (sub.AccountLogin == 0 && len(strings.TrimSpace(sub.AuthToken)) == 0) {
 		c.setCachedOrderAuthToken("")
 		clientBinaryAccountSubs.Delete(c)
@@ -779,8 +837,9 @@ func (c *DesktopClient) serveLocalBinaryAccountSub(w http.ResponseWriter, r *htt
 		}
 		clientBinaryAccountSubs.Store(c, cp)
 	}
+	c.mu.RUnlock()
 
-	if sess, err := c.getOrDialSession(); err == nil && sess != nil {
+	if sess, err := c.getOrDialSession(); err == nil && c.ownsBrokerMux(route.generation, sess, false) {
 		_ = sess.SendControl(rtx5tcp.FrameBinaryAccountSub, rtx5tcp.FlagFIN, cp)
 	}
 

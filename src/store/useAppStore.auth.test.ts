@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IDBFactory } from 'fake-indexeddb';
 
 import { SAVED_ACCOUNTS_STORAGE_KEY, useAppStore, type SavedAccount } from './useAppStore';
 import {
@@ -10,6 +11,7 @@ import {
 
 describe('useAppStore authenticated login commit', () => {
   beforeEach(() => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
     localStorage.clear();
     useAppStore.getState().reset();
     useAppStore.setState({ savedAccounts: [] });
@@ -24,27 +26,27 @@ describe('useAppStore authenticated login commit', () => {
   const configureAcceptedBroker = () => {
     (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__ = {
       CONFIG_SOURCE: 'deployment',
-      API_HOST: 'https://service.orrnn.example',
-      WS_HOST: 'wss://service.orrnn.example',
-      BROKER_ID: 'Orrnn',
-      BROKER_NAME: 'Orrnn',
-      DEFAULT_MT5_SERVER: 'Orrnn',
+      API_HOST: 'https://service.example.test',
+      WS_HOST: 'wss://service.example.test',
+      BROKER_ID: 'ExampleBroker',
+      BROKER_NAME: 'ExampleBroker',
+      DEFAULT_MT5_SERVER: 'ExampleBroker',
       DISCOVERY_BASE_URL: 'https://directory.example',
     };
-    localStorage.setItem('broker_id', 'Orrnn');
-    localStorage.setItem('server_url', 'https://service.orrnn.example');
+    localStorage.setItem('broker_id', 'ExampleBroker');
+    localStorage.setItem('server_url', 'https://service.example.test');
   };
 
   it.each(['demo', 'real', 'contest'] as const)('persists the proven %s type through login and reload', async (accountType) => {
     configureAcceptedBroker();
     useAppStore.getState().setAuthenticated(true, '200003', 'accepted-token', undefined, undefined, {
-      login: 200003, name: 'Owner', server: 'ORRNN', accountType,
+      login: 200003, name: 'Owner', server: 'EXAMPLEBROKER', accountType,
       // Known type corrects a stale legacy flag.
       isLive: accountType !== 'real',
     });
     await useAppStore.persist.rehydrate();
     expect(useAppStore.getState().savedAccounts).toEqual([expect.objectContaining({
-      accountType, isLive: accountType === 'real', brokerId: 'Orrnn',
+      accountType, isLive: accountType === 'real', brokerId: 'ExampleBroker',
     })]);
   });
 
@@ -73,12 +75,12 @@ describe('useAppStore authenticated login commit', () => {
   it('preserves known canonical account type when merging its legacy display alias', () => {
     configureAcceptedBroker();
     useAppStore.setState({ savedAccounts: [
-      { login: 200003, name: 'Owner', server: 'ORRNN', isLive: true },
-      { login: 200003, name: 'Owner', server: 'https://service.orrnn.example', accountType: 'contest',
-        brokerId: 'Orrnn', serverUrl: 'https://service.orrnn.example' },
+      { login: 200003, name: 'Owner', server: 'EXAMPLEBROKER', isLive: true },
+      { login: 200003, name: 'Owner', server: 'https://service.example.test', accountType: 'contest',
+        brokerId: 'ExampleBroker', serverUrl: 'https://service.example.test' },
     ] });
     useAppStore.getState().setAuthenticated(true, '200003', 'accepted-token', undefined, undefined, {
-      login: 200003, name: 'Owner', server: 'ORRNN',
+      login: 200003, name: 'Owner', server: 'EXAMPLEBROKER',
     });
     expect(useAppStore.getState().savedAccounts).toEqual([expect.objectContaining({ accountType: 'contest', isLive: false })]);
   });
@@ -104,17 +106,17 @@ describe('useAppStore authenticated login commit', () => {
   it('binds the successful login bookmark to its accepted broker despite a different display label', async () => {
     configureAcceptedBroker();
     useAppStore.getState().addSavedAccount({
-      login: 200003, name: 'Previous owner', server: 'ORRNN', isLive: true, isFavorite: true,
+      login: 200003, name: 'Previous owner', server: 'EXAMPLEBROKER', isLive: true, isFavorite: true,
     });
     useAppStore.getState().setAuthenticated(true, '200003', 'access-secret', 'refresh-secret', undefined, {
-      login: 200003, name: 'demo acc1', server: 'ORRNN', isLive: true,
+      login: 200003, name: 'demo acc1', server: 'EXAMPLEBROKER', isLive: true,
       brokerId: 'untrusted-input', serverUrl: 'https://wrong.example',
       password: 'password-secret', access_token: 'extra-secret',
     } as Parameters<ReturnType<typeof useAppStore.getState>['addSavedAccount']>[0]);
 
     const expected = {
-      login: 200003, name: 'demo acc1', server: 'ORRNN', isFavorite: true,
-      brokerId: 'Orrnn', serverUrl: 'https://service.orrnn.example',
+      login: 200003, name: 'demo acc1', server: 'EXAMPLEBROKER', isFavorite: true,
+      brokerId: 'ExampleBroker', serverUrl: 'https://service.example.test',
     };
     expect(useAppStore.getState().savedAccounts).toEqual([expect.objectContaining(expected)]);
     expect(getCommittedBrokerAccountSessionScope()).toMatchObject({
@@ -131,29 +133,29 @@ describe('useAppStore authenticated login commit', () => {
   });
 
   it.each([
-    { brokerId: 'ORRNN', serverUrl: 'https://service.orrnn.example' },
-    { brokerId: 'Orrnn', serverUrl: 'https://other.orrnn.example' },
-  ])('preserves a different canonical owner sharing the login and display label: $brokerId $serverUrl', (identity) => {
+    { brokerId: 'EXAMPLEBROKER', serverUrl: 'https://service.example.test' },
+    { brokerId: 'ExampleBroker', serverUrl: 'https://other.example.test' },
+  ])('preserves a different canonical owner sharing the login and display label: $brokerId $serverUrl', async (identity) => {
     configureAcceptedBroker();
     const foreignAccount = {
-      login: 200003, name: 'Other broker owner', server: 'ORRNN', isLive: true, isFavorite: true, ...identity,
+      login: 200003, name: 'Other broker owner', server: 'EXAMPLEBROKER', isLive: true, isFavorite: true, ...identity,
     };
     useAppStore.getState().addSavedAccount(foreignAccount);
     const beforeLogin = useAppStore.getState().savedAccounts[0];
     useAppStore.getState().setAuthenticated(true, '200003', 'accepted-token', undefined, undefined, {
-      login: 200003, name: 'Current owner', server: 'ORRNN', isLive: true,
+      login: 200003, name: 'Current owner', server: 'EXAMPLEBROKER', isLive: true,
     });
 
     const accounts = useAppStore.getState().savedAccounts;
     expect(accounts).toHaveLength(2);
     expect(accounts[0]).toEqual(beforeLogin);
     expect(accounts[1]).toMatchObject({
-      login: 200003, name: 'Current owner', server: 'ORRNN',
-      brokerId: 'Orrnn', serverUrl: 'https://service.orrnn.example',
+      login: 200003, name: 'Current owner', server: 'EXAMPLEBROKER',
+      brokerId: 'ExampleBroker', serverUrl: 'https://service.example.test',
     });
     expect(accounts[1].isFavorite).toBeUndefined();
 
-    useAppStore.getState().removeSavedAccount(200003, 'ORRNN', accounts[1]);
+    await useAppStore.getState().removeSavedAccount(200003, 'EXAMPLEBROKER', accounts[1]);
     expect(useAppStore.getState().savedAccounts).toEqual([beforeLogin]);
     expect(JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_STORAGE_KEY)!)).toEqual([beforeLogin]);
   });
@@ -165,10 +167,10 @@ describe('useAppStore authenticated login commit', () => {
     });
     try {
       useAppStore.getState().setAuthenticated(true, '200003', 'accepted-token', undefined, undefined, {
-        login: 200003, name: 'Current owner', server: 'ORRNN', isLive: true,
+        login: 200003, name: 'Current owner', server: 'EXAMPLEBROKER', isLive: true,
       });
-      expect(useAppStore.getState().savedAccounts[0].brokerId).toBe('Orrnn');
-      expect(getCommittedBrokerAccountSessionScope().brokerId).toBe('Orrnn');
+      expect(useAppStore.getState().savedAccounts[0].brokerId).toBe('ExampleBroker');
+      expect(getCommittedBrokerAccountSessionScope().brokerId).toBe('ExampleBroker');
     } finally {
       unsubscribe();
     }
@@ -177,26 +179,26 @@ describe('useAppStore authenticated login commit', () => {
   it('merges an accepted legacy display alias with the restored canonical bookmark and preserves its favorite', () => {
     configureAcceptedBroker();
     const legacy = {
-      login: 200003, name: 'Legacy owner', server: 'ORRNN', isLive: true, isFavorite: true,
+      login: 200003, name: 'Legacy owner', server: 'EXAMPLEBROKER', isLive: true, isFavorite: true,
     };
     const restored = {
-      login: 200003, name: 'Restored owner', server: 'https://service.orrnn.example', isLive: true,
-      brokerId: 'Orrnn', serverUrl: 'https://service.orrnn.example',
+      login: 200003, name: 'Restored owner', server: 'https://service.example.test', isLive: true,
+      brokerId: 'ExampleBroker', serverUrl: 'https://service.example.test',
     };
     const foreign = {
-      login: 200003, name: 'Foreign owner', server: 'ORRNN', isLive: true, isFavorite: true,
-      brokerId: 'ORRNN', serverUrl: 'https://foreign.example',
+      login: 200003, name: 'Foreign owner', server: 'EXAMPLEBROKER', isLive: true, isFavorite: true,
+      brokerId: 'EXAMPLEBROKER', serverUrl: 'https://foreign.example',
     };
     useAppStore.setState({ savedAccounts: [legacy, restored, foreign] });
 
     useAppStore.getState().setAuthenticated(true, '200003', 'accepted-token', undefined, undefined, {
-      login: 200003, name: 'Current owner', server: 'ORRNN', isLive: true,
+      login: 200003, name: 'Current owner', server: 'EXAMPLEBROKER', isLive: true,
     });
 
     expect(useAppStore.getState().savedAccounts).toEqual([
       expect.objectContaining({
-        login: 200003, name: 'Current owner', server: 'ORRNN', isFavorite: true,
-        brokerId: 'Orrnn', serverUrl: 'https://service.orrnn.example',
+        login: 200003, name: 'Current owner', server: 'EXAMPLEBROKER', isFavorite: true,
+        brokerId: 'ExampleBroker', serverUrl: 'https://service.example.test',
       }),
       foreign,
     ]);
@@ -383,7 +385,11 @@ describe('useAppStore authenticated login commit', () => {
   });
 
   it('keeps favorite preferences through login updates and logout, and persists removal', async () => {
-    const account = { login: 200001, name: 'Favorite', server: 'Broker A', isLive: false };
+    configureAcceptedBroker();
+    const account = {
+      login: 200001, name: 'Favorite', server: 'Broker A', isLive: false,
+      brokerId: 'ExampleBroker', serverUrl: 'https://service.example.test',
+    };
     useAppStore.getState().addSavedAccount({ ...account, isFavorite: true });
     useAppStore.getState().setAuthenticated(true, '200001', 'token', undefined, undefined, account);
     expect(useAppStore.getState().savedAccounts[0].isFavorite).toBe(true);
@@ -392,19 +398,19 @@ describe('useAppStore authenticated login commit', () => {
     useAppStore.getState().addSavedAccount({ ...account, isFavorite: false });
     await useAppStore.persist.rehydrate();
     expect(useAppStore.getState().savedAccounts[0].isFavorite).toBe(false);
-    useAppStore.getState().removeSavedAccount(200001, 'Broker A');
+    await useAppStore.getState().removeSavedAccount(200001, 'Broker A');
     await useAppStore.persist.rehydrate();
     expect(useAppStore.getState().savedAccounts).toEqual([]);
   });
 
-  it('keeps identical login numbers on different brokers independent', () => {
-    const account = { login: 200001, name: 'Account', server: 'Broker A', isLive: false };
+  it('keeps identical login numbers on different brokers independent', async () => {
+    const account = { login: 200001, name: 'Account', server: 'Broker A', brokerId: 'broker-a', isLive: false };
     useAppStore.getState().addSavedAccount({ ...account, isFavorite: true });
-    useAppStore.getState().addSavedAccount({ ...account, server: 'Broker B' });
-    useAppStore.getState().addSavedAccount({ ...account, server: 'Broker B', isFavorite: false });
+    useAppStore.getState().addSavedAccount({ ...account, server: 'Broker B', brokerId: 'broker-b' });
+    useAppStore.getState().addSavedAccount({ ...account, server: 'Broker B', brokerId: 'broker-b', isFavorite: false });
     expect(useAppStore.getState().savedAccounts).toHaveLength(2);
     expect(useAppStore.getState().savedAccounts[0].isFavorite).toBe(true);
-    useAppStore.getState().removeSavedAccount(200001, 'Broker B');
+    await useAppStore.getState().removeSavedAccount(200001, 'Broker B');
     expect(useAppStore.getState().savedAccounts).toEqual([
       expect.objectContaining({ server: 'Broker A', isFavorite: true }),
     ]);

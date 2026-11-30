@@ -376,23 +376,28 @@ installDealingOrderClientHooks();
  * carries `fallbackToken` when `tokenLen === 0`, preserving trailing bytes verbatim.
  */
 export function hydrateRawFrame0x38AuthToken(frame0x38: Uint8Array, fallbackToken: string): Uint8Array {
-  if (frame0x38.byteLength < WIRE_ORDER_REQ_HEADER_SIZE + 2) {
-    return frame0x38;
-  }
-  const trimmed = fallbackToken.trim();
-  if (!trimmed) return frame0x38;
+  return prepareRawFrameAuth(frame0x38, fallbackToken.trim());
+}
 
-  const view = new DataView(frame0x38.buffer, frame0x38.byteOffset, frame0x38.byteLength);
-  const existingTokenLen = view.getUint16(WIRE_ORDER_REQ_HEADER_SIZE, true);
-  if (existingTokenLen > 0) {
-    return frame0x38;
-  }
+let lastRawAccessToken = '';
+let lastRawAccessTokenBytes: Uint8Array = new Uint8Array(0);
 
-  const tokenBytes = utf8Encoder.encode(trimmed);
+function prepareRawFrameAuth(
+  frame0x38: Uint8Array,
+  token: string,
+): Uint8Array {
+  if (frame0x38.byteLength < WIRE_ORDER_REQ_HEADER_SIZE + 2 || !token) return frame0x38;
+  const tokenOffset = WIRE_ORDER_REQ_HEADER_SIZE + 2;
+  const existingTokenLen = frame0x38[WIRE_ORDER_REQ_HEADER_SIZE] | (frame0x38[WIRE_ORDER_REQ_HEADER_SIZE + 1] << 8);
+  if (existingTokenLen) return frame0x38;
+
+  if (token !== lastRawAccessToken) {
+    lastRawAccessToken = token;
+    lastRawAccessTokenBytes = utf8Encoder.encode(token);
+  }
+  const tokenBytes = lastRawAccessTokenBytes;
   const tokenLen = Math.min(tokenBytes.byteLength, 0xffff);
-  if (tokenLen === 0) return frame0x38;
-
-  const tailOffset = WIRE_ORDER_REQ_HEADER_SIZE + 2;
+  const tailOffset = tokenOffset;
   const tailLen = frame0x38.byteLength - tailOffset;
   const out = new Uint8Array(WIRE_ORDER_REQ_HEADER_SIZE + 2 + tokenLen + tailLen);
   out.set(frame0x38.subarray(0, WIRE_ORDER_REQ_HEADER_SIZE), 0);
@@ -508,21 +513,24 @@ async function sendRawFrameViaHttp(
   action: number,
   clientOrderId: string,
   timeoutMs: number,
+  generation: string | undefined,
   signal?: AbortSignal,
   keepalive?: boolean,
 ): Promise<Uint8Array> {
   const endpoint = transport.resolveHttpEndpoint();
   const bodyBuffer = toExactArrayBuffer(frame0x38);
+  const headers = transport.getHttpHeaders?.() ?? {
+    'Content-Type': 'application/octet-stream',
+    Accept: 'application/octet-stream',
+    'Cache-Control': 'no-cache',
+    ...(generation && { 'X-RTX5-Route-Generation': generation }),
+  };
 
   if (keepalive) {
     try {
       await fetch(endpoint, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          Accept: 'application/octet-stream',
-          'Cache-Control': 'no-cache',
-        },
+        headers,
         body: bodyBuffer,
         cache: 'no-store',
         keepalive: true,
@@ -554,11 +562,7 @@ async function sendRawFrameViaHttp(
     try {
       response = await fetch(endpoint, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          Accept: 'application/octet-stream',
-          'Cache-Control': 'no-cache',
-        },
+        headers,
         body: bodyBuffer,
         signal: controller.signal,
         cache: 'no-store',
@@ -571,11 +575,7 @@ async function sendRawFrameViaHttp(
       transport.ensureWebSocket();
       response = await fetch(transport.fallbackHttpEndpoint, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          Accept: 'application/octet-stream',
-          'Cache-Control': 'no-cache',
-        },
+        headers,
         body: bodyBuffer,
         signal: controller.signal,
         cache: 'no-store',
@@ -673,10 +673,25 @@ export interface SendRawBinaryDealingOptions {
  * Transmits a pre-encoded `0x38` dealing frame (Actions `9`/`10`/`11`) over the persistent
  * `/__rtx5_binary_order_ws` fast-lane when open, falling back to `POST /__rtx5_binary_order`.
  */
-export async function sendRawBinaryOrderFrameWithTransport(
+export function sendRawBinaryOrderFrameWithTransport(
   transport: DealingRawFrameTransport,
   encodedFrame0x38: Uint8Array,
   opts?: SendRawBinaryDealingOptions,
+  credentialGeneration?: number,
+): Promise<Uint8Array> {
+  return sendRawBinaryOrderFrame(transport, encodedFrame0x38, opts, credentialGeneration);
+}
+
+function captureRawCredentialGeneration(transport: DealingRawFrameTransport, token: string): number | undefined {
+  if (!transport.getRouteGeneration?.()) return undefined;
+  return token && token === transport.getAccessToken() ? transport.getCredentialGeneration?.() ?? -1 : -1;
+}
+
+async function sendRawBinaryOrderFrame(
+  transport: DealingRawFrameTransport,
+  encodedFrame0x38: Uint8Array,
+  opts?: SendRawBinaryDealingOptions,
+  credentialGeneration?: number,
 ): Promise<Uint8Array> {
   if (!(encodedFrame0x38 instanceof Uint8Array) || encodedFrame0x38.byteLength < WIRE_ORDER_REQ_HEADER_SIZE + 2) {
     throw transport.createOrderError('Invalid raw 0x38 order frame length', {
@@ -728,7 +743,19 @@ export async function sendRawBinaryOrderFrameWithTransport(
     });
   }
 
-  const hydratedFrame = hydrateRawFrame0x38AuthToken(encodedFrame0x38, transport.getAccessToken());
+  const generation = transport.getRouteGeneration?.();
+  const hydratedFrame = credentialGeneration !== undefined || generation
+    ? (credentialGeneration !== undefined && credentialGeneration === transport.getCredentialGeneration?.() ? encodedFrame0x38 : null)
+    : prepareRawFrameAuth(encodedFrame0x38, transport.getAccessToken());
+  if (!hydratedFrame) {
+    throw transport.createOrderError('The desktop broker session changed before this order was sent', {
+      status: 401,
+      code: 'BROKER_MISMATCH',
+      retryable: false,
+      clientOrderId,
+      action,
+    });
+  }
 
   if (opts?.keepalive) {
     return sendRawFrameViaHttp(
@@ -737,6 +764,7 @@ export async function sendRawBinaryOrderFrameWithTransport(
       action,
       clientOrderId,
       timeoutMs,
+      generation,
       opts.signal,
       true,
     );
@@ -770,6 +798,7 @@ export async function sendRawBinaryOrderFrameWithTransport(
       action,
       clientOrderId,
       timeoutMs,
+      generation,
       opts?.signal,
       false,
     );
@@ -917,17 +946,15 @@ export async function sendDealingSyncProbe(
 
   lastDealingSyncAtByLogin.set(login, nowMs);
   const transport = params.transport ?? getBinaryOrderRawFrameTransport();
-  const token =
-    params.authToken !== undefined
-      ? String(params.authToken ?? '').trim()
-      : transport.getAccessToken();
+  const token = String(params.authToken ?? '').trim() || transport.getAccessToken();
+  const credentialGeneration = captureRawCredentialGeneration(transport, token);
 
   const run = (async (): Promise<DealingSyncProbeResult> => {
     try {
       const frame0x38 = encodeDealingSyncFrame({ accountLogin: login, authToken: token });
       const rawResp = await sendRawBinaryOrderFrameWithTransport(transport, frame0x38, {
         timeoutMs: params.timeoutMs ?? 5_000,
-      });
+      }, credentialGeneration);
       const decoded = decodeDealingOrderRespBytes(rawResp);
       const enabled = Boolean(
         decoded.status === WIRE_STATUS_OK
@@ -962,10 +989,20 @@ export function createDealingRequoteFrameSender(
   transport: DealingRawFrameTransport,
   opts?: { keepalive?: boolean },
 ): RequoteDecisionTransport {
-  return async (encodedFrame0x38) => {
-    const resp = await sendRawBinaryOrderFrameWithTransport(transport, encodedFrame0x38, opts);
-    return resp.byteLength > 0 ? resp : undefined;
-  };
+  const send: RequoteDecisionTransport = (frame, _meta, generation) => transmitRequote(transport, frame, opts, generation);
+  send.getAccessToken = transport.getAccessToken;
+  send.captureCredentialGeneration = (token) => captureRawCredentialGeneration(transport, token);
+  return send;
+}
+
+async function transmitRequote(
+  transport: DealingRawFrameTransport,
+  frame: Uint8Array,
+  opts?: SendRawBinaryDealingOptions,
+  credentialGeneration?: number,
+) {
+  const resp = await sendRawBinaryOrderFrame(transport, frame, opts, credentialGeneration);
+  return resp.byteLength > 0 ? resp : undefined;
 }
 
 export interface DealingRequoteDecisionBaseParams {
@@ -1023,10 +1060,8 @@ async function sendRequoteDecisionWithTransport(
   action: typeof WIRE_ACTION_REQUOTE_ACCEPT | typeof WIRE_ACTION_REQUOTE_DECLINE,
   params: DealingRequoteDecisionBaseParams & { price: number },
 ): Promise<DecodedOrderRespWithExecWire> {
-  const token =
-    params.authToken !== undefined
-      ? String(params.authToken ?? '').trim()
-      : transport.getAccessToken();
+  const token = String(params.authToken ?? '').trim() || transport.getAccessToken();
+  const credentialGeneration = captureRawCredentialGeneration(transport, token);
 
   const frame0x38 = encodeRequoteActionFrame({
     action,
@@ -1050,7 +1085,7 @@ async function sendRequoteDecisionWithTransport(
   const rawResp = await sendRawBinaryOrderFrameWithTransport(transport, frame0x38, {
     signal: params.signal,
     timeoutMs: params.timeoutMs,
-  });
+  }, credentialGeneration);
   if (rawResp.byteLength === 0 && action === WIRE_ACTION_REQUOTE_DECLINE) {
     if (params.requestId && useDealingStore.getState().requests[params.requestId]) {
       useDealingStore.getState().dismissRequote(params.requestId);
@@ -1116,15 +1151,17 @@ export function createDealingSweepDeclineHandlerWithTransport(
 }
 
 /** Transmits pre-encoded 0x38 Action 9/10 frames over the persistent binary fast-lane. */
-export const sendDealingRequoteFrame: RequoteDecisionTransport = (encodedFrame0x38, meta) =>
-  createDealingRequoteFrameSender(getBinaryOrderRawFrameTransport())(encodedFrame0x38, meta);
+export const sendDealingRequoteFrame: RequoteDecisionTransport = (frame, _meta, generation) =>
+  transmitRequote(getBinaryOrderRawFrameTransport(), frame, undefined, generation);
+sendDealingRequoteFrame.getAccessToken = () => getBinaryOrderRawFrameTransport().getAccessToken();
+sendDealingRequoteFrame.captureCredentialGeneration = (token) => captureRawCredentialGeneration(getBinaryOrderRawFrameTransport(), token);
 
 /** Best-effort HTTP `keepalive` beacon sender strictly for `pagehide` / `beforeunload`. */
-export const sendDealingRequoteFrameKeepalive: RequoteDecisionTransport = (encodedFrame0x38, meta) =>
-  createDealingRequoteFrameSender(getBinaryOrderRawFrameTransport(), { keepalive: true })(
-    encodedFrame0x38,
-    meta,
-  );
+const keepaliveOptions = { keepalive: true };
+export const sendDealingRequoteFrameKeepalive: RequoteDecisionTransport = (frame, _meta, generation) =>
+  transmitRequote(getBinaryOrderRawFrameTransport(), frame, keepaliveOptions, generation);
+sendDealingRequoteFrameKeepalive.getAccessToken = sendDealingRequoteFrame.getAccessToken;
+sendDealingRequoteFrameKeepalive.captureCredentialGeneration = sendDealingRequoteFrame.captureCredentialGeneration;
 
 /** Sends a `0x38` Action `9` (Requote Accept) binary frame and updates `useDealingStore`. */
 export function sendRequoteAccept(
@@ -1176,6 +1213,7 @@ export async function sendDealingAction10DeclineForRecord(
 
   const transport = getBinaryOrderRawFrameTransport();
   const authToken = transport.getAccessToken();
+  const credentialGeneration = captureRawCredentialGeneration(transport, authToken);
   const wireSide = record.wireSide === 1 || record.wireSide === 2 ? record.wireSide : 0;
   const frame0x38 = encodeRequoteActionFrame({
     action: WIRE_ACTION_REQUOTE_DECLINE,
@@ -1206,7 +1244,9 @@ export async function sendDealingAction10DeclineForRecord(
   try {
     const sender = options?.sendFrame
       ?? (options?.keepalive ? sendDealingRequoteFrameKeepalive : sendDealingRequoteFrame);
-    const reply = await sender(frame0x38, meta);
+    const reply = await (credentialGeneration === undefined
+      ? sender(frame0x38, meta)
+      : sender(frame0x38, meta, credentialGeneration));
     if (reply instanceof Uint8Array || reply instanceof ArrayBuffer) {
       return reply.byteLength > 0 ? reply : null;
     }

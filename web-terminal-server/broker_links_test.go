@@ -240,3 +240,60 @@ func TestCookielessXBrokerIDRoutingAndCanonicalID(t *testing.T) {
 		t.Fatalf("cookieless request with X-Broker-ID: 9010 resolved to %+v, want 9010 at 194.110.169.111:4443", chosen)
 	}
 }
+
+func TestTerminalProxyRejectsCredentialsBoundToThePreviousBroker(t *testing.T) {
+	srv := &WebTerminalServer{}
+	srv.setDefaultBroker("broker-one", "First broker", testLocalTarget)
+	if srv.switchSessionBroker("terminal-page", "broker-two", "Second broker", testRemoteTarget) == nil {
+		t.Fatal("could not move the browser session to the second broker")
+	}
+	for _, path := range []string{"/api/v2/auth/login", "/api/v2/auth/refresh", "/api/v2/orders"} {
+		t.Run(path, func(t *testing.T) {
+			body := strings.NewReader(`{"fixture":"should stay unread"}`)
+			initialLength := body.Len()
+			req := httptest.NewRequest(http.MethodPost, path, body)
+			req.AddCookie(&http.Cookie{Name: "rtx5_wt_sid", Value: "terminal-page"})
+			req.Header.Set("Authorization", "Bearer fixture")
+			req.Header.Set(expectedBrokerHeader, "broker-one")
+			req.Header.Set(expectedTCPHeader, testLocalTarget)
+			rec := httptest.NewRecorder()
+			srv.serveHTTP(rec, req)
+			if rec.Code != http.StatusConflict || body.Len() != initialLength {
+				t.Fatalf("stale request status = %d, read %d bytes", rec.Code, initialLength-body.Len())
+			}
+		})
+	}
+}
+
+func TestTerminalRouteBindingRequiresAnExactCompletePair(t *testing.T) {
+	srv := &WebTerminalServer{cachedBrokers: []DiscoveredBroker{{BrokerID: "broker-one", TCPAddr: testRemoteTarget}}}
+	link := srv.setDefaultBroker("legacy-alias", "First broker", testRemoteTarget)
+	for _, test := range []struct {
+		name           string
+		brokers, addrs []string
+		want           bool
+	}{
+		{name: "older client", want: true},
+		{name: "linked broker ID", brokers: []string{"legacy-alias"}, addrs: []string{testRemoteTarget}, want: true},
+		{name: "canonical broker ID", brokers: []string{"broker-one"}, addrs: []string{testRemoteTarget}, want: true},
+		{name: "wrong case", brokers: []string{"BROKER-ONE"}, addrs: []string{testRemoteTarget}},
+		{name: "old address", brokers: []string{"broker-one"}, addrs: []string{testLocalTarget}},
+		{name: "missing address", brokers: []string{"broker-one"}},
+		{name: "missing broker ID", addrs: []string{testRemoteTarget}},
+		{name: "empty pair", brokers: []string{""}, addrs: []string{""}},
+		{name: "ambiguous broker ID", brokers: []string{"broker-one", "legacy-alias"}, addrs: []string{testRemoteTarget}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			headers := make(http.Header)
+			for _, broker := range test.brokers {
+				headers.Add(expectedBrokerHeader, broker)
+			}
+			for _, addr := range test.addrs {
+				headers.Add(expectedTCPHeader, addr)
+			}
+			if got := srv.matchesTerminalRoute(headers, link); got != test.want {
+				t.Fatalf("binding match = %t, want %t", got, test.want)
+			}
+		})
+	}
+}

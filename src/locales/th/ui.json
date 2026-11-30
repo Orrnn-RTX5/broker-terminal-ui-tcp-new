@@ -2083,6 +2083,8 @@
   "Favorite account": "Favorite account",
   "Save password": "Save password",
   "Password saving is unavailable on this device.": "Password saving is unavailable on this device.",
+  "Your password was not saved.": "ไม่ได้บันทึกรหัสผ่านของคุณ",
+  "Please re-enter your password once after this update.": "โปรดป้อนรหัสผ่านของคุณอีกครั้งหนึ่งหลังจากการอัปเดตนี้",
   "LOW": "LOW",
   "HIGH": "HIGH",
   "Market Watch Trading": "Market Watch Trading",

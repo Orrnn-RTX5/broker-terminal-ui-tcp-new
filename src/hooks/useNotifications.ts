@@ -5,6 +5,7 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { useNotificationStore } from '../store/useNotificationStore';
+import { selectActiveTerminalToasts, useTerminalToastStore } from '../store/useTerminalToastStore';
 import type { NotificationSeverity, NotificationType } from '../store/useNotificationStore';
 import type { ToastNotification } from '../components/notifications/Toast';
 
@@ -14,6 +15,7 @@ interface UseNotificationsProps {
 
 export const useNotifications = ({ wsConnection }: UseNotificationsProps) => {
   const { addNotification } = useNotificationStore();
+  const terminalToasts = useTerminalToastStore(selectActiveTerminalToasts);
   const [activeToasts, setActiveToasts] = useState<ToastNotification[]>([]);
 
   // Play sound for critical notifications (optional)
@@ -84,7 +86,7 @@ export const useNotifications = ({ wsConnection }: UseNotificationsProps) => {
   // Re-enable when the backend notifications endpoint is ready.
 
   return {
-    activeToasts,
+    activeToasts: [...terminalToasts, ...activeToasts],
   };
 };
 

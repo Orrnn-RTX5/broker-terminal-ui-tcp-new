@@ -3,6 +3,7 @@ import { installTestBrokerRuntime } from '../test/brokerRuntime';
 import { API_ENDPOINTS, RTX5_API_URL } from '../config/api';
 import { apiClient, ApiError, removeToken, setToken } from './client';
 import { marketApi } from './endpoints';
+import { getCachedAccountSession, rememberAccountSession } from '../services/accountSessionCache';
 import type { CandleParams, HistoryCandleParams } from '../types/api';
 import {
   accountV2Api,
@@ -140,6 +141,22 @@ describe('trade v2 API contract calls', () => {
     expect(localStorage.getItem('refresh_token')).toBe('refresh-token');
   });
 
+  it('accepts a short password that also occurs in opaque tokens and the expiry', async () => {
+    const session = {
+      access_token: 'access-36-fixture',
+      refresh_token: 'refresh-36-fixture',
+      expires_in: 3600,
+      account_login: 123456,
+      broker_id: 'test-broker',
+    };
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(session));
+
+    await expect(authV2Api.login({ username: 123456, password: '36', broker_id: 'test-broker' }))
+      .resolves.toMatchObject(session);
+    expect(localStorage.getItem('auth_token')).toBe(session.access_token);
+    expect(localStorage.getItem('refresh_token')).toBe(session.refresh_token);
+  });
+
   it('returns a deferred login response without persisting tokens when the dialog owns session completion', async () => {
     const response = createDeferred<Response>();
     vi.mocked(fetch).mockReturnValueOnce(response.promise);
@@ -257,6 +274,41 @@ describe('trade v2 API contract calls', () => {
     expect(response.access_token).toBe('recovered-access-token');
     expect(localStorage.getItem('auth_token')).toBe('recovered-access-token');
     expect(localStorage.getItem('refresh_token')).toBe('recovered-refresh-token');
+  });
+
+  it('does not resend an autofilled password after its endpoint changes during the first request', async () => {
+    const firstResponse = createDeferred<Response>();
+    vi.mocked(fetch).mockReturnValueOnce(firstResponse.promise);
+    let current = true;
+    const request = authV2Api.login({
+      username: '200001',
+      password: 'FixturePassword123',
+      broker_id: 'test-broker',
+    }, { credentialRouteIsCurrent: () => current });
+    const rejected = expect(request).rejects.toThrow('The broker configuration changed during login. Please log in again.');
+    await vi.waitFor(() => expect(nonInternalFetchCalls()).toHaveLength(1));
+    current = false;
+    firstResponse.resolve(jsonResponse({ message: 'Bad gateway' }, { status: 502 }));
+
+    await rejected;
+    expect(nonInternalFetchCalls()).toHaveLength(1);
+    expect(localStorage.getItem('auth_token')).toBeNull();
+  });
+
+  it.each([true, false])('only retries an autofilled password when its revision is current (%s)', async current => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse({}, { status: 502 }))
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'recovered-access-token' }));
+    const validateCredentialRetry = vi.fn().mockResolvedValue(current);
+    const request = authV2Api.login({
+      username: '200001', password: 'FixturePassword123', broker_id: 'test-broker',
+    }, { persistSession: false, validateCredentialRetry });
+
+    if (current) await expect(request).resolves.toMatchObject({ access_token: 'recovered-access-token' });
+    else await expect(request).rejects.toMatchObject({ status: 502 });
+    expect(validateCredentialRetry).toHaveBeenCalledOnce();
+    expect(nonInternalFetchCalls()).toHaveLength(current ? 2 : 1);
+    expect(localStorage.getItem('auth_token')).toBeNull();
   });
 
   it('stops after one retry when login returns 502 twice', async () => {
@@ -1212,6 +1264,34 @@ describe('trade v2 API contract calls', () => {
     expect(localStorage.getItem('investor-runtime-password')).toBeNull();
   });
 
+  it('redacts the investor password from error bodies and rejects redirects', async () => {
+    const password = 'investor-fixture-password';
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ message: password, error: password, password }, { status: 400 }));
+    await expect(accountV2Api.setInvestorPassword(123456, { password })).rejects.toMatchObject({
+      message: 'Unable to change the password.',
+      status: 400,
+    });
+    expect(lastFetchCall().init.redirect).toBe('error');
+  });
+
+  it('purges active account identity and cached session tokens on local logout', () => {
+    const scope = { brokerId: 'test-broker', serverUrl: RTX5_API_URL, login: '123456' };
+    const authToken = 'fixture-access';
+    setToken(authToken);
+    localStorage.setItem('account_login', scope.login);
+    sessionStorage.setItem('account_login', scope.login);
+    localStorage.setItem('rtx_last_login', scope.login);
+    rememberAccountSession(scope);
+    expect(getCachedAccountSession(scope)).toMatchObject(scope);
+
+    authV2Api.logoutLocal();
+
+    expect(localStorage.getItem('account_login')).toBeNull();
+    expect(sessionStorage.getItem('account_login')).toBeNull();
+    expect(getCachedAccountSession(scope)).toBeNull();
+    expect(localStorage.getItem('rtx_last_login')).toBe(scope.login);
+  });
+
   it('uses account-scoped paths for account, positions, deals, pending orders, and OCO', async () => {
     await accountV2Api.get(123456);
     expect(lastFetchCall().url).toBe(`${RTX5_API_URL}/api/v2/account/123456`);
@@ -1322,7 +1402,18 @@ describe('web-tcp SSO exchange', () => {
 
   const setPlatform = (platform: string) => {
     (window as TestWindow & { rtx5Electron?: unknown }).rtx5Electron = { isDesktop: true, platform };
-    restoreRuntime = installTestBrokerRuntime({ BACKEND_TARGET: 'desktop' });
+    if (platform === 'web-tcp') {
+      const { origin, host, protocol } = window.location;
+      localStorage.setItem('server_url', origin);
+      restoreRuntime = installTestBrokerRuntime({
+        BACKEND_TARGET: 'desktop',
+        API_HOST: origin,
+        WS_HOST: (protocol === 'https:' ? 'wss://' : 'ws://') + host,
+        TCP_SERVER_ADDR: '192.0.2.1:4443',
+      });
+    } else {
+      restoreRuntime = installTestBrokerRuntime({ BACKEND_TARGET: 'desktop' });
+    }
   };
 
   beforeEach(() => {

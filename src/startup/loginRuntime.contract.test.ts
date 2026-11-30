@@ -64,12 +64,14 @@ describe('interactive login runtime boundary source contract', () => {
       "if (!token) throw new Error('No authentication token received');",
       'markAuthenticationAccepted();',
       'loadAuthenticatedLoginStoreRuntime();',
+      'await Promise.all([loginStoreRuntimePromise, terminalReadyPromise]);',
+      'if (!operation.isCurrent()) return;',
+      'const sessionHandoff = createAuthenticatedSessionHandoff({',
       'persistBrokerSessionDiscovery({',
       'LAST_AUTHENTICATED_BROKER_ID_KEY,',
       'updateDynamicUrls();',
-      'const sessionHandoff = createAuthenticatedSessionHandoff({',
       'appStore.setAuthenticated(',
-      'await terminalReadyPromise;',
+      "window.dispatchEvent(new Event('auth:token-updated'));",
       'onLogin(String(accountId), sessionHandoff);',
       'scheduleAuthenticatedShellPaintMeasurement();',
       'schedulePostLoginBookkeeping(() => {',
@@ -90,6 +92,7 @@ describe('interactive login runtime boundary source contract', () => {
     expect(terminalPreparation).toBeLessThan(sessionCommitted);
     expect(sessionPersistence).toBeGreaterThan(authenticationResponse);
     expect(runAuth.slice(0, authenticationResponse)).not.toContain('persistBrokerSessionDiscovery({');
+    expect(runAuth.slice(0, authenticationResponse)).not.toContain('switchDesktopTcpBroker(');
     expect(runAuth.slice(0, authenticationResponse)).not.toContain('updateDynamicUrls();');
     expect(runAuth.slice(0, authenticationResponse)).toContain('onPrepareTerminal?.()');
     expect(runAuth).not.toContain('appStore.setActiveAccount(loginNum)');

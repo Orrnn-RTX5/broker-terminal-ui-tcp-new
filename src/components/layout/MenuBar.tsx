@@ -100,6 +100,7 @@ export interface MenuBarProps {
     onSetAdvancedFontSize?: (fontSize: 'small' | 'normal' | 'large') => void;
     onSetFocusChart?: (enabled: boolean) => void;
     onLogout?: () => void;
+    onLogoutAll?: () => void;
 }
 
 export const MenuBar = ({
@@ -117,6 +118,7 @@ export const MenuBar = ({
     onSetAdvancedFontSize,
     onSetFocusChart,
     onLogout,
+    onLogoutAll,
 }: MenuBarProps = {}) => {
     const tr = useUiTranslation();
     const desktopUpdater = useDesktopUpdater();
@@ -1006,6 +1008,10 @@ export const MenuBar = ({
             onInteractPin={pinMenu}
             onLogout={onLogout ? () => {
                 onLogout();
+                closeMenu();
+            } : undefined}
+            onLogoutAll={onLogoutAll ? () => {
+                onLogoutAll();
                 closeMenu();
             } : undefined}
             onSave={(workspaceName) => {

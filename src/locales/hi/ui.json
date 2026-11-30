@@ -2083,6 +2083,8 @@
   "Favorite account": "Favorite account",
   "Save password": "Save password",
   "Password saving is unavailable on this device.": "Password saving is unavailable on this device.",
+  "Your password was not saved.": "आपका पासवर्ड सहेजा नहीं गया।",
+  "Please re-enter your password once after this update.": "कृपया इस अपडेट के बाद अपना पासवर्ड एक बार फिर दर्ज करें।",
   "LOW": "LOW",
   "HIGH": "HIGH",
   "Market Watch Trading": "Market Watch Trading",

@@ -11,6 +11,7 @@ import { useAppStore } from '../store/useAppStore';
 import { TradeAuthDialog } from './TradeAuthDialog';
 import {
   DEMO_NETTING_NOT_CONFIGURED_MESSAGE,
+  DemoRegistrationError,
   loadDemoRegistrationModes,
   registerRuntimeBrokerDemoAccount,
 } from '../api/demoRegistration';
@@ -181,7 +182,7 @@ describe('demo netting submit', () => {
     fireEvent.click(screen.getByRole('button', { name: /create and continue/i }));
     await waitFor(() => expect(registerRuntimeBrokerDemoAccount).toHaveBeenCalledOnce());
     expect(registerRuntimeBrokerDemoAccount).toHaveBeenCalledWith(
-      { name: 'Demo User', email: 'demo@example.com', password: 'Password1' }, BROKER,
+      { name: 'Demo User', email: 'demo@example.com', password: 'Password1' }, BROKER, expect.any(AbortSignal),
     );
   });
 
@@ -194,13 +195,13 @@ describe('demo netting submit', () => {
     fireEvent.click(screen.getByRole('button', { name: /create and continue/i }));
     await waitFor(() => expect(registerRuntimeBrokerDemoAccount).toHaveBeenCalledOnce());
     expect(registerRuntimeBrokerDemoAccount).toHaveBeenCalledWith(
-      { name: 'Demo User', email: 'demo@example.com', password: 'Password1', accountMode: 'netting' }, BROKER,
+      { name: 'Demo User', email: 'demo@example.com', password: 'Password1', accountMode: 'netting' }, BROKER, expect.any(AbortSignal),
     );
   });
 
   it('shows the clear backend error copy and stays logged out', async () => {
     vi.mocked(loadDemoRegistrationModes).mockResolvedValue({ hedging: true, netting: true });
-    vi.mocked(registerRuntimeBrokerDemoAccount).mockRejectedValue(new Error(DEMO_NETTING_NOT_CONFIGURED_MESSAGE));
+    vi.mocked(registerRuntimeBrokerDemoAccount).mockRejectedValue(new DemoRegistrationError(DEMO_NETTING_NOT_CONFIGURED_MESSAGE));
     const onAuthenticated = vi.fn();
     renderDemo(onAuthenticated);
     fireEvent.click(await screen.findByRole('radio', { name: /^netting$/i }));

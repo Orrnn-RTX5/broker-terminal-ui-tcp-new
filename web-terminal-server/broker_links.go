@@ -381,6 +381,26 @@ func (c *WebTerminalServer) canonicalBrokerIDForLink(link *brokerLink) string {
 	return strings.TrimSpace(link.id)
 }
 
+const (
+	expectedBrokerHeader = "X-RTX5-Expected-Broker"
+	expectedTCPHeader    = "X-RTX5-Expected-TCP"
+)
+
+// A routed Terminal request may bind its credentials to the link already
+// captured by serveHTTP. Later changes to the browser session's binding
+// cannot redirect this request to another link.
+func (c *WebTerminalServer) matchesTerminalRoute(headers http.Header, link *brokerLink) bool {
+	brokerIDs, targets := headers.Values(expectedBrokerHeader), headers.Values(expectedTCPHeader)
+	if len(brokerIDs) == 0 && len(targets) == 0 {
+		return true
+	}
+	if len(brokerIDs) != 1 || len(targets) != 1 || link == nil || targets[0] == "" || targets[0] != link.target {
+		return false
+	}
+	brokerID := brokerIDs[0]
+	return brokerID != "" && (brokerID == link.id || brokerID == c.canonicalBrokerIDForLink(link))
+}
+
 // requestSessionKey reads the session key without creating one.
 func requestSessionKey(r *http.Request) string {
 	if r == nil {

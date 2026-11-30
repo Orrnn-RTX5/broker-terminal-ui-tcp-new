@@ -102,13 +102,15 @@ describe('demo registration account mode', () => {
     await expect(registerRuntimeBrokerDemoAccount({ ...input, accountMode: 'netting' })).rejects.toThrow(message);
   });
 
-  it('keeps every other backend error unchanged', async () => {
-    const original = new mocks.ApiError(429, 'Too many demo registrations', { error: 'DEMO_REGISTRATION_RATE_LIMITED' });
+  it('discards upstream response text and data except for allowlisted registration codes', async () => {
+    const original = new mocks.ApiError(429, `Rejected ${input.password}`, { error: input.password });
     mocks.post.mockRejectedValue(original);
-    await expect(registerRuntimeBrokerDemoAccount({ ...input, accountMode: 'netting' })).rejects.toBe(original);
+    const error = await registerRuntimeBrokerDemoAccount({ ...input, accountMode: 'netting' }).catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ message: 'Unable to create the demo account. Please try again.' });
+    expect(error).not.toHaveProperty('cause');
     const network = new TypeError('Failed to fetch');
     mocks.post.mockRejectedValue(network);
-    await expect(registerRuntimeBrokerDemoAccount(input)).rejects.toBe(network);
+    await expect(registerRuntimeBrokerDemoAccount(input)).rejects.toThrow('Unable to create the demo account. Please try again.');
   });
 });
 

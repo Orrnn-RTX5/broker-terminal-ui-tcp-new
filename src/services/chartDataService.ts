@@ -32,8 +32,9 @@ import {
   onCommittedBrokerAccountSessionScopeChange,
   onSessionChange,
 } from './brokerSession';
+import { getDesktopTcpRoute } from './desktopBrokerRouting';
 import { binaryTcpMarketStream, fetchBinaryCandles } from './binaryTcpMarketStream';
-import { assertBrokerRequestAllowed } from '../api/brokerRequestGuard';
+import { assertBrokerRequestAllowed, brokerBearerHeaders } from '../api/brokerRequestGuard';
 import { alignTimeframeBoundarySeconds } from '../utils/timeframeBoundary';
 import { decodeJwtPayload } from '../utils/jwt';
 import { candleCache } from './candleCache';
@@ -538,9 +539,10 @@ export class ChartDataService {
     const apiV2BaseUrl = runtimeApiV2BaseUrl();
     const token = getAuthToken();
     const deploymentIdentity = candleDeploymentIdentity();
+    const nativeRoute = getDesktopTcpRoute();
     const assertRequestSession = () => {
-      if (deploymentIdentity !== candleDeploymentIdentity()
-        || (!isDesktopBackendTarget() && token !== getAuthToken())) {
+      if (deploymentIdentity !== candleDeploymentIdentity() || nativeRoute !== getDesktopTcpRoute()
+        || ((!isDesktopBackendTarget() || nativeRoute.generation) && token !== getAuthToken())) {
         throw new DOMException('The deployment broker session changed while loading candle history.', 'AbortError');
       }
     };
@@ -568,7 +570,7 @@ export class ChartDataService {
     if (isDesktopBackendTarget() && candleAuthMatchesActiveBroker) {
       const binaryUrl = `${apiV2BaseUrl}/binary-candles/${encodeURIComponent(symbol)}${buildQuery(queryParams)}`;
       try {
-        const binaryCandles = await fetchBinaryCandles(binaryUrl, apiTf, signal, authHeaders);
+        const binaryCandles = await fetchBinaryCandles(binaryUrl, apiTf, signal, token ? brokerBearerHeaders(binaryUrl, token) : undefined);
         assertRequestSession();
         return binaryCandles;
       } catch (err) {
@@ -621,7 +623,7 @@ export class ChartDataService {
     for (const attempt of attempts) {
       try {
         assertRequestSession();
-        assertBrokerRequestAllowed(attempt.url);
+        assertBrokerRequestAllowed(attempt.url, Boolean(attempt.headers?.Authorization));
         if (!isDesktopBackendTarget() && attempt.headers?.Authorization
           && attempt.headers.Authorization !== `Bearer ${getAuthToken()}`) {
           throw new Error('The broker session changed before loading candle history.');
@@ -644,7 +646,7 @@ export class ChartDataService {
         assertRequestSession();
         const response = await fetch(attempt.url, {
           signal,
-          headers: attempt.headers,
+          headers: token && attempt.headers?.Authorization ? brokerBearerHeaders(attempt.url, token) : attempt.headers,
           cache: 'no-store',
           redirect: 'error',
           ...(!token ? { credentials: 'omit' as const } : {}),

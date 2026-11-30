@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../store/useAppStore', () => ({
-    useAppStore: (selector: (state: typeof mocks) => unknown) => selector(mocks),
+    useAppStore: Object.assign((selector: (state: typeof mocks) => unknown) => selector(mocks), { getState: () => mocks }),
 }));
 vi.mock('../../api/trade', () => ({
     brokerV2Api: { getServers: vi.fn().mockResolvedValue([]), getBrokers: vi.fn().mockResolvedValue({ brokers: [] }) },
@@ -60,6 +60,7 @@ describe('Navigator account context menu', () => {
         mocks.accountId = '200003';
         mocks.isAuthenticated = true;
         mocks.savedAccounts = [{ login: 200003, name: 'demo acc1', server: 'Orrnn', isLive: false }];
+        mocks.removeSavedAccount.mockResolvedValue('removed');
         mocks.openWebTrader.mockResolvedValue({ status: 'opened', brokerName: 'Orrnn' });
     });
 
@@ -207,6 +208,28 @@ describe('Navigator account context menu', () => {
         expect(mocks.removeSavedAccount).toHaveBeenCalledWith(200003, 'Orrnn', mocks.savedAccounts[0]);
         expect(mocks.logout).toHaveBeenCalledOnce();
         confirmSpy.mockRestore();
+    });
+
+    it('announces bookmark-only removal and leaves the session signed in', async () => {
+        mocks.removeSavedAccount.mockResolvedValueOnce('bookmark-only');
+        render(<NavigatorPanel />);
+        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'DeleteDelete' }));
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+        expect(await screen.findByRole('status')).toHaveTextContent('Bookmark removed.');
+        expect(mocks.logout).not.toHaveBeenCalled();
+    });
+
+    it('logs out if the account becomes active while its removal is pending', async () => {
+        mocks.accountId = '200004';
+        let complete!: (outcome: 'removed') => void;
+        mocks.removeSavedAccount.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+        render(<NavigatorPanel />);
+        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'DeleteDelete' }));
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+        expect(mocks.logout).not.toHaveBeenCalled();
+        mocks.accountId = '200003';
+        complete('removed');
+        await waitFor(() => expect(mocks.logout).toHaveBeenCalledOnce());
     });
 
     it('keeps the upper delete popup compact at top-center with zero background blur', () => {

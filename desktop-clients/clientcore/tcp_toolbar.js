@@ -1055,6 +1055,15 @@
         showErr('No trading server available to reconnect.');
         return;
       }
+      var cfg = window.__RTX5_RUNTIME_CONFIG__;
+      if (cfg && cfg.TCP_ROUTE_GENERATION !== undefined && cfg.TCP_ROUTE_BOUND) {
+        if (!isSameBroker(target, activeBroker)) {
+          showErr('To connect to a different trading server, sign in to that server in the terminal.');
+          return;
+        }
+        window.location.reload();
+        return;
+      }
       submitting = true;
       saveBtn.disabled = true;
       saveBtnLabel.textContent = 'Connecting…';

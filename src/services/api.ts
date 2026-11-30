@@ -7,6 +7,7 @@
 import { useAppStore } from '../store/useAppStore';
 import { readBackendNumber } from './backendAccountMetrics';
 import { normalizeBrokerOperationalConfig } from './brokerOperationalConfig';
+import { captureBrokerLoginOperation, getDesktopTcpRoute } from './desktopBrokerRouting';
 import { API_V2_BASE_URL, normalizeBrokerServerUrl } from '../config/api';
 import {
   getRuntimeConfiguredBrokerId,
@@ -1110,57 +1111,77 @@ export const authApi = {
     });
     const normalizedUsername = normalizeLoginOption(username);
     const loginBaseUrl = resolveBrokerExtApiUrl(targetBroker);
-    const result = await endpoints.authApi.login(
-      { username: normalizedUsername, password, ...(loginTarget.broker_id ? { broker_id: loginTarget.broker_id } : {}) },
-      loginBaseUrl ? { baseUrl: normalizeBrokerServerUrl(loginBaseUrl) } : undefined
-    );
-    const accessToken = result.token || result.access_token;
-    const resolvedBrokerId = result.broker_id || loginTarget.broker_id;
-    const resolvedBrokerServer = result.server_url || result.backend_url || resolveBrokerBackendUrl(targetBroker) || result.broker_server || loginTarget.displayValue;
-    if (!isDesktopBackendTarget() && (resolvedBrokerId !== getRuntimeConfiguredBrokerId()
-      || !isConfiguredBrokerEndpoint(resolvedBrokerServer, 'http'))) {
-      throw new Error('The login response does not belong to the configured deployment broker.');
+    const route = getDesktopTcpRoute();
+    if (isDesktopBackendTarget() && route.tcpAddr && route.brokerId !== loginTarget.broker_id) {
+      throw new Error('Sign in with an account for the broker this terminal is connected to.');
     }
-
-    if (typeof window !== 'undefined') {
-      persistBrokerSessionDiscovery({
-        ...result,
-        access_token: accessToken,
-        broker_id: resolvedBrokerId,
-        server_url: resolvedBrokerServer,
-        backend_url: result.backend_url || resolvedBrokerServer,
-        market_api_url: result.market_api_url || loginBaseUrl,
-      });
-    }
-    // Bind the broker routing before token events can start account transports.
-    if (accessToken) {
-      useAppStore.getState().setAuthTokens(
-        accessToken,
-        result.refresh_token,
-        result.expires_at ? new Date(result.expires_at).getTime() : undefined
+    const operation = captureBrokerLoginOperation();
+    try {
+      operation.signal.throwIfAborted();
+      const result = await endpoints.authApi.login(
+        { username: normalizedUsername, password, ...(loginTarget.broker_id ? { broker_id: loginTarget.broker_id } : {}) },
+        { ...(loginBaseUrl ? { baseUrl: normalizeBrokerServerUrl(loginBaseUrl) } : {}), signal: operation.signal }
       );
-    }
+      if (!operation.isCurrent() || (loginTarget.broker_id && result.broker_id && result.broker_id !== loginTarget.broker_id)) {
+        throw new Error('The broker session changed during login.');
+      }
+      const accessToken = result.token || result.access_token;
+      const resolvedBrokerId = result.broker_id || loginTarget.broker_id;
+      const resolvedBrokerServer = result.server_url || result.backend_url || resolveBrokerBackendUrl(targetBroker) || result.broker_server || loginTarget.displayValue;
+      if (!isDesktopBackendTarget() && (resolvedBrokerId !== getRuntimeConfiguredBrokerId()
+        || !isConfiguredBrokerEndpoint(resolvedBrokerServer, 'http'))) {
+        throw new Error('The login response does not belong to the configured deployment broker.');
+      }
 
-    return { ...result, access_token: accessToken, broker_id: resolvedBrokerId, broker_server: resolvedBrokerServer };
+      if (typeof window !== 'undefined') {
+        persistBrokerSessionDiscovery({
+          ...result,
+          access_token: accessToken,
+          broker_id: resolvedBrokerId,
+          server_url: resolvedBrokerServer,
+          backend_url: result.backend_url || resolvedBrokerServer,
+          market_api_url: result.market_api_url || loginBaseUrl,
+        });
+      }
+      // Bind the broker routing before token events can start account transports.
+      if (accessToken) {
+        useAppStore.getState().setAuthTokens(
+          accessToken,
+          result.refresh_token,
+          result.expires_at ? new Date(result.expires_at).getTime() : undefined
+        );
+      }
+
+      return { ...result, access_token: accessToken, broker_id: resolvedBrokerId, broker_server: resolvedBrokerServer };
+    } finally {
+      operation.dispose();
+    }
   },
 
   async refresh(refreshToken: string): Promise<endpoints.LoginResponse> {
-    const brokerId = getRuntimeBrokerConfiguration().brokerId;
-    const result = await endpoints.authApi.refresh(refreshToken);
-    if (!isDesktopBackendTarget() && (getRefreshToken() !== refreshToken
-      || getRuntimeBrokerConfiguration().brokerId !== brokerId
-      || (result.broker_id && String(result.broker_id) !== brokerId))) {
-      throw new Error('The deployment broker session changed during token refresh.');
+    const operation = captureBrokerLoginOperation();
+    try {
+      operation.signal.throwIfAborted();
+      const brokerId = getRuntimeBrokerConfiguration().brokerId;
+      const result = await endpoints.authApi.refresh(refreshToken);
+      if (!operation.isCurrent()) throw new Error('The broker session changed during token refresh.');
+      if (!isDesktopBackendTarget() && (getRefreshToken() !== refreshToken
+        || getRuntimeBrokerConfiguration().brokerId !== brokerId
+        || (result.broker_id && String(result.broker_id) !== brokerId))) {
+        throw new Error('The deployment broker session changed during token refresh.');
+      }
+      const accessToken = result.token || result.access_token;
+      if (accessToken) {
+        useAppStore.getState().setAuthTokens(
+          accessToken,
+          result.refresh_token,
+          result.expires_at ? new Date(result.expires_at).getTime() : undefined
+        );
+      }
+      return { ...result, access_token: accessToken };
+    } finally {
+      operation.dispose();
     }
-    const accessToken = result.token || result.access_token;
-    if (accessToken) {
-      useAppStore.getState().setAuthTokens(
-        accessToken,
-        result.refresh_token,
-        result.expires_at ? new Date(result.expires_at).getTime() : undefined
-      );
-    }
-    return { ...result, access_token: accessToken };
   },
 
   logout(): void {

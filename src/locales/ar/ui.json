@@ -2083,6 +2083,8 @@
   "Favorite account": "Favorite account",
   "Save password": "Save password",
   "Password saving is unavailable on this device.": "Password saving is unavailable on this device.",
+  "Your password was not saved.": "لم تُحفظ كلمة مرورك.",
+  "Please re-enter your password once after this update.": "يرجى إعادة إدخال كلمة المرور مرة واحدة بعد هذا التحديث.",
   "LOW": "LOW",
   "HIGH": "HIGH",
   "Market Watch Trading": "Market Watch Trading",

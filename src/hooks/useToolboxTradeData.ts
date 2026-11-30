@@ -33,7 +33,7 @@ import {
 } from '../services/marketOrderPlacementEvents';
 import { resolvePositionOpenTime } from '../services/tradePositionTime';
 import { readBackendNumber } from '../services/backendAccountMetrics';
-import { isConfiguredBrokerEndpoint } from '../config/backendTarget.js';
+import { brokerBearerHeaders } from '../api/brokerRequestGuard';
 import { resolveSpecDigits, stripFloatPrecisionNoise } from '../utils/symbolUtils';
 import { overlayRelevantPositionsChanged } from './toolboxTickCoalescer';
 import { clearLiveQuotes, setLiveQuote } from '../services/liveQuotes';
@@ -789,12 +789,11 @@ async function requestBrokerJson<T>(
   if (!token) throw new Error('Missing auth token');
 
   const url = buildUrl(baseUrl, path, params);
-  if (!isConfiguredBrokerEndpoint(url)) throw new Error('Trade endpoint does not belong to this broker deployment.');
   const response = await fetch(url, {
     signal,
     redirect: 'error',
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...brokerBearerHeaders(url, token),
       Accept: 'application/json',
     },
   });

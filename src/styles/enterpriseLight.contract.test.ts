@@ -498,9 +498,19 @@ describe('enterprise light visual-system contract', () => {
     expect(winWindowSource).toContain('SetProcessDpiAwarenessContext');
     expect(winWindowSource).toContain('SetProcessDpiAwareness');
     expect(winWindowSource).toContain('SetProcessDPIAware');
-    expect(winWindowSource.indexOf('EnableProcessDPIAwareness()')).toBeLessThan(
-      winWindowSource.indexOf('webview2.NewWithOptions'),
+    const winWindowCode = winWindowSource.replace(
+      /\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`[^`]*`/g,
+      (token) => token.replace(/[^\r\n]/g, ' '),
     );
+    const winStartup = winWindowCode.match(/^func \(c \*DesktopClient\) runNativeWin32Window\([^\r\n]*\{[\s\S]*?^\}/m)?.[0] ?? '';
+    const dpiInit = winStartup.search(/^[ \t]+EnableProcessDPIAwareness\(\)[ \t]*$/m);
+    // The native host uses openWebView2 and the legacy host uses NewWithOptions.
+    const webViewStart = winStartup.search(
+      /^[ \t]+(?:err := c\.openWebView2\(urlStr, profileDir,|w := webview2\.NewWithOptions\(webview2\.WebViewOptions\{)/m,
+    );
+    expect(dpiInit).toBeGreaterThanOrEqual(0);
+    expect(webViewStart).toBeGreaterThanOrEqual(0);
+    expect(dpiInit).toBeLessThan(webViewStart);
     expect(winGuardSource).toContain('EnableProcessDPIAwareness()');
     expect(winSetupSource.indexOf('clientcore.EnableProcessDPIAwareness()')).toBeLessThan(
       winSetupSource.indexOf('webview2.NewWithOptions'),

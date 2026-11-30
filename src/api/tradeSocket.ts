@@ -412,7 +412,7 @@ const isTradeSocketAllowed = (url: string, token: string | undefined, brokerId?:
   if (!configuration.valid || !activeToken || token !== activeToken || !target
     || (brokerId !== undefined && brokerId !== configuration.brokerId)
     || target.pathname !== '/ws/v2' || target.hash
-    || !isConfiguredBrokerEndpoint(target.toString(), 'ws')) return false;
+    || !isConfiguredBrokerEndpoint(target.toString(), 'credential-ws')) return false;
   const queryTokens = target.searchParams.getAll('token');
   return queryTokens.length <= 1 && (queryTokens.length === 0 || queryTokens[0] === activeToken);
 };
