@@ -3,6 +3,7 @@ import { ApiError, apiClient, removeToken, setRefreshToken, setToken, type ApiRe
 import { normalizeBrokerAuthLoginPayload } from './authLoginPayload';
 import { getRuntimeBrokerConfiguration, isDesktopBackendTarget } from '../config/backendTarget.js';
 import { isWebTerminalSsoEnabled } from '../startup/webTerminalSso';
+import { assertWebTcpLoginRoute } from '../services/desktopBrokerRouting';
 import { normalizeCandleApiQueryParams } from '../utils/candleApi';
 import { requirePositionCloseTicket } from './positionClose';
 import { createTradeOrderUuid, isTradeOrderUuidV4 } from './tradeSocket';
@@ -237,14 +238,18 @@ const normalizeModifyPendingOrderRequest = (changes: ModifyPendingOrderRequest):
 });
 
 export const authV2Api = {
-  login: async (credentials: AuthLoginRequest, options?: ApiRequestOptions & { persistSession?: boolean }) => {
+  login: async (credentials: AuthLoginRequest, options?: ApiRequestOptions & {
+    persistSession?: boolean;
+    credentialRouteIsCurrent?: () => boolean;
+    validateCredentialRetry?: () => Promise<boolean>;
+  }) => {
     const configuration = isDesktopBackendTarget() ? null : getRuntimeBrokerConfiguration();
     if (configuration && (!configuration.valid
       || (credentials.broker_id && credentials.broker_id.trim() !== configuration.brokerId))) {
       throw new Error('This terminal only accepts accounts for its configured broker.');
     }
-    const { persistSession = true, ...requestOverrides } = options ?? {};
-    const shouldSkipDynamicUrl = (Boolean(options?.baseUrl) || Boolean(options?.skipDynamicUrl)) && !isLocalViteDevServer();
+    const { persistSession = true, credentialRouteIsCurrent, validateCredentialRetry, ...requestOverrides } = options ?? {};
+    const shouldSkipDynamicUrl = options?.skipDynamicUrl === true || (Boolean(options?.baseUrl) && !isLocalViteDevServer());
     const payload = normalizeBrokerAuthLoginPayload(configuration
       ? { ...credentials, broker_id: configuration.brokerId }
       : credentials);
@@ -254,11 +259,13 @@ export const authV2Api = {
       skipDynamicUrl: shouldSkipDynamicUrl,
       timeoutMs: options?.timeoutMs ?? AUTH_LOGIN_TIMEOUT_MS,
     });
-    const requestLogin = () => apiClient.post<AuthTokenResponse>(
-      '/auth/login',
-      payload,
-      requestOptions,
-    );
+    const requestLogin = () => {
+      if (credentialRouteIsCurrent && !credentialRouteIsCurrent()) {
+        throw new Error('The broker configuration changed during login. Please log in again.');
+      }
+      assertWebTcpLoginRoute(payload.broker_id ?? '');
+      return apiClient.post<AuthTokenResponse>('/auth/login', payload, requestOptions);
+    };
 
     let response: AuthTokenResponse;
     try {
@@ -271,6 +278,7 @@ export const authV2Api = {
       if (!(error instanceof ApiError) || error.status !== 502 || options?.signal?.aborted) {
         throw error;
       }
+      if (validateCredentialRetry && !await validateCredentialRetry()) throw error;
       response = await requestLogin();
     }
 
@@ -282,6 +290,9 @@ export const authV2Api = {
         throw new Error('The account belongs to a different broker.');
       }
     }
+    if (payload.broker_id && response.broker_id && response.broker_id.trim() !== payload.broker_id) {
+      throw new Error('The account belongs to a different broker.');
+    }
     if (persistSession) return persistAuth(response);
     const token = response.access_token || response.token;
     return { ...response, access_token: token, token };
@@ -289,11 +300,11 @@ export const authV2Api = {
 
   /**
    * One-time web-terminal login from a CRM link. The gateway runs the same checks as
-   * login and returns the same session body. The response goes through persistAuth,
-   * the same as login. The token is sent only in the POST body and is never logged.
+   * login and returns the same session body. The caller may defer persistence
+   * until it verifies its session ownership. The token is sent in the POST body.
    * broker_id, when given, must match the configured broker, as it does for login.
    */
-  exchangeWebTerminalSso: async (token: string, options?: ApiRequestOptions, broker_id?: string): Promise<AuthTokenResponse> => {
+  exchangeWebTerminalSso: async (token: string, options?: ApiRequestOptions & { persistSession?: boolean }, broker_id?: string): Promise<AuthTokenResponse> => {
     // Real Electron desktop builds have no configured broker. Browser terminals, including the
     // web-tcp terminal (a desktop backend target), pin one in the runtime configuration.
     const configuration = isWebTerminalSsoEnabled(isDesktopBackendTarget()) ? getRuntimeBrokerConfiguration() : null;
@@ -302,13 +313,14 @@ export const authV2Api = {
       throw new Error('This terminal only accepts accounts for its configured broker.');
     }
     const shouldSkipDynamicUrl = (Boolean(options?.baseUrl) || Boolean(options?.skipDynamicUrl)) && !isLocalViteDevServer();
+    const { persistSession = true, ...requestOverrides } = options ?? {};
     // Send the same configured broker that the login form sends to /auth/login.
     // Real desktop builds have no configured broker, so the body carries only the token there.
     const response = await apiClient.post<AuthTokenResponse>(
       '/auth/sso/exchange',
       configuration ? { token, broker_id: configuration.brokerId } : { token },
       v2Options({
-        ...options,
+        ...requestOverrides,
         skipAuth: true,
         skipDynamicUrl: shouldSkipDynamicUrl,
         timeoutMs: options?.timeoutMs ?? AUTH_LOGIN_TIMEOUT_MS,
@@ -322,7 +334,9 @@ export const authV2Api = {
         throw new Error('The account belongs to a different broker.');
       }
     }
-    return persistAuth(response);
+    if (persistSession) return persistAuth(response);
+    const accessToken = response.access_token || response.token;
+    return { ...response, access_token: accessToken, token: accessToken };
   },
 
   me: (options?: ApiRequestOptions) =>
@@ -332,10 +346,15 @@ export const authV2Api = {
     apiClient.post<AuthTokenResponse>('/auth/refresh', { refresh_token }, v2Options({ ...options, skipAuth: true }))
       .then(persistAuth),
 
-  changePassword: (request: ChangePasswordRequest, options?: ApiRequestOptions) =>
-    apiClient.post<PasswordChangeResponse>('/auth/change-password', request, v2Options(options)),
+  changePassword: async (request: ChangePasswordRequest, options?: ApiRequestOptions): Promise<PasswordChangeResponse> => {
+    await apiClient.post('/auth/change-password', request, v2Options(options));
+    return { message: 'Password changed successfully' };
+  },
 
-  logoutLocal: () => removeToken(),
+  logoutLocal: () => {
+    removeToken();
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('rtx:logout'));
+  },
 };
 
 const extractBrokerServerRows = (payload: unknown): BrokerServer[] => {
@@ -547,8 +566,11 @@ export const accountV2Api = {
   closeAllPositions: (login: number | string, options?: ApiRequestOptions) =>
     apiClient.post<CloseAllPositionsResponse>(`/accounts/${login}/close-all`, {}, v2Options(options)),
 
-  setInvestorPassword: (login: number | string, request: SetInvestorPasswordRequest, options?: ApiRequestOptions) =>
-    apiClient.post<PasswordChangeResponse>(`/accounts/${login}/investor-password`, request, v2Options(options)),
+  setInvestorPassword: async (login: number | string, request: SetInvestorPasswordRequest, options?: ApiRequestOptions): Promise<PasswordChangeResponse> => {
+    if (!/^\d+$/.test(String(login))) throw new Error('A valid account ID is required.');
+    await apiClient.post(`/accounts/${login}/investor-password`, request, v2Options(options));
+    return { message: 'Investor password changed successfully' };
+  },
 };
 
 export interface ClosePositionRequestOptions extends ApiRequestOptions {

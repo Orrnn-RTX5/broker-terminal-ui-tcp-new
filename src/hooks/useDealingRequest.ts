@@ -47,7 +47,7 @@ export const AUTO_DECLINE_HEAD_GRACE_MS = 1_000;
 const noopSubscribe = (): (() => void) => () => {};
 const getIdleTickSnapshot = (): number => 0;
 
-export type RequoteDecisionTransport = (
+export type RequoteDecisionTransport = ((
   encodedFrame0x38: Uint8Array,
   meta: {
     action: typeof WIRE_ACTION_REQUOTE_ACCEPT | typeof WIRE_ACTION_REQUOTE_DECLINE;
@@ -57,11 +57,15 @@ export type RequoteDecisionTransport = (
     symbol: string;
     price: number;
   },
+  credentialGeneration?: number,
 ) => Promise<Uint8Array | ArrayBuffer | DecodedOrderRespWithExecWire | void>
   | Uint8Array
   | ArrayBuffer
   | DecodedOrderRespWithExecWire
-  | void;
+  | void) & {
+  getAccessToken?: () => string;
+  captureCredentialGeneration?: (token: string) => number | undefined;
+};
 
 export interface UseDealingRequestOptions {
   requestId?: string | null;
@@ -279,6 +283,8 @@ export function useDealingRequest(
 
       inflightKeyRef.current = key;
       try {
+        const frameToken = authToken || sendRequoteFrame?.getAccessToken?.() || authToken;
+        const credentialGeneration = sendRequoteFrame?.captureCredentialGeneration?.(frameToken ?? '');
         const frame0x38 = encodeRequoteActionFrame({
           action,
           side: latest.wireSide,
@@ -290,21 +296,24 @@ export function useDealingRequest(
           expiration: 0,
           symbol: latest.symbol,
           clientOrderId: latest.clientOrderId,
-          authToken,
+          authToken: frameToken,
           requestId: latest.requestId,
           requoteId: targetRequoteId,
           clientCaps: CLIENT_CAP_DEALING_V1,
         });
 
         if (sendRequoteFrame) {
-          const reply = await sendRequoteFrame(frame0x38, {
+          const meta = {
             action,
             requestId: latest.requestId,
             requoteId: targetRequoteId,
             accountLogin,
             symbol: latest.symbol,
             price: targetPrice,
-          });
+          };
+          const reply = await (credentialGeneration === undefined
+            ? sendRequoteFrame(frame0x38, meta)
+            : sendRequoteFrame(frame0x38, meta, credentialGeneration));
           if (reply instanceof Uint8Array || reply instanceof ArrayBuffer || isDecodedResp(reply)) {
             let replyStatus = 0;
             if (isDecodedResp(reply)) {

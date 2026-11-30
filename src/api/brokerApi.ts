@@ -7,7 +7,8 @@
 import { useAppStore } from '../store/useAppStore';
 import { normalizeBrokerServerUrl, normalizeServerUrl, toLocalDevProxyUrl } from '../config/api';
 import { getBackendTarget, isDesktopBackendTarget, normalizeBrokerInfoForTarget } from '../config/backendTarget.js';
-import { getAccessToken, getRefreshToken } from '../services/brokerSession';
+import { getAccessToken, getCommittedBrokerAccountSessionGeneration, getRefreshToken } from '../services/brokerSession';
+import { desktopCredentialRouteHeaders, desktopPipelineSuspended, getDesktopTcpRoute, hasWebTcpCredentialRoute, webTcpCredentialRouteHeaders } from '../services/desktopBrokerRouting';
 import { assertBrokerRequestAllowed } from './brokerRequestGuard';
 
 type DynamicBrokerTarget = {
@@ -125,6 +126,8 @@ export class BrokerAPI {
   private getSessionKey(): string {
     return JSON.stringify([
       this.getBaseUrl(),
+      getCommittedBrokerAccountSessionGeneration(),
+      getDesktopTcpRoute().generation,
       useAppStore.getState().accountId,
       getAccessToken(),
       getRefreshToken(),
@@ -223,6 +226,7 @@ export class BrokerAPI {
   // Coalesce concurrent refresh triggers into a single shared Promise
   private coalesceRefresh(refreshToken: string, logoutOnFailure = true): Promise<string> {
     const sessionKey = this.getSessionKey();
+    const route = getDesktopTcpRoute();
     if (this.refreshPromise && this.refreshSessionKey === sessionKey) {
       return this.refreshPromise;
     }
@@ -232,10 +236,15 @@ export class BrokerAPI {
     const refreshPromise: Promise<string> = (async () => {
       try {
         const url = `${this.getBaseUrl()}/api/v2/auth/refresh`;
-        assertBrokerRequestAllowed(url);
+        assertBrokerRequestAllowed(url, true);
+        const routeHeaders = desktopCredentialRouteHeaders(url, route.generation) || webTcpCredentialRouteHeaders(url, route);
+        if (desktopPipelineSuspended() || ((route.generation || hasWebTcpCredentialRoute(route)) && !routeHeaders)
+          || refreshToken !== getRefreshToken()) {
+          throw this.sessionChangedError();
+        }
         const response = await fetch(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...routeHeaders },
           body: JSON.stringify({ refresh_token: refreshToken }),
           redirect: 'error',
         });
@@ -271,8 +280,9 @@ export class BrokerAPI {
         return nextToken;
       } catch (err) {
         if (this.getSessionKey() !== sessionKey) throw this.sessionChangedError();
+        if (err instanceof BrokerApiError && err.code === 'SESSION_CHANGED') throw err;
         if (logoutOnFailure) {
-          console.error('[BrokerAPI] Token refresh failed. Logging out...', err);
+          console.error('[BrokerAPI] Token refresh failed. Logging out.');
           this.forceLogout('refresh_failed');
         } else {
           console.warn('[BrokerAPI] Proactive token refresh failed; will retry.');
@@ -293,12 +303,6 @@ export class BrokerAPI {
   }
 
   private forceLogout(reason = 'session_expired') {
-    localStorage.removeItem('auth_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('token_expires_at');
-    sessionStorage.removeItem('auth_token');
-    sessionStorage.removeItem('refresh_token');
-    sessionStorage.removeItem('token_expires_at');
     useAppStore.getState().logout();
     window.dispatchEvent(new CustomEvent('auth:unauthorized', { detail: { reason } }));
   }
@@ -336,9 +340,9 @@ export class BrokerAPI {
   private async executeFetch(
     url: string,
     options: RequestInit,
-    skipAuth = false
+    skipAuth: boolean,
+    isCurrent: () => boolean,
   ): Promise<Response> {
-    assertBrokerRequestAllowed(url);
     const headers = new Headers(options.headers || {});
     if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
       headers.set('Content-Type', 'application/json');
@@ -347,6 +351,7 @@ export class BrokerAPI {
     if (!skipAuth) {
       // 1. Proactive Refresh Check
       const activeToken = await this.checkAndProactiveRefresh();
+      if (!isCurrent()) throw this.sessionChangedError();
       if (activeToken) {
         headers.set('Authorization', `Bearer ${activeToken}`);
       }
@@ -357,9 +362,17 @@ export class BrokerAPI {
       headers,
       redirect: 'error',
     };
-    if (!isDesktopBackendTarget() && headers.has('Authorization')
-      && headers.get('Authorization') !== `Bearer ${getAccessToken()}`) {
-      throw new BrokerApiError(401, 'SESSION_CHANGED', 'Credentials do not belong to the active deployment broker session.');
+    const hasBearer = headers.has('Authorization');
+    assertBrokerRequestAllowed(url, hasBearer);
+    if (hasBearer) {
+      const route = getDesktopTcpRoute();
+      const webTcp = hasWebTcpCredentialRoute(route);
+      const routeHeaders = desktopCredentialRouteHeaders(url, route.generation) || webTcpCredentialRouteHeaders(url, route);
+      if (desktopPipelineSuspended() || ((route.generation || webTcp) && !routeHeaders)
+        || ((route.generation || webTcp || !isDesktopBackendTarget()) && headers.get('Authorization') !== `Bearer ${getAccessToken()}`)) {
+        throw this.sessionChangedError();
+      }
+      for (const [key, value] of Object.entries(routeHeaders || {})) headers.set(key, value);
     }
 
     return fetch(url, mergedOptions);
@@ -374,6 +387,11 @@ export class BrokerAPI {
   ): Promise<T> {
     const url = this.buildUrl(endpoint, options?.params);
     const skipAuth = options?.skipAuth ?? false;
+    const nativeRoute = getDesktopTcpRoute();
+    const generation = getCommittedBrokerAccountSessionGeneration();
+    const base = this.getBaseUrl();
+    const isCurrent = () => nativeRoute === getDesktopTcpRoute() && generation === getCommittedBrokerAccountSessionGeneration()
+      && base === this.getBaseUrl() && !desktopPipelineSuspended();
 
     const requestInit: RequestInit = {
       method,
@@ -384,17 +402,18 @@ export class BrokerAPI {
     }
 
     try {
-      let response = await this.executeFetch(url, requestInit, skipAuth);
+      let response = await this.executeFetch(url, requestInit, skipAuth, isCurrent);
 
       // Reactive 401 Handling & Retry Exactly Once
       if (response.status === 401 && !skipAuth) {
+        if (!isCurrent()) throw this.sessionChangedError();
         console.warn(`[BrokerAPI] 401 Unauthorized received on ${endpoint}. Attempting reactive refresh...`);
         const refreshToken = getRefreshToken();
         if (refreshToken) {
           try {
             await this.coalesceRefresh(refreshToken);
             // Retry the original request
-            response = await this.executeFetch(url, requestInit, skipAuth);
+            response = await this.executeFetch(url, requestInit, skipAuth, isCurrent);
           } catch (refreshErr) {
             if (refreshErr instanceof BrokerApiError && refreshErr.code === 'SESSION_CHANGED') throw refreshErr;
             console.error('[BrokerAPI] Reactive refresh failed, throwing 401 error.', refreshErr);

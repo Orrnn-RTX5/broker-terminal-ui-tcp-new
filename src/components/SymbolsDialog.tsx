@@ -11,7 +11,7 @@ import { API_ENDPOINTS, API_V2_BASE_URL, MARKET_WS_URL } from '../config/api';
 import { normalizeExactBrokerSymbol } from '../utils/exactBrokerSymbol';
 import { isShortcutOwnedBy, shouldIgnoreShortcutEvent } from '../services/keyboardShortcutManager';
 import { getAccessToken } from '../services/brokerSession';
-import { getBrokerConfigurationError, isConfiguredBrokerEndpoint } from '../config/backendTarget.js';
+import { assertBrokerRequestAllowed, brokerBearerHeaders } from '../api/brokerRequestGuard';
 import { resolveSpecDigits } from '../utils/symbolUtils';
 import { readSpecificationSectorIndustry } from '../utils/symbolSectorIndustry';
 
@@ -209,20 +209,15 @@ const isExpiredSymbol = (value: unknown): boolean => {
   return Number.isFinite(parsed) && parsed < Date.now();
 };
 
-const getAuthHeaders = (): HeadersInit => {
-  const token = getAccessToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
-};
-
 const fetchJson = async <T,>(url: string, options?: RequestInit): Promise<T> => {
-  const error = getBrokerConfigurationError();
-  if (error || !isConfiguredBrokerEndpoint(url)) throw new Error(error || 'Symbol endpoint does not belong to this broker deployment.');
+  const token = getAccessToken();
+  if (!token) assertBrokerRequestAllowed(url);
   const res = await fetch(url, {
     ...options,
     redirect: 'error',
     headers: {
-      ...getAuthHeaders(),
       ...(options?.headers || {}),
+      ...(token ? brokerBearerHeaders(url, token) : {}),
     },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);

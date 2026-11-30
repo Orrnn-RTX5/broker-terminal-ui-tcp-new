@@ -3,6 +3,8 @@ import { getRuntimeBrokerConfiguration, isDesktopBackendTarget } from '../config
 import { toLocalDevProxyUrl } from '../config/localDevProxy';
 import { ApiError, apiClient } from './client';
 import { authV2Api } from './trade';
+import { assertWebTcpLoginRoute, desktopLoginRouteHeaders, getDesktopTcpRoute } from '../services/desktopBrokerRouting';
+import { getDirectoryBrokerServerUrl } from '../services/brokerDiscovery';
 import type { AccountClassificationFields } from '../types/api';
 
 /** Position accounting of a new demo account. Absent = the broker's hedging demo default. */
@@ -30,6 +32,10 @@ export const DEMO_NETTING_UNAVAILABLE_MESSAGE =
   'The demo netting account could not be created right now. Nothing was created. Please try again later.';
 export const DEMO_ACCOUNT_MODE_MISMATCH_MESSAGE =
   'The demo account was created with a different account mode than requested, so you were not logged in. An account may already exist for this email; please contact the broker before trying again.';
+
+export class DemoRegistrationError extends Error {
+  override readonly name = 'DemoRegistrationError';
+}
 
 export interface DemoRegistrationResponse extends AccountClassificationFields {
   access_token?: string;
@@ -68,19 +74,19 @@ const resolveDemoRegistrationTarget = (policyBrokerId?: string): DemoRegistratio
   const configuration = getRuntimeBrokerConfiguration();
   const desktop = isDesktopBackendTarget();
   if (!desktop && !configuration.valid) {
-    throw new Error('Demo registration is unavailable because this terminal has no valid broker configuration.');
+    throw new DemoRegistrationError('Demo registration is unavailable because this terminal has no valid broker configuration.');
   }
   const configuredBrokerId = configuration.brokerId;
   const sessionBrokerId = getStoredSessionBrokerId();
   const brokerId = String(desktop ? policyBrokerId || sessionBrokerId || configuredBrokerId : configuredBrokerId).trim();
   if (!brokerId) {
-    throw new Error('Demo registration is unavailable because this terminal has no broker configured.');
+    throw new DemoRegistrationError('Demo registration is unavailable because this terminal has no broker configured.');
   }
   const allowedBrokerIds = (desktop ? [sessionBrokerId, configuredBrokerId] : [configuredBrokerId])
     .map(value => value.trim()).filter(Boolean);
   if ((policyBrokerId && policyBrokerId.trim() !== brokerId)
     || (allowedBrokerIds.length && !allowedBrokerIds.includes(brokerId))) {
-    throw new Error('Demo registration broker does not match this terminal deployment.');
+    throw new DemoRegistrationError('Demo registration broker does not match this terminal deployment.');
   }
   return {
     configuration,
@@ -96,8 +102,9 @@ const apiErrorCode = (error: unknown): string => {
   if (!(error instanceof ApiError) || !error.data || typeof error.data !== 'object') return '';
   const data = error.data as Record<string, unknown>;
   for (const field of ['error', 'code', 'error_code']) {
-    const value = data[field];
-    if (typeof value === 'string' && value.trim()) return value.trim().toUpperCase();
+    const code = data[field];
+    if (code === 'DEMO_NETTING_NOT_CONFIGURED' || code === 'DEMO_NETTING_UNAVAILABLE'
+      || code === 'ACCOUNT_MODE_GROUP_MISMATCH' || code === 'ACCOUNT_MODE_UNSUPPORTED') return code;
   }
   return '';
 };
@@ -162,6 +169,7 @@ export interface DesktopDemoRegistrationInput {
 export interface DesktopDemoRegistrationTarget {
   brokerId: string;
   serverUrl: string;
+  tcpAddr?: string;
 }
 
 export const DESKTOP_DEMO_NAME_MESSAGE = 'Please enter your first and last name.';
@@ -195,20 +203,24 @@ const readCreatedLogin = (created: unknown): number => {
 export const registerDesktopBrokerDemoAccount = async (
   input: DesktopDemoRegistrationInput,
   target: DesktopDemoRegistrationTarget,
+  signal?: AbortSignal,
 ): Promise<DemoRegistrationResponse> => {
   // The caller names the broker the TCP link is connected to and its
   // directory address (useDesktopDemoBroker); a saved session or the packaged
   // default broker does not decide where a desktop demo account is opened.
-  if (!isDesktopBackendTarget()) throw new Error('Demo registration broker does not match this terminal deployment.');
+  if (!isDesktopBackendTarget()) throw new DemoRegistrationError('Demo registration broker does not match this terminal deployment.');
   const brokerId = String(target?.brokerId ?? '').trim();
-  const brokerOrigin = String(target?.serverUrl ?? '').trim().replace(/\/+$/, '');
-  if (!brokerId || !/^https?:\/\//i.test(brokerOrigin)) {
-    throw new Error('Demo registration is unavailable because this terminal has no broker configured.');
+  const brokerOrigin = getDirectoryBrokerServerUrl({ server_url: target?.serverUrl });
+  if (!brokerId || !brokerOrigin) {
+    throw new DemoRegistrationError('Demo registration is unavailable because this terminal has no broker configured.');
   }
   const names = splitDemoAccountName(input.name);
-  if (!names) throw new Error(DESKTOP_DEMO_NAME_MESSAGE);
+  if (!names) throw new DemoRegistrationError(DESKTOP_DEMO_NAME_MESSAGE);
   const baseUrl = `${brokerOrigin}/api/v2`;
   const netting = input.accountMode === 'netting';
+  const headers = desktopLoginRouteHeaders(target.tcpAddr, brokerOrigin, brokerId);
+  signal?.throwIfAborted();
+  assertWebTcpLoginRoute(brokerId);
 
   let created: Record<string, unknown>;
   try {
@@ -224,38 +236,47 @@ export const registerDesktopBrokerDemoAccount = async (
       baseUrl: `${brokerOrigin}/api/v1`,
       skipDynamicUrl: true,
       skipAuth: true,
+      ...(headers ? { headers } : {}),
+      ...(signal ? { signal } : {}),
     });
   } catch (error) {
     if (netting) {
       const code = apiErrorCode(error);
-      if (code === 'DEMO_NETTING_NOT_CONFIGURED') throw new Error(DEMO_NETTING_NOT_CONFIGURED_MESSAGE, { cause: error });
+      if (code === 'DEMO_NETTING_NOT_CONFIGURED') throw new DemoRegistrationError(DEMO_NETTING_NOT_CONFIGURED_MESSAGE);
       // A Manager without the netting demo group step answers a group/mode mismatch; nothing was created.
-      if (code === 'ACCOUNT_MODE_GROUP_MISMATCH' || code === 'ACCOUNT_MODE_UNSUPPORTED') {
-        throw new Error(DEMO_NETTING_UNAVAILABLE_MESSAGE, { cause: error });
+      if (code === 'DEMO_NETTING_UNAVAILABLE' || code === 'ACCOUNT_MODE_GROUP_MISMATCH' || code === 'ACCOUNT_MODE_UNSUPPORTED') {
+        throw new DemoRegistrationError(DEMO_NETTING_UNAVAILABLE_MESSAGE);
       }
     }
-    throw error;
+    throw new DemoRegistrationError('Unable to create the demo account. Please try again.');
   }
   const login = readCreatedLogin(created);
-  if (!login) throw new Error(DESKTOP_DEMO_NO_LOGIN_MESSAGE);
+  if (!login) throw new DemoRegistrationError(DESKTOP_DEMO_NO_LOGIN_MESSAGE);
+  const loginFailed = `Demo account ${login} was created, but logging in to it failed. Log in with account ${login} and the password you chose.`;
 
   let session: Awaited<ReturnType<typeof authV2Api.login>>;
   try {
+    signal?.throwIfAborted();
     session = await authV2Api.login({ username: String(login), password: input.password, broker_id: brokerId }, {
       baseUrl,
       skipDynamicUrl: true,
+      ...(headers ? { headers } : {}),
+      ...(signal ? { signal } : {}),
       persistSession: false,
     });
-  } catch (error) {
-    const reason = error instanceof Error && error.message ? ` (${error.message})` : '';
-    throw new Error(`Demo account ${login} was created, but logging in to it failed${reason}. Log in with account ${login} and the password you chose.`, { cause: error });
+  } catch {
+    throw new DemoRegistrationError(loginFailed);
   }
+  signal?.throwIfAborted();
   const token = session.access_token || session.token;
   if (!token) {
-    throw new Error(`Demo account ${login} was created, but no trading session was returned. Log in with account ${login} and the password you chose.`);
+    throw new DemoRegistrationError(`Demo account ${login} was created, but no trading session was returned. Log in with account ${login} and the password you chose.`);
   }
   if (session.broker_id && session.broker_id.trim() !== brokerId) {
-    throw new Error('The demo account was returned for a different broker.');
+    throw new DemoRegistrationError('The demo account was returned for a different broker.');
+  }
+  if (session.account_login != null && String(session.account_login) !== String(login)) {
+    throw new DemoRegistrationError('The broker did not return the new demo account login.');
   }
   return {
     ...session,
@@ -278,9 +299,12 @@ export const registerDesktopBrokerDemoAccount = async (
 export const registerRuntimeBrokerDemoAccount = async (
   input: DemoRegistrationInput,
   policyBrokerId?: string,
+  signal?: AbortSignal,
 ): Promise<DemoRegistrationResponse> => {
   const { configuration, desktop, brokerId, baseUrl } = resolveDemoRegistrationTarget(policyBrokerId);
   const requestedMode: DemoAccountMode = input.accountMode === 'netting' ? 'netting' : 'hedging';
+  const headers = desktop ? desktopLoginRouteHeaders(getDesktopTcpRoute().tcpAddr, baseUrl, brokerId) : undefined;
+  assertWebTcpLoginRoute(brokerId);
 
   let response: DemoRegistrationResponse;
   try {
@@ -295,28 +319,30 @@ export const registerRuntimeBrokerDemoAccount = async (
       baseUrl,
       skipDynamicUrl: true,
       skipAuth: true,
+      ...(headers ? { headers } : {}),
+      ...(signal ? { signal } : {}),
     });
   } catch (error) {
     const code = apiErrorCode(error);
-    if (code === 'DEMO_NETTING_NOT_CONFIGURED') throw new Error(DEMO_NETTING_NOT_CONFIGURED_MESSAGE, { cause: error });
-    if (code === 'DEMO_NETTING_UNAVAILABLE') throw new Error(DEMO_NETTING_UNAVAILABLE_MESSAGE, { cause: error });
-    throw error;
+    if (code === 'DEMO_NETTING_NOT_CONFIGURED') throw new DemoRegistrationError(DEMO_NETTING_NOT_CONFIGURED_MESSAGE);
+    if (code === 'DEMO_NETTING_UNAVAILABLE') throw new DemoRegistrationError(DEMO_NETTING_UNAVAILABLE_MESSAGE);
+    throw new DemoRegistrationError('Unable to create the demo account. Please try again.');
   }
 
   if (!desktop && JSON.stringify(getRuntimeBrokerConfiguration()) !== JSON.stringify(configuration)) {
-    throw new Error('The broker configuration changed during demo registration. Please log in manually.');
+    throw new DemoRegistrationError('The broker configuration changed during demo registration. Please log in manually.');
   }
   if (response.broker_id && response.broker_id.trim() !== brokerId) {
-    throw new Error('The demo account was returned for a different broker.');
+    throw new DemoRegistrationError('The demo account was returned for a different broker.');
   }
   const returnedMode = normalizeAccountMode(response.account_mode);
   if (requestedMode === 'netting' ? returnedMode !== 'netting' : returnedMode === 'netting') {
-    throw new Error(DEMO_ACCOUNT_MODE_MISMATCH_MESSAGE);
+    throw new DemoRegistrationError(DEMO_ACCOUNT_MODE_MISMATCH_MESSAGE);
   }
   const token = response.access_token || response.token;
   const login = response.account_login ?? response.login;
   if (!token || !login) {
-    throw new Error('Demo account was created without a usable trading session. Please log in manually.');
+    throw new DemoRegistrationError('Demo account was created without a usable trading session. Please log in manually.');
   }
 
   return {

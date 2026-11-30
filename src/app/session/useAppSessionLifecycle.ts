@@ -82,6 +82,7 @@ export const useAppSessionLifecycle = ({
     setIsAuthenticated(false);
     setIsAutoAuthenticating(false);
     setAccountId('');
+    // Logout clears tokens only; the remembered login and saved accounts are kept for every reason.
     useAppStore.getState().logout();
     onSessionEnded?.();
   }, [

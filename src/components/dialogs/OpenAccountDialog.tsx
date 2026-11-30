@@ -1,3 +1,7 @@
+import { assertWebTcpLoginRoute, desktopLoginRouteHeaders, desktopPipelineSuspended, switchDesktopTcpBroker } from '../../services/desktopBrokerRouting';
+import { isWebTcpTerminal } from '../../startup/webTerminalSso';
+import { useSavedLogin } from '../../hooks/useSavedLogin';
+import { captureBrokerPasswordRoute } from '../../services/brokerPasswordRoute';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { getAuthenticatedAccountName } from '../../utils/accountDisplayName';
 import { getBrokerSavedAccountTypes, resolveTradingAccountType, type TradingAccountType } from '../../services/tradingAccountType';
@@ -17,7 +21,7 @@ import {
     resolveBrokerBackendUrl,
     resolveBrokerExtApiUrl,
 } from '../../config/backendTarget.js';
-import { isBrokerSuspended, type BrokerDiscoveryItem } from '../../services/brokerDiscovery';
+import { isBrokerSuspended, isDirectoryBrokerSelectable, type BrokerDiscoveryItem } from '../../services/brokerDiscovery';
 import { resolveRealAccountAvailability } from '../../services/realAccountAvailability';
 import { getCachedBrokerDirectory, loadAppBrokerDirectory } from '../../services/brokerDirectory';
 import { persistBrokerSessionDiscovery } from '../../services/brokerSession';
@@ -32,8 +36,6 @@ import {
     isPlaceholderBrokerLogoUrl,
     normalizeSameOriginHttpsUrl,
 } from '../BrokerLogoImage';
-import { getCachedAccountSession, rememberAccountSession } from '../../services/accountSessionCache';
-import { loadSavedLogin, saveLogin, supportsSavedLogins } from '../../services/savedLogins';
 
 // Palette cycling for broker avatar gradients
 const GRADIENTS = [
@@ -260,20 +262,14 @@ const pickPreferredBrokerId = (mapped: BrokerServer[], preferCurrentBroker: bool
 
 const readCurrentTimestampMs = (): number => Date.now();
 
-const resolveBrokerCredentialScope = (targetBroker: BrokerServer | undefined): { brokerId: string; serverUrl: string } => {
-    if (!targetBroker) return { brokerId: '', serverUrl: '' };
+const resolveBrokerCredentialRoute = (targetBroker: BrokerServer | undefined) => {
+    if (!targetBroker || (isDesktopBackendTarget() && !isDirectoryBrokerSelectable({ ...targetBroker }))) {
+        return null;
+    }
     const normalizedBroker = normalizeBrokerInfoForTarget(targetBroker);
     const brokerId = String(normalizedBroker.broker_id || targetBroker.broker_id || '').trim();
     const serverUrl = resolveBrokerExtApiUrl({ ...targetBroker, ...normalizedBroker });
-    return { brokerId, serverUrl };
-};
-
-const lookupCachedAccountPassword = (loginValue: string, targetBroker: BrokerServer | undefined): string => {
-    const trimmedLogin = loginValue.trim();
-    if (!trimmedLogin || !targetBroker) return '';
-    const { brokerId, serverUrl } = resolveBrokerCredentialScope(targetBroker);
-    const cached = getCachedAccountSession({ brokerId, serverUrl, login: trimmedLogin });
-    return cached?.password ?? '';
+    return captureBrokerPasswordRoute(brokerId, serverUrl, normalizedBroker.tcp_addr);
 };
 
 const buildInitialDirectoryState = (preferCurrentBroker: boolean) => {
@@ -306,12 +302,21 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
     const [accountType, setAccountType] = useState<AccountType>('demo');
 
     // "Connect existing" sub-form state
-    const [existingLogin, setExistingLogin] = useState('');
-    const [existingPassword, setExistingPassword] = useState('');
     const [showExistingPassword, setShowExistingPassword] = useState(false);
     const [existingServerSearch, setExistingServerSearch] = useState('');
     const [existingServerDropOpen, setExistingServerDropOpen] = useState(false);
     const [existingBroker, setExistingBroker] = useState<BrokerServer | null>(null);
+    const existingTarget = existingBroker
+        ? brokers.find(broker => broker.broker_id === existingBroker.broker_id && broker.id === existingBroker.id)
+        : brokers.find(broker => String(broker.id) === selected);
+    const existingRoute = resolveBrokerCredentialRoute(existingTarget);
+    const {
+        login: existingLogin, setLogin: setExistingLogin, password: existingPassword,
+        setPassword: setExistingPassword, captureCredentialGuard, cancelCredentialOperation, needsPasswordReentry, preparePasswordPersistence,
+    } = useSavedLogin(isOpen && step === 1, '', existingRoute?.scope ?? null, {
+        restoreEmptyLogin: false,
+        isScopeCurrent: existingRoute?.isScopeCurrent,
+    });
     const [formData, setFormData] = useState<AccountFormData>(EMPTY_ACCOUNT_FORM);
     const [termsAccepted, setTermsAccepted] = useState(false);
     const [createdAccount, setCreatedAccount] = useState<CreatedAccount | null>(null);
@@ -330,8 +335,6 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
     const existingPasswordInputRef = useRef<HTMLInputElement>(null);
     const mountedRef = useRef(false);
     const requestSeqRef = useRef(0);
-    const existingLoginRef = useRef('');
-    const existingBrokerRef = useRef<BrokerServer | null>(null);
     const closeDialog = () => {
         setCopiedField(null);
         setExistingPassword('');
@@ -347,8 +350,6 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
     };
     const existingPasswordCopied = Boolean(existingPassword) && copiedField === 'existing-password';
     useEffect(() => {
-        existingLoginRef.current = existingLogin;
-        existingBrokerRef.current = existingBroker;
     }, [existingLogin, existingBroker]);
 
     useEffect(() => {
@@ -386,21 +387,12 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
         return () => window.removeEventListener('resize', updateAnchoredLeft);
     }, [anchorRef, isOpen, step]);
 
-    const prefillCachedPassword = useCallback((loginValue: string, targetBroker: BrokerServer | undefined) => {
-        const cachedPassword = lookupCachedAccountPassword(loginValue, targetBroker);
-        if (cachedPassword) {
-            setExistingPassword(current => current || cachedPassword);
-        }
-    }, []);
-
     const applyDirectory = useCallback((rows: BrokerDiscoveryItem[]) => {
         const mapped = availableDirectoryBrokers(rows);
         const nextSelected = pickPreferredBrokerId(mapped, forceDemoCreation);
         setBrokers(mapped);
         setSelected(nextSelected);
-        const targetBroker = existingBrokerRef.current || mapped.find(b => String(b.id) === nextSelected);
-        prefillCachedPassword(existingLoginRef.current, targetBroker);
-    }, [forceDemoCreation, prefillCachedPassword]);
+    }, [forceDemoCreation]);
 
     const startBrokerDirectoryRequest = useCallback((seq: number) => {
         void loadAppBrokerDirectory({ forceRefresh: true, desktop: isDesktopBackendTarget() })
@@ -435,8 +427,6 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
         setExistingServerSearch('');
         setExistingServerDropOpen(false);
         setExistingBroker(null);
-        existingLoginRef.current = '';
-        existingBrokerRef.current = null;
         setFormData(EMPTY_ACCOUNT_FORM);
         setTermsAccepted(false);
         setCreatedAccount(null);
@@ -449,7 +439,7 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
         setLoadingBrokers(cached === null);
         requestSeqRef.current += 1;
         startBrokerDirectoryRequest(requestSeqRef.current);
-    }, [applyDirectory, minStep, startBrokerDirectoryRequest]);
+    }, [setExistingLogin, setExistingPassword, applyDirectory, minStep, startBrokerDirectoryRequest]);
 
     useEffect(() => {
         mountedRef.current = true;
@@ -459,26 +449,6 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
             mountedRef.current = false;
         };
     }, [startBrokerDirectoryRequest]);
-
-    useEffect(() => {
-        const trimmedLogin = existingLogin.trim();
-        const targetBroker = existingBroker || brokers.find(b => String(b.id) === selected);
-        if (!trimmedLogin || !targetBroker) return;
-        if (lookupCachedAccountPassword(trimmedLogin, targetBroker)) return;
-        const { brokerId, serverUrl } = resolveBrokerCredentialScope(targetBroker);
-        if (!brokerId || !serverUrl || !supportsSavedLogins()) return;
-        let cancelled = false;
-        void loadSavedLogin({ brokerId, serverUrl }, trimmedLogin)
-            .then(saved => {
-                if (!cancelled && saved?.password) {
-                    setExistingPassword(current => current || saved.password);
-                }
-            })
-            .catch(() => undefined);
-        return () => {
-            cancelled = true;
-        };
-    }, [existingLogin, existingBroker, brokers, selected]);
 
     const filteredBrokers = searchQuery.trim()
         ? brokers.filter(b =>
@@ -518,7 +488,7 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
     );
     const suppressAccountCreation = !forceDemoCreation && hasDemoAndRealAccounts;
     const effectiveAccountType: AccountType = suppressAccountCreation ? 'existing' : accountType;
-    const activeExistingBroker = existingBroker || (effectiveAccountType === 'existing' ? selectedBroker || null : null);
+    const activeExistingBroker = effectiveAccountType === 'existing' ? existingTarget : undefined;
 
     const resolveSelectedBrokerRouting = (broker: BrokerServer | undefined = selectedBroker) => {
         if (!broker) throw new Error('Please select a broker server.');
@@ -539,106 +509,124 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
 
     const connectExistingAccount = async () => {
         const normalizedLogin = existingLogin.trim();
-        if (!/^\d+$/.test(normalizedLogin) || Number(normalizedLogin) <= 0) {
+        if (!/^[1-9]\d*$/.test(normalizedLogin) || !Number.isSafeInteger(Number(normalizedLogin))) {
             throw new Error('Enter a valid positive account ID.');
         }
         if (!existingPassword) throw new Error('Password is required.');
-
-        const { submitBroker, brokerServerUrl, brokerExtApiUrl } = resolveSelectedBrokerRouting(existingBroker || selectedBroker);
-        const data = await tradeApi.auth.login({
-            username: normalizedLogin,
-            password: existingPassword,
-            broker_id: submitBroker.broker_id,
-        }, {
-            baseUrl: buildBrokerApiV2BaseUrl(brokerExtApiUrl),
-            skipDynamicUrl: true,
-        });
-
-        const token = data.access_token || data.token;
-        if (!token) throw new Error('No authentication token received.');
-        const accountId = String(data.account_login ?? normalizedLogin);
-        const loginNumber = Number.parseInt(accountId, 10);
-        if (!Number.isFinite(loginNumber) || loginNumber <= 0) {
-            throw new Error('The broker did not return a valid account login.');
+        if (!existingTarget || (isDesktopBackendTarget() && !isDirectoryBrokerSelectable({ ...existingTarget }))) {
+            throw new Error('Select an available broker server.');
         }
 
-        const prevState = useAppStore.getState();
-        const prevToken = prevState.authToken || localStorage.getItem('auth_token');
-        if (prevState.isAuthenticated && prevState.accountId && prevToken) {
-            rememberAccountSession({
-                brokerId: localStorage.getItem('broker_id') || localStorage.getItem('rtx_broker_id') || submitBroker.broker_id,
-                serverUrl: localStorage.getItem('server_url') || localStorage.getItem('backend_url') || brokerServerUrl,
-                login: prevState.accountId,
-                authToken: prevToken,
-                refreshToken: prevState.refreshToken || localStorage.getItem('refresh_token') || undefined,
-                expiresAt: prevState.tokenExpiresAt || undefined,
-            });
-        }
-
-        persistBrokerSessionDiscovery({
-            ...submitBroker,
-            ...data,
-            access_token: token,
-            broker_id: data.broker_id || submitBroker.broker_id,
-            backend_url: data.backend_url || brokerServerUrl,
-            market_api_url: data.market_api_url || brokerExtApiUrl,
-            server_url: data.server_url || data.broker_server || brokerServerUrl,
-            ws_url: data.ws_url || submitBroker.ws_url,
-            feed_url: data.feed_url || submitBroker.feed_url || submitBroker.feed_ws_url,
-            feed_ws_url: data.feed_ws_url || submitBroker.feed_ws_url,
-            feed_status_url: data.feed_status_url || submitBroker.feed_status_url,
-            logo_url: data.logo_url?.trim() || submitBroker.logo_url,
-        });
-        updateDynamicUrls();
-
-        const expiresAt = parseTokenExpiresAt(data.expires_at) ?? undefined;
-        const tradingAccountType = resolveTradingAccountType(data);
-        const resolvedBrokerId = String(data.broker_id || submitBroker.broker_id || '').trim();
-        const resolvedServerUrl = String(data.server_url || data.broker_server || brokerServerUrl || brokerExtApiUrl || '').trim();
-        const candidateBrokerIds = Array.from(new Set([resolvedBrokerId, submitBroker.broker_id].filter(Boolean)));
-        for (const brokerId of candidateBrokerIds) {
-            rememberAccountSession({
-                brokerId,
-                serverUrl: resolvedServerUrl,
-                login: accountId,
-                authToken: token,
-                refreshToken: data.refresh_token,
-                expiresAt,
+        const { submitBroker, brokerServerUrl, brokerExtApiUrl } = resolveSelectedBrokerRouting(existingTarget);
+        const operation = captureCredentialGuard();
+        try {
+            if (isDesktopBackendTarget() && desktopPipelineSuspended() && !await operation.retryDesktopRoute()) {
+                if (operation.isFormCurrent()) setValidationError('Could not connect to the selected broker.');
+                return;
+            }
+            const passwordRoute = captureBrokerPasswordRoute(submitBroker.broker_id, brokerExtApiUrl, submitBroker.tcp_addr);
+            const persistPassword = preparePasswordPersistence(passwordRoute.scope, normalizedLogin, false);
+            if (!operation.isCurrent()) return;
+            const { validateSavedPassword } = operation;
+            if (validateSavedPassword && !await validateSavedPassword(passwordRoute.scope, passwordRoute.isScopeCurrent)) return;
+            assertWebTcpLoginRoute(submitBroker.broker_id);
+            const data = await tradeApi.auth.login({
+                username: normalizedLogin,
                 password: existingPassword,
+                broker_id: submitBroker.broker_id,
+            }, {
+                baseUrl: passwordRoute.baseUrl,
+                skipDynamicUrl: true,
+                headers: isDesktopBackendTarget() ? desktopLoginRouteHeaders(submitBroker.tcp_addr, passwordRoute.loginEndpoint, submitBroker.broker_id) : undefined,
+                signal: operation.signal,
+                persistSession: false,
+                ...(validateSavedPassword && {
+                    credentialRouteIsCurrent: () => operation.isCurrent() && passwordRoute.isScopeCurrent(),
+                    validateCredentialRetry: () => validateSavedPassword(passwordRoute.scope, passwordRoute.isScopeCurrent),
+                }),
             });
-            if (brokerExtApiUrl && brokerExtApiUrl !== resolvedServerUrl) {
-                rememberAccountSession({
-                    brokerId,
-                    serverUrl: brokerExtApiUrl,
-                    login: accountId,
-                    authToken: token,
-                    refreshToken: data.refresh_token,
-                    expiresAt,
-                    password: existingPassword,
-                });
+            if (!operation.isCurrent()) return;
+            if (data.broker_id != null && String(data.broker_id).trim() !== submitBroker.broker_id) {
+                throw new Error('The account belongs to a different broker.');
             }
-        }
-        if (existingPassword && candidateBrokerIds.length > 0 && supportsSavedLogins()) {
-            const candidateUrls = Array.from(new Set([resolvedServerUrl, brokerExtApiUrl].filter(Boolean)));
-            for (const brokerId of candidateBrokerIds) {
-                for (const url of candidateUrls) {
-                    void saveLogin({ brokerId, serverUrl: url }, accountId, existingPassword).catch(() => undefined);
+
+            const token = data.access_token || data.token;
+            if (!token) throw new Error('No authentication token received.');
+            const accountId = String(data.account_login ?? normalizedLogin);
+            const loginNumber = Number(accountId);
+            if (accountId !== normalizedLogin) {
+                throw new Error('The broker did not return a valid account login.');
+            }
+            let retireLegacyPassword;
+            try {
+                retireLegacyPassword = await persistPassword(existingPassword, accountId, operation.isCurrent);
+            } catch {
+                throw new Error('Unable to remove the old saved password. Try again.');
+            }
+            if (!operation.isCurrent()) return;
+            const prepareCommit = retireLegacyPassword && (async (isCurrent: () => boolean) => {
+                try {
+                    await retireLegacyPassword(isCurrent);
+                    return isCurrent();
+                } catch {
+                    if (isCurrent()) setValidationError('Unable to remove the old saved password. Try again.');
+                    return false;
                 }
+            });
+            if (!operation.isCurrent()) return;
+
+            const commit = () => {
+                for (const key of ['auth_token', 'refresh_token', 'token_expires_at']) {
+                    sessionStorage.removeItem(key);
+                }
+                localStorage.removeItem('refresh_token');
+                localStorage.removeItem('token_expires_at');
+                persistBrokerSessionDiscovery({
+                    ...submitBroker,
+                    ...data,
+                    access_token: token,
+                    broker_id: submitBroker.broker_id,
+                    backend_url: brokerServerUrl,
+                    market_api_url: brokerExtApiUrl,
+                    server_url: brokerServerUrl,
+                    ws_url: data.ws_url || submitBroker.ws_url,
+                    feed_url: data.feed_url || submitBroker.feed_url || submitBroker.feed_ws_url,
+                    feed_ws_url: data.feed_ws_url || submitBroker.feed_ws_url,
+                    feed_status_url: data.feed_status_url || submitBroker.feed_status_url,
+                    logo_url: data.logo_url?.trim() || submitBroker.logo_url,
+                });
+                updateDynamicUrls();
+
+                const expiresAt = parseTokenExpiresAt(data.expires_at) ?? undefined;
+                const tradingAccountType = resolveTradingAccountType(data);
+                const store = useAppStore.getState();
+                store.setAuthTokens(token, data.refresh_token, expiresAt);
+                store.setAuthenticated(true, accountId, token, data.refresh_token, expiresAt, {
+                    login: loginNumber,
+                    name: getAuthenticatedAccountName(data),
+                    server: submitBroker.broker_name || submitBroker.broker_id,
+                    ...(tradingAccountType ? { accountType: tradingAccountType, isLive: tradingAccountType === 'real' } : {}),
+                    lastUsed: readCurrentTimestampMs(),
+                });
+                localStorage.setItem('rtx_last_login', accountId);
+                localStorage.setItem('rtx_saved_username', accountId);
+                localStorage.removeItem('rtx_saved_password');
+                closeDialog();
+            };
+            if (isDesktopBackendTarget() && submitBroker.tcp_addr && !isWebTcpTerminal()) {
+                const switched = await switchDesktopTcpBroker(submitBroker, operation.isCurrent, commit, operation.isFormCurrent, prepareCommit, operation.commitSavedPassword);
+                if (!switched && operation.isFormCurrent()) setValidationError(current => current || 'Could not connect to the selected broker.');
+            } else {
+                if (prepareCommit && !await prepareCommit(operation.isCurrent)) return;
+                if (operation.commitSavedPassword) {
+                    await operation.commitSavedPassword(() => operation.isCurrent() && passwordRoute.isScopeCurrent(), commit);
+                } else commit();
             }
+        } catch (err) {
+            if (operation.isCurrent()) throw err;
+        } finally {
+            operation.dispose();
         }
-        const store = useAppStore.getState();
-        store.setAuthTokens(token, data.refresh_token, expiresAt);
-        store.setAuthenticated(true, accountId, token, data.refresh_token, expiresAt, {
-            login: loginNumber,
-            name: getAuthenticatedAccountName(data),
-            server: submitBroker.broker_name || submitBroker.broker_id,
-            ...(tradingAccountType ? { accountType: tradingAccountType, isLive: tradingAccountType === 'real' } : {}),
-            lastUsed: readCurrentTimestampMs(),
-        });
-        localStorage.setItem('rtx_last_login', accountId);
-        localStorage.setItem('rtx_saved_username', accountId);
-        localStorage.removeItem('rtx_saved_password');
-        closeDialog();
     };
 
     // Shared creation wiring for demo and (when the broker config advertises
@@ -668,6 +656,10 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                 ? 'The broker did not return the new real account login.'
                 : 'The broker did not return the new demo account login.');
         }
+        if ((accountRecord.broker_id && accountRecord.broker_id.trim() !== submitBroker.broker_id)
+            || (typeof responseRecord.broker_id === 'string' && responseRecord.broker_id.trim() !== submitBroker.broker_id)) {
+            throw new Error('The account belongs to a different broker.');
+        }
         setCreatedAccount({
             ...accountRecord,
             broker_id: accountRecord.broker_id || submitBroker.broker_id,
@@ -679,63 +671,8 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
         const createdLogin = Number.parseInt(String(accountRecord.login), 10);
         if (Number.isSafeInteger(createdLogin) && createdLogin > 0) {
             const createdAccountType = brokerReturnedType;
-            const createdBrokerId = String(accountRecord.broker_id || submitBroker.broker_id || '').trim();
-            const storeState = useAppStore.getState();
-            const activeSameBrokerAccount = storeState.isAuthenticated
-                ? storeState.savedAccounts?.find(
-                    item => String(item.login) === String(storeState.accountId)
-                        && String(item.brokerId || '').toLowerCase() === createdBrokerId.toLowerCase(),
-                )
-                : undefined;
-            const activeBrokerId = typeof localStorage !== 'undefined'
-                ? String(localStorage.getItem('broker_id') || localStorage.getItem('rtx_broker_id') || '').trim()
-                : '';
-            const activeServerUrl = typeof localStorage !== 'undefined'
-                ? String(localStorage.getItem('server_url') || localStorage.getItem('backend_url') || '').trim()
-                : '';
-            const createdServerUrl = activeSameBrokerAccount?.serverUrl
-                || (
-                    activeBrokerId
-                    && activeBrokerId.toLowerCase() === createdBrokerId.toLowerCase()
-                    && activeServerUrl
-                        ? activeServerUrl
-                        : (resolveBrokerBackendUrl(submitBroker) || submitBroker.server_url || submitBroker.backend_url || brokerExtApiUrl)
-                );
-            const createdToken = String(
-                (responseRecord?.access_token as string)
-                || (responseRecord?.token as string)
-                || ((accountRecord as unknown as Record<string, unknown>)?.access_token as string)
-                || ((accountRecord as unknown as Record<string, unknown>)?.token as string)
-                || '',
-            ).trim();
-            const createdPassword = String(accountRecord.master_password || '').trim();
-            const candidateBrokerIds = Array.from(new Set([createdBrokerId, submitBroker.broker_id].filter(Boolean)));
-            for (const brokerId of candidateBrokerIds) {
-                rememberAccountSession({
-                    brokerId,
-                    serverUrl: createdServerUrl,
-                    login: createdLogin,
-                    authToken: createdToken || undefined,
-                    password: createdPassword || undefined,
-                });
-                if (brokerExtApiUrl && brokerExtApiUrl !== createdServerUrl) {
-                    rememberAccountSession({
-                        brokerId,
-                        serverUrl: brokerExtApiUrl,
-                        login: createdLogin,
-                        authToken: createdToken || undefined,
-                        password: createdPassword || undefined,
-                    });
-                }
-            }
-            if (createdPassword && candidateBrokerIds.length > 0 && supportsSavedLogins()) {
-                const candidateUrls = Array.from(new Set([createdServerUrl, brokerExtApiUrl].filter(Boolean)));
-                for (const brokerId of candidateBrokerIds) {
-                    for (const url of candidateUrls) {
-                        void saveLogin({ brokerId, serverUrl: url }, String(createdLogin), createdPassword).catch(() => undefined);
-                    }
-                }
-            }
+            const createdBrokerId = submitBroker.broker_id;
+            const createdServerUrl = resolveBrokerBackendUrl(submitBroker) || brokerExtApiUrl;
             useAppStore.getState().addSavedAccount?.({
                 login: createdLogin,
                 name: request.name,
@@ -762,7 +699,6 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
             if (suppressAccountCreation) {
                 setAccountType('existing');
                 setExistingBroker(selectedBroker);
-                prefillCachedPassword(existingLogin, selectedBroker);
             }
             setStep(1);
             return;
@@ -902,7 +838,7 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                                 aria-pressed={isSelected}
                                 onClick={() => {
                                     setSelected(String(broker.id));
-                                    prefillCachedPassword(existingLogin, existingBroker || broker);
+                                    setExistingBroker(null);
                                 }}
                                 onDoubleClick={handleNext}
                                 data-selected={isSelected}
@@ -956,7 +892,7 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                 {!suppressAccountCreation && <>
                 <label className="rtx-open-account-dialog__option group" data-selected={effectiveAccountType === 'demo'}>
                     <div className="rtx-open-account-dialog__option-radio">
-                        <input aria-label={tr("Demo account")} type="radio" checked={effectiveAccountType === 'demo'} onChange={() => { setAccountType('demo'); setValidationError(''); }} className="w-4 h-4 accent-indigo-500" />
+                        <input aria-label={tr("Demo account")} type="radio" checked={effectiveAccountType === 'demo'} onChange={() => { cancelCredentialOperation(); setAccountType('demo'); setValidationError(''); }} className="w-4 h-4 accent-indigo-500" />
                     </div>
                     <div className="rtx-open-account-dialog__option-copy">
                         <div className="rtx-open-account-dialog__option-title">{tr("Open a demo account to trade virtual money without risk")}</div>
@@ -966,7 +902,7 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
 
                 <label className="rtx-open-account-dialog__option group" data-selected={effectiveAccountType === 'real'} aria-disabled={!realAccountSupported}>
                     <div className="rtx-open-account-dialog__option-radio">
-                        <input aria-label={tr("Real account")} type="radio" checked={effectiveAccountType === 'real'} disabled={!realAccountSupported} aria-describedby={!realAccountSupported ? 'rtx-real-account-unavailable-reason' : undefined} onChange={() => { setAccountType('real'); setValidationError(''); }} className="w-4 h-4 accent-indigo-500 disabled:cursor-not-allowed disabled:opacity-50" />
+                        <input aria-label={tr("Real account")} type="radio" checked={effectiveAccountType === 'real'} disabled={!realAccountSupported} aria-describedby={!realAccountSupported ? 'rtx-real-account-unavailable-reason' : undefined} onChange={() => { cancelCredentialOperation(); setAccountType('real'); setValidationError(''); }} className="w-4 h-4 accent-indigo-500 disabled:cursor-not-allowed disabled:opacity-50" />
                     </div>
                     <div className="rtx-open-account-dialog__option-copy">
                         <div className="rtx-open-account-dialog__option-title">{tr("Open a real account for live trading")}</div>
@@ -1005,7 +941,6 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                                 setAccountType('existing');
                                 setExistingBroker(nextBroker);
                                 setValidationError('');
-                                prefillCachedPassword(existingLogin, nextBroker || undefined);
                             }}
                             className="w-4 h-4 accent-indigo-500"
                         />
@@ -1026,7 +961,6 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                                         onChange={e => {
                                             const nextLogin = e.target.value;
                                             setExistingLogin(nextLogin);
-                                            prefillCachedPassword(nextLogin, existingBroker || selectedBroker);
                                         }}
                                         onKeyDown={e => {
                                             if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -1088,6 +1022,7 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                                         </div>
                                     </div>
                                 </div>
+                                {needsPasswordReentry && <p role="status" className="rtx-open-account-dialog__selection">{tr("Please re-enter your password once after this update.")}</p>}
                                 {/* Server dropdown with search */}
                                 <div className="flex items-start gap-2.5">
                                     <span className="mt-1.5 w-16 flex-shrink-0 text-right text-[12.5px] leading-5 font-medium text-zinc-400">{tr("Server:")}</span>
@@ -1133,7 +1068,6 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                                                                 setExistingBroker(b);
                                                                 setExistingServerDropOpen(false);
                                                                 setExistingServerSearch('');
-                                                                prefillCachedPassword(existingLogin, b);
                                                             }}
                                                             data-selected={existingBroker?.id === b.id}
                                                             className={`rtx-open-account-dialog__broker flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] transition-colors hover:bg-zinc-700/60 ${existingBroker?.id === b.id ? 'bg-zinc-700/40 font-semibold text-white' : 'font-normal text-zinc-300'}`}

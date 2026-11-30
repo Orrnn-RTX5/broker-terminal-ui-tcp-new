@@ -3,6 +3,7 @@ package clientcore
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -105,11 +106,19 @@ func TestOnDemandBrokerDirectoryRefreshAndSwitchBroker(t *testing.T) {
 		t.Fatalf("expected 2 brokers after fast refresh, got %d: %+v", len(serversResp), serversResp)
 	}
 
-	// 2. Call POST /api/tcp-client/switch-broker with only broker_id -> should resolve broker_name & tcp_addr from cache
+	// 2. Commit the selected directory route with the current generation.
 	switchBody, _ := json.Marshal(map[string]string{
-		"broker_id": "friendfx",
+		"broker_id":   "friendfx",
+		"broker_name": "FriendFX",
+		"tcp_addr":    "192.168.1.48:4443",
 	})
+	withoutGeneration := httptest.NewRecorder()
+	dc.serveHTTP(withoutGeneration, httptest.NewRequest(http.MethodPost, "/api/tcp-client/switch-broker", bytes.NewReader(switchBody)))
+	if withoutGeneration.Code != http.StatusForbidden {
+		t.Fatalf("expected generation-less switch to be rejected, got %d", withoutGeneration.Code)
+	}
 	req2 := httptest.NewRequest(http.MethodPost, "/api/tcp-client/switch-broker", bytes.NewReader(switchBody))
+	req2.Header.Set(brokerRouteGenerationHeader, fmt.Sprint(dc.brokerRouteGeneration))
 	rec2 := httptest.NewRecorder()
 	dc.serveHTTP(rec2, req2)
 	if rec2.Code != http.StatusOK {
@@ -197,6 +206,7 @@ func TestLoopbackBrokerPreservedAgainstStaleDirectorySwitch(t *testing.T) {
 		"tcp_addr":    "192.168.1.73:4443",
 	})
 	reqSw := httptest.NewRequest(http.MethodPost, "/api/tcp-client/switch-broker", bytes.NewReader(body))
+	reqSw.Header.Set(brokerRouteGenerationHeader, fmt.Sprint(dc.brokerRouteGeneration))
 	recSw := httptest.NewRecorder()
 	dc.serveHTTP(recSw, reqSw)
 	var swResp map[string]any

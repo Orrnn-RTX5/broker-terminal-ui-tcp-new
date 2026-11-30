@@ -36,6 +36,31 @@ export const formatBrokerDisplayServer = (
   return String(broker.display_server ?? brokerName).trim();
 };
 
+type DesktopBrokerAcknowledgement = { brokerId: string; tcpAddr: string; generation: string };
+
+const readAcknowledgedDesktopRoute = async (response: Response) => {
+  if (!response.ok) return null;
+  const route = await response.json() as Record<string, unknown> | null;
+  const { broker_id, broker_name, tcp_addr, target_tcp, route_generation } = route ?? {};
+  const tcpAddr = tcp_addr ?? target_tcp;
+  if (typeof broker_id !== 'string' || !broker_id || typeof tcpAddr !== 'string' || !tcpAddr
+    || !['string', 'number'].includes(typeof route_generation) || !String(route_generation)) return null;
+  return { brokerId: broker_id, tcpAddr, generation: String(route_generation), brokerName: String(broker_name ?? '') };
+};
+
+export const reconcileDesktopTcpRoute = async (): Promise<DesktopBrokerAcknowledgement | null> => {
+  try {
+    const acknowledged = await readAcknowledgedDesktopRoute(await fetch('/api/tcp-client/status', {
+      method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000),
+    }));
+    if (!acknowledged) return null;
+    publishDesktopTcpRoute(acknowledged, acknowledged.brokerName);
+    return acknowledged;
+  } catch {
+    return null;
+  }
+};
+
 export const switchDesktopTcpBroker = async (
   broker: {
     broker_id?: unknown;
@@ -43,13 +68,31 @@ export const switchDesktopTcpBroker = async (
     name?: unknown;
     tcp_addr?: unknown;
   } | null | undefined,
-): Promise<boolean> => {
-  if (!broker) return false;
+  generation: string,
+): Promise<DesktopBrokerAcknowledgement | null> => {
+  if (!broker) return null;
   const brokerId = String(broker.broker_id ?? '').trim();
   const brokerName = String(broker.broker_name ?? broker.name ?? brokerId).trim();
   const tcpAddr = String(broker.tcp_addr ?? '').trim();
-  if (!tcpAddr) return false;
+  if (!brokerId || !tcpAddr) return null;
 
+  try {
+    const route = await readAcknowledgedDesktopRoute(await fetch('/api/tcp-client/switch-broker', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-RTX5-Route-Generation': generation },
+      body: JSON.stringify({ broker_id: brokerId, broker_name: brokerName, tcp_addr: tcpAddr }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    }));
+    if (!route || route.brokerId !== brokerId || route.tcpAddr !== tcpAddr) return null;
+    publishDesktopTcpRoute(route, route.brokerName || brokerName);
+    return route;
+  } catch {
+    return null;
+  }
+};
+
+const publishDesktopTcpRoute = ({ brokerId, tcpAddr, generation }: DesktopBrokerAcknowledgement, brokerName: string): void => {
   if (typeof globalThis !== 'undefined') {
     const win = globalThis as unknown as Record<string, unknown>;
     const displayServer = brokerName ? `${brokerName} (${tcpAddr})` : tcpAddr;
@@ -66,6 +109,7 @@ export const switchDesktopTcpBroker = async (
           record.DEFAULT_MT5_SERVER = brokerName;
         }
         record.TCP_SERVER_ADDR = tcpAddr;
+        record.TCP_ROUTE_GENERATION = generation;
         record.DISPLAY_SERVER = displayServer;
       }
     }
@@ -75,22 +119,10 @@ export const switchDesktopTcpBroker = async (
       if (brokerId) statusRecord.broker_id = brokerId;
       if (brokerName) statusRecord.broker_name = brokerName;
       statusRecord.target_tcp = tcpAddr;
+      statusRecord.route_generation = generation;
     }
-  }
-
-  try {
-    const response = await fetch('/api/tcp-client/switch-broker', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        broker_id: brokerId,
-        broker_name: brokerName,
-        tcp_addr: tcpAddr,
-      }),
-    });
-    return response.ok;
-  } catch {
-    return false;
+    const browser = win.window as { dispatchEvent?: (event: Event) => boolean } | undefined;
+    browser?.dispatchEvent?.(new Event('rtx5:native-route-acknowledged'));
   }
 };
 

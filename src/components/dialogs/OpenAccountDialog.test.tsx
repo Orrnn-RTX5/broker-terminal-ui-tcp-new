@@ -1,4 +1,11 @@
 import React from 'react';
+import { webcrypto } from 'node:crypto';
+import { IDBFactory } from 'fake-indexeddb';
+import { loadSavedLogin, saveLogin } from '../../services/savedLogins';
+import * as savedLogins from '../../services/savedLogins';
+import { saveLogin as savePreviousLogin } from '../../test/fixtures/savedLogins.1.2.20';
+import { failVaultOpen, legacyLoginKey, readVaultKeys } from '../../test/fixtures/savedLoginVaultKeys';
+import { desktopPipelineSuspended } from '../../services/desktopBrokerRouting';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
@@ -9,6 +16,8 @@ const mocks = vi.hoisted(() => ({
     updateDynamicUrls: vi.fn(),
     setAuthTokens: vi.fn(),
     setAuthenticated: vi.fn(),
+    addSavedAccount: vi.fn(),
+    clearAuth: vi.fn(),
     loadBrokerDirectory: vi.fn(),
     loadAppBrokerDirectory: vi.fn(),
     getCachedBrokerDirectory: vi.fn(),
@@ -25,7 +34,7 @@ vi.mock('../../api/trade', () => ({
 }));
 
 vi.mock('../../api/client', () => ({
-    parseTokenExpiresAt: vi.fn(() => 1_900_000_000_000),
+    parseTokenExpiresAt: vi.fn((value: unknown) => value == null ? null : 1_900_000_000_000),
 }));
 
 vi.mock('../../config/api', () => ({
@@ -61,6 +70,8 @@ vi.mock('../../store/useAppStore', () => ({
         getState: () => ({
             setAuthTokens: mocks.setAuthTokens,
             setAuthenticated: mocks.setAuthenticated,
+            addSavedAccount: mocks.addSavedAccount,
+            clearAuth: mocks.clearAuth,
             savedAccounts: mocks.savedAccounts,
         }),
     },
@@ -120,6 +131,7 @@ describe('OpenAccountDialog account flows', () => {
         mocks.configuration = { valid: true, brokerTermsUrl: '' };
         mocks.savedAccounts = [];
         localStorage.clear();
+        sessionStorage.clear();
         mocks.loadAppBrokerDirectory.mockReset().mockResolvedValue(brokers);
         mocks.getCachedBrokerDirectory.mockReset().mockReturnValue(null);
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
@@ -131,6 +143,7 @@ describe('OpenAccountDialog account flows', () => {
 
     afterEach(() => {
         cleanup();
+        vi.restoreAllMocks();
         vi.unstubAllGlobals();
     });
 
@@ -301,12 +314,16 @@ describe('OpenAccountDialog account flows', () => {
         expect(mocks.createAccount).not.toHaveBeenCalled();
     });
 
-    it('creates only a demo account through the selected broker API', async () => {
+    it('creates a demo bookmark through the selected broker API without saving the generated password', async () => {
+        vi.stubGlobal('crypto', webcrypto);
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        const save = vi.spyOn(savedLogins, 'saveLogin').mockResolvedValue(undefined);
         mocks.createAccount.mockResolvedValue({
             login: 400001,
             currency: 'EUR',
             leverage: 200,
             group: 'demo-standard',
+            master_password: 'generated-fixture-password',
         });
         await renderDialog();
         await selectSecondBrokerAndContinue();
@@ -343,6 +360,11 @@ describe('OpenAccountDialog account flows', () => {
         expect(
             screen.queryByText('Keep these credentials private. You can save your password on this device when logging in.'),
         ).not.toBeInTheDocument();
+        expect(screen.getByText('generated-fixture-password')).toBeInTheDocument();
+        expect(mocks.addSavedAccount).toHaveBeenCalledWith(expect.objectContaining({
+            login: 400001, brokerId: 'broker-two', serverUrl: 'https://two-backend.example',
+        }));
+        expect(save).not.toHaveBeenCalled();
         expect(mocks.login).not.toHaveBeenCalled();
     });
 
@@ -369,10 +391,11 @@ describe('OpenAccountDialog account flows', () => {
             username: '200009',
             password: 'runtime-secret',
             broker_id: 'broker-two',
-        }, {
+        }, expect.objectContaining({
             baseUrl: 'https://two-market.example/api/v2',
             skipDynamicUrl: true,
-        });
+            persistSession: false,
+        }));
         expect(mocks.persistBrokerSessionDiscovery).toHaveBeenCalledWith(expect.objectContaining({
             access_token: 'account-token',
             broker_id: 'broker-two',
@@ -390,6 +413,116 @@ describe('OpenAccountDialog account flows', () => {
         expect(localStorage.getItem('rtx_saved_password')).toBeNull();
         expect(mocks.createAccount).not.toHaveBeenCalled();
         expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['https://two-market.example', 'https://previous-market.example'])('only connects with a saved password at its HTTPS endpoint (%s)', async savedUrl => {
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        vi.stubGlobal('crypto', webcrypto);
+        await saveLogin({ brokerId: 'broker-two', serverUrl: savedUrl }, '200009', 'fixture-vault-password');
+        const restore = vi.spyOn(savedLogins, 'loadSavedLogin');
+        mocks.login.mockResolvedValue({ access_token: 'fixture-access', account_login: 200009, broker_id: 'broker-two' });
+        await renderDialog();
+        await selectSecondBrokerAndContinue();
+        fireEvent.click(screen.getByRole('radio', { name: 'Existing account' }));
+        fireEvent.change(screen.getByLabelText('Existing account ID'), { target: { value: '200009' } });
+        await waitFor(() => expect(restore).toHaveBeenCalledOnce());
+        await act(async () => { await restore.mock.results[0].value; });
+
+        const sameEndpoint = savedUrl === 'https://two-market.example';
+        const connect = screen.getByRole('button', { name: 'Connect' });
+        const password = screen.getByLabelText('Existing account password');
+        expect(password).toHaveValue(sameEndpoint ? 'fixture-vault-password' : '');
+        expect(mocks.login).not.toHaveBeenCalled();
+        if (!sameEndpoint) {
+            fireEvent.click(connect);
+            await screen.findByText('Password is required.');
+            expect(mocks.login).not.toHaveBeenCalled();
+            fireEvent.change(password, { target: { value: 'fixture-interactive-password' } });
+        }
+
+        fireEvent.click(connect);
+        await waitFor(() => expect(mocks.login).toHaveBeenCalledOnce());
+        expect(mocks.login).toHaveBeenCalledWith(expect.objectContaining({ password: sameEndpoint ? 'fixture-vault-password' : 'fixture-interactive-password' }), expect.objectContaining({ baseUrl: 'https://two-market.example/api/v2' }));
+    });
+
+    it('clears 1.2.20 rows after connecting an existing account with a manually entered password', async () => {
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        vi.stubGlobal('crypto', webcrypto);
+        const scope = { brokerId: 'broker-two', serverUrl: 'https://two-market.example' };
+        const previousScope = { ...scope, serverUrl: 'https://previous-market.example' };
+        await savePreviousLogin(scope, '200009', 'previous-fixture');
+        await savePreviousLogin(previousScope, '200009', 'previous-fixture');
+        await savePreviousLogin(scope, '200008', 'other-account-fixture');
+        mocks.login.mockResolvedValue({ access_token: 'fixture-access', account_login: 200009, broker_id: 'broker-two' });
+
+        await renderDialog();
+        await selectSecondBrokerAndContinue();
+        fireEvent.click(screen.getByRole('radio', { name: 'Existing account' }));
+        fireEvent.change(screen.getByLabelText('Existing account ID'), { target: { value: '200009' } });
+        await screen.findByText('Please re-enter your password once after this update.');
+        const password = screen.getByLabelText('Existing account password');
+        expect(password).toHaveValue('');
+        expect(mocks.login).not.toHaveBeenCalled();
+        fireEvent.change(password, { target: { value: 'manual-fixture' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+
+        await waitFor(() => expect(mocks.setAuthenticated).toHaveBeenCalledOnce());
+        expect(mocks.login).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ password: 'manual-fixture' }), expect.any(Object));
+        expect((await readVaultKeys()).filter(key => typeof key === 'string' && /^(?:direct-)?login:/.test(key)))
+            .toEqual([legacyLoginKey(scope, '200008')]);
+    });
+
+    it.each(['unavailable', 'blocked'] as const)('publishes a manual Open Account connection when the vault is %s', async failure => {
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        vi.stubGlobal('crypto', webcrypto);
+        const open = vi.spyOn(indexedDB, 'open');
+        mocks.login.mockImplementationOnce(async () => {
+            open.mockClear().mockImplementation(() => failVaultOpen(failure));
+            return { access_token: 'fixture-access', account_login: 200009, broker_id: 'broker-two' };
+        });
+        const onClose = await renderDialog();
+        await selectSecondBrokerAndContinue();
+        fireEvent.click(screen.getByRole('radio', { name: 'Existing account' }));
+        fireEvent.change(screen.getByLabelText('Existing account ID'), { target: { value: '200009' } });
+        fireEvent.change(screen.getByLabelText('Existing account password'), { target: { value: 'manual-fixture' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+        await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        expect(mocks.setAuthenticated).toHaveBeenCalledOnce();
+        expect(open).toHaveBeenCalledOnce();
+    });
+
+    it('clears the prior account credentials before publishing an access-only login without saving its password', async () => {
+        vi.stubGlobal('crypto', webcrypto);
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        const prepare = vi.spyOn(savedLogins, 'prepareSavedLoginWrite');
+        const keys = ['auth_token', 'refresh_token', 'token_expires_at'];
+        for (const key of keys) {
+            localStorage.setItem(key, 'prior-account-' + key);
+            sessionStorage.setItem(key, 'prior-session-' + key);
+        }
+        mocks.persistBrokerSessionDiscovery.mockImplementationOnce(() => {
+            expect(keys.map(key => sessionStorage.getItem(key))).toEqual([null, null, null]);
+            expect(localStorage.getItem('refresh_token')).toBeNull();
+            expect(localStorage.getItem('token_expires_at')).toBeNull();
+        });
+        mocks.login.mockResolvedValue({
+            access_token: 'next-account-token',
+            account_login: 200009,
+            broker_id: 'broker-two',
+        });
+        const onClose = await renderDialog();
+        await selectSecondBrokerAndContinue();
+        fireEvent.click(screen.getByRole('radio', { name: 'Existing account' }));
+        fireEvent.change(screen.getByLabelText('Existing account ID'), { target: { value: '200009' } });
+        fireEvent.change(screen.getByLabelText('Existing account password'), { target: { value: 'runtime-secret' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+
+        await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        expect(mocks.setAuthTokens).toHaveBeenCalledWith('next-account-token', undefined, undefined);
+        expect(mocks.setAuthenticated).toHaveBeenCalledWith(
+            true, '200009', 'next-account-token', undefined, undefined, expect.objectContaining({ login: 200009 }),
+        );
+        expect(prepare).not.toHaveBeenCalled();
     });
 
     it('disables the real-account option without a broker onboarding contract instead of closing without effect', async () => {
@@ -474,6 +607,110 @@ describe('OpenAccountDialog account flows', () => {
 
         await waitFor(() => expect(mocks.login).toHaveBeenCalledTimes(1));
         expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops the prefilled password when the account ID or broker selection changes', async () => {
+        vi.stubGlobal('crypto', webcrypto);
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        await saveLogin({ brokerId: 'broker-two', serverUrl: 'https://two-market.example' }, '200009', 'stored-fixture');
+        await renderDialog();
+        await selectSecondBrokerAndContinue();
+
+        fireEvent.click(screen.getByRole('radio', { name: 'Existing account' }));
+        const login = screen.getByLabelText('Existing account ID');
+        const password = screen.getByLabelText('Existing account password');
+        fireEvent.change(login, { target: { value: '200009' } });
+        await waitFor(() => expect(password).toHaveValue('stored-fixture'));
+        fireEvent.change(login, { target: { value: '200010' } });
+        expect(password).toHaveValue('');
+        fireEvent.change(login, { target: { value: '200009' } });
+        await waitFor(() => expect(password).toHaveValue('stored-fixture'));
+        fireEvent.click(screen.getByRole('button', { name: /Broker Two/ }));
+        fireEvent.click(screen.getByRole('button', { name: /Broker One/ }));
+        expect(password).toHaveValue('');
+        fireEvent.keyDown(password, { key: 'Enter', code: 'Enter' });
+        expect(mocks.login).not.toHaveBeenCalled();
+    });
+
+    it('retries a failed desktop switch and status read on the next submission', async () => {
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        vi.stubGlobal('crypto', webcrypto);
+        const previousScope = { brokerId: 'broker-two', serverUrl: 'https://previous-market.example' };
+        await savePreviousLogin(previousScope, '200009', 'previous-fixture');
+        const oldKey = legacyLoginKey(previousScope, '200009');
+        const runtime = window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> };
+        const initialRoute = { broker_id: 'broker-one', tcp_addr: '192.0.2.1:4443', route_generation: '1' };
+        const selectedRoute = { broker_id: 'broker-two', tcp_addr: '192.0.2.2:4443', route_generation: '2' };
+        runtime.__RTX_RUNTIME_CONFIG__ = {
+            BROKER_ID: initialRoute.broker_id, TCP_SERVER_ADDR: initialRoute.tcp_addr,
+            TCP_ROUTE_GENERATION: initialRoute.route_generation,
+        };
+        window.dispatchEvent(new Event('rtx5:native-route-acknowledged'));
+        const selected = { ...brokers[1], tcp_addr: selectedRoute.tcp_addr };
+        mocks.loadAppBrokerDirectory.mockResolvedValue([brokers[0], selected]);
+        mocks.login.mockResolvedValue({ access_token: 'retry-fixture-token', account_login: 200009, broker_id: 'broker-two' });
+        const fetchSwitch = vi.fn().mockRejectedValueOnce(new TypeError('Switch unavailable'))
+            .mockImplementation(async () => new Response(JSON.stringify(selectedRoute)));
+        const fetchStatus = vi.fn().mockRejectedValueOnce(new TypeError('Status unavailable'))
+            .mockImplementation(async () => new Response(JSON.stringify(initialRoute)));
+        const discoveryFetch = vi.mocked(fetch).getMockImplementation()!;
+        vi.mocked(fetch).mockImplementation((url, init) => {
+            if (url === '/api/tcp-client/switch-broker') return fetchSwitch(init);
+            if (url === '/api/tcp-client/status') return fetchStatus(init);
+            return discoveryFetch(url, init);
+        });
+        try {
+            const onClose = await renderDialog();
+            await selectSecondBrokerAndContinue();
+            fireEvent.click(screen.getByRole('radio', { name: 'Existing account' }));
+            fireEvent.change(screen.getByLabelText('Existing account ID'), { target: { value: '200009' } });
+            const password = screen.getByLabelText('Existing account password');
+            fireEvent.change(password, { target: { value: 'typed-fixture' } });
+            const submit = () => fireEvent.keyDown(password, { key: 'Enter', code: 'Enter' });
+
+            submit();
+            await screen.findByText('Could not connect to the selected broker.');
+            expect(fetchSwitch).toHaveBeenCalledOnce();
+            expect(fetchStatus).toHaveBeenCalledOnce();
+            expect(desktopPipelineSuspended()).toBe(true);
+            expect(onClose).not.toHaveBeenCalled();
+            expect(await readVaultKeys()).toContain(oldKey);
+
+            submit();
+            await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+            expect(fetchStatus).toHaveBeenCalledTimes(2);
+            expect(fetchStatus).toHaveBeenLastCalledWith(expect.objectContaining({ redirect: 'error', credentials: 'omit' }));
+            expect(fetchSwitch).toHaveBeenCalledTimes(2);
+            expect(mocks.login).toHaveBeenCalledTimes(2);
+            expect(mocks.setAuthenticated).toHaveBeenCalledOnce();
+            expect(await readVaultKeys()).not.toContain(oldKey);
+        } finally {
+            delete runtime.__RTX_RUNTIME_CONFIG__;
+            window.dispatchEvent(new Event('rtx5:native-route-acknowledged'));
+        }
+    });
+
+    it('does not persist a token or password when desktop login returns another broker', async () => {
+        vi.stubGlobal('crypto', webcrypto);
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        mocks.login.mockResolvedValue({ access_token: 'unexpected-token', account_login: 200009, broker_id: 'broker-one' });
+        await renderDialog();
+        await selectSecondBrokerAndContinue();
+        fireEvent.click(screen.getByRole('radio', { name: 'Existing account' }));
+        fireEvent.change(screen.getByLabelText('Existing account ID'), { target: { value: '200009' } });
+        const password = screen.getByLabelText('Existing account password');
+        fireEvent.change(password, { target: { value: 'typed-fixture' } });
+        fireEvent.keyDown(password, { key: 'Enter', code: 'Enter' });
+
+        expect(await screen.findByText('The account belongs to a different broker.')).toBeInTheDocument();
+        expect(mocks.login).toHaveBeenCalledWith(expect.objectContaining({ broker_id: 'broker-two' }),
+            expect.objectContaining({ persistSession: false }));
+        expect(mocks.setAuthTokens).not.toHaveBeenCalled();
+        expect(mocks.setAuthenticated).not.toHaveBeenCalled();
+        expect(mocks.persistBrokerSessionDiscovery).not.toHaveBeenCalled();
+        expect(await loadSavedLogin({ brokerId: 'broker-two', serverUrl: 'https://two-market.example' }, '200009')).toBeNull();
+        expect(await loadSavedLogin({ brokerId: 'broker-one', serverUrl: 'https://one-market.example' }, '200009')).toBeNull();
+        expect(JSON.stringify(localStorage) + JSON.stringify(sessionStorage)).not.toContain('typed-fixture');
     });
 
     it('opens directly on Demo Account Details with the active broker pre-selected when forceDemoCreation is true', async () => {

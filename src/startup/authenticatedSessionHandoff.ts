@@ -1,4 +1,5 @@
 export const AUTHENTICATED_SESSION_HANDOFF_MAX_AGE_MS = 30_000;
+const MAX_DATE_TIMESTAMP_MS = 8_640_000_000_000_000;
 
 export interface AuthenticatedSessionHandoff {
   accountId: string;
@@ -10,18 +11,15 @@ export interface AuthenticatedSessionHandoff {
 export const parseSessionExpiryMs = (value: unknown): number | null => {
   if (value === undefined || value === null || value === '') return null;
 
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value < 100_000_000_000 ? value * 1_000 : value;
-  }
-
   const raw = String(value).trim();
-  if (/^\d+$/.test(raw)) {
-    const numeric = Number(raw);
-    return numeric < 100_000_000_000 ? numeric * 1_000 : numeric;
+  let expiresAt: number;
+  if (typeof value === 'number' || /^\d+$/.test(raw)) {
+    const numeric = typeof value === 'number' ? value : Number(raw);
+    expiresAt = numeric < 100_000_000_000 ? numeric * 1_000 : numeric;
+  } else {
+    expiresAt = Date.parse(raw);
   }
-
-  const parsed = Date.parse(raw);
-  return Number.isNaN(parsed) ? null : parsed;
+  return Math.abs(expiresAt) <= MAX_DATE_TIMESTAMP_MS ? expiresAt : null;
 };
 
 export const createAuthenticatedSessionHandoff = ({

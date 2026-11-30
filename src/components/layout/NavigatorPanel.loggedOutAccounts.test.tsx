@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NavigatorPanel } from './NavigatorPanel';
 
@@ -14,6 +14,8 @@ const storeState = vi.hoisted(() => ({
     login: number;
     name: string;
     server: string;
+    brokerId?: string;
+    serverUrl?: string;
     isLive: boolean;
     lastUsed: number;
   }>,
@@ -21,6 +23,8 @@ const storeState = vi.hoisted(() => ({
   addSavedAccount: vi.fn(),
   isAuthenticated: false,
 }));
+
+const loginDialogProps = vi.hoisted(() => ({ last: null as null | { isOpen: boolean; initialLogin?: string } }));
 
 vi.mock('../../store/useAppStore', () => ({
   useAppStore: (selector: (store: typeof storeState) => unknown) => selector(storeState),
@@ -44,11 +48,18 @@ vi.mock('../ui/ContextMenu', () => ({
   ContextMenu: ({ children }: { children: React.ReactNode }) => children,
 }));
 
-vi.mock('../LoginDialog', () => ({ LoginDialog: () => null }));
+vi.mock('../LoginDialog', () => ({
+  LoginDialog: (props: { isOpen: boolean; initialLogin?: string }) => {
+    loginDialogProps.last = { isOpen: props.isOpen, initialLogin: props.initialLogin };
+    return null;
+  },
+}));
 vi.mock('../ChangePasswordDialog', () => ({ ChangePasswordDialog: () => null }));
 
 describe('Navigator accounts across the session boundary', () => {
   beforeEach(() => {
+    localStorage.clear();
+    loginDialogProps.last = null;
     brokerApiMocks.getServers.mockReset().mockResolvedValue([]);
     brokerApiMocks.getBrokers.mockReset().mockResolvedValue({ brokers: [], count: 0 });
     storeState.savedAccounts = [
@@ -66,14 +77,39 @@ describe('Navigator accounts across the session boundary', () => {
     expect(screen.queryByText('Click to login...')).not.toBeInTheDocument();
   });
 
-  it('returns to the logged-out placeholder after logout even though savedAccounts persist', async () => {
+  it('keeps saved accounts visible after logout (an update or forced logout never looks like a deletion)', async () => {
     storeState.isAuthenticated = false;
     storeState.accountId = '';
 
     render(<NavigatorPanel />);
 
-    expect(await screen.findByText('Click to login...')).toBeInTheDocument();
-    expect(screen.queryByText('200001: demo demo')).not.toBeInTheDocument();
-    expect(screen.queryByText(/demo demo/)).not.toBeInTheDocument();
+    expect(await screen.findByText('200001: demo demo')).toBeInTheDocument();
+    expect(screen.getByText('Click to login...')).toBeInTheDocument();
+  });
+
+  it('marks, but does not hide, an account from another server while logged out', async () => {
+    localStorage.setItem('broker_id', 'current-broker');
+    localStorage.setItem('server_url', 'https://test-broker.example');
+    storeState.savedAccounts = [
+      { login: 200001, name: 'demo demo', server: 'https://test-broker.example', brokerId: 'current-broker', serverUrl: 'https://test-broker.example', isLive: false, lastUsed: 1 },
+      { login: 300002, name: 'other', server: 'https://other.example', brokerId: 'other-broker', serverUrl: 'https://other.example', isLive: false, lastUsed: 2 },
+    ];
+
+    render(<NavigatorPanel />);
+
+    expect(await screen.findByText('300002: other')).toBeInTheDocument();
+    expect(screen.getByText('other server')).toBeInTheDocument();
+    expect(screen.getByText('200001: demo demo')).toBeInTheDocument();
+    expect(screen.getAllByText('other server')).toHaveLength(1);
+  });
+
+  it('opens the login with the clicked saved account prefilled and never logs in silently', async () => {
+    render(<NavigatorPanel />);
+
+    fireEvent.click(await screen.findByText('200001: demo demo'));
+
+    await waitFor(() => expect(loginDialogProps.last).toEqual({ isOpen: true, initialLogin: '200001' }));
+    expect(localStorage.getItem('rtx_saved_username')).toBe('200001');
+    expect(localStorage.getItem('rtx_last_login')).toBe('200001');
   });
 });

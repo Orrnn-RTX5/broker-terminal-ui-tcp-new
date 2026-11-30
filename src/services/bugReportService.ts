@@ -1,6 +1,6 @@
 import { API_V2_BASE_URL } from '../config/api';
 import { getAuthToken, getDynamicUrl } from '../api/client';
-import { assertBrokerRequestAllowed } from '../api/brokerRequestGuard';
+import { assertBrokerRequestAllowed, brokerBearerHeaders } from '../api/brokerRequestGuard';
 
 // Bug reporting from the web terminal.
 //
@@ -70,8 +70,11 @@ const endpointUrl = (path: string): string => {
 
 export const fetchBugReportOptions = async (): Promise<{ enabled: boolean }> => {
   try {
-    const response = await fetch(endpointUrl('/bug-reports/options'), {
-      headers: { Accept: 'application/json', Authorization: `Bearer ${getAuthToken()}` },
+    const url = endpointUrl('/bug-reports/options');
+    const token = getAuthToken();
+    if (!token) return { enabled: true };
+    const response = await fetch(url, {
+      headers: { Accept: 'application/json', ...brokerBearerHeaders(url, token) },
       redirect: 'error',
     });
     if (!response.ok) return { enabled: true };
@@ -214,9 +217,12 @@ export const submitBugReport = async ({
   uploadFiles.forEach((file) => body.append('attachments', file, file.name));
 
   // No Content-Type header: the browser must set the multipart boundary.
-  const response = await fetch(endpointUrl('/bug-reports'), {
+  const url = endpointUrl('/bug-reports');
+  const token = getAuthToken();
+  if (!token) throw new Error('Sign in to submit a bug report.');
+  const response = await fetch(url, {
     method: 'POST',
-    headers: { Accept: 'application/json', Authorization: `Bearer ${getAuthToken()}` },
+    headers: { Accept: 'application/json', ...brokerBearerHeaders(url, token) },
     body,
     redirect: 'error',
   });

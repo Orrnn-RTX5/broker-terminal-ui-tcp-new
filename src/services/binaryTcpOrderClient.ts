@@ -13,6 +13,7 @@
 
 import { isDesktopBackendTarget } from '../config/backendTarget.js';
 import { getAccessToken, onSessionChange } from './brokerSession';
+import { desktopPipelineSuspended, desktopRouteGeneration } from './desktopBrokerRouting';
 // dealing begin
 import {
   DEALING_WIRE_ACTION_REQUOTE_ACCEPT,
@@ -580,6 +581,42 @@ const activeBinaryOrderStartTimes: number[] = [];
 let prewarmedOrderEndpoint: string | null = null;
 let fastOrderEndpointUnreachable = false;
 const binaryTcpOrdersIdleListeners = new Set<() => void>();
+const binaryOrderHeaders = Object.freeze({
+  'Content-Type': 'application/octet-stream',
+  Accept: 'application/octet-stream',
+  'Cache-Control': 'no-cache',
+});
+let publishedOrderAccessToken: string | undefined;
+let publishedOrderEnabled = false;
+let publishedOrderSuspended = false;
+let publishedOrderEndpoint = BINARY_ORDER_ENDPOINT;
+let publishedOrderHeaders: Readonly<Record<string, string>> = binaryOrderHeaders;
+let publishedOrderGeneration = '';
+let orderCredentialGeneration = 0;
+
+function publishBinaryOrderRoute(): void {
+  const cfg = readRuntimeConfigRecord();
+  const generation = desktopRouteGeneration;
+  const endpoint = (typeof cfg?.BINARY_ORDER_URL === 'string' && cfg.BINARY_ORDER_URL.trim())
+    || BINARY_ORDER_ENDPOINT;
+  publishedOrderEnabled = isBinaryTcpOrderEnabled();
+  const suspended = desktopPipelineSuspended();
+  const accessToken = suspended ? '' : (getAccessToken()?.trim() ?? '');
+  if (generation !== publishedOrderGeneration || suspended !== publishedOrderSuspended
+    || endpoint !== publishedOrderEndpoint || accessToken !== publishedOrderAccessToken) orderCredentialGeneration += 1;
+  publishedOrderEndpoint = endpoint;
+  publishedOrderGeneration = generation;
+  publishedOrderSuspended = suspended;
+  publishedOrderAccessToken = accessToken;
+  publishedOrderHeaders = generation
+    ? Object.freeze({ ...binaryOrderHeaders, 'X-RTX5-Route-Generation': generation })
+    : binaryOrderHeaders;
+}
+
+function getPublishedOrderAccessToken(): string {
+  if (publishedOrderAccessToken === undefined) publishBinaryOrderRoute();
+  return publishedOrderAccessToken ?? '';
+}
 
 export function isBinaryTcpOrderEnabled(): boolean {
   if (typeof window === 'undefined' || !isDesktopBackendTarget()) return false;
@@ -835,6 +872,8 @@ const fastWsTxView = new DataView(fastWsTxBuffer);
 
 let binaryOrderWs: WebSocket | null = null;
 let binaryOrderWsUrl = '';
+let binaryOrderWsIsFallback = false;
+let binaryOrderWsGeneration = '';
 let wsSyncedAuthToken: string | null = null;
 let wsReconnectAttempt = 0;
 let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -883,16 +922,22 @@ function sendWsAuthPrebindFrame(socket: WebSocket, token: string): boolean {
  * via `reqId = 0` so subsequent order clicks transmit only the 132-byte header with 0 JWT bytes.
  */
 export function syncBinaryOrderAuthToken(token?: string | null): void {
-  if (!isBinaryTcpOrderEnabled()) return;
-  const resolved = token !== undefined
+  if (token === undefined || publishedOrderAccessToken === undefined) publishBinaryOrderRoute();
+  if (!publishedOrderEnabled) return;
+  const generation = desktopRouteGeneration;
+  let resolved = token !== undefined
     ? String(token ?? '').trim()
-    : String(getAccessToken() ?? '').trim();
+    : publishedOrderAccessToken ?? '';
+  if (generation && resolved && resolved !== publishedOrderAccessToken) {
+    resolved = '';
+  }
   if (resolved) {
     // Warm UTF-8 token byte cache off the order click hot path.
     getCachedTokenUtf8Bytes(resolved);
   }
   if (
     !binaryOrderWs
+    || binaryOrderWsGeneration !== generation
     || (binaryOrderWs.readyState !== WS_OPEN_STATE && binaryOrderWs.readyState !== WS_CONNECTING_STATE)
   ) {
     ensureBinaryOrderWebSocket();
@@ -948,13 +993,18 @@ export function ensureBinaryOrderWebSocket(): WebSocket | null {
   if (!isBinaryTcpOrderEnabled() || typeof WebSocket !== 'function') {
     return null;
   }
-  const targetUrl = resolveBinaryOrderWsEndpoint();
+  const generation = desktopRouteGeneration;
+  const currentGeneration = binaryOrderWsGeneration === generation;
+  const targetUrl = generation && currentGeneration
+    && binaryOrderWsIsFallback === fastOrderEndpointUnreachable
+    ? binaryOrderWsUrl : resolveBinaryOrderWsEndpoint();
   if (!targetUrl) {
     return null;
   }
 
   if (
     binaryOrderWs
+    && currentGeneration
     && binaryOrderWsUrl === targetUrl
     && (binaryOrderWs.readyState === WS_OPEN_STATE || binaryOrderWs.readyState === WS_CONNECTING_STATE)
   ) {
@@ -981,7 +1031,13 @@ export function ensureBinaryOrderWebSocket(): WebSocket | null {
 
   let socket: WebSocket;
   try {
-    socket = new WebSocket(targetUrl);
+    if (generation) {
+      const socketUrl = new URL(targetUrl, window.location.href);
+      socketUrl.searchParams.set('route_generation', generation);
+      socket = new WebSocket(socketUrl.toString());
+    } else {
+      socket = new WebSocket(targetUrl);
+    }
   } catch {
     if (targetUrl !== resolveFixedHostBinaryOrderWsEndpoint()) {
       fastOrderEndpointUnreachable = true;
@@ -993,14 +1049,16 @@ export function ensureBinaryOrderWebSocket(): WebSocket | null {
   socket.binaryType = 'arraybuffer';
   binaryOrderWs = socket;
   binaryOrderWsUrl = targetUrl;
+  binaryOrderWsIsFallback = fastOrderEndpointUnreachable;
+  binaryOrderWsGeneration = generation;
   wsSyncedAuthToken = null;
 
   socket.onopen = () => {
     if (binaryOrderWs !== socket) return;
     wsReconnectAttempt = 0;
     wsSyncedAuthToken = null;
-    const currentToken = String(getAccessToken() ?? '').trim();
-    if (currentToken) {
+    const currentToken = getPublishedOrderAccessToken();
+    if (currentToken && generation === desktopRouteGeneration) {
       sendWsAuthPrebindFrame(socket, currentToken);
     }
   };
@@ -1139,8 +1197,9 @@ export function ensureBinaryOrderWebSocket(): WebSocket | null {
 }
 
 export function prewarmBinaryOrderSocket(): void {
-  if (!isBinaryTcpOrderEnabled()) return;
-  const currentToken = String(getAccessToken() ?? '').trim();
+  publishBinaryOrderRoute();
+  if (!publishedOrderEnabled) return;
+  const currentToken = publishedOrderAccessToken;
   if (currentToken) {
     getCachedTokenUtf8Bytes(currentToken);
   }
@@ -1171,6 +1230,7 @@ export function __resetBinaryOrderWsForTests(): void {
   wsReconnectAttempt = 0;
   wsSyncedAuthToken = null;
   prewarmedOrderEndpoint = null;
+  publishedOrderAccessToken = undefined;
   fastOrderEndpointUnreachable = false;
   if (binaryOrderWs) {
     const sock = binaryOrderWs;
@@ -1683,7 +1743,7 @@ function validateBinaryOrderReq(params: BinaryTcpOrderParams): ValidatedBinaryOr
   const hasExplicitTokenOverride = params.authToken !== undefined;
   const resolvedToken = hasExplicitTokenOverride
     ? String(params.authToken ?? '').trim()
-    : String(getAccessToken() ?? '').trim();
+    : getPublishedOrderAccessToken();
 
   return {
     action,
@@ -2480,7 +2540,8 @@ async function sendBinaryTcpOrderViaHttp(
     controller.abort();
   }, timeoutMs);
 
-  const orderEndpoint = resolveBinaryOrderEndpoint();
+  const orderEndpoint = fastOrderEndpointUnreachable ? BINARY_ORDER_ENDPOINT : publishedOrderEndpoint;
+  const headers = publishedOrderHeaders;
   const releaseActiveSlot = acquireActiveBinaryOrderSlot();
   let response: Response;
   let responseBuffer: ArrayBuffer;
@@ -2493,11 +2554,7 @@ async function sendBinaryTcpOrderViaHttp(
     try {
       response = await fetch(orderEndpoint, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          Accept: 'application/octet-stream',
-          'Cache-Control': 'no-cache',
-        },
+        headers,
         body: requestBuffer,
         signal: controller.signal,
         cache: 'no-store',
@@ -2512,11 +2569,7 @@ async function sendBinaryTcpOrderViaHttp(
       fetchStartedAtPerfMs = perfNow();
       response = await fetch(BINARY_ORDER_ENDPOINT, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          Accept: 'application/octet-stream',
-          'Cache-Control': 'no-cache',
-        },
+        headers,
         body: requestBuffer,
         signal: controller.signal,
         cache: 'no-store',
@@ -2658,6 +2711,17 @@ export async function sendBinaryTcpOrder(
   params: BinaryTcpOrderParams,
 ): Promise<DecodedBinaryOrderResp> {
   const validated = validateBinaryOrderReq(params);
+  const accessToken = getPublishedOrderAccessToken();
+  const generation = desktopRouteGeneration;
+  if (publishedOrderSuspended || (generation && (!accessToken || validated.resolvedToken !== accessToken))) {
+    throw new BinaryTcpOrderError('The desktop broker session changed before this order was sent', {
+      status: 401,
+      code: 'BROKER_MISMATCH',
+      retryable: false,
+      clientOrderId: validated.clientOrderId,
+      action: params.action,
+    });
+  }
 // dealing begin
   if (dealingOrderHooks.wireGateOpen) {
     dealingOrderHooks.applyClientCaps?.(validated);
@@ -2678,9 +2742,9 @@ export async function sendBinaryTcpOrder(
     });
   }
 
-  if (isBinaryTcpOrderEnabled() && typeof WebSocket === 'function') {
+  if (publishedOrderEnabled && typeof WebSocket === 'function') {
     const socket = binaryOrderWs;
-    if (socket && socket.readyState === WS_OPEN_STATE) {
+    if (socket && binaryOrderWsGeneration === generation && socket.readyState === WS_OPEN_STATE) {
       const wsPromise = sendBinaryTcpOrderOverOpenWs(socket, validated, params, timeoutMs);
       if (wsPromise !== null) {
         return wsPromise;
@@ -2722,13 +2786,17 @@ export async function closeByPositionsBinaryTcp(params: {
 
 // dealing begin
 const dealingRawFrameTransport: DealingRawFrameTransport = {
-  isEnabled: isBinaryTcpOrderEnabled,
-  getAccessToken: () => String(getAccessToken() ?? '').trim(),
-  getOpenWebSocket: () => (binaryOrderWs && binaryOrderWs.readyState === WS_OPEN_STATE ? binaryOrderWs : null),
+  isEnabled: () => publishedOrderEnabled,
+  getAccessToken: getPublishedOrderAccessToken,
+  getOpenWebSocket: () => (binaryOrderWs && binaryOrderWsGeneration === desktopRouteGeneration
+    && binaryOrderWs.readyState === WS_OPEN_STATE ? binaryOrderWs : null),
+  getRouteGeneration: () => desktopRouteGeneration,
+  getCredentialGeneration: () => orderCredentialGeneration,
   ensureWebSocket: ensureBinaryOrderWebSocket,
   allocateWsReqId,
   acquireActiveSlot: acquireActiveBinaryOrderSlot,
-  resolveHttpEndpoint: resolveBinaryOrderEndpoint,
+  resolveHttpEndpoint: () => fastOrderEndpointUnreachable ? BINARY_ORDER_ENDPOINT : publishedOrderEndpoint,
+  getHttpHeaders: () => publishedOrderHeaders,
   fallbackHttpEndpoint: BINARY_ORDER_ENDPOINT,
   markFastEndpointUnreachable: () => {
     fastOrderEndpointUnreachable = true;
@@ -2754,7 +2822,12 @@ export async function bindBinaryTcpAccountSub(
 ): Promise<void> {
   if (!isBinaryTcpOrderEnabled()) return;
 
+  const generation = desktopRouteGeneration;
   const normalizedLogin = Number.isFinite(accountLogin) ? Math.trunc(accountLogin) : 0;
+  if (generation && (
+    (normalizedLogin > 0 && desktopPipelineSuspended())
+    || (token && token.trim() !== getPublishedOrderAccessToken())
+  )) return;
   if (token !== undefined) {
     const explicitToken = String(token ?? '').trim();
     syncBinaryOrderAuthToken(normalizedLogin >= 0 && explicitToken.length > 0 ? explicitToken : '');
@@ -2769,6 +2842,7 @@ export async function bindBinaryTcpAccountSub(
       'Content-Type': 'application/octet-stream',
       Accept: 'application/octet-stream',
       'Cache-Control': 'no-cache',
+      ...(generation && { 'X-RTX5-Route-Generation': generation }),
     },
     body: toExactArrayBuffer(packet),
     cache: 'no-store',
@@ -2791,6 +2865,12 @@ export async function bindBinaryTcpAccountSub(
 
 if (typeof window !== 'undefined') {
   onSessionChange(() => {
+    syncBinaryOrderAuthToken();
+  });
+  window.addEventListener('rtx5:broker-routing-changed', () => {
+    syncBinaryOrderAuthToken();
+  });
+  window.addEventListener('rtx5:native-route-acknowledged', () => {
     syncBinaryOrderAuthToken();
   });
   window.addEventListener('auth:token-updated', () => {

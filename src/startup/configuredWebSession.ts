@@ -1,34 +1,33 @@
+import { clearCachedAccountSessions } from '../services/accountSessionCache';
 import {
-  getBackendTarget,
-  getRuntimeConfiguredBrokerId,
   getRuntimeBrokerConfiguration,
-  getPublicWsTarget,
   isDesktopBackendTarget,
 } from '../config/backendTarget.js';
-import { credentialsAreBoundToDeployment, persistBrokerSessionDiscovery } from '../services/brokerSession';
+import { credentialsAreBoundToDeployment, emitSessionChange, persistBrokerSessionDiscovery } from '../services/brokerSession';
+import {
+  CONFIGURED_WEB_SESSION_KEY,
+  checkWebCredentialDeployment,
+  createWebCredentialDeployment,
+  normalizeConfiguredBrokerId,
+  normalizeConfiguredHttpBase,
+  normalizeConfiguredWsOrigin,
+} from '../services/webCredentialDeployment';
 
-export const CONFIGURED_WEB_SESSION_KEY = 'rtx_configured_web_session_v1';
+export { CONFIGURED_WEB_SESSION_KEY } from '../services/webCredentialDeployment';
 
-type DeploymentScope = { brokerId: string; backendUrl: string };
-
-const normalizeBrokerId = (value: unknown): string => String(value || '').trim();
-const normalizeBackendUrl = (value: unknown): string => {
-  try {
-    const parsed = new URL(String(value || '').trim());
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
-    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
-  } catch {
-    return '';
-  }
-};
-
+// Tokens and deployment-bound session identity. These never reach another deployment.
+// account_login is the active-session identity (fallback routing login), so it is cleared with the session.
 const ACTIVE_SESSION_KEYS = [
   'auth_token', 'refresh_token', 'token_expires_at', 'api_base_url',
-  'account_login', 'rtx_last_login', 'rtx_saved_username', 'rtx_saved_password',
-  'rtx_user', 'mt5_credentials', 'mt5_auto_login',
+  'account_login',
+  'rtx_saved_password', 'rtx_user', 'mt5_credentials', 'mt5_auto_login',
   'feed_broker_id',
   'rtx_last_authenticated_broker_id',
 ];
+
+// The remembered login (rtx_last_login, rtx_saved_username) is not a credential and is deliberately
+// NOT listed above: it survives a deployment change so the login form stays prefilled. rtx_saved_accounts_v1
+// and the password vault are never touched here either.
 
 const ROUTING_AND_PRESENTATION_KEYS = [
   'server_url', 'backend_url', 'market_api_url', 'rtx_broker_server',
@@ -40,7 +39,10 @@ const clearPersistedActiveAccount = (storage: Storage): void => {
   const raw = storage.getItem('trading-app-storage');
   if (!raw) return;
   try {
-    const persisted = JSON.parse(raw);
+    // Some older preference records also embedded saved-account credentials.
+    // Strip those legacy fields before writing the remaining preferences.
+    const persisted = JSON.parse(raw, (key, value) =>
+      ['password', 'authSecret', 'authToken', 'refreshToken'].includes(key) ? undefined : value);
     if (!persisted?.state || typeof persisted.state !== 'object') return;
     // Older releases persisted authentication too. Retain preferences and any
     // saved-account records, but never rehydrate another deployment's identity.
@@ -56,59 +58,51 @@ const clearPersistedActiveAccount = (storage: Storage): void => {
 /** Reconcile deployment ownership before the authenticated module can load. */
 export const ensureConfiguredWebSession = (): boolean => {
   if (typeof window === 'undefined' || isDesktopBackendTarget()) return true;
-  const brokerId = getRuntimeConfiguredBrokerId();
-
   try {
     const storage = window.localStorage;
     const session = window.sessionStorage;
     const configuration = getRuntimeBrokerConfiguration();
-    if (!configuration.valid || !brokerId || !getBackendTarget()) {
+    const { brokerId } = configuration;
+    if (!configuration.valid || !brokerId || !configuration.apiHost) {
+      clearCachedAccountSessions();
       [...ACTIVE_SESSION_KEYS, ...ROUTING_AND_PRESENTATION_KEYS, 'broker_id', 'rtx_broker_id'].forEach((key) => {
         storage.removeItem(key);
         session.removeItem(key);
       });
       clearPersistedActiveAccount(storage);
       storage.removeItem(CONFIGURED_WEB_SESSION_KEY);
+      emitSessionChange('broker_url_change');
       return false;
     }
-    const scope: DeploymentScope = {
-      brokerId: normalizeBrokerId(brokerId),
-      backendUrl: normalizeBackendUrl(getBackendTarget()),
-    };
-    const rawScope = storage.getItem(CONFIGURED_WEB_SESSION_KEY);
-    let previous: DeploymentScope | null = null;
-    if (rawScope) {
-      try {
-        const parsed = JSON.parse(rawScope);
-        previous = {
-          brokerId: normalizeBrokerId(parsed?.brokerId),
-          backendUrl: normalizeBackendUrl(parsed?.backendUrl),
-        };
-      } catch { /* Invalid ownership records cannot authorize session restore. */ }
-    }
+    const scope = createWebCredentialDeployment(configuration);
+    const fingerprint = checkWebCredentialDeployment(storage.getItem(CONFIGURED_WEB_SESSION_KEY), scope);
 
-    const storedBrokerId = normalizeBrokerId(
-      storage.getItem('broker_id') || storage.getItem('rtx_broker_id')
-        || storage.getItem('rtx_last_authenticated_broker_id'),
-    );
-    const storedBackendUrl = normalizeBackendUrl(
-      storage.getItem('server_url') || storage.getItem('backend_url')
-        || storage.getItem('market_api_url') || storage.getItem('rtx_broker_server'),
-    );
+    const values = (...keys: string[]) => [storage, session].flatMap(area =>
+      keys.map(key => area.getItem(key)).filter((value): value is string => value !== null));
+    const storedBrokers = values('broker_id', 'rtx_broker_id', 'rtx_last_authenticated_broker_id');
+    // rtx_broker_server is also a display label written by the login forms.
+    // Only a canonical primary route can establish stored credential ownership.
+    const storedPrimaryUrls = values('server_url', 'backend_url');
+    const storedMarketUrls = values('market_api_url');
+    const storedWsUrls = values('ws_url');
     const hasCredentials = Boolean(
       storage.getItem('auth_token') || session.getItem('auth_token')
         || storage.getItem('refresh_token') || session.getItem('refresh_token'),
     );
-    const storedRoutingMatches = (!storedBrokerId || storedBrokerId === scope.brokerId)
-      && (!storedBackendUrl || storedBackendUrl === scope.backendUrl)
+    const storedRoutingMatches = storedBrokers.every(value => normalizeConfiguredBrokerId(value) === scope.brokerId)
+      && storedPrimaryUrls.every(value => normalizeConfiguredHttpBase(value) === scope.backendUrl)
+      && storedMarketUrls.every(value => normalizeConfiguredHttpBase(value) === scope.marketApiUrl)
+      && storedWsUrls.every(value => normalizeConfiguredWsOrigin(value) === scope.wsOrigin)
       && (!hasCredentials || credentialsAreBoundToDeployment());
-    const matches = previous
-      ? previous.brokerId === scope.brokerId && previous.backendUrl === scope.backendUrl
-        && storedRoutingMatches
-      : storedRoutingMatches
-        && (!hasCredentials || Boolean(storedBrokerId && storedBackendUrl));
+    // Older fingerprints only contained broker and primary URL. Keep their
+    // credentials only when the persisted routes establish the other endpoints.
+    const legacyRoutingKnown = Boolean(storedBrokers.length && storedPrimaryUrls.length && storedMarketUrls.length
+      && (storedWsUrls.length || scope.wsOrigin.replace(/^ws/, 'http') === scope.backendUrl));
+    const matches = fingerprint.matches && storedRoutingMatches
+      && (!hasCredentials || fingerprint.complete || legacyRoutingKnown);
 
     if (!matches) {
+      clearCachedAccountSessions();
       ACTIVE_SESSION_KEYS.forEach((key) => {
         storage.removeItem(key);
         session.removeItem(key);
@@ -124,13 +118,13 @@ export const ensureConfiguredWebSession = (): boolean => {
       persistBrokerSessionDiscovery({
         broker_id: brokerId,
         backend_url: scope.backendUrl,
-        market_api_url: scope.backendUrl,
+        market_api_url: scope.marketApiUrl,
         server_url: scope.backendUrl,
       });
     }
     // Routing is repaired even when the HTTP session ownership is unchanged.
     // Older releases could persist a public socket from a different broker.
-    const socketOrigin = new URL(getPublicWsTarget());
+    const socketOrigin = new URL(configuration.wsHost);
     socketOrigin.pathname = '/ws/v2';
     socketOrigin.search = '';
     socketOrigin.hash = '';

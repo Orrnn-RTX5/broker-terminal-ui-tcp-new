@@ -4,15 +4,15 @@ package clientcore
 
 import (
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
-
-	"github.com/jchv/go-webview2"
 )
 
 var (
@@ -210,7 +210,34 @@ func ApplyDarkTitlebarAndIcon(hwnd uintptr) {
 	installWin32DpiHandler(hwnd)
 }
 
+func (s *desktopShutdown) armWebViewStartupWatchdog(budget time.Duration, show func()) func() bool {
+	return armWebViewWatchdog(budget, func() { s.reportWebViewStartupFailure(show) })
+}
+
 func (c *DesktopClient) runNativeWin32Window(urlStr string, profileName string, exeDir string, sigCh <-chan os.Signal) bool {
+	deadline := time.Now().Add(webView2CreateTimeout)
+	completeStartup := c.shutdown.armWebViewStartupWatchdog(webView2CreateTimeout+time.Second, func() {
+		fatalStartupError("The terminal could not start WebView2. Close any previous terminal and try again.")
+	})
+	defer completeStartup()
+
+	stopGUI, done, started := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-sigCh:
+			close(stopGUI)
+			select {
+			case <-started:
+				stopShutdownWatchdog := armWebViewWatchdog(webView2CloseTimeout, exitStalledWebView)
+				defer stopShutdownWatchdog()
+				<-done
+			case <-done:
+			}
+		case <-done:
+		}
+	}()
+
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -233,36 +260,33 @@ func (c *DesktopClient) runNativeWin32Window(urlStr string, profileName string, 
 	_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
 		"--disable-extensions --disable-component-extensions-with-background-pages --disable-default-apps --disable-sync --no-first-run --no-default-browser-check --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-ipc-flooding-protection --disable-features=Translate,msEdgeSidebarV2,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,ExtensionsToolbarMenu")
 
-	w := webview2.NewWithOptions(webview2.WebViewOptions{
-		Debug:     true,
-		AutoFocus: true,
-		DataPath:  profileDir,
-		WindowOptions: webview2.WindowOptions{
-			Title:  c.cfg.WindowTitle,
-			Width:  1480,
-			Height: 920,
-			IconId: 1,
-			Center: true,
-		},
-	})
-	if w == nil {
-		return false
+	for {
+		err := c.openWebView2(urlStr, profileDir, stopGUI, deadline, func() bool {
+			if !completeStartup() {
+				return false
+			}
+			close(started)
+			return true
+		})
+		if err == nil {
+			return true
+		}
+		// A profile can briefly remain locked while the previous browser
+		// process exits. Retry initialization failures within the same deadline.
+		if time.Until(deadline) < 250*time.Millisecond {
+			if !completeStartup() {
+				// The watchdog already owns the startup error dialog and exit.
+				select {}
+			}
+			log.Printf("[webview2] Unable to open native profile: %v", err)
+			return false
+		}
+		select {
+		case <-stopGUI:
+			return true
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
-	defer w.Destroy()
-
-	// Apply custom RTX5 icon & dark titlebar to native Win32 HWND titlebar & taskbar and maximize window like MT5
-	if hwnd := uintptr(w.Window()); hwnd != 0 {
-		c.applyWin32WindowIconAndMaximize(hwnd)
-	}
-
-	go func() {
-		<-sigCh
-		w.Terminate()
-	}()
-
-	w.Navigate(urlStr)
-	w.Run()
-	return true
 }
 
 func (c *DesktopClient) applyWin32WindowIconAndMaximize(hwnd uintptr) {

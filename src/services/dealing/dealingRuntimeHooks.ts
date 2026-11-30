@@ -193,10 +193,13 @@ export interface DealingRawFrameTransport {
   isEnabled: () => boolean;
   getAccessToken: () => string;
   getOpenWebSocket: () => WebSocket | null;
+  getRouteGeneration?: () => string;
+  getCredentialGeneration?: () => number;
   ensureWebSocket: () => WebSocket | null;
   allocateWsReqId: () => number;
   acquireActiveSlot: () => () => void;
   resolveHttpEndpoint: () => string;
+  getHttpHeaders?: () => Readonly<Record<string, string>>;
   fallbackHttpEndpoint: string;
   markFastEndpointUnreachable: () => void;
   defaultTimeoutMs: number;

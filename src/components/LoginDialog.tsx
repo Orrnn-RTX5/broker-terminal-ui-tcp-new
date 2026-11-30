@@ -1,3 +1,5 @@
+import { assertWebTcpLoginRoute, desktopLoginRouteHeaders, desktopPipelineSuspended, retryDesktopRouteStatus, switchDesktopTcpBroker } from '../services/desktopBrokerRouting';
+import { isWebTcpTerminal } from '../startup/webTerminalSso';
 import { useUiTranslation } from '../hooks/useUiTranslation';
 import { useDraggableSheet } from '../hooks/useDraggableSheet';
 import { getAuthenticatedAccountName } from '../utils/accountDisplayName';
@@ -10,8 +12,8 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useId
 import ReactDOM from 'react-dom';
 import { useAppStore } from '../store/useAppStore';
 import { authV2Api } from '../api/trade';
-import { removeToken, setRefreshToken, setToken } from '../api/client';
 import { normalizeBrokerServerUrl, updateDynamicUrls, toLocalDevProxyUrl } from '../config/api';
+import { captureBrokerPasswordRoute } from '../services/brokerPasswordRoute';
 import {
     getBackendTarget,
     getRuntimeBrokerConfiguration,
@@ -27,7 +29,6 @@ import {
     getBrokerDirectorySignature,
     getDirectoryBrokerServerUrl,
     isDirectoryBrokerSelectable,
-    switchDesktopTcpBroker,
 } from '../services/brokerDiscovery';
 import { loadAppBrokerDirectory } from '../services/brokerDirectory';
 import { persistBrokerSessionDiscovery } from '../services/brokerSession';
@@ -42,7 +43,9 @@ import { User, X, ChevronDown, LockKeyhole, Eye, EyeOff, Copy, Check, LoaderCirc
 import '../styles/login-dialog.css';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useSavedLogin } from '../hooks/useSavedLogin';
-import { rememberAccountSession } from '../services/accountSessionCache';
+import { SavedLoginOpenError } from '../services/savedLogins';
+import { getCommittedBrokerAccountSessionGeneration, useTerminalToastStore } from '../store/useTerminalToastStore';
+import { parseSessionExpiryMs } from '../startup/authenticatedSessionHandoff';
 import {
     beginLoginPerformanceMeasurement,
     markAuthenticationAccepted,
@@ -65,7 +68,6 @@ interface LoginDialogProps {
     lockedBrokerDisplayName?: string;
 }
 
-const buildBrokerApiV2BaseUrl = (value: string): string => `${toLocalDevProxyUrl(normalizeBrokerServerUrl(value).replace(/\/$/, ''))}/api/v2`;
 
 const isAbortError = (err: unknown): boolean =>
     err instanceof DOMException
@@ -129,14 +131,16 @@ export function LoginDialog({
     const resolvedInitialLogin = addAccountLogin
         ? initialLogin
         : (initialLogin || useAppStore.getState().accountId || localStorage.getItem('rtx_saved_username') || '');
-    const { login, password, setLogin, setPassword, savePassword, setSavePassword, available: passwordSavingAvailable, restoring, storageError, persistPassword } = useSavedLogin(
+    const autofillRoute = selectedBroker ? captureBrokerPasswordRoute(
+        selectedBroker.broker_id,
+        isDesktop ? getDirectoryBrokerServerUrl(selectedBroker) : resolveBrokerExtApiUrl(selectedBroker),
+        selectedBroker.tcp_addr,
+    ) : null;
+    const { login, password, setLogin, setPassword, savePassword, setSavePassword, available: passwordSavingAvailable, restoring, storageError, needsPasswordReentry, preparePasswordPersistence, captureCredentialGuard, cancelCredentialOperation } = useSavedLogin(
         isOpen,
         resolvedInitialLogin,
-        selectedBroker ? {
-            brokerId: selectedBroker.broker_id,
-            serverUrl: isDesktop ? getDirectoryBrokerServerUrl(selectedBroker) : resolveBrokerExtApiUrl(selectedBroker),
-        } : null,
-        { restoreEmptyLogin: !addAccountLogin },
+        autofillRoute?.scope ?? null,
+        { restoreEmptyLogin: !addAccountLogin, isScopeCurrent: autofillRoute?.isScopeCurrent },
     );
     const [searchQuery, setSearchQuery] = useState('');
     const [showPassword, setShowPassword] = useState(false);
@@ -197,7 +201,8 @@ export function LoginDialog({
 
     const invalidatePendingLogin = useCallback(() => {
         loginRequestGenerationRef.current += 1;
-    }, []);
+        cancelCredentialOperation();
+    }, [cancelCredentialOperation]);
 
     const closeDialog = useCallback(() => {
         invalidatePendingLogin();
@@ -241,7 +246,7 @@ export function LoginDialog({
         };
     }, [invalidatePendingLogin]);
 
-    const runHealthCheck = async (serverUrl: string, targetBrokerId?: string) => {
+    const runHealthCheck = async (serverUrl: string, targetBrokerId?: string, tcpAddr?: string) => {
         const cleanUrl = normalizeBrokerServerUrl(serverUrl).replace(/\/$/, '');
         const healthUrl = `${cleanUrl}${isDesktop ? '/health' : '/api/v2/time'}`;
         if (healthAbortRef.current) {
@@ -254,13 +259,18 @@ export function LoginDialog({
         healthStatusRef.current = 'checking';
         setHealthStatus('checking');
 
-        let timedOut = false;
         const timeoutId = setTimeout(() => {
-            timedOut = true;
+            if (healthAbortRef.current !== controller || controller.signal.aborted) return;
+            healthStatusRef.current = 'offline';
+            setHealthStatus('offline');
             controller.abort();
         }, 8000);
 
         try {
+            if (isDesktop && desktopPipelineSuspended() && !await retryDesktopRouteStatus()) {
+                throw new Error('The desktop broker route could not be verified.');
+            }
+            if (controller.signal.aborted) return;
             if (!isConfiguredBrokerEndpoint(healthUrl)) throw new Error('Broker health URL does not match this deployment.');
             const proxiedHealthUrl = toLocalDevProxyUrl(healthUrl);
             const isSameOriginGateway = typeof window !== 'undefined' && (
@@ -278,9 +288,11 @@ export function LoginDialog({
                 cache: 'no-store',
                 redirect: 'error',
                 credentials: 'omit',
-                ...(isSameOriginGateway && targetBrokerId ? { headers: { 'X-Broker-ID': targetBrokerId } } : {}),
+                headers: {
+                    ...(isSameOriginGateway && targetBrokerId ? { 'X-Broker-ID': targetBrokerId } : {}),
+                    ...desktopLoginRouteHeaders(tcpAddr, proxiedHealthUrl, targetBrokerId),
+                },
             });
-            clearTimeout(timeoutId);
             if (healthAbortRef.current !== controller || controller.signal.aborted) return;
             if (response.ok) {
                 healthStatusRef.current = 'online';
@@ -290,11 +302,12 @@ export function LoginDialog({
                 setHealthStatus('offline');
             }
         } catch (err: unknown) {
-            clearTimeout(timeoutId);
-            if (healthAbortRef.current === controller && (timedOut || !isAbortError(err))) {
+            if (healthAbortRef.current === controller && !isAbortError(err)) {
                 healthStatusRef.current = 'offline';
                 setHealthStatus('offline');
             }
+        } finally {
+            clearTimeout(timeoutId);
         }
     };
 
@@ -335,7 +348,7 @@ export function LoginDialog({
         presentationAbortRef.current = controller;
         const runPostSelectChecks = () => {
             if (!isMountedRef.current || !isOpenRef.current || brokerSelectionSeqRef.current !== selectionSeq) return;
-            void runHealthCheck(normalizedServerUrl, nextBroker.broker_id);
+            void runHealthCheck(normalizedServerUrl, nextBroker.broker_id, nextBroker.tcp_addr);
             if (!normalizedServerUrl) return;
             void loadBrokerPresentation({
                 broker_id: nextBroker.broker_id,
@@ -357,11 +370,7 @@ export function LoginDialog({
             }).catch(() => undefined);
         };
 
-        if (isDesktop && nextBroker.tcp_addr) {
-            void switchDesktopTcpBroker(nextBroker).finally(runPostSelectChecks);
-        } else {
-            runPostSelectChecks();
-        }
+        runPostSelectChecks();
     };
 
     const handleSelectBroker = (item: BrokerServerItem) => {
@@ -564,6 +573,7 @@ export function LoginDialog({
         setError(null);
         void waitForLoginFeedbackPaint();
         const requestGeneration = ++loginRequestGenerationRef.current;
+        const operation = captureCredentialGuard();
         const isCurrentRequest = () => (
             requestGeneration === loginRequestGenerationRef.current
             && isMountedRef.current
@@ -571,53 +581,42 @@ export function LoginDialog({
         );
 
         try {
-            // Capture the active session's broker scope before discovery storage is updated
-            // so switching/adding accounts reliably caches the outgoing account's session.
-            const previousBrokerId = localStorage.getItem('broker_id') || localStorage.getItem('rtx_broker_id') || '';
-            const previousServerUrl = localStorage.getItem('server_url') || localStorage.getItem('backend_url') || '';
-
-            // Save selected broker details before login so the request targets the broker backend.
+            if (isDesktop && desktopPipelineSuspended() && !await operation.retryDesktopRoute()) {
+                if (isCurrentRequest() && operation.isFormCurrent()) setError('Could not connect to the selected broker.');
+                return;
+            }
             const submitBroker = normalizeBrokerInfoForTarget(selectedBroker) as BrokerServerItem;
             const brokerServerUrl = isDesktop ? getDirectoryBrokerServerUrl(selectedBroker) : resolveBrokerBackendUrl(submitBroker);
             const brokerExtApiUrl = isDesktop ? brokerServerUrl : resolveBrokerExtApiUrl(submitBroker);
+            const tcpAddr = selectedBroker.tcp_addr || submitBroker.tcp_addr;
+            assertWebTcpLoginRoute(submitBroker.broker_id);
+            const passwordRoute = captureBrokerPasswordRoute(submitBroker.broker_id, brokerExtApiUrl, tcpAddr);
+            const persistPassword = preparePasswordPersistence(passwordRoute.scope, login.trim());
             const displayServerLabel = formatBrokerDisplayServer(selectedBroker)
                 || String(selectedBroker.display_server || submitBroker.display_server || submitBroker.broker_name || '').trim();
-            persistBrokerSessionDiscovery({
-                ...submitBroker,
-                broker_id: submitBroker.broker_id,
-                broker_name: selectedBroker.broker_name || submitBroker.broker_name,
-                display_server: displayServerLabel || submitBroker.broker_name,
-                broker_server: displayServerLabel || submitBroker.broker_name,
-                ...(selectedBroker.tcp_addr ? { tcp_addr: selectedBroker.tcp_addr } : {}),
-                backend_url: brokerServerUrl,
-                market_api_url: brokerExtApiUrl,
-                server_url: brokerServerUrl,
-            }, { notifySessionChange: 'routing-changes' });
-            updateDynamicUrls();
-
-            if (isDesktop && (selectedBroker.tcp_addr || submitBroker.tcp_addr)) {
-                await switchDesktopTcpBroker({
-                    broker_id: submitBroker.broker_id || selectedBroker.broker_id,
-                    broker_name: selectedBroker.broker_name || submitBroker.broker_name,
-                    tcp_addr: selectedBroker.tcp_addr || submitBroker.tcp_addr,
-                });
-            }
-
+            if (!isCurrentRequest() || !operation.isCurrent()) return;
+            const { validateSavedPassword } = operation;
+            if (validateSavedPassword && !await validateSavedPassword(passwordRoute.scope, passwordRoute.isScopeCurrent)) return;
             markAuthenticationRequestStarted();
             const data = await authV2Api.login({
                 username: login.trim(),
                 password,
                 broker_id: submitBroker.broker_id,
             }, {
-                baseUrl: buildBrokerApiV2BaseUrl(brokerExtApiUrl),
+                baseUrl: passwordRoute.baseUrl,
                 skipDynamicUrl: true,
+                headers: isDesktop ? desktopLoginRouteHeaders(tcpAddr, passwordRoute.loginEndpoint, submitBroker.broker_id) : undefined,
+                signal: operation.signal,
                 persistSession: false,
+                ...(validateSavedPassword && {
+                    credentialRouteIsCurrent: () => operation.isCurrent() && passwordRoute.isScopeCurrent(),
+                    validateCredentialRetry: () => validateSavedPassword(passwordRoute.scope, passwordRoute.isScopeCurrent),
+                }),
             });
-            if (!isCurrentRequest()) return;
+            if (!isCurrentRequest() || !operation.isCurrent()) return;
 
-            if (lockedBrokerKey && data.broker_id && normalizeBrokerId(data.broker_id) !== lockedBrokerKey) {
-                removeToken();
-                useAppStore.getState().logout();
+            if ((/^\d+$/.test(login.trim()) && data.account_login != null && String(data.account_login) !== login.trim())
+                || (data.broker_id && normalizeBrokerId(data.broker_id) !== submitBroker.broker_id)) {
                 throw new Error('The account belongs to a different broker.');
             }
 
@@ -625,144 +624,130 @@ export function LoginDialog({
             if (!token) throw new Error('No authentication token received');
             markAuthenticationAccepted();
 
-            const prevState = useAppStore.getState();
-            const prevToken = prevState.authToken || localStorage.getItem('auth_token');
-            if (prevState.isAuthenticated && prevState.accountId && prevToken) {
-                rememberAccountSession({
-                    brokerId: previousBrokerId || localStorage.getItem('broker_id') || localStorage.getItem('rtx_broker_id') || submitBroker.broker_id,
-                    serverUrl: previousServerUrl || localStorage.getItem('server_url') || localStorage.getItem('backend_url') || brokerServerUrl,
-                    login: prevState.accountId,
-                    authToken: prevToken,
-                    refreshToken: prevState.refreshToken || localStorage.getItem('refresh_token') || undefined,
-                    expiresAt: prevState.tokenExpiresAt || undefined,
-                });
-            }
-
-            persistBrokerSessionDiscovery({
-                ...data,
-                access_token: token,
-                broker_id: data.broker_id || submitBroker.broker_id,
-                broker_name: selectedBroker.broker_name || submitBroker.broker_name,
-                display_server: displayServerLabel || submitBroker.broker_name,
-                broker_server: displayServerLabel || submitBroker.broker_name,
-                ...(selectedBroker.tcp_addr ? { tcp_addr: selectedBroker.tcp_addr } : {}),
-                backend_url: data.backend_url || brokerServerUrl,
-                market_api_url: data.market_api_url || brokerExtApiUrl,
-                server_url: data.server_url || data.broker_server || brokerServerUrl,
-                ws_url: data.ws_url || submitBroker.ws_url,
-                feed_url: data.feed_url || submitBroker.feed_url || submitBroker.feed_ws_url,
-                feed_ws_url: data.feed_ws_url || submitBroker.feed_ws_url,
-                feed_status_url: data.feed_status_url || submitBroker.feed_status_url,
-                logo_url: data.logo_url?.trim() || submitBroker.logo_url,
-                theme_color: submitBroker.theme_color,
-            }, { notifySessionChange: false });
-            if (displayServerLabel) {
-                localStorage.setItem('rtx_broker_server', displayServerLabel);
-            }
-            localStorage.setItem(
-                LAST_AUTHENTICATED_BROKER_ID_KEY,
-                String(data.broker_id || submitBroker.broker_id),
-            );
-            updateDynamicUrls();
-
             const accountId = data.account_login ?? login.trim();
-
+            const persistenceError = savePassword
+                ? 'Unable to save the password. Turn off Save password to log in without saving it.'
+                : 'Unable to remove the old saved password. Try again.';
+            let retireLegacyPassword;
+            let passwordSaveUnavailable = false;
             try {
-                await persistPassword({ brokerId: submitBroker.broker_id, serverUrl: brokerExtApiUrl }, String(accountId), password);
-            } catch {
-                throw new Error('Unable to save the password. Turn off Save password to log in without saving it.');
+                retireLegacyPassword = await persistPassword(password, String(accountId), operation.isCurrent);
+            } catch (error) {
+                if (!(error instanceof SavedLoginOpenError)) throw new Error(persistenceError, { cause: error });
+                passwordSaveUnavailable = true;
             }
-            if (!isCurrentRequest()) return;
-
-            localStorage.setItem('rtx_last_login', String(accountId));
-            localStorage.setItem('rtx_saved_username', String(accountId));
-            localStorage.removeItem('rtx_saved_password');
-
-            setToken(token);
-            if (data.refresh_token) {
-                setRefreshToken(data.refresh_token);
-                sessionStorage.removeItem('refresh_token');
-            } else {
-                localStorage.removeItem('refresh_token');
-                sessionStorage.removeItem('refresh_token');
-            }
-
-            let expiresAt: number | undefined = undefined;
-            if (data.expires_at) {
-                if (typeof data.expires_at === 'number') {
-                    expiresAt = data.expires_at < 100000000000 ? data.expires_at * 1000 : data.expires_at;
-                } else if (/^\d+$/.test(data.expires_at)) {
-                    const num = parseInt(data.expires_at, 10);
-                    expiresAt = num < 100000000000 ? num * 1000 : num;
-                } else {
-                    expiresAt = Date.parse(data.expires_at);
+            if (!isCurrentRequest() || !operation.isCurrent()) return;
+            const prepareCommit = retireLegacyPassword && (async (isCurrent: () => boolean) => {
+                try {
+                    await retireLegacyPassword(isCurrent);
+                    return isCurrent();
+                } catch (error) {
+                    if (error instanceof SavedLoginOpenError) {
+                        passwordSaveUnavailable = true;
+                        return isCurrent();
+                    }
+                    if (isCurrent()) setError(persistenceError);
+                    return false;
                 }
-                localStorage.setItem('token_expires_at', String(expiresAt));
-                sessionStorage.removeItem('token_expires_at');
-            } else if ((data as { expires_in?: unknown }).expires_in) {
-                const expiresIn = Number((data as { expires_in?: unknown }).expires_in);
-                if (Number.isFinite(expiresIn) && expiresIn > 0) {
-                    expiresAt = Date.now() + expiresIn * 1000;
-                    localStorage.setItem('token_expires_at', String(expiresAt));
-                    sessionStorage.removeItem('token_expires_at');
-                }
-            } else {
-                localStorage.removeItem('token_expires_at');
-                sessionStorage.removeItem('token_expires_at');
-            }
-
-            markPostAuthenticationPhase('auth-session-persist');
-            const loginNum = parseInt(String(accountId), 10);
-            const tradingAccountType = resolveTradingAccountType(data);
-            const resolvedSessionBrokerId = data.broker_id || submitBroker.broker_id;
-            const resolvedSessionServerUrl = data.server_url || data.broker_server || brokerServerUrl || brokerExtApiUrl;
-            rememberAccountSession({
-                brokerId: resolvedSessionBrokerId,
-                serverUrl: resolvedSessionServerUrl,
-                login: String(accountId),
-                authToken: token,
-                refreshToken: data.refresh_token,
-                expiresAt,
-                password,
             });
-            if (submitBroker.broker_id !== resolvedSessionBrokerId || brokerExtApiUrl !== resolvedSessionServerUrl) {
-                rememberAccountSession({
-                    brokerId: submitBroker.broker_id,
-                    serverUrl: brokerExtApiUrl,
-                    login: String(accountId),
-                    authToken: token,
-                    refreshToken: data.refresh_token,
-                    expiresAt,
-                    password,
-                });
-            }
-            useAppStore.getState().setAuthenticated(
-                true,
-                String(accountId),
-                token,
-                data.refresh_token,
-                expiresAt,
-                !isNaN(loginNum) ? {
-                    login: loginNum,
-                    name: getAuthenticatedAccountName(data),
-                    server: displayServerLabel || submitBroker.broker_name || '',
-                    ...(tradingAccountType ? { accountType: tradingAccountType, isLive: tradingAccountType === 'real' } : {}),
-                    lastUsed: Date.now(),
-                } : undefined,
-            );
-            markPostAuthenticationPhase('auth-store-commit');
 
-            onClose();
-            if (onLoginSuccess) {
-                onLoginSuccess(String(accountId));
+            const commit = () => {
+                const expiresInSec = Number(data.expires_in);
+                const rawExpiresAt = data.expires_at
+                    ?? (Number.isFinite(expiresInSec) && expiresInSec > 0 ? Date.now() + expiresInSec * 1000 : undefined);
+                const expiresAt = parseSessionExpiryMs(rawExpiresAt) ?? undefined;
+                persistBrokerSessionDiscovery({
+                    ...data,
+                    access_token: token,
+                    broker_id: submitBroker.broker_id,
+                    broker_name: selectedBroker.broker_name || submitBroker.broker_name,
+                    display_server: displayServerLabel || submitBroker.broker_name,
+                    broker_server: displayServerLabel || submitBroker.broker_name,
+                    ...(selectedBroker.tcp_addr ? { tcp_addr: selectedBroker.tcp_addr } : {}),
+                    backend_url: brokerServerUrl,
+                    market_api_url: brokerExtApiUrl,
+                    server_url: brokerServerUrl,
+                    ws_url: data.ws_url || submitBroker.ws_url,
+                    feed_url: data.feed_url || submitBroker.feed_url || submitBroker.feed_ws_url,
+                    feed_ws_url: data.feed_ws_url || submitBroker.feed_ws_url,
+                    feed_status_url: data.feed_status_url || submitBroker.feed_status_url,
+                    logo_url: data.logo_url?.trim() || submitBroker.logo_url,
+                    theme_color: submitBroker.theme_color,
+                }, { notifySessionChange: false, notifyAuthTokenUpdate: false });
+                sessionStorage.removeItem('auth_token');
+                for (const [key, value] of [['refresh_token', data.refresh_token], ['token_expires_at', expiresAt]] as const) {
+                    sessionStorage.removeItem(key);
+                    if (value) localStorage.setItem(key, String(value));
+                    else localStorage.removeItem(key);
+                }
+                if (displayServerLabel) {
+                    localStorage.setItem('rtx_broker_server', displayServerLabel);
+                }
+                localStorage.setItem(
+                    LAST_AUTHENTICATED_BROKER_ID_KEY,
+                    String(data.broker_id || submitBroker.broker_id),
+                );
+                updateDynamicUrls();
+
+                localStorage.setItem('rtx_last_login', String(accountId));
+                localStorage.setItem('rtx_saved_username', String(accountId));
+                localStorage.removeItem('rtx_saved_password');
+
+                markPostAuthenticationPhase('auth-session-persist');
+                const loginNum = parseInt(String(accountId), 10);
+                const tradingAccountType = resolveTradingAccountType(data);
+                useAppStore.getState().setAuthenticated(
+                    true,
+                    String(accountId),
+                    token,
+                    data.refresh_token,
+                    expiresAt,
+                    !isNaN(loginNum) ? {
+                        login: loginNum,
+                        name: getAuthenticatedAccountName(data),
+                        server: displayServerLabel || submitBroker.broker_name || '',
+                        ...(tradingAccountType ? { accountType: tradingAccountType, isLive: tradingAccountType === 'real' } : {}),
+                        lastUsed: Date.now(),
+                    } : undefined,
+                );
+                const sessionGeneration = passwordSaveUnavailable ? getCommittedBrokerAccountSessionGeneration() : undefined;
+                window.dispatchEvent(new Event('auth:token-updated'));
+                markPostAuthenticationPhase('auth-store-commit');
+
+                onClose();
+                if (onLoginSuccess) {
+                    onLoginSuccess(String(accountId));
+                }
+                if (sessionGeneration !== undefined) useTerminalToastStore.getState().enqueue({
+                    severity: 'warning',
+                    title: tr('Save password'),
+                    message: tr('Your password was not saved.'),
+                }, {
+                    brokerId: submitBroker.broker_id.trim(),
+                    accountId: String(accountId).trim(),
+                    generation: sessionGeneration,
+                });
+                markPostAuthenticationPhase('auth-handoff');
+                scheduleAuthenticatedShellPaintMeasurement();
+            };
+            if (isDesktop && tcpAddr && !isWebTcpTerminal()) {
+                const switched = await switchDesktopTcpBroker({
+                    broker_id: submitBroker.broker_id,
+                    broker_name: selectedBroker.broker_name || submitBroker.broker_name,
+                    tcp_addr: tcpAddr,
+                }, operation.isCurrent, commit, operation.isFormCurrent, prepareCommit, operation.commitSavedPassword);
+                if (!switched && operation.isFormCurrent()) setError(current => current || 'Could not connect to the selected broker.');
+            } else {
+                if (prepareCommit && !await prepareCommit(() => isCurrentRequest() && operation.isCurrent())) return;
+                if (operation.commitSavedPassword) {
+                    await operation.commitSavedPassword(() => isCurrentRequest() && operation.isCurrent() && passwordRoute.isScopeCurrent(), commit);
+                } else commit();
             }
-            markPostAuthenticationPhase('auth-handoff');
-            scheduleAuthenticatedShellPaintMeasurement();
         } catch (err: unknown) {
-            if (!isCurrentRequest()) return;
-            console.error('[LoginDialog] Auth error:', err);
+            if (!isCurrentRequest() || !operation.isCurrent()) return;
             setError(getErrorMessage(err, 'Authentication failed'));
         } finally {
+            operation.dispose();
             submittingRef.current = false;
             if (isCurrentRequest()) setLoading(false);
         }
@@ -858,6 +843,12 @@ export function LoginDialog({
                                 </select>
                                 <ChevronDown size={16} className="rtx-login-select-chevron" aria-hidden="true" />
                             </div>
+                            {healthStatus === 'offline' && selectedBroker && desktopPipelineSuspended() && (
+                                <button type="button" className="rtx-login-button rtx-login-button--secondary" disabled={loading}
+                                    onClick={() => void runHealthCheck(getDirectoryBrokerServerUrl(selectedBroker), selectedBroker.broker_id, selectedBroker.tcp_addr)}>
+                                    {tr("Retry")}
+                                </button>
+                            )}
                         </div>
                     )}
 
@@ -1055,6 +1046,7 @@ export function LoginDialog({
                     </label>
                     {!passwordSavingAvailable && <p className="rtx-login-storage-note">{tr("Password saving is unavailable on this device.")}</p>}
                     {storageError && <p role="status" className="rtx-login-storage-note">{tr(storageError)}</p>}
+                    {needsPasswordReentry && <p role="status" className="rtx-login-storage-note">{tr("Please re-enter your password once after this update.")}</p>}
 
                     {/* Error */}
                     {error && (

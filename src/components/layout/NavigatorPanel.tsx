@@ -1,3 +1,4 @@
+import { desktopLoginRouteHeaders, desktopPipelineSuspended, getDesktopTcpRoute } from '../../services/desktopBrokerRouting';
 import { brokerDisplayName, isBrokerName } from '../../services/brokerDisplayName';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { useBrokerAccountSessionScope } from '../../hooks/useBrokerAccountSessionScope';
@@ -64,9 +65,11 @@ import { useSavedAccountServerMigration } from '../../services/savedAccountServe
 import { useKnownBrokerServerName } from '../../services/brokerServerIdentity';
 import * as tradeApiModule from '../../api/trade';
 import { brokerV2Api } from '../../api/trade';
-import { getToken, parseTokenExpiresAt, setRefreshToken, setToken } from '../../api/client';
-import { normalizeBrokerServerUrl, toLocalDevProxyUrl } from '../../config/api';
-import { getBackendTarget, getRuntimeDiscoveryBaseUrl, isDesktopBackendTarget, resolveBrokerExtApiUrl } from '../../config/backendTarget.js';
+import { parseTokenExpiresAt } from '../../api/client';
+import { toLocalDevProxyUrl } from '../../config/api';
+import { getBackendTarget, getRuntimeDiscoveryBaseUrl, isDesktopBackendTarget } from '../../config/backendTarget.js';
+import { assertBrokerRequestAllowed } from '../../api/brokerRequestGuard';
+import { captureBrokerPasswordRoute } from '../../services/brokerPasswordRoute';
 import {
     appendBrokerLogoVersionParam,
     buildBrokerDirectoryLogoUrl,
@@ -87,11 +90,13 @@ import {
     writeSessionJson,
 } from '../../services/sessionViewState';
 import type { Broker, BrokerServer } from '../../types/api';
+import { getDirectoryBrokerServerUrl, isDirectoryBrokerSelectable } from '../../services/brokerDiscovery';
 import type { BrokerDiscoveryItem } from '../../services/brokerDiscovery';
 import { getSavedAccountServerIdentities, isSavedAccountInBrokerSession, normalizeSavedAccountServer } from '../../services/savedAccountScope';
-import { getCommittedBrokerAccountSessionScope } from '../../services/brokerSession';
-import { getCachedAccountSession, rememberAccountSession } from '../../services/accountSessionCache';
-import { loadSavedLogin, supportsSavedLogins } from '../../services/savedLogins';
+import { hasPersistedSavedAccount } from '../../services/savedAccountBookmarks';
+import { createCommittedBrokerAccountSessionScope, getCommittedBrokerAccountSessionScope, getCommittedPasswordServerUrl, onCommittedBrokerAccountSessionScopeChange } from '../../services/brokerSession';
+import { migrateLegacyAccountSessionPasswords } from '../../services/accountSessionCache';
+import { loadSavedLogin, readSavedLoginRevision, runAtSavedLoginRevision, subscribeToSavedLoginRevision, supportsSavedLogins } from '../../services/savedLogins';
 import { getBrokerSavedAccountTypes, resolveDisplayAccountType, resolveTradingAccountType, type TradingAccountType } from '../../services/tradingAccountType';
 import './NavigatorPanel.css';
 
@@ -123,6 +128,11 @@ type BrokerActionMenuState = BrokerMenuTarget & { position: { x: number; y: numb
 const brokerLogoKey = (target: BrokerLogoTarget) => JSON.stringify(target);
 
 const normalizeNavigatorText = (value: unknown): string => String(value || '').trim();
+
+const resolveAccountSwitchExpiry = (expiresAt: unknown, expiresIn: unknown): number | undefined => {
+    const expiresInSec = Number(expiresIn);
+    return parseTokenExpiresAt(expiresAt) ?? (expiresInSec > 0 ? Date.now() + expiresInSec * 1000 : undefined);
+};
 
 const getStoredNavigatorValue = (key: string): string => {
     if (typeof window === 'undefined') return '';
@@ -643,13 +653,27 @@ export const NavigatorPanel: React.FC = () => {
         };
     }, [sessionScope, knownBrokerServerName]);
 
-    // Keep every saved account for future login; scope only the authenticated
-    // tree and Favorites. Logged-out Favorites remain quick-login shortcuts.
+    // Keep every saved account for future login. While authenticated, scope the tree to
+    // the session. Logged out, list them all (as MT5 does) so an update or a logout never
+    // makes saved accounts look deleted. Accounts of another deployment are marked, not hidden.
     const visibleSavedAccounts = useMemo(
         () => (isAuthenticated
             ? savedAccounts.filter(account => isSavedAccountInBrokerSession(account, brokerScope, accountServerIdentities))
-            : []),
+            : savedAccounts),
         [isAuthenticated, savedAccounts, brokerScope, accountServerIdentities],
+    );
+    // Deployment the terminal currently points at. Logged out, this comes from the
+    // reconciled storage routing keys (no session scope exists yet).
+    const currentDeployment = useMemo(() => (brokerScope.authenticated
+        ? { brokerId: brokerScope.brokerId, serverUrl: brokerScope.serverUrl }
+        : {
+            brokerId: getStoredNavigatorValue('broker_id') || getStoredNavigatorValue('rtx_broker_id'),
+            serverUrl: getStoredNavigatorValue('server_url') || getStoredNavigatorValue('backend_url'),
+        }), [brokerScope]);
+    const isOutsideCurrentDeployment = (account: SavedAccount): boolean => !isAuthenticated && Boolean(
+        (account.brokerId && currentDeployment.brokerId && account.brokerId !== currentDeployment.brokerId)
+        || (account.serverUrl && currentDeployment.serverUrl
+            && normalizeSavedAccountServer(account.serverUrl) !== normalizeSavedAccountServer(currentDeployment.serverUrl)),
     );
     // A validated session exists independently of its optional saved bookmark.
     // Restored/legacy accounts must not be presented as logged out. Never use
@@ -690,6 +714,12 @@ export const NavigatorPanel: React.FC = () => {
     const [selectedAccountForPassword, setSelectedAccountForPassword] = useState<SavedAccount | null>(null);
     const [accountPendingDelete, setAccountPendingDelete] = useState<{ account: SavedAccount; scopeKey: string } | null>(null);
     const [switchingLogin, setSwitchingLogin] = useState<number | null>(null);
+    const switchRequest = useRef<{ controller: AbortController; accountKey: string } | null>(null);
+    const [accountRemovalOutcome, setAccountRemovalOutcome] = useState<'error' | 'bookmark-only' | null>(null);
+    useEffect(() => () => {
+        switchRequest.current?.controller.abort();
+        switchRequest.current = null;
+    }, []);
     const [brokerLogoState, setBrokerLogoState] = useState<{ scope: string; logos: Record<string, BrokerLogoInfo> }>({ scope: '', logos: {} });
     const [remoteScripts, setRemoteScripts] = useState<UserScriptRecord[]>([]);
     const [localScripts, setLocalScripts] = useState<LocalOrrnnScriptEntry[]>([]);
@@ -777,21 +807,6 @@ export const NavigatorPanel: React.FC = () => {
         localStorage.removeItem('mt5_credentials');
         localStorage.removeItem('mt5_auto_login');
     }, []);
-
-    useEffect(() => {
-        if (!isAuthenticated || !accountId || !brokerScope.authenticated) return;
-        const storeState = typeof useAppStore.getState === 'function' ? useAppStore.getState() : null;
-        const activeToken = storeState?.authToken || getStoredNavigatorValue('auth_token');
-        if (!activeToken) return;
-        rememberAccountSession({
-            brokerId: brokerScope.brokerId,
-            serverUrl: brokerScope.serverUrl,
-            login: accountId,
-            authToken: activeToken,
-            refreshToken: storeState?.refreshToken || getStoredNavigatorValue('refresh_token') || undefined,
-            expiresAt: storeState?.tokenExpiresAt ?? undefined,
-        });
-    }, [isAuthenticated, accountId, brokerScope]);
 
     useEffect(() => {
         let cancelled = false;
@@ -931,8 +946,6 @@ export const NavigatorPanel: React.FC = () => {
             syncClient.close();
         };
     }, [accountId, brokerScope.accountId, brokerScope.authenticated, brokerScope.brokerId, isAuthenticated]);
-
-
 
     // Group accounts by server
     const servers = Array.from(new Set(visibleAccounts.map(a => a.server)));
@@ -1099,6 +1112,13 @@ export const NavigatorPanel: React.FC = () => {
         }
     };
 
+    // Logged out: a click opens the login prefilled with this account and remembers it. It never logs in silently.
+    const openLoginForSavedAccount = (acc: SavedAccount) => {
+        localStorage.setItem('rtx_saved_username', String(acc.login));
+        localStorage.setItem('rtx_last_login', String(acc.login));
+        handleLoginToAccount(acc);
+    };
+
     const openBrokerActionMenu = (
         event: React.MouseEvent<HTMLDivElement>,
         target: BrokerMenuTarget,
@@ -1124,194 +1144,131 @@ export const NavigatorPanel: React.FC = () => {
         setLoginDialogOpen(true);
     };
 
-    // Switch account: seamlessly switch via cached session token or saved password when authenticated,
-    // falling back to interactive login only if no session or saved credential exists.
-    const handleSwitchAccount = useCallback(async (acc: SavedAccount) => {
-        if (isAccountActive(acc) || switchingLogin === acc.login) return;
+    const handleSwitchAccount = async (acc: SavedAccount) => {
+        switchRequest.current?.controller.abort();
+        if (isAccountActive(acc)) {
+            setSwitchingLogin(null);
+            return;
+        }
 
         localStorage.setItem('rtx_saved_username', String(acc.login));
         localStorage.setItem('rtx_last_login', String(acc.login));
         localStorage.removeItem('rtx_saved_password');
 
-        if (typeof useAppStore.getState === 'function') {
-            const currentStoreState = useAppStore.getState();
-            const currentActiveToken = currentStoreState?.authToken || getToken();
-            if (isAuthenticated && accountId && currentActiveToken) {
-                rememberAccountSession({
-                    brokerId: brokerScope.brokerId || getStoredNavigatorValue('broker_id') || getStoredNavigatorValue('rtx_broker_id') || acc.brokerId || acc.server,
-                    serverUrl: brokerScope.serverUrl || getStoredNavigatorValue('server_url') || getStoredNavigatorValue('backend_url') || acc.serverUrl,
-                    login: accountId,
-                    authToken: currentActiveToken,
-                    refreshToken: currentStoreState?.refreshToken || getStoredNavigatorValue('refresh_token') || undefined,
-                    expiresAt: currentStoreState?.tokenExpiresAt || undefined,
-                });
-            }
-            const targetBrokerId = acc.brokerId || brokerScope.brokerId || getStoredNavigatorValue('broker_id') || getStoredNavigatorValue('rtx_broker_id') || acc.server;
-            const targetServerUrl = acc.serverUrl || brokerScope.serverUrl || getStoredNavigatorValue('server_url') || getStoredNavigatorValue('backend_url');
-
-            const applyCachedTokenSession = (sessionToApply: NonNullable<ReturnType<typeof getCachedAccountSession>>) => {
-                if (!sessionToApply.authToken) return false;
-                if (sessionToApply.refreshToken) {
-                    setRefreshToken(sessionToApply.refreshToken);
-                    sessionStorage.removeItem('refresh_token');
-                } else {
-                    localStorage.removeItem('refresh_token');
-                    sessionStorage.removeItem('refresh_token');
-                }
-                if (sessionToApply.expiresAt) {
-                    localStorage.setItem('token_expires_at', String(sessionToApply.expiresAt));
-                    sessionStorage.removeItem('token_expires_at');
-                } else {
-                    localStorage.removeItem('token_expires_at');
-                    sessionStorage.removeItem('token_expires_at');
-                }
-                setToken(sessionToApply.authToken);
-                const store = useAppStore.getState();
-                store.setAuthenticated?.(
-                    true,
-                    String(acc.login),
-                    sessionToApply.authToken,
-                    sessionToApply.refreshToken,
-                    sessionToApply.expiresAt,
-                    { ...acc, lastUsed: Date.now() },
-                );
-                const updatedStore = useAppStore.getState();
-                if (updatedStore?.authToken !== sessionToApply.authToken) {
-                    store.setAuthTokens?.(sessionToApply.authToken, sessionToApply.refreshToken, sessionToApply.expiresAt);
-                }
-                if (updatedStore?.accountId !== String(acc.login)) {
-                    store.setActiveAccount?.(acc.login);
-                }
-                return true;
-            };
-
-            const cachedSession = getCachedAccountSession({
-                brokerId: targetBrokerId,
-                serverUrl: targetServerUrl,
-                login: acc.login,
-            }) || ((brokerScope.brokerId && brokerScope.brokerId !== targetBrokerId) || (brokerScope.serverUrl && brokerScope.serverUrl !== targetServerUrl)
-                ? getCachedAccountSession({
-                    brokerId: brokerScope.brokerId || targetBrokerId,
-                    serverUrl: brokerScope.serverUrl || targetServerUrl,
-                    login: acc.login,
-                })
-                : null);
-            const hasVerifiedUnexpiredToken = Boolean(
-                cachedSession?.authToken
-                && typeof cachedSession.expiresAt === 'number'
-                && cachedSession.expiresAt > Date.now(),
-            );
-            if (cachedSession && hasVerifiedUnexpiredToken && applyCachedTokenSession(cachedSession)) {
-                return;
-            }
-
-            if (targetBrokerId && targetServerUrl && (cachedSession?.password || supportsSavedLogins())) {
-                try {
-                    setSwitchingLogin(acc.login);
-                    let passwordToUse = cachedSession?.password || '';
-                    if (!passwordToUse && supportsSavedLogins()) {
-                        const candidateUrls = Array.from(new Set([
-                            targetServerUrl,
-                            brokerScope.serverUrl,
-                            getStoredNavigatorValue('market_api_url'),
-                            getStoredNavigatorValue('server_url'),
-                            getStoredNavigatorValue('backend_url'),
-                            resolveBrokerExtApiUrl({
-                                broker_id: targetBrokerId,
-                                server_url: targetServerUrl,
-                                backend_url: getStoredNavigatorValue('backend_url') || targetServerUrl,
-                                market_api_url: getStoredNavigatorValue('market_api_url') || targetServerUrl,
-                            }),
-                        ].filter(Boolean)));
-                        const savedCredResults = await Promise.all(
-                            candidateUrls.map((url) =>
-                                loadSavedLogin({ brokerId: targetBrokerId, serverUrl: url }, String(acc.login)).catch(() => null),
-                            ),
-                        );
-                        passwordToUse = savedCredResults.find((cred) => Boolean(cred?.password))?.password || '';
-                    }
-                    const loginFn = 'authV2Api' in tradeApiModule ? tradeApiModule.authV2Api?.login : undefined;
-                    if (passwordToUse && loginFn) {
-                        const extApiUrl = resolveBrokerExtApiUrl({
-                            broker_id: targetBrokerId,
-                            server_url: targetServerUrl,
-                            backend_url: getStoredNavigatorValue('backend_url') || targetServerUrl,
-                            market_api_url: getStoredNavigatorValue('market_api_url') || targetServerUrl,
-                        }) || targetServerUrl;
-                        const cleanUrl = toLocalDevProxyUrl(normalizeBrokerServerUrl(extApiUrl).replace(/\/$/, ''));
-                        const data = await loginFn({
-                            username: String(acc.login),
-                            password: passwordToUse,
-                            broker_id: targetBrokerId,
-                        }, {
-                            baseUrl: `${cleanUrl}/api/v2`,
-                            skipDynamicUrl: true,
-                            persistSession: false,
-                        });
-                        const token = data?.access_token || data?.token;
-                        if (token) {
-                            const expiresInSec = Number((data as { expires_in?: unknown }).expires_in);
-                            const expiresAt = parseTokenExpiresAt(data.expires_at)
-                                ?? (Number.isFinite(expiresInSec) && expiresInSec > 0 ? Date.now() + expiresInSec * 1000 : undefined);
-                            const tradingAccountType = resolveTradingAccountType(data) ?? acc.accountType;
-                            rememberAccountSession({
-                                brokerId: targetBrokerId,
-                                serverUrl: targetServerUrl,
-                                login: acc.login,
-                                authToken: token,
-                                refreshToken: data.refresh_token,
-                                expiresAt,
-                                password: passwordToUse,
-                            });
-                            if (data.refresh_token) {
-                                setRefreshToken(data.refresh_token);
-                                sessionStorage.removeItem('refresh_token');
-                            } else {
-                                localStorage.removeItem('refresh_token');
-                                sessionStorage.removeItem('refresh_token');
-                            }
-                            if (expiresAt) {
-                                localStorage.setItem('token_expires_at', String(expiresAt));
-                                sessionStorage.removeItem('token_expires_at');
-                            } else {
-                                localStorage.removeItem('token_expires_at');
-                                sessionStorage.removeItem('token_expires_at');
-                            }
-                            setToken(token);
-                            const store = useAppStore.getState();
-                            store.setAuthenticated?.(
-                                true,
-                                String(acc.login),
-                                token,
-                                data.refresh_token,
-                                expiresAt,
-                                {
-                                    ...acc,
-                                    ...(tradingAccountType ? { accountType: tradingAccountType, isLive: tradingAccountType === 'real' } : {}),
-                                    lastUsed: Date.now(),
-                                },
-                            );
-                            const updatedStore = useAppStore.getState();
-                            if (updatedStore?.authToken !== token) {
-                                store.setAuthTokens?.(token, data.refresh_token, expiresAt);
-                            }
-                            if (updatedStore?.accountId !== String(acc.login)) {
-                                store.setActiveAccount?.(acc.login);
-                            }
-                            return;
-                        }
-                    }
-                } catch {
-                    // Silent login failed. Leave the unverified cached token uninstalled.
-                } finally {
-                    setSwitchingLogin(null);
-                }
-            }
+        const store = useAppStore.getState?.();
+        const scope = getCommittedBrokerAccountSessionScope();
+        const brokerId = acc.brokerId;
+        const serverUrl = acc.serverUrl;
+        const login = String(acc.login);
+        // Silent switching is confined to bookmarks with the exact committed
+        // deployment. A different deployment requires broker selection in Login.
+        if (!store?.isAuthenticated || !scope.authenticated || !brokerId || !serverUrl
+            || brokerId !== scope.brokerId || normalizeSavedAccountServer(serverUrl) !== scope.serverUrl) {
+            setSwitchingLogin(null);
+            handleLoginToAccount(acc);
+            return;
         }
 
-        addSavedAccount({ ...acc, lastUsed: Date.now() });
-        handleLoginToAccount(acc);
-    }, [isAccountActive, switchingLogin, isAuthenticated, accountId, brokerScope, addSavedAccount]);
+        const desktop = isDesktopBackendTarget();
+        const nativeRoute = desktop ? getDesktopTcpRoute() : null;
+        const request = new AbortController();
+        switchRequest.current = { controller: request, accountKey: accountKey(acc) };
+        const unsubscribe = onCommittedBrokerAccountSessionScopeChange(() => request.abort());
+        let unsubscribeVault: (() => void) | undefined;
+        const findBookmark = () => useAppStore.getState().savedAccounts.find(account => account.login === acc.login
+            && account.brokerId === brokerId && normalizeSavedAccountServer(account.serverUrl || '') === scope.serverUrl);
+        const isCurrent = () => {
+            const current = useAppStore.getState();
+            const routing = createCommittedBrokerAccountSessionScope({ authenticated: true, accountId: current.accountId });
+            const native = desktop ? getDesktopTcpRoute() : null;
+            return !request.signal.aborted && switchRequest.current?.controller === request
+                && getCommittedBrokerAccountSessionScope() === scope
+                && current.isAuthenticated && current.accountId === store.accountId && current.authToken === store.authToken
+                && Boolean(findBookmark()) && hasPersistedSavedAccount(brokerId, scope.serverUrl, login)
+                && routing.brokerId === brokerId && routing.serverUrl === scope.serverUrl
+                && native === nativeRoute && !desktopPipelineSuspended()
+                && (!native?.tcpAddr || native.brokerId === brokerId);
+        };
+        const applySession = (token: string, account: SavedAccount, refreshToken?: string, expiresAt?: number) => {
+            for (const [key, value] of [['auth_token', token], ['refresh_token', refreshToken], ['token_expires_at', expiresAt], ['account_login', login]] as const) {
+                sessionStorage.removeItem(key);
+                if (value) localStorage.setItem(key, String(value));
+                else localStorage.removeItem(key);
+            }
+            store.setAuthenticated(true, login, token, refreshToken, expiresAt, { ...account, lastUsed: Date.now() });
+            window.dispatchEvent(new Event('auth:token-updated'));
+        };
+
+        try {
+            if (!isCurrent()) return;
+            const passwordServer = getCommittedPasswordServerUrl(scope);
+            const directory = desktop ? (getCachedBrokerDirectory() ?? await loadAppBrokerDirectory({ desktop: true })) : [];
+            if (!isCurrent()) return;
+            const directoryBroker = directory?.find(broker =>
+                broker.broker_id === brokerId && isDirectoryBrokerSelectable(broker)
+                && normalizeSavedAccountServer(getDirectoryBrokerServerUrl(broker)) === scope.serverUrl
+                && (!nativeRoute?.tcpAddr || broker.tcp_addr === nativeRoute.tcpAddr));
+            const loginFn = 'authV2Api' in tradeApiModule ? tradeApiModule.authV2Api?.login : undefined;
+            const passwordRoute = passwordServer && (!desktop || directoryBroker) && supportsSavedLogins() && loginFn
+                ? captureBrokerPasswordRoute(brokerId, passwordServer, directoryBroker?.tcp_addr)
+                : null;
+            if (passwordRoute?.scope.serverUrl && loginFn) {
+                const ownsPasswordRoute = () => isCurrent() && getCommittedPasswordServerUrl(scope) === passwordServer && passwordRoute.isScopeCurrent();
+                assertBrokerRequestAllowed(passwordRoute.loginEndpoint, true);
+                setSwitchingLogin(acc.login);
+                unsubscribeVault = subscribeToSavedLoginRevision(() => request.abort());
+                const revision = await readSavedLoginRevision();
+                const ownsSavedPassword = async () => {
+                    if (!ownsPasswordRoute() || await readSavedLoginRevision() !== revision) request.abort();
+                    return ownsPasswordRoute();
+                };
+                await migrateLegacyAccountSessionPasswords();
+                if (!ownsPasswordRoute()) return;
+                const saved = await loadSavedLogin(passwordRoute.scope, login, ownsPasswordRoute);
+                if (!await ownsSavedPassword() || !ownsPasswordRoute()) return;
+                if (saved?.password && saved.login === login) {
+                    const data = await loginFn({ username: login, password: saved.password, broker_id: brokerId }, {
+                        baseUrl: passwordRoute.baseUrl,
+                        skipDynamicUrl: true,
+                        persistSession: false,
+                        signal: request.signal,
+                        headers: desktopLoginRouteHeaders(directoryBroker?.tcp_addr, passwordRoute.loginEndpoint),
+                        credentialRouteIsCurrent: ownsPasswordRoute,
+                        validateCredentialRetry: ownsSavedPassword,
+                    });
+                    const token = data.access_token || data.token;
+                    if (token && (!data.broker_id || data.broker_id === brokerId)
+                        && (data.account_login == null || String(data.account_login) === login)) {
+                        const applied = await runAtSavedLoginRevision(revision, () => {
+                            const bookmark = findBookmark();
+                            // Another tab can clear the canonical session before its storage event arrives.
+                            if (!bookmark || !ownsPasswordRoute() || !store.authToken || !store.accountId
+                                || localStorage.getItem('auth_token') !== store.authToken
+                                || localStorage.getItem('account_login') !== store.accountId) return false;
+                            const expiresAt = resolveAccountSwitchExpiry(data.expires_at, data.expires_in);
+                            const accountType = resolveTradingAccountType(data) ?? bookmark.accountType;
+                            applySession(token, accountType ? { ...bookmark, accountType, isLive: accountType === 'real' } : bookmark,
+                                data.refresh_token, expiresAt);
+                            return true;
+                        });
+                        if (!applied) request.abort();
+                        return;
+                    }
+                    if (!await ownsSavedPassword() || !ownsPasswordRoute()) return;
+                }
+            }
+            if (isCurrent()) handleLoginToAccount(acc);
+        } catch {
+            if (isCurrent()) handleLoginToAccount(acc);
+        } finally {
+            unsubscribe();
+            unsubscribeVault?.();
+            if (switchRequest.current?.controller === request) {
+                switchRequest.current = null;
+                setSwitchingLogin(null);
+            }
+        }
+    };
 
     const openAccountMenuItem: ContextMenuItemConfig = {
         label: 'Open an Account',
@@ -2091,6 +2048,14 @@ export const NavigatorPanel: React.FC = () => {
         ];
     }, [handleDeleteLocalScript, handleDeployScriptAsBot, handleDownloadRx5, localAttachedBots, openBotProperties, openEditLocalBotProperties, openScriptInEditor]);
 
+    const showLoggedOutLoginRow = !isAuthenticated && visibleAccounts.length > 0;
+    const loginRowIcon = (
+        <svg width={14} height={14} viewBox="0 0 16 16" fill="none" className="inline-block flex-shrink-0">
+            <circle cx="8" cy="5" r="3" fill="#71717a" stroke="none" />
+            <path d="M2 14c0-3 2.5-5 6-5s6 2 6 5" fill="#71717a" stroke="none" />
+        </svg>
+    );
+
     const placeholderLogoTarget = getLogoTarget(placeholderServer);
     const placeholderLogoInfo = logoFor(placeholderServer);
     const placeholderDisplayLabel = placeholderLogoInfo.brokerName || brokerDisplayName(placeholderServer);
@@ -2108,7 +2073,7 @@ export const NavigatorPanel: React.FC = () => {
                 <ContextMenu key={`${sessionScope}:${isAuthenticated}:${accountId}`} items={getGeneralAccountContextMenuItems()} variant="theme">
                     <TreeItem label={tr("Accounts")} icon={<Icon name="user" size="sm" />} defaultOpen>
                         {serverGroups.map(({ serverName, displayLabel, brokerId, serverUrl, logoInfo, accounts: accountsInServer }, sIdx) => {
-                            const isLastServer = sIdx === serverGroups.length - 1 && visibleAccounts.length > 0;
+                            const isLastServer = sIdx === serverGroups.length - 1 && visibleAccounts.length > 0 && !showLoggedOutLoginRow;
                             const brokerTarget: BrokerMenuTarget = { serverName, displayLabel, brokerId, serverUrl };
                             return (
                                 <TreeItem
@@ -2116,7 +2081,7 @@ export const NavigatorPanel: React.FC = () => {
                                     label={displayLabel}
                                     icon={<BrokerServerIcon serverName={serverName} logoInfo={logoInfo} />}
                                     defaultOpen
-                                    isLast={isLastServer && visibleAccounts.length > 0}
+                                    isLast={isLastServer}
                                     tooltip={tr("Double-click to add another account")}
                                     onItemDoubleClick={(event) => openBrokerActionMenu(event, brokerTarget)}
                                     onContextMenu={(event) => openBrokerActionMenu(event, brokerTarget)}
@@ -2124,7 +2089,7 @@ export const NavigatorPanel: React.FC = () => {
                                     {accountsInServer.map((acc, aIdx) => {
                                         const isActive = isAccountActive(acc);
                                         const isLastAccount = aIdx === accountsInServer.length - 1;
-                                        const isSwitching = switchingLogin === acc.login;
+                                        const isSwitching = !isActive && switchingLogin === acc.login;
                                         const accountType = resolveDisplayAccountType(acc);
                                         // Only show name if it's different from login number
                                         const displayName = acc.name && acc.name !== acc.login.toString()
@@ -2139,6 +2104,8 @@ export const NavigatorPanel: React.FC = () => {
                                                     isFavorite={acc.isFavorite}
                                                     accountActive={isActive}
                                                     accountType={accountType}
+                                                    hint={isOutsideCurrentDeployment(acc) ? tr('other server') : undefined}
+                                                    onItemClick={isAuthenticated ? undefined : () => openLoginForSavedAccount(acc)}
                                                     onItemDoubleClick={() => {
                                                         void handleSwitchAccount(acc);
                                                     }}
@@ -2169,16 +2136,21 @@ export const NavigatorPanel: React.FC = () => {
                             >
                                 <TreeItem
                                     label={tr("Click to login...")}
-                                    icon={
-                                        <svg width={14} height={14} viewBox="0 0 16 16" fill="none" className="inline-block flex-shrink-0">
-                                            <circle cx="8" cy="5" r="3" fill="#71717a" stroke="none" />
-                                            <path d="M2 14c0-3 2.5-5 6-5s6 2 6 5" fill="#71717a" stroke="none" />
-                                        </svg>
-                                    }
+                                    icon={loginRowIcon}
                                     isLast
                                     onItemClick={() => handleLoginToAccount()}
                                 />
                             </TreeItem>
+                        )}
+
+                        {/* Logged out with saved accounts listed: keep the login entry under the list. */}
+                        {showLoggedOutLoginRow && (
+                            <TreeItem
+                                label={tr("Click to login...")}
+                                icon={loginRowIcon}
+                                isLast
+                                onItemClick={() => handleLoginToAccount()}
+                            />
                         )}
                     </TreeItem>
                 </ContextMenu>
@@ -2529,18 +2501,29 @@ export const NavigatorPanel: React.FC = () => {
                 accountLogin={selectedAccountForPassword?.login.toString()}
             />
 
+            {accountRemovalOutcome === 'error' && <p role="alert">{tr('Unable to remove the saved account. Try again.')}</p>}
+            {accountRemovalOutcome === 'bookmark-only' && (
+                <p role="status">{tr('Bookmark removed. Any saved password was left in place because its broker could not be verified.')}</p>
+            )}
             <AccountDeleteConfirmPopover
                 accountLogin={activeAccountPendingDelete ? activeAccountPendingDelete.login : null}
                 onCancel={() => setAccountPendingDelete(null)}
-                onConfirm={() => {
+                onConfirm={async () => {
                     if (!activeAccountPendingDelete) return;
                     const target = activeAccountPendingDelete;
+                    if (switchRequest.current?.accountKey === accountKey(target)) switchRequest.current.controller.abort();
                     setAccountPendingDelete(null);
-                    removeSavedAccount(target.login, target.server, target);
-                    // If deleting the currently active/authenticated account,
-                    // log out so charts stop and show the placeholder
-                    if (isAccountActive(target)) {
-                        api.auth.logout();
+                    setAccountRemovalOutcome(null);
+                    try {
+                        const outcome = await removeSavedAccount(target.login, target.server, target);
+                        if (outcome === 'bookmark-only') setAccountRemovalOutcome(outcome);
+                        const current = useAppStore.getState();
+                        if (outcome === 'removed' && current.isAuthenticated && current.accountId === String(target.login)
+                            && isSavedAccountInBrokerSession(target, getCommittedBrokerAccountSessionScope(), getSavedAccountServerIdentities())) {
+                            api.auth.logout();
+                        }
+                    } catch {
+                        setAccountRemovalOutcome('error');
                     }
                 }}
             />
@@ -2652,6 +2635,7 @@ function TreeItem({
     accountActive,
     tooltip,
     disabled = false,
+    hint,
 }: {
     label: string;
     icon: React.ReactNode;
@@ -2667,6 +2651,8 @@ function TreeItem({
     accountType?: TradingAccountType;
     tooltip?: string;
     disabled?: boolean;
+    /** Muted secondary text after the label (for example "other server"). */
+    hint?: string;
 }) {
     const tr = useUiTranslation();
     const hasChildren = React.Children.count(children) > 0;
@@ -2771,6 +2757,9 @@ function TreeItem({
                 >
                     {label}
                 </span>
+                {hint && (
+                    <span className="navigator-tree-item__hint ml-1.5 min-w-0 truncate text-[11px] text-zinc-500 flex-shrink">{hint}</span>
+                )}
                 {badge && !disabled && (
                     <span className="ml-auto mr-1 flex-shrink-0">{badge}</span>
                 )}

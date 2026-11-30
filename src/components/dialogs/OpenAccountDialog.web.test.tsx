@@ -18,10 +18,10 @@ let restoreRuntime: () => void;
 beforeEach(() => {
   localStorage.clear(); sessionStorage.clear(); useAppStore.getState().reset();
   vi.clearAllMocks();
-  restoreRuntime = installTestBrokerRuntime({ CONFIG_SOURCE: 'deployment', BROKER_ID: 'Orrnn', DISCOVERY_BASE_URL: 'https://directory.example' });
+  restoreRuntime = installTestBrokerRuntime({ CONFIG_SOURCE: 'deployment', BROKER_ID: 'ExampleBroker', DISCOVERY_BASE_URL: 'https://directory.example.test' });
   vi.mocked(loadBrokerDirectory).mockResolvedValue([
     { broker_id: 'other-broker', broker_name: 'Other Broker' },
-    { broker_id: 'Orrnn', broker_name: 'Orrnn' },
+    { broker_id: 'ExampleBroker', broker_name: 'ExampleBroker' },
   ]);
 });
 afterEach(() => { restoreRuntime(); localStorage.clear(); sessionStorage.clear(); });
@@ -29,11 +29,11 @@ afterEach(() => { restoreRuntime(); localStorage.clear(); sessionStorage.clear()
 describe('web Open an Account', () => {
   it('creates a demo for the deployment broker without offering other directory brokers', async () => {
     localStorage.setItem('broker_id', 'other-broker');
-    vi.mocked(registerRuntimeBrokerDemoAccount).mockResolvedValue({ token: 'demo-token', login: 123456, broker_id: 'Orrnn' });
+    vi.mocked(registerRuntimeBrokerDemoAccount).mockResolvedValue({ token: 'demo-token', login: 123456, broker_id: 'ExampleBroker' });
     const onClose = vi.fn();
     render(<OpenAccountDialog isOpen onClose={onClose} />);
     expect(screen.getByRole('heading', { name: 'Create demo account' })).toBeInTheDocument();
-    expect(await screen.findByText('Orrnn')).toBeInTheDocument();
+    expect(await screen.findByText('ExampleBroker')).toBeInTheDocument();
     expect(screen.queryByText('Other Broker')).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: 'Search brokers' })).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Full name'), { target: { value: 'Demo User' } });
@@ -42,13 +42,13 @@ describe('web Open an Account', () => {
     fireEvent.change(screen.getByLabelText('Confirm password'), { target: { value: 'Password1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create and continue' }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-    expect(registerRuntimeBrokerDemoAccount).toHaveBeenCalledWith(expect.any(Object), 'Orrnn');
-    expect(localStorage.getItem('broker_id')).toBe('Orrnn');
+    expect(registerRuntimeBrokerDemoAccount).toHaveBeenCalledWith(expect.any(Object), 'ExampleBroker', expect.any(AbortSignal));
+    expect(localStorage.getItem('broker_id')).toBe('ExampleBroker');
     expect(useAppStore.getState()).toMatchObject({ isAuthenticated: true, accountId: '123456' });
   });
 
   it('disables registration when the configured broker is absent from discovery', async () => {
-    vi.mocked(loadBrokerDirectory).mockResolvedValue([{ broker_id: 'orrnn', broker_name: 'Other tenant' }]);
+    vi.mocked(loadBrokerDirectory).mockResolvedValue([{ broker_id: 'examplebroker', broker_name: 'Other tenant' }]);
     render(<OpenAccountDialog isOpen onClose={vi.fn()} />);
     expect(await screen.findByText('This terminal does not have a verified broker configured.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create and continue' })).toBeDisabled();
@@ -72,14 +72,14 @@ describe('web Open an Account', () => {
       isAuthenticated: true,
       accountId: '200039',
       savedAccounts: [
-        { login: 200034, name: 'Live', server: 'Orrnn', brokerId: 'Orrnn', accountType: 'real', isLive: true, lastUsed: 1 },
-        { login: 200039, name: 'Demo', server: 'Orrnn', brokerId: 'Orrnn', accountType: 'demo', isLive: false, lastUsed: 2 },
+        { login: 200034, name: 'Live', server: 'ExampleBroker', brokerId: 'ExampleBroker', accountType: 'real', isLive: true, lastUsed: 1 },
+        { login: 200039, name: 'Demo', server: 'ExampleBroker', brokerId: 'ExampleBroker', accountType: 'demo', isLive: false, lastUsed: 2 },
       ],
     });
     const onClose = vi.fn();
     render(<OpenAccountDialog isOpen forceDemoCreation onClose={onClose} />);
     expect(screen.getByRole('heading', { name: 'Create demo account' })).toBeInTheDocument();
-    expect(await screen.findByText('Orrnn')).toBeInTheDocument();
+    expect(await screen.findByText('ExampleBroker')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onClose).toHaveBeenCalledOnce();
   });

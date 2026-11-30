@@ -2,13 +2,14 @@
 import React from 'react';
 import { webcrypto } from 'node:crypto';
 import { IDBFactory } from 'fake-indexeddb';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NavigatorPanel } from './NavigatorPanel';
 import { useAppStore, type SavedAccount } from '../../store/useAppStore';
 import { clearCachedAccountSessions } from '../../services/accountSessionCache';
 import { commitBrokerAccountSessionScope } from '../../services/brokerSession';
 import { saveLogin } from '../../services/savedLogins';
+import { createWebCredentialDeployment } from '../../services/webCredentialDeployment';
 
 const apiMocks = vi.hoisted(() => ({
   login: vi.fn(),
@@ -122,7 +123,8 @@ describe('Navigator broker double-click add another account flow', () => {
   });
 
   it('shows "Add another account" on broker double-click, opens blank login, and displays demo and live accounts under the same broker', async () => {
-    await saveLogin({ brokerId: BROKER_ID, serverUrl: SERVER_URL }, '200001', 'LivePass123');
+    const webDeployment = createWebCredentialDeployment({ brokerId: BROKER_ID, apiHost: SERVER_URL, apiHostExt: SERVER_URL, wsHost: 'wss://alpha.example' });
+    await saveLogin({ brokerId: BROKER_ID, serverUrl: SERVER_URL, webDeployment }, '200001', 'LivePass123');
     localStorage.setItem('rtx_saved_username', '200001');
 
     const initialLiveAccount: SavedAccount = {
@@ -135,6 +137,7 @@ describe('Navigator broker double-click add another account flow', () => {
       isLive: true,
       lastUsed: 1,
     };
+    localStorage.setItem('auth_token', 'token-live-200001');
     useAppStore.getState().setAuthenticated(
       true,
       '200001',
@@ -231,12 +234,19 @@ describe('Navigator broker double-click add another account flow', () => {
     expect(screen.getByText('200002: Practice Demo')).toBeInTheDocument();
     expect(screen.getByText('200003: Second Live')).toBeInTheDocument();
 
-    // Switching back to the first Live account on double-click works seamlessly without reopening login
-    await act(async () => {
-      fireEvent.doubleClick(screen.getByText('200001: Primary Live').closest('.navigator-tree-item__row')!);
+    // Switching back uses the saved password to obtain a fresh session.
+    apiMocks.login.mockResolvedValueOnce({
+      access_token: 'fresh-live-200001',
+      account_login: 200001,
+      broker_id: BROKER_ID,
     });
-    expect(useAppStore.getState().accountId).toBe('200001');
-    expect(useAppStore.getState().authToken).toBe('token-live-200001');
+    fireEvent.doubleClick(screen.getByText('200001: Primary Live').closest('.navigator-tree-item__row')!);
+    await waitFor(() => expect(useAppStore.getState().accountId).toBe('200001'));
+    expect(apiMocks.login).toHaveBeenLastCalledWith(
+      { username: '200001', password: 'LivePass123', broker_id: BROKER_ID },
+      expect.objectContaining({ persistSession: false }),
+    );
+    expect(useAppStore.getState().authToken).toBe('fresh-live-200001');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 

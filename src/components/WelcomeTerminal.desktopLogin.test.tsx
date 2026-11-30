@@ -1,12 +1,20 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { webcrypto } from 'node:crypto';
+import { useState } from 'react';
 import { IDBFactory } from 'fake-indexeddb';
 import { loadSavedLogin, saveLogin } from '../services/savedLogins';
 import * as savedLogins from '../services/savedLogins';
 import { markAuthenticationAccepted } from '../startup/performanceBudget';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBrokerChrome } from '../services/brokerPresentation';
+import { desktopPipelineSuspended, getDesktopTcpRoute, switchDesktopTcpBroker } from '../services/desktopBrokerRouting';
 import { LAST_AUTHENTICATED_BROKER_ID_KEY, WelcomeTerminal, type BrokerServerItem } from './WelcomeTerminal';
+import { failVaultOpen } from '../test/fixtures/savedLoginVaultKeys';
+import { ToastContainer } from './notifications/Toast';
+import { useNotifications } from '../hooks/useNotifications';
+import { useTerminalToastStore } from '../store/useTerminalToastStore';
+import { useAppStore } from '../store/useAppStore';
+import { persistBrokerSessionDiscovery } from '../services/brokerSession';
 
 const runtime = vi.hoisted(() => ({
   login: vi.fn(), persist: vi.fn(), setAuthenticated: vi.fn(), loadStore: vi.fn(),
@@ -53,12 +61,12 @@ const pending = <T,>() => {
 };
 const fetchMock = vi.fn();
 const loginButton = () => screen.getByRole('button', { name: 'Login' });
-const selectBroker = (name: string) => {
-  fireEvent.click(screen.getByRole('combobox'));
+const selectBroker = (name: string | RegExp) => {
+  if (!screen.queryByRole('option', { name })) fireEvent.click(screen.getByRole('combobox'));
   fireEvent.click(screen.getByRole('option', { name }));
 };
-const fillCredentials = () => {
-  fireEvent.change(screen.getByLabelText('Account ID'), { target: { value: '12345' } });
+const fillCredentials = (login = '12345') => {
+  fireEvent.change(screen.getByLabelText('Account ID'), { target: { value: login } });
   fireEvent.change(screen.getByLabelText('Password', { selector: 'input' }), { target: { value: 'test-password' } });
 };
 const submit = () => fireEvent.submit(loginButton().closest('form')!);
@@ -81,9 +89,12 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  useTerminalToastStore.setState({ toasts: [], owner: null });
+  if (useAppStore.getState().isAuthenticated) useAppStore.getState().logout();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   delete runtimeWindow.__RTX_RUNTIME_CONFIG__;
+  window.dispatchEvent(new Event('rtx5:native-route-acknowledged'));
   applyBrokerChrome({});
   document.title = '';
 });
@@ -115,6 +126,7 @@ describe('desktop broker directory login', () => {
     render(<WelcomeTerminal onLogin={onLogin} />);
     await waitFor(() => expect(loginButton()).toBeEnabled());
     fillCredentials();
+    await waitFor(() => expect(loginButton()).toBeEnabled());
     submit();
     await waitFor(() => expect(onLogin).toHaveBeenCalledOnce());
     const bookmark = runtime.setAuthenticated.mock.calls[0][5];
@@ -129,12 +141,13 @@ describe('desktop broker directory login', () => {
     const onLogin = vi.fn();
     render(<WelcomeTerminal onLogin={onLogin} />);
     await waitFor(() => expect(loginButton()).toBeEnabled());
-    fillCredentials();
+    fillCredentials('200003');
+    await waitFor(() => expect(loginButton()).toBeEnabled());
     submit();
     await waitFor(() => expect(onLogin).toHaveBeenCalledOnce());
     expect(runtime.persist).toHaveBeenCalledWith(
       expect.objectContaining({ logo_url: '/branding/active-broker.svg' }),
-      { notifySessionChange: false },
+      { notifySessionChange: false, notifyAuthTokenUpdate: false },
     );
   });
 
@@ -149,7 +162,8 @@ describe('desktop broker directory login', () => {
     const onLogin = vi.fn();
     render(<WelcomeTerminal onLogin={onLogin} />);
     await waitFor(() => expect(loginButton()).toBeEnabled());
-    fillCredentials();
+    fillCredentials('200003');
+    await waitFor(() => expect(loginButton()).toBeEnabled());
     submit();
     await waitFor(() => expect(onLogin).toHaveBeenCalledOnce());
     expect(runtime.setAuthenticated).toHaveBeenCalledWith(
@@ -166,7 +180,8 @@ describe('desktop broker directory login', () => {
     const storeRuntime = pending<unknown>();
     runtime.login.mockReturnValue(authentication.promise);
     runtime.loadStore.mockReturnValue(storeRuntime.promise);
-    const save = vi.spyOn(savedLogins, 'saveLogin').mockReturnValue(passwordPersistence.promise);
+    const save = vi.fn(() => passwordPersistence.promise);
+    vi.spyOn(savedLogins, 'prepareSavedLoginWrite').mockReturnValue(save);
     const onLogin = vi.fn();
     render(<WelcomeTerminal onLogin={onLogin} />);
     await waitFor(() => expect(loginButton()).toBeEnabled());
@@ -190,7 +205,55 @@ describe('desktop broker directory login', () => {
     await act(async () => storeRuntime.resolve({ useAppStore: { getState: () => ({ setAuthenticated: runtime.setAuthenticated }) } }));
     await waitFor(() => expect(onLogin).toHaveBeenCalledOnce());
     expect(runtime.setAuthenticated).toHaveBeenCalledOnce();
-    expect(runtime.persist).toHaveBeenCalledWith(expect.objectContaining({ access_token: 'accepted-token' }), { notifySessionChange: false });
+    expect(runtime.persist).toHaveBeenCalledWith(expect.objectContaining({ access_token: 'accepted-token' }), { notifySessionChange: false, notifyAuthTokenUpdate: false });
+  });
+
+  it.each([
+    ['unavailable', true],
+    ['blocked', true],
+    ['unavailable', false],
+    ['blocked', false],
+  ] as const)('publishes Welcome login and warns only on opt-in when the vault is %s (Save password %s)', async (failure, optedIn) => {
+    runtime.persist.mockImplementationOnce(persistBrokerSessionDiscovery);
+    runtime.loadStore.mockResolvedValueOnce({ useAppStore });
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('crypto', webcrypto);
+    const open = vi.spyOn(indexedDB, 'open');
+    runtime.login.mockImplementationOnce(async () => {
+      open.mockClear().mockImplementation(() => failVaultOpen(failure));
+      return { access_token: 'test-token', account_login: 12345 };
+    });
+    const onLogin = vi.fn();
+    function TerminalNotifications() {
+      const { activeToasts } = useNotifications({ wsConnection: null });
+      return <ToastContainer notifications={activeToasts} />;
+    }
+    function WelcomeWithHandoff() {
+      const [signedIn, setSignedIn] = useState(false);
+      if (signedIn) return <TerminalNotifications />;
+      return <WelcomeTerminal onLogin={(...args) => {
+        onLogin(...args);
+        setSignedIn(true);
+      }} />;
+    }
+    render(<WelcomeWithHandoff />);
+    await waitFor(() => expect(loginButton()).toBeEnabled());
+    fillCredentials();
+    const save = screen.getByRole('checkbox', { name: 'Save password' });
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(save).not.toBeChecked();
+    if (optedIn) fireEvent.click(save);
+    submit();
+    await waitFor(() => expect(onLogin).toHaveBeenCalledOnce());
+    expect(useAppStore.getState()).toMatchObject({ isAuthenticated: true, accountId: '12345', authToken: 'test-token' });
+    expect(screen.queryByRole('button', { name: 'Login' })).not.toBeInTheDocument();
+    expect(open).toHaveBeenCalled();
+    if (optedIn) {
+      expect(await screen.findByText('Your password was not saved.')).toBeVisible();
+    } else {
+      expect(open).toHaveBeenCalledOnce();
+      expect(screen.queryByText('Your password was not saved.')).not.toBeInTheDocument();
+    }
   });
 
   it('restores a saved password on the welcome screen and forgets it when unchecked', async () => {
@@ -225,6 +288,46 @@ describe('desktop broker directory login', () => {
     expect(await loadSavedLogin({ brokerId: achiever.broker_id, serverUrl: achiever.server_url! }, '12345')).toEqual({ login: '12345', password: 'test-password' });
     expect(localStorage.getItem('rtx_saved_password')).toBeNull();
   });
+
+  it.each(['logout-and-forget', 'forget-account'] as const)(
+    'invalidates a signed-out Welcome tab after another tab runs %s', async (action) => {
+      vi.stubGlobal('indexedDB', new IDBFactory());
+      vi.stubGlobal('crypto', webcrypto);
+      const scope = { brokerId: achiever.broker_id, serverUrl: achiever.server_url! };
+      const passwordInput = () => screen.getByLabelText('Password', { selector: 'input' });
+      const saveCheckbox = () => screen.getByRole('checkbox', { name: 'Save password' });
+      await saveLogin(scope, '12345', 'fixture-password');
+      render(<WelcomeTerminal onLogin={vi.fn()} />);
+      await waitFor(() => expect(passwordInput()).toHaveValue('fixture-password'));
+      await waitFor(() => expect(loginButton()).toBeEnabled());
+      expect(saveCheckbox()).toBeChecked();
+
+      vi.resetModules();
+      const otherTab = await import('../services/savedLogins');
+      const revisionKey = 'rtx5_saved_login_revision';
+      const dispatch = window.dispatchEvent.bind(window);
+      // The other runtime's same-document notification does not reach this tab.
+      const eventSpy = vi.spyOn(window, 'dispatchEvent').mockImplementation(event =>
+        event.type === revisionKey ? true : dispatch(event));
+      try {
+        if (action === 'forget-account') await otherTab.forgetSavedLogin(scope, '12345');
+        else await otherTab.forgetAllSavedLogins();
+      } finally {
+        eventSpy.mockRestore();
+      }
+      expect(localStorage.getItem(revisionKey)).not.toBeNull();
+      expect(passwordInput()).toHaveValue('fixture-password');
+
+      act(() => window.dispatchEvent(new StorageEvent('storage', {
+        key: revisionKey, newValue: localStorage.getItem(revisionKey), storageArea: localStorage,
+      })));
+      await waitFor(() => expect(passwordInput()).toHaveValue(''));
+      expect(saveCheckbox()).not.toBeChecked();
+      fireEvent.click(loginButton());
+      expect(runtime.login).not.toHaveBeenCalled();
+      expect(await loadSavedLogin(scope, '12345')).toBeNull();
+    },
+  );
 
   it('paints the remembered broker immediately while fresh directory verification is pending', async () => {
     const directoryResponse = pending<Response>();
@@ -324,6 +427,96 @@ describe('desktop broker directory login', () => {
     expect(document.querySelector('.rtx-login-visual img')).toHaveAttribute('src', expect.stringContaining('gta-hero'));
   });
 
+  it('leaves native routing untouched on selection and aborts a deferred login after another broker commits', async () => {
+    const selected = { ...gta, tcp_addr: '192.0.2.2:4443' };
+    const switched = { ...myprop, tcp_addr: '192.0.2.3:4443' };
+    Object.assign(runtimeWindow.__RTX_RUNTIME_CONFIG__!, { TCP_SERVER_ADDR: '192.0.2.1:4443', TCP_ROUTE_GENERATION: 1 });
+    window.dispatchEvent(new Event('rtx5:native-route-acknowledged'));
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/broker/servers')) return json([achiever, selected, switched]);
+      if (url === '/api/tcp-client/switch-broker') {
+        return json({ broker_id: switched.broker_id, tcp_addr: switched.tcp_addr, route_generation: 2 });
+      }
+      return json({ status: 'ok' });
+    });
+    const authentication = pending<{ access_token: string; account_login: number }>();
+    runtime.login.mockReturnValue(authentication.promise);
+    const onLogin = vi.fn();
+    render(<WelcomeTerminal onLogin={onLogin} />);
+    await waitFor(() => expect(loginButton()).toBeEnabled());
+    selectBroker(new RegExp(selected.broker_name));
+    await waitFor(() => expect(loginButton()).toBeEnabled());
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/tcp-client/switch-broker', expect.anything());
+
+    fillCredentials();
+    submit();
+    await waitFor(() => expect(runtime.login).toHaveBeenCalledOnce());
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/tcp-client/switch-broker', expect.anything());
+
+    await act(async () => {
+      const commit = vi.fn();
+      expect(await switchDesktopTcpBroker(switched, () => true, commit, () => true)).toBe(true);
+      expect(commit).toHaveBeenCalledOnce();
+    });
+    expect(runtime.login.mock.calls[0][1].signal.aborted).toBe(true);
+    await act(async () => authentication.resolve({ access_token: 'stale-token', account_login: 12345 }));
+    expect(runtime.persist).not.toHaveBeenCalled();
+    expect(runtime.setAuthenticated).not.toHaveBeenCalled();
+    expect(onLogin).not.toHaveBeenCalled();
+  });
+
+  it('retries native status on the next login after both the switch and status requests fail', async () => {
+    const selected = { ...gta, server_url: window.location.origin, tcp_addr: '192.0.2.2:4443' };
+    Object.assign(runtimeWindow.__RTX_RUNTIME_CONFIG__!, { TCP_SERVER_ADDR: '192.0.2.1:4443', TCP_ROUTE_GENERATION: 1 });
+    window.dispatchEvent(new Event('rtx5:native-route-acknowledged'));
+    const statusRetry = pending<Response>();
+    const fetchStatus = vi.fn().mockRejectedValueOnce(new TypeError('Status request failed'))
+      .mockReturnValue(statusRetry.promise);
+    const fetchSwitch = vi.fn().mockRejectedValue(new TypeError('Switch request failed'));
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/broker/servers')) return json([achiever, selected]);
+      if (url === '/api/tcp-client/switch-broker') return fetchSwitch(init);
+      if (url === '/api/tcp-client/status') return fetchStatus(init);
+      return json({ status: 'ok' });
+    });
+    const onLogin = vi.fn();
+    render(<WelcomeTerminal onLogin={onLogin} />);
+    await waitFor(() => expect(loginButton()).toBeEnabled());
+    selectBroker(new RegExp(selected.broker_name));
+    await waitFor(() => expect(loginButton()).toBeEnabled());
+    fillCredentials();
+    submit();
+
+    await screen.findByText('Could not connect to the selected broker.');
+    expect(fetchSwitch).toHaveBeenCalledOnce();
+    expect(fetchStatus).toHaveBeenCalledOnce();
+    expect(desktopPipelineSuspended()).toBe(true);
+    expect(onLogin).not.toHaveBeenCalled();
+
+    submit();
+    await waitFor(() => expect(fetchStatus).toHaveBeenCalledTimes(2));
+    expect(fetchStatus).toHaveBeenLastCalledWith({
+      method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: expect.any(AbortSignal),
+    });
+    expect(runtime.login).toHaveBeenCalledOnce();
+    expect(desktopPipelineSuspended()).toBe(true);
+    await act(async () => statusRetry.resolve(json({
+      broker_id: selected.broker_id, target_tcp: selected.tcp_addr, route_generation: '2',
+    })));
+
+    await waitFor(() => expect(onLogin).toHaveBeenCalledOnce());
+    expect(runtime.login).toHaveBeenCalledTimes(2);
+    expect(runtime.login).toHaveBeenLastCalledWith(expect.objectContaining({ broker_id: selected.broker_id }),
+      expect.objectContaining({ headers: expect.objectContaining({
+        'X-RTX5-Expected-Broker': selected.broker_id,
+        'X-RTX5-Expected-TCP': selected.tcp_addr,
+        'X-RTX5-Route-Generation': '2',
+      }) }));
+    expect(fetchSwitch).toHaveBeenCalledOnce();
+    expect(getDesktopTcpRoute()).toMatchObject({ brokerId: selected.broker_id, generation: '2' });
+    expect(desktopPipelineSuspended()).toBe(false);
+  });
+
   it('requires fresh health even with a recent cached Online badge and blocks direct form submission', async () => {
     const health = pending<Response>();
     localStorage.setItem('rtx_broker_presentation_v1', JSON.stringify({ version: 1, brokerId: achiever.broker_id, healthVerifiedAt: Date.now() }));
@@ -358,7 +551,10 @@ describe('desktop broker directory login', () => {
       return new Promise<Response>((_, reject) => options.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))));
     });
     render(<WelcomeTerminal onLogin={vi.fn()} />);
-    await act(async () => { await vi.advanceTimersByTimeAsync(8001); });
+    await act(async () => {
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith(String(achiever.server_url) + '/health', expect.anything()));
+      await vi.advanceTimersByTimeAsync(8000);
+    });
     expect(screen.getByText('Broker server unreachable')).toBeInTheDocument();
     expect(loginButton()).toBeDisabled();
     fetchMock.mockResolvedValue(json({ status: 'ok' }));
@@ -396,13 +592,14 @@ describe('desktop broker directory login', () => {
     selectBroker(gta.broker_name);
     await waitFor(() => expect(loginButton()).toBeEnabled());
     fillCredentials();
+    await waitFor(() => expect(loginButton()).toBeEnabled());
     submit();
     submit();
     await waitFor(() => expect(runtime.login).toHaveBeenCalledTimes(1));
     expect(screen.getByRole('combobox')).toBeDisabled();
-    expect(runtime.login).toHaveBeenCalledWith({ username: '12345', password: 'test-password', broker_id: gta.broker_id }, { baseUrl: `${gta.server_url}/api/v2`, skipDynamicUrl: true });
+    expect(runtime.login).toHaveBeenCalledWith({ username: '12345', password: 'test-password', broker_id: gta.broker_id }, expect.objectContaining({ baseUrl: `${gta.server_url}/api/v2`, skipDynamicUrl: true, persistSession: false }));
     await act(async () => login.resolve({ access_token: 'test-token', account_login: 12345, server_url: achiever.server_url }));
-    expect(runtime.persist).toHaveBeenCalledWith(expect.objectContaining({ broker_id: gta.broker_id, server_url: gta.server_url, backend_url: gta.server_url, market_api_url: gta.server_url, ws_url: `${gta.server_url!.replace('https:', 'wss:')}/ws/v2`, feed_url: `${gta.server_url!.replace('https:', 'wss:')}/ws/feed` }), { notifySessionChange: false });
+    expect(runtime.persist).toHaveBeenCalledWith(expect.objectContaining({ broker_id: gta.broker_id, server_url: gta.server_url, backend_url: gta.server_url, market_api_url: gta.server_url, ws_url: `${gta.server_url!.replace('https:', 'wss:')}/ws/v2`, feed_url: `${gta.server_url!.replace('https:', 'wss:')}/ws/feed` }), { notifySessionChange: false, notifyAuthTokenUpdate: false });
     expect(onLogin).toHaveBeenCalledWith('12345', expect.objectContaining({ token: 'test-token' }));
   });
 
@@ -412,6 +609,7 @@ describe('desktop broker directory login', () => {
     render(<WelcomeTerminal onLogin={onLogin} />);
     await waitFor(() => expect(loginButton()).toBeEnabled());
     fillCredentials();
+    await waitFor(() => expect(loginButton()).toBeEnabled());
     submit();
     await screen.findByText('Invalid credentials');
     expect(runtime.persist).not.toHaveBeenCalled();
@@ -462,8 +660,8 @@ describe('desktop broker directory login', () => {
 
     accountInput.focus();
     fireEvent.change(accountInput, { target: { value: '12345' } });
+    await waitFor(() => expect(passwordInput).toBeEnabled());
     fireEvent.keyDown(accountInput, { key: 'Enter', code: 'Enter' });
-
     expect(passwordInput).toHaveFocus();
     expect(runtime.login).not.toHaveBeenCalled();
 

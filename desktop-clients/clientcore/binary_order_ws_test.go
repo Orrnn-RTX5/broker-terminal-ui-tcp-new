@@ -30,6 +30,22 @@ type wsOrderTestHarness struct {
 	cleanup      func()
 }
 
+func (h *wsOrderTestHarness) routeGeneration() string {
+	h.client.mu.RLock()
+	defer h.client.mu.RUnlock()
+	return fmt.Sprint(h.client.brokerRouteGeneration)
+}
+
+func (h *wsOrderTestHarness) postBinary(url string, payload []byte) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set(brokerRouteGenerationHeader, h.routeGeneration())
+	return http.DefaultClient.Do(req)
+}
+
 func startWSOrderTestHarness(tb testing.TB) *wsOrderTestHarness {
 	tb.Helper()
 
@@ -283,9 +299,10 @@ func TestPersistentBinaryOrderWSProtocol(t *testing.T) {
 	}
 
 	// 2. Verify Loopback Origin Security rejects external web origins & domain-spoofing prefixes
+	scopedFastWS := h.fastWSURL + "?route_generation=" + h.routeGeneration()
 	for _, badOrigin := range []string{"https://evil.example.com", "http://127.0.0.1.evil.com:8080", "null"} {
 		hdr := http.Header{"Origin": []string{badOrigin}}
-		badConn, badHTTPResp, derr := websocket.DefaultDialer.Dial(h.fastWSURL, hdr)
+		badConn, badHTTPResp, derr := websocket.DefaultDialer.Dial(scopedFastWS, hdr)
 		if derr == nil {
 			_ = badConn.Close()
 			t.Fatalf("expected external origin %q to be rejected", badOrigin)
@@ -300,7 +317,7 @@ func TestPersistentBinaryOrderWSProtocol(t *testing.T) {
 		ReadBufferSize:  16 * 1024,
 		WriteBufferSize: 16 * 1024,
 	}
-	wsConn, _, err := dialer.Dial(h.fastWSURL, http.Header{"Origin": []string{h.localURL}})
+	wsConn, _, err := dialer.Dial(scopedFastWS, http.Header{"Origin": []string{h.localURL}})
 	if err != nil {
 		t.Fatalf("WS dial failed: %v", err)
 	}
@@ -439,7 +456,7 @@ func TestPersistentBinaryOrderWSProtocol(t *testing.T) {
 		AccountLogin: 200074,
 		AuthToken:    "jwt-from-account-sub",
 	})
-	subResp, err := http.Post(h.client.fastOrderOrigin+"/__rtx5_binary_account_sub", "application/octet-stream", bytes.NewReader(subBytes))
+	subResp, err := h.postBinary(h.client.fastOrderOrigin+"/__rtx5_binary_account_sub", subBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,6 +466,7 @@ func TestPersistentBinaryOrderWSProtocol(t *testing.T) {
 	}
 
 	primaryWSURL := strings.Replace(h.localURL, "http://", "ws://", 1) + "/__rtx5_binary_order_ws"
+	primaryWSURL += "?route_generation=" + h.routeGeneration()
 	wsConn2, _, err := dialer.Dial(primaryWSURL, nil) // empty Origin allowed
 	if err != nil {
 		t.Fatalf("primary port WS dial failed: %v", err)
@@ -473,7 +491,7 @@ func TestPersistentBinaryOrderWSProtocol(t *testing.T) {
 	httpReq := baseReq
 	httpReq.Ticket = 900001
 	httpReq.AuthToken = "jwt-http-fallback"
-	httpResp, err := http.Post(h.fastOrderURL, "application/octet-stream", bytes.NewReader(rtx5tcp.EncodeBinaryOrderFastReq(httpReq)))
+	httpResp, err := h.postBinary(h.fastOrderURL, rtx5tcp.EncodeBinaryOrderFastReq(httpReq))
 	if err != nil {
 		t.Fatalf("HTTP fallback POST failed: %v", err)
 	}
@@ -493,7 +511,7 @@ func TestBinaryOrderBridgePreservesCommentAndMagicExtras(t *testing.T) {
 		ReadBufferSize:  16 * 1024,
 		WriteBufferSize: 16 * 1024,
 	}
-	wsConn, _, err := dialer.Dial(h.fastWSURL, nil)
+	wsConn, _, err := dialer.Dial(h.fastWSURL+"?route_generation="+h.routeGeneration(), http.Header{"Origin": []string{h.localURL}})
 	if err != nil {
 		t.Fatalf("WS dial failed: %v", err)
 	}
@@ -577,7 +595,7 @@ func TestBinaryOrderBridgePreservesCommentAndMagicExtras(t *testing.T) {
 	httpReq.AuthToken = "jwt-bot-http"
 	httpReq.Comment = "YoForex HTTP Extras"
 	httpReq.Magic = 612345
-	httpResp, err := http.Post(h.fastOrderURL, "application/octet-stream", bytes.NewReader(rtx5tcp.EncodeBinaryOrderFastReq(httpReq)))
+	httpResp, err := h.postBinary(h.fastOrderURL, rtx5tcp.EncodeBinaryOrderFastReq(httpReq))
 	if err != nil {
 		t.Fatalf("HTTP extras POST failed: %v", err)
 	}
@@ -739,7 +757,7 @@ func BenchmarkPersistentBinaryOrderWSModeA(b *testing.B) {
 		ReadBufferSize:  16 * 1024,
 		WriteBufferSize: 16 * 1024,
 	}
-	wsConn, _, err := dialer.Dial(h.fastWSURL, nil)
+	wsConn, _, err := dialer.Dial(h.fastWSURL+"?route_generation="+h.routeGeneration(), nil)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -895,7 +913,7 @@ func TestIsLoopbackOrderOriginEdgeCases(t *testing.T) {
 	h := startWSOrderTestHarness(t)
 	defer h.cleanup()
 	for _, badOrigin := range []string{"https://127.0.0.1:18403", "http://user:pass@localhost:5173", "http://[::1]:5173"} {
-		conn, resp, err := websocket.DefaultDialer.Dial(h.fastWSURL, http.Header{"Origin": []string{badOrigin}})
+		conn, resp, err := websocket.DefaultDialer.Dial(h.fastWSURL+"?route_generation="+h.routeGeneration(), http.Header{"Origin": []string{badOrigin}})
 		if err == nil {
 			_ = conn.Close()
 			t.Fatalf("expected WS upgrade for %q to fail", badOrigin)

@@ -5,12 +5,12 @@
 //   - RTX5-Terminal64.exe   (connects to BrokerServerIP:4443 via RoleTraderTerminalClient + :9100 Discovery)
 //
 // Zero public HTTP/WS ports, zero domains, zero SSL certs, zero Nginx, zero Electron bloat:
-//   1. Verifies native Win32 C rtx5_guard.dll BEFORE execution.
-//   2. Maintains a persistent, auto-reconnecting Multiplexed Encrypted Binary TCP tunnel
-//      (Magic: RTX\x05, X25519 Ephemeral ECDH + HKDF-SHA256 + Monotonic-Nonce AES-256-GCM).
-//   3. Hosts an ephemeral 127.0.0.1-only loopback micro-bridge that serves the embedded React 19 UI
-//      inside a standalone native chromeless desktop window (--app mode) and multiplexes 100% of
-//      REST, SSE, and 22+ real-time WebSockets across the single Binary TCP socket!
+//  1. Verifies native Win32 C rtx5_guard.dll BEFORE execution.
+//  2. Maintains a persistent, auto-reconnecting Multiplexed Encrypted Binary TCP tunnel
+//     (Magic: RTX\x05, X25519 Ephemeral ECDH + HKDF-SHA256 + Monotonic-Nonce AES-256-GCM).
+//  3. Hosts an ephemeral 127.0.0.1-only loopback micro-bridge that serves the embedded React 19 UI
+//     inside a standalone native chromeless desktop window (--app mode) and multiplexes 100% of
+//     REST, SSE, and 22+ real-time WebSockets across the single Binary TCP socket!
 package clientcore
 
 import (
@@ -62,17 +62,17 @@ const (
 )
 
 type AppConfig struct {
-	Kind                  AppKind
-	WindowTitle           string
-	PeerRole              uint8
-	DefaultTargetTCP      string // e.g., "127.0.0.1:9100" or "127.0.0.1:4443"
-	DefaultSuperAdminTCP  string // e.g., "127.0.0.1:9100" for Broker directory discovery
-	DefaultLocalAddr      string // e.g., "127.0.0.1:18400" (falls back to 127.0.0.1:0 if busy)
-	DefaultBrokerID       string
-	DefaultBrokerName     string
-	EmbeddedDist          fs.FS
-	HeadlessBridge        bool
-	DataDir               string
+	Kind                 AppKind
+	WindowTitle          string
+	PeerRole             uint8
+	DefaultTargetTCP     string // e.g., "127.0.0.1:9100" or "127.0.0.1:4443"
+	DefaultSuperAdminTCP string // e.g., "127.0.0.1:9100" for Broker directory discovery
+	DefaultLocalAddr     string // e.g., "127.0.0.1:18400" (falls back to 127.0.0.1:0 if busy)
+	DefaultBrokerID      string
+	DefaultBrokerName    string
+	EmbeddedDist         fs.FS
+	HeadlessBridge       bool
+	DataDir              string
 }
 
 type DiscoveredBroker struct {
@@ -96,11 +96,13 @@ type DesktopClient struct {
 	fastOrderOrigin string
 	fastOrderPort   int
 
-	guard        *rtx5tcp.NativeGuard
-	hwidHex      string
-	masterPubHex string
-	ota          *clientOTAEngine
-	binHub       *clientBinaryMarketHub
+	guard           *rtx5tcp.NativeGuard
+	hwidHex         string
+	masterPubHex    string
+	ota             *clientOTAEngine
+	shutdown        *desktopShutdown
+	requestShutdown func()
+	binHub          *clientBinaryMarketHub
 	// consecutive keep-alive ping failures of activeMux and orderMux (backgroundReconnectLoop)
 	activeStrikes pingStrikes
 	orderStrikes  pingStrikes
@@ -116,6 +118,8 @@ type DesktopClient struct {
 	disableOTA               bool
 	cachedBrokers            []DiscoveredBroker
 	cachedBrokersAt          time.Time
+	brokerRouteGeneration    uint64
+	brokerSwitchMu           sync.Mutex
 	activeMux                *rtx5tcp.MuxSession
 	orderMux                 *rtx5tcp.MuxSession
 	superAdminMux            *rtx5tcp.MuxSession
@@ -190,17 +194,33 @@ func Run(cfg AppConfig) {
 	otaChannelFlag := &otaChannelVal
 	headlessFlag := &headlessVal
 	guardPathFlag := &guardPathVal
+	var handoffPID int
+	var handoffCreated uint64
 
 	if cfg.Kind != KindMobile || runtime.GOOS == "windows" {
 		targetFlag = flag.String("server", cfg.DefaultTargetTCP, "Target Encrypted Binary TCP Server (IP:Port)")
 		saFlag = flag.String("superadmin", cfg.DefaultSuperAdminTCP, "Super Admin Encrypted Binary TCP Hub (:9100) for Broker Discovery")
-		localFlag = flag.String("local-addr", cfg.DefaultLocalAddr, "127.0.0.1 loopback UI bridge address")
+		localFlag = flag.String(localAddrFlag, cfg.DefaultLocalAddr, "127.0.0.1 loopback UI bridge address")
 		brokerIDFlag = flag.String("broker-id", cfg.DefaultBrokerID, "Initial Broker ID")
 		brokerNameFlag = flag.String("broker-name", cfg.DefaultBrokerName, "Initial Broker Name / Server label")
 		otaChannelFlag = flag.String("ota-channel", defaultOTAChannel, "OTA release channel (alpha, beta, production)")
 		headlessFlag = flag.Bool("headless", headlessVal, "Run local encrypted TCP bridge without launching desktop GUI window")
 		guardPathFlag = flag.String("guard-dll", "", "Optional path to rtx5_guard.dll")
+		// Set by the instance that applied an OTA update: its pid must exit before this one binds the fixed ports.
+		flag.IntVar(&handoffPID, handoffWaitPIDFlag, 0, "Internal: pid of the previous instance to wait for before binding the fixed local bridge (OTA handoff)")
+		flag.Uint64Var(&handoffCreated, handoffCreationFlag, 0, "Internal: creation time of the previous Windows instance (OTA handoff)")
 		flag.Parse()
+	}
+	if handoffPID < 0 || (handoffPID == 0 && handoffCreated != 0) {
+		fatalStartupError("The update handoff PID is invalid. Open the terminal again.")
+	}
+	if err := validateBridgeAddress(*localFlag, handoffPID > 0 || !*headlessFlag); err != nil {
+		fatalStartupError("%v. Open the terminal using its fixed loopback address.", err)
+	}
+	if handoffPID > 0 {
+		if err := waitForHandoffProcess(handoffPID, handoffCreated, handoffExitTimeout); err != nil {
+			fatalStartupError("Unable to complete the update handoff for %s: %v. Close the previous terminal and open the terminal again.", *localFlag, err)
+		}
 	}
 
 	exePath, err := os.Executable()
@@ -340,13 +360,12 @@ func Run(cfg AppConfig) {
 		}
 	}
 
-	// Bind strictly to 127.0.0.1 loopback (never exposed on LAN/WAN!)
-	ln, err := net.Listen("tcp", *localFlag)
+	// Always hold the fixed origin during a busy-port handoff, including
+	// replacements launched by the previous version without a wait flag.
+	ln, _, err := bindLoopbackPort(*localFlag, net.Listen, loopbackBindTimeout, loopbackBindInterval)
 	if err != nil {
-		ln, err = net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			log.Fatalf("Failed to bind loopback desktop bridge: %v", err)
-		}
+		fatalStartupError("The terminal bridge at %s is still busy. Close the previous terminal and open the terminal again. (%v)", *localFlag, err)
+		return
 	}
 	tcpAddr := ln.Addr().(*net.TCPAddr)
 	ln = tcpNoDelayListener{Listener: ln}
@@ -358,9 +377,16 @@ func Run(cfg AppConfig) {
 	fastOrderOrigin := localOrigin
 	fastOrderPort := tcpAddr.Port
 	var fastLn net.Listener
-	rawFastLn, ferr := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", tcpAddr.Port+10))
-	if ferr != nil {
+	fastListenAddr := fmt.Sprintf("127.0.0.1:%d", tcpAddr.Port+10)
+	rawFastLn, ferr := net.Listen("tcp", fastListenAddr)
+	if ferr != nil && handoffPID == 0 {
 		rawFastLn, ferr = net.Listen("tcp", "127.0.0.1:0")
+		if ferr == nil {
+			log.Printf("[bridge] fast-order loopback %s unavailable; using dedicated listener %s", fastListenAddr, rawFastLn.Addr())
+		}
+	}
+	if ferr != nil {
+		log.Printf("[bridge] fast-order loopback unavailable; binary orders use the main bridge: %v", ferr)
 	}
 	if ferr == nil && rawFastLn != nil {
 		fastAddr := rawFastLn.Addr().(*net.TCPAddr)
@@ -370,24 +396,25 @@ func Run(cfg AppConfig) {
 	}
 
 	dc := &DesktopClient{
-		cfg:              cfg,
-		dataDir:          dataDir,
-		distRoot:         subFS,
-		localOrigin:      localOrigin,
-		localHost:        "127.0.0.1",
-		localPort:        tcpAddr.Port,
-		fastOrderOrigin:  fastOrderOrigin,
-		fastOrderPort:    fastOrderPort,
-		guard:            guard,
-		hwidHex:          hwidHex,
-		masterPubHex:     hex.EncodeToString(masterPub),
-		targetTCPAddr:    strings.TrimSpace(*targetFlag),
-		superAdminTCP:    strings.TrimSpace(*saFlag),
-		activeBrokerID:   strings.TrimSpace(*brokerIDFlag),
-		activeBrokerName: strings.TrimSpace(*brokerNameFlag),
-		otaChannel:       normalizeOTAChannel(*otaChannelFlag),
-		disableOTA:       disableOTA,
-		binHub:           newClientBinaryMarketHub(),
+		cfg:                   cfg,
+		dataDir:               dataDir,
+		distRoot:              subFS,
+		localOrigin:           localOrigin,
+		localHost:             "127.0.0.1",
+		localPort:             tcpAddr.Port,
+		fastOrderOrigin:       fastOrderOrigin,
+		fastOrderPort:         fastOrderPort,
+		guard:                 guard,
+		hwidHex:               hwidHex,
+		masterPubHex:          hex.EncodeToString(masterPub),
+		targetTCPAddr:         strings.TrimSpace(*targetFlag),
+		superAdminTCP:         strings.TrimSpace(*saFlag),
+		activeBrokerID:        strings.TrimSpace(*brokerIDFlag),
+		brokerRouteGeneration: initialBrokerRouteGeneration(),
+		activeBrokerName:      strings.TrimSpace(*brokerNameFlag),
+		otaChannel:            normalizeOTAChannel(*otaChannelFlag),
+		disableOTA:            disableOTA,
+		binHub:                newClientBinaryMarketHub(),
 	}
 	if isLoopbackTCPAddr(dc.targetTCPAddr) && dc.activeBrokerID != "" {
 		dc.loopbackBrokerID = dc.activeBrokerID
@@ -428,38 +455,60 @@ func Run(cfg AppConfig) {
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       180 * time.Second,
 	}
-	go func() {
-		if serr := httpSrv.Serve(ln); serr != nil && serr != http.ErrServerClosed {
-			log.Fatalf("Local desktop bridge stopped: %v", serr)
-		}
-	}()
-
+	var fastOrderSrv *http.Server
 	if fastLn != nil {
-		fastOrderSrv := &http.Server{
+		fastOrderSrv = &http.Server{
 			Handler:           http.HandlerFunc(dc.serveFastOrderHTTP),
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       180 * time.Second,
 		}
+	}
+
+	shutdown := newDesktopShutdown(desktopBridge{httpSrv, ln}, desktopBridge{fastOrderSrv, fastLn})
+	dc.shutdown = shutdown
+	dc.requestShutdown = shutdown.request
+	defer shutdown.wait()
+	sigCh := shutdown.gui
+	osSignals := make(chan os.Signal, 1)
+	signal.Notify(osSignals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(osSignals)
+	go func() {
+		select {
+		case <-osSignals:
+			shutdown.request()
+		case <-shutdown.started:
+		}
+	}()
+	go func() {
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("Local desktop bridge stopped: %v", err)
+		}
+	}()
+	if fastOrderSrv != nil {
 		go func() {
-			if serr := fastOrderSrv.Serve(fastLn); serr != nil && serr != http.ErrServerClosed {
-				log.Printf("Fast binary order loopback bridge stopped: %v", serr)
+			if err := fastOrderSrv.Serve(fastLn); err != nil && err != http.ErrServerClosed {
+				log.Printf("Fast binary order loopback bridge stopped: %v", err)
 			}
 		}()
 	}
 
 	if cfg.Kind == KindMobile && runtime.GOOS != "windows" {
-		select {}
+		<-sigCh
+		return
 	}
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 
 	if !*headlessFlag {
 		// Launch native Win32 window + embedded WebView2 controller directly inside this .exe process (just like MT5 terminal64.exe)
 		if dc.runNativeWin32Window(localOrigin, string(cfg.Kind), exeDir, sigCh) {
 			return
 		}
-		// Fallback only if WebView2 runtime is missing on bare server OS
+		if runtime.GOOS == "windows" {
+			shutdown.reportWebViewStartupFailure(func() {
+				fatalStartupError("The terminal could not open its WebView2 profile. Close any previous terminal, check the WebView2 Runtime, and open the terminal again.")
+			})
+			return
+		}
+		log.Printf("[%s] Native window unavailable; opening a standalone browser window", cfg.WindowTitle)
 		uiCmd := launchStandaloneAppWindow(localOrigin, string(cfg.Kind), exeDir)
 		dc.mu.Lock()
 		dc.uiCmd = uiCmd
@@ -510,6 +559,7 @@ func (c *DesktopClient) getOrDialSession() (*rtx5tcp.MuxSession, error) {
 	c.mu.RLock()
 	sess = c.activeMux
 	target := c.targetTCPAddr
+	generation := c.brokerRouteGeneration
 	c.mu.RUnlock()
 	if sess != nil {
 		select {
@@ -543,6 +593,11 @@ func (c *DesktopClient) getOrDialSession() (*rtx5tcp.MuxSession, error) {
 	}
 	newSess := rtx5tcp.NewMuxSession(tc, false, nil, c.handleServerControlFrame)
 	c.mu.Lock()
+	if c.brokerRouteGeneration != generation {
+		c.mu.Unlock()
+		_ = newSess.Close()
+		return nil, errBrokerRouteChanged
+	}
 	c.activeMux = newSess
 	c.mu.Unlock()
 
@@ -746,7 +801,14 @@ func (c *DesktopClient) resolveBrokerFromCache(brokerID, brokerName, tcpAddr str
 }
 
 func (c *DesktopClient) switchBrokerTarget(brokerID, brokerName, tcpAddr string) {
+	c.brokerSwitchMu.Lock()
+	defer c.brokerSwitchMu.Unlock()
 	brokerID, brokerName, tcpAddr = c.resolveBrokerFromCache(brokerID, brokerName, tcpAddr)
+	c.setBrokerTarget(brokerID, brokerName, tcpAddr)
+}
+
+// setBrokerTarget is serialized with the acknowledgement by brokerSwitchMu.
+func (c *DesktopClient) setBrokerTarget(brokerID, brokerName, tcpAddr string) {
 	c.mu.Lock()
 	prevID := c.activeBrokerID
 	prevTCP := c.targetTCPAddr
@@ -788,6 +850,10 @@ func (c *DesktopClient) switchBrokerTarget(brokerID, brokerName, tcpAddr string)
 	if brokerName != "" {
 		c.activeBrokerName = brokerName
 	}
+	c.brokerRouteGeneration++
+	c.orderFastLaneUnsupported.Store(false)
+	c.setCachedOrderAuthToken("")
+	clientBinaryAccountSubs.Delete(c)
 	old := c.activeMux
 	c.activeMux = nil
 	oldOrder := c.orderMux
@@ -994,7 +1060,7 @@ func (c *DesktopClient) refreshBrokerDirectory(initial bool) {
 		}
 	}
 	c.mu.Unlock()
-	if pick != nil {
+	if pick != nil && !c.requiresBrokerRouteGeneration() {
 		go c.switchBrokerTarget(pick.BrokerID, pick.BrokerName, pick.TCPAddr)
 	}
 }
@@ -1113,6 +1179,7 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		c.mu.RLock()
 		sess := c.activeMux
 		target := c.targetTCPAddr
+		generation := c.brokerRouteGeneration
 		bid := c.activeBrokerID
 		bnm := c.activeBrokerName
 		rttMs := c.lastRTTMs
@@ -1147,6 +1214,7 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			"fast_order_ws_url": c.getFastOrderWSURL(),
 			"broker_id":         bid,
 			"broker_name":       bnm,
+			"route_generation":  strconv.FormatUint(generation, 10),
 			"rtt_ms":            rttMs,
 			"avg_rtt_ms":        avgRttMs,
 			"dll_verified":      true,
@@ -1253,11 +1321,7 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if err := c.restartIntoUpdatedExe(); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		c.acknowledgeOTARestart(w, c.restartIntoUpdatedExe)
 		return
 
 	case "/api/tcp-client/brokers":
@@ -1299,18 +1363,34 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if tAddr == "" {
 			tAddr = strings.TrimSpace(req.ServerTCP)
 		}
-		c.switchBrokerTarget(bid, bnm, tAddr)
+		c.brokerSwitchMu.Lock()
+		defer c.brokerSwitchMu.Unlock()
+		if c.requiresBrokerRouteGeneration() {
+			route, ok := c.brokerRouteForRequest(r)
+			if !ok || r.Context().Err() != nil || !c.isTrustedBrokerRoute(route, bid, tAddr) {
+				rejectBrokerRoute(w)
+				return
+			}
+			if bid != route.brokerID || tAddr != route.tcp {
+				c.setBrokerTarget(bid, bnm, tAddr)
+			}
+		} else {
+			bid, bnm, tAddr = c.resolveBrokerFromCache(bid, bnm, tAddr)
+			c.setBrokerTarget(bid, bnm, tAddr)
+		}
 		c.mu.RLock()
 		activeID := c.activeBrokerID
 		activeName := c.activeBrokerName
 		activeTCP := c.targetTCPAddr
+		generation := c.brokerRouteGeneration
 		c.mu.RUnlock()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"broker_id":   activeID,
-			"broker_name": activeName,
-			"tcp_addr":    activeTCP,
-			"target_tcp":  activeTCP,
+			"ok":               true,
+			"broker_id":        activeID,
+			"broker_name":      activeName,
+			"tcp_addr":         activeTCP,
+			"target_tcp":       activeTCP,
+			"route_generation": strconv.FormatUint(generation, 10),
 		})
 		return
 
@@ -1350,6 +1430,10 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if c.cfg.Kind != KindSuperAdmin && r.Method == http.MethodGet {
 		normP := strings.TrimPrefix(p, "/ext-api")
 		if normP == "/health" {
+			if c.requiresBrokerRouteGeneration() && r.Header.Get(expectedTCPHeader) != "" {
+				c.serveSelectedBrokerHealth(w, r)
+				return
+			}
 			if sess, err := c.getOrDialSession(); err == nil && sess != nil {
 				c.mu.RLock()
 				bid := c.activeBrokerID
@@ -1405,6 +1489,7 @@ func (c *DesktopClient) serveBrokerRuntimeConfigJS(w http.ResponseWriter) {
 	bid := c.activeBrokerID
 	bnm := c.activeBrokerName
 	target := c.targetTCPAddr
+	generation := c.brokerRouteGeneration
 	c.mu.RUnlock()
 	if bid == "" {
 		bid = "fxtrust-tcp"
@@ -1445,6 +1530,8 @@ func (c *DesktopClient) serveBrokerRuntimeConfigJS(w http.ResponseWriter) {
 		"BROKER_NAME":               bnm,
 		"DEFAULT_MT5_SERVER":        bnm,
 		"TCP_SERVER_ADDR":           target,
+		"TCP_ROUTE_GENERATION":      strconv.FormatUint(generation, 10),
+		"TCP_ROUTE_BOUND":           c.requiresBrokerRouteGeneration(),
 		"DISPLAY_SERVER":            displayServer,
 		"PUBLIC_MARKET_API":         "gateway-v2",
 		"USE_DEV_PROXY":             "false",
@@ -1570,14 +1657,94 @@ func (c *DesktopClient) serveBrokerDirectoryPayload(w http.ResponseWriter, r *ht
 }
 
 func (c *DesktopClient) proxyOverBinaryTCP(w http.ResponseWriter, r *http.Request, targetService string, rewrittenPath string) {
-	sess, err := c.getOrDialSession()
+	login := c.requiresBrokerRouteGeneration() && r.Method == http.MethodPost &&
+		(rewrittenPath == "/api/v2/auth/login" || rewrittenPath == "/api/login" || rewrittenPath == "/auth/login")
+	registration := c.requiresBrokerRouteGeneration() && r.Method == http.MethodPost &&
+		(strings.HasSuffix(rewrittenPath, "/auth/register") || rewrittenPath == "/api/v1/public/demo-account")
+	bound := c.requiresBrokerRouteGeneration() && (login || registration || isCredentialBearingRequest(r, rewrittenPath))
+	route := nativeBrokerRoute{}
+	if bound {
+		var ok bool
+		route, ok = c.brokerRouteForRequest(r)
+		if !ok {
+			rejectBrokerRoute(w)
+			return
+		}
+	}
+
+	var isolatedTCP string
+	if login {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		var payload struct {
+			BrokerID string `json:"broker_id"`
+		}
+		if err != nil || json.Unmarshal(body, &payload) != nil || strings.TrimSpace(payload.BrokerID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"code": "BROKER_SCOPE_UNAVAILABLE"})
+			return
+		}
+		brokerID := strings.TrimSpace(payload.BrokerID)
+		expectedTCP := r.Header.Get(expectedTCPHeader)
+		if !c.isTrustedBrokerRoute(route, brokerID, expectedTCP) {
+			rejectBrokerRoute(w)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if route.brokerID != brokerID || route.tcp != expectedTCP {
+			if len(r.Header.Values("Authorization")) != 0 {
+				rejectBrokerRoute(w)
+				return
+			}
+			isolatedTCP = expectedTCP
+		}
+	}
+	if registration {
+		brokerID := r.Header.Get(expectedBrokerHeader)
+		expectedTCP := r.Header.Get(expectedTCPHeader)
+		if !c.isTrustedBrokerRoute(route, brokerID, expectedTCP) {
+			rejectBrokerRoute(w)
+			return
+		}
+		if route.brokerID != brokerID || route.tcp != expectedTCP {
+			if len(r.Header.Values("Authorization")) != 0 {
+				rejectBrokerRoute(w)
+				return
+			}
+			isolatedTCP = expectedTCP
+		}
+	}
+
+	var sess *rtx5tcp.MuxSession
+	var err error
+	if isolatedTCP != "" {
+		sess, err = c.dialIsolatedBroker(isolatedTCP)
+		if sess != nil {
+			defer sess.Close()
+		}
+	} else {
+		sess, err = c.getOrDialSession()
+	}
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{
-			"error": fmt.Sprintf("Encrypted Binary TCP Server (%s) unreachable: %v", c.getTargetTCP(), err),
-		})
+		writeJSON(w, http.StatusBadGateway, map[string]string{"code": "BROKER_UNREACHABLE"})
 		return
 	}
+	if bound && (r.Context().Err() != nil || !c.ownsBrokerMux(route.generation, sess, isolatedTCP != "")) {
+		rejectBrokerRoute(w)
+		return
+	}
+
 	clone := r.Clone(r.Context())
+	clone.Header.Del(expectedTCPHeader)
+	clone.Header.Del(expectedBrokerHeader)
+	clone.Header.Del(brokerRouteGenerationHeader)
+	if c.requiresBrokerRouteGeneration() {
+		// Browser loopback cookies do not carry native broker ownership.
+		clone.Header.Del("Cookie")
+		if strings.EqualFold(clone.Header.Get("Upgrade"), "websocket") && clone.URL.RawQuery != "" {
+			query := clone.URL.Query()
+			query.Del("route_generation")
+			clone.URL.RawQuery = query.Encode()
+		}
+	}
 	clone.URL.Path = rewrittenPath
 	clone.RequestURI = ""
 	if c.cfg.DefaultLocalAddr != "" {

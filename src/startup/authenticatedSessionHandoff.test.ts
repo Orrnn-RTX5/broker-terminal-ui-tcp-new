@@ -13,6 +13,14 @@ describe('authenticated same-document session handoff', () => {
     expect(parseSessionExpiryMs('2030-01-01T00:00:00.000Z')).toBe(Date.parse('2030-01-01T00:00:00.000Z'));
   });
 
+  it('drops expiries outside the JavaScript Date range', () => {
+    expect(parseSessionExpiryMs('9'.repeat(400))).toBeNull();
+    expect(parseSessionExpiryMs(8_640_000_000_000_001)).toBeNull();
+    expect(parseSessionExpiryMs('8640000000000001')).toBeNull();
+    expect(parseSessionExpiryMs(Infinity)).toBeNull();
+    expect(parseSessionExpiryMs(8_640_000_000_000_000)).toBe(8_640_000_000_000_000);
+  });
+
   it('creates a handoff only for a non-expired token and account', () => {
     expect(createAuthenticatedSessionHandoff({ accountId: '', token: 'token' })).toBeNull();
     expect(createAuthenticatedSessionHandoff({ accountId: '200002', token: '' })).toBeNull();

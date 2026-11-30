@@ -4,7 +4,10 @@ import { fetchBugReportOptions, submitBugReport, validateAttachment } from './bu
 
 vi.mock('../config/api', () => ({ API_V2_BASE_URL: '/api/v2' }));
 vi.mock('../api/client', () => ({ getAuthToken: () => 'test-auth', getDynamicUrl: (url: string) => url }));
-vi.mock('../api/brokerRequestGuard', () => ({ assertBrokerRequestAllowed: () => undefined }));
+vi.mock('../api/brokerRequestGuard', () => ({
+  assertBrokerRequestAllowed: () => undefined,
+  brokerBearerHeaders: (_url: string, token: string) => ({ Authorization: `Bearer ${token}` }),
+}));
 
 const form = {
   title: 'Trade row selection', description: 'The selected row stays highlighted.',

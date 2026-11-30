@@ -27,6 +27,7 @@ import {
   syncBinaryOrderAuthToken,
 } from './binaryTcpOrderClient';
 import { getAccessToken, getAccountLogin, onSessionChange } from './brokerSession';
+import { getDesktopTcpRoute } from './desktopBrokerRouting';
 // dealing begin
 import {
   DEALING_WIRE_TRADE_EVENT_KIND,
@@ -683,10 +684,11 @@ class BinaryTcpMarketStream {
   public syncAccountSubscription(explicitLogin?: number, force = false): void {
     if (!this.isSupported()) return;
 
+    const generation = getDesktopTcpRoute().generation;
     const token = (getAccessToken() ?? '').trim();
     const accountLogin = resolveActiveAccountLogin(explicitLogin, token);
     const effectiveToken = accountLogin > 0 ? token : '';
-    const nextKey = `${accountLogin}:${effectiveToken}`;
+    const nextKey = `${accountLogin}:${generation}:${effectiveToken}`;
 
     syncBinaryOrderAuthToken(effectiveToken);
     if (accountLogin > 0 && effectiveToken) {
@@ -708,6 +710,7 @@ class BinaryTcpMarketStream {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
+        ...(generation && { 'X-RTX5-Route-Generation': generation }),
       },
       body: buf as BodyInit,
       cache: 'no-store',

@@ -1,10 +1,13 @@
 import { readFileSync } from 'node:fs';
+import { webcrypto } from 'node:crypto';
+import { IDBFactory } from 'fake-indexeddb';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SAVED_ACCOUNTS_STORAGE_KEY, useAppStore } from '../store/useAppStore';
 import { TradeAuthDialog } from './TradeAuthDialog';
+import * as savedLogins from '../services/savedLogins';
 import { registerRuntimeBrokerDemoAccount } from '../api/demoRegistration';
 import { getCachedBrokerDirectory, loadAppBrokerDirectory, loadBrokerDirectory } from '../services/brokerDirectory';
 
@@ -60,6 +63,7 @@ describe('TradeAuthDialog', () => {
 
   afterEach(() => {
     delete (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, string> }).__RTX_RUNTIME_CONFIG__;
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -131,6 +135,9 @@ describe('TradeAuthDialog', () => {
   });
 
   it('creates a demo session without claiming the order ticket will reopen automatically', async () => {
+    vi.stubGlobal('crypto', webcrypto);
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    const save = vi.spyOn(savedLogins, 'saveLogin').mockResolvedValue(undefined);
     const user = userEvent.setup();
     const onAuthenticated = vi.fn();
     vi.mocked(registerRuntimeBrokerDemoAccount).mockResolvedValue({
@@ -171,11 +178,12 @@ describe('TradeAuthDialog', () => {
     } finally {
       unsubscribe();
     }
+    expect(save).not.toHaveBeenCalled();
     expect(registerRuntimeBrokerDemoAccount).toHaveBeenCalledWith({
       name: 'Demo User',
       email: 'demo@example.com',
       password: 'Password1',
-    }, 'runtime-broker');
+    }, 'runtime-broker', expect.any(AbortSignal));
     expect(useAppStore.getState()).toMatchObject({
       isAuthenticated: true,
       accountId: '123456',

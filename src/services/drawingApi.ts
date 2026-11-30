@@ -16,7 +16,7 @@
 import { FIX_API_URL, toLocalDevProxyUrl } from '../config/api';
 import { getRuntimeBrokerConfiguration, isDesktopBackendTarget } from '../config/backendTarget.js';
 import { getAccessToken, getCommittedBrokerAccountSessionScope } from './brokerSession';
-import { assertBrokerRequestAllowed } from '../api/brokerRequestGuard';
+import { assertBrokerRequestAllowed, brokerBearerHeaders } from '../api/brokerRequestGuard';
 import type { PositionSizing } from '../drawing-tools/positionDrawingValues';
 
 const generateClientSyncId = (): string => {
@@ -244,7 +244,7 @@ class DrawingApiService {
       headers['X-Broker-ID'] = committedBrokerId;
     }
     if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
+      Object.assign(headers, brokerBearerHeaders(this.baseUrl, token));
     }
     return headers;
   }

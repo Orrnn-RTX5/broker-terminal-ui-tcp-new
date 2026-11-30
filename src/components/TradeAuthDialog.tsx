@@ -28,9 +28,8 @@ import {
   type BrokerDiscoveryItem,
 } from '../services/brokerDiscovery';
 import { persistBrokerSessionDiscovery } from '../services/brokerSession';
-import { rememberAccountSession } from '../services/accountSessionCache';
-import { saveLogin, supportsSavedLogins } from '../services/savedLogins';
 import { getBrokerSavedAccountTypes } from '../services/tradingAccountType';
+import { captureBrokerLoginOperation } from '../services/desktopBrokerRouting';
 import { useUiTranslation } from '../hooks/useUiTranslation';
 
 interface TradeAuthDialogProps {
@@ -139,6 +138,7 @@ function TradeAuthFlow({
   const dialogRef = useRef<HTMLElement>(null);
   const { dragStyle, dragHandleProps } = useDraggableSheet({ isOpen, elementRef: dialogRef });
   const demoRequestGenerationRef = useRef(0);
+  const demoRequestAbortRef = useRef<AbortController | null>(null);
   const brokerId = brokerPolicy?.status === 'ready' ? brokerPolicy.brokerId : '';
   const brokerPolicyError = brokerPolicy?.status === 'error' ? brokerPolicy.error : undefined;
   const configuration = getRuntimeBrokerConfiguration();
@@ -172,6 +172,7 @@ function TradeAuthFlow({
 
   // Desktop: the directory address of the broker the TCP link is connected to.
   const desktopServerUrl = desktop ? getDirectoryBrokerServerUrl(desktopBroker) : '';
+  const desktopTcpAddr = desktop ? String(desktopBroker?.tcp_addr || '').trim() : '';
 
   useEffect(() => {
     // A previous answer never outlives the broker/config it was read for.
@@ -239,11 +240,11 @@ function TradeAuthFlow({
   }, [anchorRef, isOpen, mode]);
 
   useLayoutEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the operation invalidated by cleanup cannot update this submission state
+    setSubmitting(false);
     if (!isOpen || brokerPolicyError) {
       demoRequestGenerationRef.current += 1;
       if (brokerPolicyError) {
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- cancels pending submission state when broker policy errors while dialog is open
-        setSubmitting(false);
         // The desktop login selects its own server; a demo broker that cannot
         // be named does not close it.
         if (!desktop) setMode(current => current === 'login' ? 'choice' : current);
@@ -251,17 +252,20 @@ function TradeAuthFlow({
     }
     return () => {
       demoRequestGenerationRef.current += 1;
+      demoRequestAbortRef.current?.abort();
     };
-  }, [isOpen, configurationIdentity, brokerPolicyError, desktop]);
+  }, [isOpen, configurationIdentity, brokerId, brokerPolicyError, desktop, desktopServerUrl, desktopTcpAddr]);
 
   const closeDialog = useCallback(() => {
     demoRequestGenerationRef.current += 1;
+    demoRequestAbortRef.current?.abort();
     setSubmitting(false);
     onClose();
   }, [onClose]);
 
   const leaveDemo = useCallback(() => {
     demoRequestGenerationRef.current += 1;
+    demoRequestAbortRef.current?.abort();
     setSubmitting(false);
     if (allowDemoCreation && initialMode === 'demo') {
       onClose();
@@ -310,18 +314,6 @@ function TradeAuthFlow({
       || configuration.apiHost
       || configuration.apiHostExt
       || '';
-    const prevState = useAppStore.getState();
-    const prevToken = prevState.authToken || localStorage.getItem('auth_token');
-    if (prevState.isAuthenticated && prevState.accountId && prevToken) {
-      rememberAccountSession({
-        brokerId: localStorage.getItem('broker_id') || localStorage.getItem('rtx_broker_id') || brokerId,
-        serverUrl: sessionServerUrl,
-        login: prevState.accountId,
-        authToken: prevToken,
-        refreshToken: prevState.refreshToken || localStorage.getItem('refresh_token') || undefined,
-        expiresAt: prevState.tokenExpiresAt || undefined,
-      });
-    }
     if (desktopSession) {
       // The same two commits as the desktop login: the connected broker's
       // routing first, then its token, so no listener ever sees the new token
@@ -356,19 +348,6 @@ function TradeAuthFlow({
     localStorage.setItem('rtx_saved_username', accountId);
     localStorage.removeItem('rtx_saved_password');
 
-    const demoServerUrl = desktopSession
-      ? desktopSession.serverUrl
-      : configuration.apiHostExt || configuration.apiHost || sessionServerUrl;
-    rememberAccountSession({
-      brokerId,
-      serverUrl: desktopSession ? desktopSession.serverUrl : sessionServerUrl || demoServerUrl,
-      login: accountId,
-      authToken: token,
-      refreshToken: response.refresh_token,
-      expiresAt,
-      password,
-    });
-
     const login = Number.parseInt(accountId, 10);
     const hasValidLogin = Number.isFinite(login) && login > 0;
     const store = useAppStore.getState();
@@ -392,15 +371,6 @@ function TradeAuthFlow({
         store.setActiveAccount(login);
       }
     }
-    // The desktop login saves a password only when its "Save password" box is
-    // ticked; the desktop demo signup has no such choice, so it saves none.
-    if (!desktopSession && password && supportsSavedLogins()) {
-      const candidateUrls = Array.from(new Set([demoServerUrl, sessionServerUrl].filter(Boolean)));
-      for (const url of candidateUrls) {
-        void saveLogin({ brokerId, serverUrl: url }, accountId, password).catch(() => undefined);
-      }
-    }
-
     onAuthenticated(accountId);
   };
 
@@ -432,46 +402,61 @@ function TradeAuthFlow({
 
     setSubmitting(true);
     const requestGeneration = ++demoRequestGenerationRef.current;
+    const operation = captureBrokerLoginOperation();
+    const form = new AbortController();
+    demoRequestAbortRef.current?.abort();
+    demoRequestAbortRef.current = form;
+    const signal = AbortSignal.any([form.signal, operation.signal]);
+    const isCurrent = () => requestGeneration === demoRequestGenerationRef.current && !signal.aborted && operation.isCurrent();
     try {
       if (desktop) {
         if (!desktopBroker || !desktopServerUrl) throw new Error('This terminal does not have a broker configured.');
         await assertTerminalConnectedToBroker(desktopBroker);
-        if (requestGeneration !== demoRequestGenerationRef.current) return;
       }
-      const response = desktop
-        ? await registerDesktopBrokerDemoAccount(
-          selectedAccountMode === 'netting'
-            ? { name, email, password, phone, accountMode: 'netting' }
-            : { name, email, password, phone },
-          { brokerId, serverUrl: desktopServerUrl },
-        )
-        : await registerRuntimeBrokerDemoAccount(
-          selectedAccountMode === 'netting'
-            ? { name, email, password, accountMode: 'netting' }
-            : { name, email, password },
-          brokerId,
-        );
-      if (requestGeneration !== demoRequestGenerationRef.current) return;
+      if (!isCurrent()) return;
+      let response: Awaited<ReturnType<typeof registerRuntimeBrokerDemoAccount>>;
+      try {
+        response = desktop
+          ? await registerDesktopBrokerDemoAccount(
+            selectedAccountMode === 'netting'
+              ? { name, email, password, phone, accountMode: 'netting' }
+              : { name, email, password, phone },
+            { brokerId, serverUrl: desktopServerUrl, tcpAddr: desktopTcpAddr },
+            signal,
+          )
+          : await registerRuntimeBrokerDemoAccount(
+            selectedAccountMode === 'netting'
+              ? { name, email, password, accountMode: 'netting' }
+              : { name, email, password },
+            brokerId,
+            signal,
+          );
+      } catch (registrationError) {
+        if (!isCurrent()) return;
+        const message = registrationError instanceof Error && registrationError.name === 'DemoRegistrationError'
+          ? registrationError.message : 'Unable to create the demo account. Please try again.';
+        setError(tr(message));
+        return;
+      }
+      if (!isCurrent()) return;
       if (desktop && desktopBroker) {
-        // The link was checked before the request; check it again before this
-        // broker's session is stored. This catches a switch during the request
-        // (not one in the instant between this check and the storing). The
-        // request went to the shared local address, so after a switch the
-        // account may be at either broker: the message does not guess which.
         try {
           await assertTerminalConnectedToBroker(desktopBroker);
         } catch {
-          const login = String(response.account_login ?? response.login ?? '');
+          const login = Number(response.account_login ?? response.login);
           const formBroker = brokerPolicy?.displayName || brokerId;
-          throw new Error(`Demo account ${login} was created, but the terminal's broker connection changed during sign-up, so you were not logged in. The account is at ${formBroker} or at the broker server you switched to. Log in there with account ${login} and the password you chose.`);
+          if (!Number.isSafeInteger(login) || login <= 0) throw new Error('The broker connection changed during demo registration.');
+          throw new Error(`Demo account ${login} was created, but the terminal's broker connection changed during sign-up, so you were not logged in. Log in at ${formBroker} with account ${login} and the password you chose.`);
         }
-        if (requestGeneration !== demoRequestGenerationRef.current) return;
+        if (!isCurrent()) return;
       }
       completeDemoSession(response);
     } catch (registrationError) {
-      if (requestGeneration !== demoRequestGenerationRef.current) return;
+      if (!isCurrent()) return;
       setError(tr(getErrorMessage(registrationError)));
     } finally {
+      operation.dispose();
+      if (demoRequestAbortRef.current === form) demoRequestAbortRef.current = null;
       if (requestGeneration === demoRequestGenerationRef.current) setSubmitting(false);
     }
   };
@@ -731,6 +716,7 @@ function TradeAuthFlow({
                   <span className="rtx-auth-field__label">Full name</span>
                   <input
                     autoFocus
+                    disabled={submitting}
                     value={name}
                     onChange={(event) => setName(event.target.value)}
                     autoComplete="name"
@@ -742,6 +728,7 @@ function TradeAuthFlow({
                   <span className="rtx-auth-field__label">Email</span>
                   <input
                     type="email"
+                    disabled={submitting}
                     value={email}
                     onChange={(event) => setEmail(event.target.value)}
                     autoComplete="email"
@@ -754,6 +741,7 @@ function TradeAuthFlow({
                     <span className="rtx-auth-field__label">Phone</span>
                     <input
                       type="tel"
+                      disabled={submitting}
                       value={phone}
                       onChange={(event) => setPhone(event.target.value)}
                       autoComplete="tel"
@@ -769,6 +757,7 @@ function TradeAuthFlow({
                       <input
                         id={`${dialogId}-password`}
                         type="text"
+                        disabled={submitting}
                         className={`rtx-auth-password-input${showPassword ? '' : ' rtx-secret-input'}`}
                         value={password}
                         onChange={(event) => setPassword(event.target.value)}
@@ -813,6 +802,7 @@ function TradeAuthFlow({
                       <input
                         id={`${dialogId}-confirm-password`}
                         type="text"
+                        disabled={submitting}
                         className={`rtx-auth-password-input${showConfirmPassword ? '' : ' rtx-secret-input'}`}
                         value={confirmPassword}
                         onChange={(event) => setConfirmPassword(event.target.value)}

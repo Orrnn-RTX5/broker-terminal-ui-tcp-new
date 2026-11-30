@@ -521,10 +521,11 @@ const normalizeLoginCredentials = (credentials: LoginCredentials): LoginPayload 
   normalizeBrokerAuthLoginPayload(credentials);
 
 export const authApi = {
-  login: (credentials: LoginCredentials, options?: { baseUrl?: string }) =>
+  login: (credentials: LoginCredentials, options?: { baseUrl?: string; signal?: AbortSignal }) =>
     apiClient.post<LoginResponse>('/auth/login', normalizeLoginCredentials(credentials), {
       baseUrl: resolveV2BaseUrl(options?.baseUrl),
       skipDynamicUrl: Boolean(options?.baseUrl) && !isLocalViteDevServer(),
+      signal: options?.signal,
     }),
 
   logout: () =>

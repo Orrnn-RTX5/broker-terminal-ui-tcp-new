@@ -8,7 +8,10 @@ import {
 import { ensureConfiguredWebSession } from '../startup/configuredWebSession';
 import { EnhancedWebSocketService } from './websocket-enhanced';
 
-const runtime = window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> };
+const runtime = window as Window & {
+  __RTX_RUNTIME_CONFIG__?: Record<string, unknown>;
+  RUNTIME_CONFIG?: Record<string, unknown>;
+};
 const configure = (brokerId = 'Achiever', origin = 'https://service.achiever.orrnn.com') => {
   runtime.__RTX_RUNTIME_CONFIG__ = {
     CONFIG_SOURCE: 'deployment', BACKEND_TARGET: 'web', API_HOST: origin,
@@ -52,6 +55,7 @@ describe('pinned deployment session and reconnect isolation', () => {
     localStorage.clear();
     sessionStorage.clear();
     delete runtime.__RTX_RUNTIME_CONFIG__;
+    delete runtime.RUNTIME_CONFIG;
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -141,6 +145,8 @@ describe('pinned deployment session and reconnect isolation', () => {
       BROKER_ALLOWED_ORIGINS: 'https://market.achiever.example,https://stream.achiever.example',
     };
     saveCredentials();
+    localStorage.setItem('market_api_url', 'https://market.achiever.example');
+    localStorage.setItem('ws_url', 'wss://stream.achiever.example/ws/v2');
     expect(ensureConfiguredWebSession()).toBe(true);
     expect(buildBrokerWsV2Uri()).toBe('wss://stream.achiever.example/ws/v2?token=scoped-access');
     expect(buildBrokerWsFeedUri()).toBe('wss://stream.achiever.example/ws/feed?broker_id=Achiever');
@@ -148,6 +154,28 @@ describe('pinned deployment session and reconnect isolation', () => {
     expect(localStorage.getItem('server_url')).toBe('https://service.achiever.orrnn.com');
     expect(ensureConfiguredWebSession()).toBe(true);
     expect(getAccessToken()).toBe('scoped-access');
+  });
+
+  it('withholds credentials after the preferred runtime external API changes while the compiled config stays fixed', () => {
+    vi.stubGlobal('__RTX5_RUNTIME_CONFIG__', {});
+    const oldExternal = 'https://previous-market.example';
+    const newExternal = 'https://next-market.example';
+    runtime.RUNTIME_CONFIG = {
+      ...runtime.__RTX_RUNTIME_CONFIG__, API_HOST_EXT: oldExternal,
+      BROKER_ALLOWED_ORIGINS: `${oldExternal},${newExternal}`,
+    };
+    runtime.__RTX_RUNTIME_CONFIG__ = { ...runtime.RUNTIME_CONFIG, CONFIG_SOURCE: 'build' };
+    saveCredentials();
+    localStorage.setItem('market_api_url', oldExternal);
+    expect(ensureConfiguredWebSession()).toBe(true);
+    expect(getAccessToken()).toBe('scoped-access');
+    expect(getRefreshToken()).toBe('scoped-refresh');
+
+    runtime.RUNTIME_CONFIG = { ...runtime.RUNTIME_CONFIG, API_HOST_EXT: newExternal };
+    window.dispatchEvent(new Event('rtx5:broker-routing-changed'));
+    expect(credentialsAreBoundToDeployment()).toBe(false);
+    expect(getAccessToken()).toBeNull();
+    expect(getRefreshToken()).toBeNull();
   });
 
   it.each([

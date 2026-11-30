@@ -1,5 +1,9 @@
 # Changelog - Broker-Terminal-UI-TCP
 
+## [1.2.21] - 2026-11-30 (VERSION file; terminal UI)
+### Fixed
+- Saved logins: hardened storage (no passwords or tokens stored), fixed wrongly rejected passwords, one-time notice to re-enter the password after this update (all languages).
+
 ## [1.2.20] - 2026-11-27 (VERSION file; terminal UI)
 ### Fixed
 - **Web terminal drawing sync:** serialized per-account snapshot persistence off the request/WebSocket path with newest-revision ordering, explicit retry handling without a drop window, and canonical account keys matching the existing storage layout; eliminated subscriber-close panics (`sendCh` closed-channel races) and closed stalled WebSocket writers immediately on write errors.

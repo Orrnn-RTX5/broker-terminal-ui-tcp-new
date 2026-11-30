@@ -48,6 +48,7 @@ import {
   encodeBinaryOrderWsModeBFrame,
   ensureBinaryOrderWebSocket,
   getActiveBinaryTcpOrderCount,
+  getBinaryOrderRawFrameTransport,
   sendBinaryTcpOrder,
   syncBinaryOrderAuthToken,
   type BinaryTcpOrderParams,
@@ -73,19 +74,24 @@ import {
   decodeDealingSyncFrame,
   decodeReqExtrasBlock,
   decodeRequoteActionFrame,
+  encodeDealingSyncFrame,
   encodeDealingSyncRespFrame,
   encodeOrderRespFrame,
+  encodeRequoteActionFrame,
+  WIRE_ACTION_REQUOTE_DECLINE,
 } from './binaryDealingCodec';
 import { registerDealingSweepDecline } from './dealingEvents';
 import {
   DEALING_SYNC_MIN_INTERVAL_MS,
   WS_FAST_ORDER_WITH_DEALING_CAPS_SIZE,
+  createDealingRequoteFrameSender,
   createDealingSweepDeclineTransport,
   ingestBinaryOrderRespForDealingIfPresent,
   installDealingOrderClientHooks,
   resetDealingSyncProbeState,
   sendDealingRequoteFrame,
   sendDealingSyncProbe,
+  sendRawBinaryOrderFrameWithTransport,
   sendRequoteAccept,
   sendRequoteDecline,
 } from './dealingOrderClient';
@@ -282,6 +288,56 @@ describe('dealingOrderClient (0x16 capability, 0x39 dealing replies, Actions 9/1
     };
     setDealingServerAdvertised(true);
   }
+
+  it('sends a native raw intent only under its captured credential generation', async () => {
+    enableDealingGateForTest();
+    let generation = 1;
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    globalThis.fetch = fetchMock;
+    const transport = {
+      ...getBinaryOrderRawFrameTransport(),
+      getAccessToken: () => 'current-test-token',
+      getRouteGeneration: () => '1',
+      getCredentialGeneration: () => generation,
+      getHttpHeaders: () => ({ 'X-RTX5-Route-Generation': '1' }),
+    };
+    const frame = encodeDealingSyncFrame({ accountLogin: 123, authToken: 'current-test-token' });
+    const captured = transport.getCredentialGeneration();
+    await sendRawBinaryOrderFrameWithTransport(transport, frame, { keepalive: true }, captured);
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(frame.buffer);
+    await expect(sendRawBinaryOrderFrameWithTransport(transport, frame, { keepalive: true }))
+      .rejects.toMatchObject({ code: 'BROKER_MISMATCH' });
+
+    generation += 1;
+    await expect(sendRawBinaryOrderFrameWithTransport(transport, frame, { keepalive: true }, captured))
+      .rejects.toMatchObject({ code: 'BROKER_MISMATCH' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the native requote intent buffer directly and rejects a stale generation', async () => {
+    enableDealingGateForTest();
+    const token = 'current-test-token';
+    let generation = 1;
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    globalThis.fetch = fetchMock;
+    const sender = createDealingRequoteFrameSender({
+      ...getBinaryOrderRawFrameTransport(),
+      getAccessToken: () => token,
+      getRouteGeneration: () => '1',
+      getCredentialGeneration: () => generation,
+      getHttpHeaders: () => ({ 'X-RTX5-Route-Generation': '1' }),
+    }, { keepalive: true });
+    const meta = { action: WIRE_ACTION_REQUOTE_DECLINE, requestId: REQ_UUID, requoteId: RQ_UUID,
+      accountLogin: 123, symbol: 'EURUSD', price: 0 } as const;
+    const frame = encodeRequoteActionFrame({ ...meta, side: 1, volume: 1, authToken: token });
+    const captured = sender.captureCredentialGeneration?.(token);
+
+    await sender(frame, meta, captured);
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(frame.buffer);
+    generation += 1;
+    await expect(sender(frame, meta, captured)).rejects.toMatchObject({ code: 'BROKER_MISMATCH' });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
 
   it('sends 132B byte-identical pre-dealing frames when gate is off, and appends TLV 0x16 across WS/HTTP only when gate is open', async () => {
     const cases: Array<{ name: string; params: BinaryTcpOrderParamsWithOptionalReason }> = [

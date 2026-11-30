@@ -203,6 +203,7 @@ export function updateDynamicUrls(): void {
   MARKET_WS_FEED_URL = buildBrokerWsFeedUri();
   FIX_API_URL = getRuntimeFixApiBase();
   API_ENDPOINTS = buildApiEndpoints();
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('rtx5:broker-routing-changed'));
 }
 
 const getApiBase = (): string => API_BASE_URL;

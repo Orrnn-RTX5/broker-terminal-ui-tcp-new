@@ -84,22 +84,30 @@ export const getRuntimeDiscoveryBaseUrl = (_fallback = '') => {
   const config = getRuntimeBrokerConfiguration();
   return config.valid || isDesktopBackendTarget() ? config.discoveryBaseUrl : '';
 };
+const parseConfiguredEndpoint = (value) => {
+  let url = new URL(value, typeof window !== 'undefined' ? window.location.origin : undefined);
+  if (import.meta.env.DEV && isLocalPage() && url.origin === window.location.origin && /^\/__broker_api\//.test(url.pathname)) {
+    const encodedOrigin = url.pathname.slice('/__broker_api/'.length).split('/')[0];
+    url = new URL(decodeURIComponent(encodedOrigin));
+  }
+  return url;
+};
 export const isConfiguredBrokerEndpoint = (value, kind = 'http') => {
   if (!value) return false;
   try {
-    let url = new URL(value, typeof window !== 'undefined' ? window.location.origin : undefined);
-    if (import.meta.env.DEV && isLocalPage() && url.origin === window.location.origin && /^\/__broker_api\//.test(url.pathname)) {
-      const encodedOrigin = url.pathname.slice('/__broker_api/'.length).split('/')[0];
-      url = new URL(decodeURIComponent(encodedOrigin));
-    }
+    const url = parseConfiguredEndpoint(value);
+    const ws = kind === 'ws' || kind === 'credential-ws';
     if (url.username || url.password) return false;
-    if (isDesktopBackendTarget()) return (kind === 'ws' ? ['ws:', 'wss:'] : ['http:', 'https:']).includes(url.protocol);
+    if (isDesktopBackendTarget()) return (ws ? ['ws:', 'wss:'] : ['http:', 'https:']).includes(url.protocol);
     const config = getRuntimeBrokerConfiguration();
     if (!config.valid) return false;
-    const origin = kind === 'ws' ? url.origin.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:') : url.origin;
+    const origin = ws ? url.origin.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:') : url.origin;
     const localAllowed = Boolean(import.meta.env.DEV && isLocalPage());
-    const protocols = kind === 'ws' ? (localAllowed ? ['wss:', 'ws:'] : ['wss:']) : (localAllowed ? ['https:', 'http:'] : ['https:']);
-    return protocols.includes(url.protocol) && config.allowedOrigins.includes(origin);
+    const protocols = ws ? (localAllowed ? ['wss:', 'ws:'] : ['wss:']) : (localAllowed ? ['https:', 'http:'] : ['https:']);
+    if (!protocols.includes(url.protocol)) return false;
+    if (kind === 'credential-http') return origin === config.apiHost || origin === config.apiHostExt;
+    if (kind === 'credential-ws') return url.origin === config.wsHost;
+    return config.allowedOrigins.includes(origin);
   } catch { return false; }
 };
 const normalizeHttpUrl = (value, protocol = 'https') => {

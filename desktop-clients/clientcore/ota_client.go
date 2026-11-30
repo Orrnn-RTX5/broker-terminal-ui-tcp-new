@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -67,6 +68,7 @@ type clientOTAEngine struct {
 	upToDate        bool
 	uiReloadReady   bool
 	exeRestartReady bool
+	restartStarted  bool
 	lastCheckedUnix int64
 	lastError       string
 	checkMu         sync.Mutex
@@ -380,15 +382,17 @@ func (c *DesktopClient) checkAndApplyOTA() error {
 			st, _, exeBytes, dlErr := sess.RoundTripRPC("ota", http.MethodGet, "/ota/files/"+art.ExeFile, nil, nil, 120*time.Second)
 			if dlErr == nil && st == http.StatusOK {
 				if verr := rtx5tcp.VerifyOTAFileBytes(exeBytes, art.ExeSHA256, art.ExeSize); verr == nil {
-					if serr := atomicSwapRunningWindowsExe(c.ota.exePath, exeBytes, art.ExeSHA256); serr == nil {
-						c.ota.mu.Lock()
-						c.ota.activeExeSHA = strings.ToLower(art.ExeSHA256)
-						c.ota.exeRestartReady = true
-						c.ota.mu.Unlock()
-						log.Printf("[OTA-EXE] Applied Ed25519-signed binary update for %s (%s) — ready for 1-click restart!", art.ExeFile, shortHash(art.ExeSHA256))
-					} else {
-						log.Printf("[OTA-EXE] Binary swap skipped (%v)", serr)
+					c.ota.mu.Lock()
+					if !c.ota.restartStarted {
+						if serr := atomicSwapRunningWindowsExe(c.ota.exePath, exeBytes, art.ExeSHA256); serr == nil {
+							c.ota.activeExeSHA = strings.ToLower(art.ExeSHA256)
+							c.ota.exeRestartReady = true
+							log.Printf("[OTA-EXE] Applied Ed25519-signed binary update for %s (%s) — ready for 1-click restart!", art.ExeFile, shortHash(art.ExeSHA256))
+						} else {
+							log.Printf("[OTA-EXE] Binary swap skipped (%v)", serr)
+						}
 					}
+					c.ota.mu.Unlock()
 				}
 			}
 		}
@@ -507,25 +511,61 @@ func sanitizeToken(s string) string {
 	return b.String()
 }
 
-func (c *DesktopClient) restartIntoUpdatedExe() error {
+func (c *DesktopClient) restartIntoUpdatedExe() (bool, error) {
 	if c.ota == nil || c.ota.exePath == "" {
-		return errors.New("executable path unavailable")
+		return false, errors.New("executable path unavailable")
 	}
-	cmd := exec.Command(c.ota.exePath, os.Args[1:]...)
-	cmd.Dir = c.ota.exeDir
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() {
-		time.Sleep(150 * time.Millisecond)
-		c.mu.RLock()
-		ui := c.uiCmd
-		c.mu.RUnlock()
-		if ui != nil && ui.Process != nil {
-			_ = ui.Process.Kill()
+	return c.ota.startReplacement(func() error {
+		created, err := currentHandoffProcessCreation()
+		if err != nil {
+			return err
 		}
-		os.Exit(0)
-	}()
-	return nil
+		cmd := exec.Command(c.ota.exePath, handoffArgs(flag.CommandLine, os.Args[1:], os.Getpid(), created, c.localPort)...)
+		cmd.Dir = c.ota.exeDir
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		log.Printf("[ota] updated executable started (pid %d); handing over the fixed local bridge", cmd.Process.Pid)
+		_ = cmd.Process.Release()
+		return nil
+	})
 }
 
+func (ota *clientOTAEngine) startReplacement(start func() error) (bool, error) {
+	ota.mu.Lock()
+	defer ota.mu.Unlock()
+	if ota.restartStarted {
+		return false, nil
+	}
+	if !ota.exeRestartReady {
+		return false, errors.New("no executable update is ready")
+	}
+	if err := start(); err != nil {
+		return false, err
+	}
+	ota.restartStarted = true
+	ota.exeRestartReady = false
+	return true, nil
+}
+
+func (c *DesktopClient) acknowledgeOTARestart(w http.ResponseWriter, restart func() (bool, error)) {
+	started, err := restart()
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "No executable update could be restarted."})
+		return
+	}
+	if !started || c.requestShutdown == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	defer c.requestShutdown()
+	controller := http.NewResponseController(w)
+	if err := controller.SetWriteDeadline(time.Now().Add(restartAckTimeout)); err != nil {
+		// An unsupported writer cannot guarantee a bounded acknowledgement.
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if err := controller.Flush(); err != nil {
+		log.Printf("[ota] Could not flush restart acknowledgement: %v", err)
+	}
+}

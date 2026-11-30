@@ -26,7 +26,8 @@ import type { NormalizedMarketStatus } from '../../utils/marketStatus';
 import { RTX5_API_URL, normalizeBrokerServerUrl, normalizeServerUrl, toLocalDevProxyUrl } from '../../config/api';
 import { useDraggableSheet } from '../../hooks/useDraggableSheet';
 import { getAccessToken } from '../../services/brokerSession';
-import { isConfiguredBrokerEndpoint } from '../../config/backendTarget.js';
+import { forgetAllSavedLogins } from '../../services/savedLogins';
+import { brokerBearerHeaders } from '../../api/brokerRequestGuard';
 import { getActiveChartCommandTarget, getPanelIdFromChartContextId } from '../../services/chartCommandTarget';
 import { getActiveChartSourceId, subscribeActiveChartSource } from '../../services/activeChartSource';
 import { getDockPanelChartType, findChartPanel } from '../../services/chartTypeCommand';
@@ -773,18 +774,27 @@ const MainToolbar = ({
         // Fire-and-forget the backend logout API (don't wait)
         const logoutBase = getLogoutBase().replace(/\/$/, '');
         const token = getAccessToken();
-        if (token && isConfiguredBrokerEndpoint(`${logoutBase}/api/logout`)) fetch(toLocalDevProxyUrl(`${logoutBase}/api/logout`), {
-            method: 'POST',
-            redirect: 'error',
-            headers: {
-                'accept': '*/*',
-                'Authorization': `Bearer ${token}`,
-            },
-        }).catch(() => { /* ignore */ });
+        if (token) {
+            const url = toLocalDevProxyUrl(`${logoutBase}/api/logout`);
+            try {
+                void fetch(url, {
+                    method: 'POST',
+                    redirect: 'error',
+                    headers: { accept: '*/*', ...brokerBearerHeaders(url, token) },
+                }).catch(() => undefined);
+            } catch { /* Local logout also runs when the broker is unavailable. */ }
+        }
 
         // Keep the current document alive. App owns the central cleanup and
         // AppShell swaps the authenticated graph for the already-warm login UI.
         window.dispatchEvent(new CustomEvent('rtx:logout'));
+    };
+
+    const handleLogoutAll = () => {
+        void forgetAllSavedLogins().catch(() => {
+            window.alert(tr('Unable to remove saved passwords.'));
+        });
+        handleLogout();
     };
 
     const menuBar = (
@@ -803,6 +813,7 @@ const MainToolbar = ({
             onSetAdvancedFontSize={(fontSize) => updateAdvancedOptions({ fontSize })}
             onSetFocusChart={(focusChart) => updateAdvancedOptions({ focusChart })}
             onLogout={isAuthenticated ? handleLogout : undefined}
+            onLogoutAll={isAuthenticated ? handleLogoutAll : undefined}
         />
     );
 

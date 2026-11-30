@@ -134,6 +134,36 @@ describe('binaryTcpOrderClient fast-endpoint fallback & HTTP retry', () => {
     expect(createdUrls[1]).not.toContain('18404');
   });
 
+  it('rejects a retried order carrying the previous native broker token before any transport send', async () => {
+    const readGeneration = vi.fn(() => '12345678901234567890');
+    vi.stubGlobal('__RTX5_RUNTIME_CONFIG__', {
+      BROKER_ID: 'selected-broker',
+      TCP_SERVER_ADDR: '127.0.0.1:8111',
+      get TCP_ROUTE_GENERATION() { return readGeneration(); },
+    });
+    window.dispatchEvent(new Event('rtx5:native-route-acknowledged'));
+    readGeneration.mockClear();
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock;
+
+    try {
+      await expect(sendBinaryTcpOrder({
+        action: BINARY_ORDER_ACTION_PLACE_MARKET,
+        accountLogin: 5058375,
+        symbol: 'EURUSD',
+        side: 'BUY',
+        volume: 0.1,
+        authToken: 'previous-broker-token',
+      })).rejects.toMatchObject({ code: 'BROKER_MISMATCH', retryable: false });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(readGeneration).not.toHaveBeenCalled();
+      expect(getActiveBinaryTcpOrderCount()).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+      window.dispatchEvent(new Event('rtx5:native-route-acknowledged'));
+    }
+  });
+
   it('retries HTTP order on fixed origin BINARY_ORDER_ENDPOINT when fast-port HTTP fetch throws network error', async () => {
     class ClosedWebSocket {
       readyState = 3;

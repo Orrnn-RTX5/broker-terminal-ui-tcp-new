@@ -326,6 +326,9 @@ function loadOrderClientWithRawMetaEnv(
     if (specifier === './brokerSession') {
       return { getAccessToken: () => FIXED_TOKEN, onSessionChange: () => () => {} };
     }
+    if (specifier === './desktopBrokerRouting') {
+      return { desktopPipelineSuspended: () => false, desktopRouteGeneration: '' };
+    }
     if (specifier === './dealing/dealingRuntimeHooks') {
       return dealingHooks;
     }

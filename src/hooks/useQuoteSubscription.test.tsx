@@ -22,7 +22,8 @@ vi.mock('../services/quoteSocketManager', () => ({
   getQuoteSocketManager: vi.fn(() => managerMock),
 }));
 
-vi.mock('../services/brokerSession', () => ({
+vi.mock('../services/brokerSession', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/brokerSession')>(),
   getAccessToken: vi.fn(() => brokerSessionMock.token),
   getServerUrl: vi.fn(() => brokerSessionMock.serverUrl),
   onSessionChange: vi.fn((cb) => {

@@ -157,13 +157,13 @@ describe('AppShell startup boundary', () => {
   it('opens configured web markets after discarding a previous broker session', async () => {
     vi.stubGlobal('electron', undefined);
     runtimeWindow.__RTX_RUNTIME_CONFIG__ = {
-      BACKEND_TARGET: 'web', BROKER_ID: 'achiever-financials',
-      API_HOST: 'https://service.achieverfinancials.com',
-      WS_HOST: 'wss://service.achieverfinancials.com',
-      DEFAULT_MT5_SERVER: 'Achiever-Live',
+      BACKEND_TARGET: 'web', BROKER_ID: 'example-broker',
+      API_HOST: 'https://service.example.test',
+      WS_HOST: 'wss://service.example.test',
+      DEFAULT_MT5_SERVER: 'Example-Live',
     };
     localStorage.setItem('broker_id', 'TEST');
-    localStorage.setItem('server_url', 'https://fxtrustbrokerbackend.orrnn.com');
+    localStorage.setItem('server_url', 'https://previous.example.test');
     localStorage.setItem('rtx_last_login', '200002');
     localStorage.setItem('auth_token', 'previous-broker-token');
     localStorage.setItem('token_expires_at', new Date(Date.now() + 60_000).toISOString());
@@ -173,21 +173,23 @@ describe('AppShell startup boundary', () => {
     expect(shellMocks.terminalRender).toHaveBeenCalledTimes(1);
     expect(shellMocks.terminalRender).toHaveBeenCalledWith(null);
     expect(localStorage.getItem('auth_token')).toBeNull();
-    expect(localStorage.getItem('rtx_last_login')).toBeNull();
-    expect(localStorage.getItem('broker_id')).toBe('achiever-financials');
-    expect(localStorage.getItem('server_url')).toBe('https://service.achieverfinancials.com');
+    // The remembered login survives a broker change (MT5 behaviour); only the tokens belong to the old broker.
+    expect(localStorage.getItem('rtx_last_login')).toBe('200002');
+    expect(localStorage.getItem('broker_id')).toBe('example-broker');
+    expect(localStorage.getItem('server_url')).toBe('https://service.example.test');
   });
 
   it('restores a matching configured broker session on reload', async () => {
     vi.stubGlobal('electron', undefined);
     runtimeWindow.__RTX_RUNTIME_CONFIG__ = {
-      BACKEND_TARGET: 'web', BROKER_ID: 'achiever-financials',
-      API_HOST: 'https://service.achieverfinancials.com',
-      WS_HOST: 'wss://service.achieverfinancials.com',
-      DEFAULT_MT5_SERVER: 'Achiever-Live',
+      BACKEND_TARGET: 'web', BROKER_ID: 'example-broker',
+      API_HOST: 'https://service.example.test',
+      WS_HOST: 'wss://service.example.test',
+      DEFAULT_MT5_SERVER: 'Example-Live',
     };
-    localStorage.setItem('broker_id', 'achiever-financials');
-    localStorage.setItem('server_url', 'https://service.achieverfinancials.com');
+    localStorage.setItem('broker_id', 'example-broker');
+    localStorage.setItem('server_url', 'https://service.example.test');
+    localStorage.setItem('market_api_url', 'https://service.example.test');
     localStorage.setItem('rtx_last_login', '200002');
     localStorage.setItem('auth_token', 'matching-broker-token');
     localStorage.setItem('token_expires_at', new Date(Date.now() + 60_000).toISOString());

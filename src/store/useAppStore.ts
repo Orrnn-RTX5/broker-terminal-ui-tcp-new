@@ -3,7 +3,7 @@
  * Centralized state for trading application
  */
 
-import { create } from 'zustand';
+import { create, type Mutate, type StoreApi, type UseBoundStore } from 'zustand';
 import { clearLiveQuotes, invalidateLiveQuote, pruneLiveQuotes } from '../services/liveQuotes';
 import { pickAccountDisplayName } from '../utils/accountDisplayName';
 import type { TradingAccountType } from '../services/tradingAccountType';
@@ -22,9 +22,10 @@ import {
 import {
   clearCachedAccountSessions,
   forgetAccountSession,
-  invalidateAccountSessionToken,
   rememberAccountSession,
 } from '../services/accountSessionCache';
+import { forgetSavedLoginsForBroker } from '../services/savedLogins';
+import { SAVED_ACCOUNTS_STORAGE_KEY } from '../services/savedAccountBookmarks';
 import {
   areCanonicalUpstreamTicksEqual,
   coalesceFreshestTickEntries,
@@ -442,7 +443,7 @@ interface AppState {
   mergeTrades: (trades: Trade[], options?: MergeTradeHistoryOptions) => boolean;
   setAccount: (account: Account | null) => void;
   addSavedAccount: (account: SavedAccount) => void;
-  removeSavedAccount: (login: number, server?: string, identity?: Pick<SavedAccount, 'brokerId' | 'serverUrl'>) => void;
+  removeSavedAccount: (login: number, server?: string, identity?: Pick<SavedAccount, 'brokerId' | 'serverUrl'>) => Promise<'removed' | 'bookmark-only' | undefined>;
   setActiveAccount: (login: number) => void;
   setChartMaximized: (isMaximized: boolean) => void;
   setChartType: (type: 'candlestick' | 'line' | 'area') => void;
@@ -547,7 +548,7 @@ const sanitizeSavedAccounts = (accounts: unknown): SavedAccount[] => {
     .filter((account): account is SavedAccount => account !== null);
 };
 
-export const SAVED_ACCOUNTS_STORAGE_KEY = 'rtx_saved_accounts_v1';
+export { SAVED_ACCOUNTS_STORAGE_KEY } from '../services/savedAccountBookmarks';
 
 const readSavedAccounts = (): SavedAccount[] | null => {
   if (typeof window === 'undefined') return null;
@@ -971,9 +972,14 @@ export const mergeTradeHistory = (
   return { trades: unchanged ? existing : merged, needsFullRead };
 };
 
-export const useAppStore = create<AppState>()(
+type AppStore = UseBoundStore<Mutate<StoreApi<AppState>, [
+  ['zustand/devtools', never],
+  ['zustand/persist', Partial<AppState>],
+]>>;
+
+export const useAppStore: AppStore = create<AppState>()(
   devtools(
-    persist(
+    persist<AppState, [['zustand/devtools', never]], [], Partial<AppState>>(
       (set) => ({
         ...initialState,
         savedAccounts: readSavedAccounts() ?? [],
@@ -1030,15 +1036,17 @@ export const useAppStore = create<AppState>()(
               } : {}),
             };
           });
+          if (isAuth && accountId && authToken && typeof window !== 'undefined') {
+            sessionStorage.removeItem('account_login');
+            localStorage.setItem('account_login', accountId);
+          }
           commitBrokerAccountSessionScope(nextSessionScope);
           if (isAuth && accountId && authToken) {
             rememberAccountSession({
               brokerId: nextSessionScope.brokerId,
               serverUrl: nextSessionScope.serverUrl,
               login: accountId,
-              authToken,
-              refreshToken: refreshToken || undefined,
-              expiresAt: expiresAt || undefined,
+              expiresAt,
             });
           }
           if (sessionChangeReason && sessionChangeReason !== 'token_rotation') clearLiveQuotes();
@@ -1069,9 +1077,7 @@ export const useAppStore = create<AppState>()(
               brokerId: committedScope.brokerId,
               serverUrl: committedScope.serverUrl,
               login: currentState.accountId,
-              authToken,
-              refreshToken: refreshToken !== undefined ? refreshToken : currentState.refreshToken,
-              expiresAt: expiresAt !== undefined ? expiresAt : currentState.tokenExpiresAt,
+              expiresAt: currentState.tokenExpiresAt,
             });
           }
           // FIX: Token refresh must rotate every socket, not only notify API
@@ -1098,6 +1104,7 @@ export const useAppStore = create<AppState>()(
         },
 
         clearAuth: () => {
+          clearCachedAccountSessions();
           if (typeof window !== 'undefined') {
             localStorage.removeItem('auth_token');
             localStorage.removeItem('refresh_token');
@@ -1105,6 +1112,8 @@ export const useAppStore = create<AppState>()(
             sessionStorage.removeItem('auth_token');
             sessionStorage.removeItem('refresh_token');
             sessionStorage.removeItem('token_expires_at');
+            localStorage.removeItem('account_login');
+            sessionStorage.removeItem('account_login');
           }
           clearLiveQuotes();
           set({ isAuthenticated: false, accountId: null, authToken: null, refreshToken: null, tokenExpiresAt: null });
@@ -1116,19 +1125,7 @@ export const useAppStore = create<AppState>()(
         },
 
         logout: () => {
-          const currentState = useAppStore.getState();
-          const currentScope = getCommittedBrokerAccountSessionScope();
-          const logoutLogin = currentState.accountId
-            || (typeof window !== 'undefined'
-              ? (localStorage.getItem('rtx_last_login') || localStorage.getItem('rtx_saved_username'))
-              : null);
-          if (logoutLogin) {
-            invalidateAccountSessionToken({
-              brokerId: currentScope.brokerId || (typeof window !== 'undefined' ? (localStorage.getItem('broker_id') || localStorage.getItem('rtx_broker_id')) : ''),
-              serverUrl: currentScope.serverUrl || (typeof window !== 'undefined' ? (localStorage.getItem('server_url') || localStorage.getItem('backend_url')) : ''),
-              login: logoutLogin,
-            });
-          }
+          clearCachedAccountSessions();
           // Clear local storage items related to auth session only
           if (typeof window !== 'undefined') {
             localStorage.removeItem('auth_token');
@@ -1137,9 +1134,13 @@ export const useAppStore = create<AppState>()(
             sessionStorage.removeItem('auth_token');
             sessionStorage.removeItem('refresh_token');
             sessionStorage.removeItem('token_expires_at');
+            localStorage.removeItem('account_login');
+            sessionStorage.removeItem('account_login');
             localStorage.removeItem('rtx_user');
-            localStorage.removeItem('rtx_last_login');
-            localStorage.removeItem('rtx_saved_username');
+            // Logout clears tokens only. The remembered login (rtx_saved_username, rtx_last_login)
+            // and the saved account list are kept for every kind of logout. Only the explicit
+            // "forget" control (removeSavedAccount) removes a saved account or its password.
+            // rtx_saved_password is a legacy plaintext credential and is never kept.
             localStorage.removeItem('rtx_saved_password');
             localStorage.removeItem('feed_broker_id');
             sessionStorage.removeItem('feed_broker_id');
@@ -1490,21 +1491,20 @@ export const useAppStore = create<AppState>()(
         addSavedAccount: (account) =>
           set((state) => ({ savedAccounts: upsertSavedAccount(state.savedAccounts, account) })),
 
-        removeSavedAccount: (login, server, identity) => {
-          const scope = getCommittedBrokerAccountSessionScope();
-          forgetAccountSession({
-            brokerId: identity?.brokerId || scope.brokerId,
-            serverUrl: identity?.serverUrl || scope.serverUrl,
-            login,
-          });
-          set((state) => ({
-            savedAccounts: state.savedAccounts.filter((a) => (
-              a.login !== login || (server !== undefined && a.server !== server)
-              || (identity !== undefined && (
-                a.brokerId !== identity.brokerId || a.serverUrl !== identity.serverUrl
-              ))
-            ))
-          }));
+        removeSavedAccount: async (login, server, identity) => {
+          const matches = (account: SavedAccount) => account.login === login
+            && (server === undefined || account.server === server)
+            && (identity === undefined || (account.brokerId === identity.brokerId && account.serverUrl === identity.serverUrl));
+          const accounts = useAppStore.getState().savedAccounts.filter(matches);
+          if (accounts.length === 0) return;
+          if (accounts.length !== 1) throw new Error('Select one saved account to remove.');
+          const { brokerId } = accounts[0];
+          if (brokerId) {
+            await forgetSavedLoginsForBroker(brokerId, String(login));
+            forgetAccountSession({ brokerId, login });
+          }
+          set(state => ({ savedAccounts: state.savedAccounts.filter(account => !matches(account)) }));
+          return brokerId ? 'removed' : 'bookmark-only';
         },
 
         setActiveAccount: (login) => {

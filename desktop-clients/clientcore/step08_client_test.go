@@ -345,8 +345,8 @@ func TestDesktopServeHTTP_BinaryStreamAndBinaryOrderWS_ZeroRegression(t *testing
 		h := startWSOrderTestHarness(t)
 		defer h.cleanup()
 
-		wsURL := strings.Replace(h.localURL, "http://", "ws://", 1) + "/__rtx5_binary_order_ws"
-		wsConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		wsURL := strings.Replace(h.localURL, "http://", "ws://", 1) + "/__rtx5_binary_order_ws?route_generation=" + h.routeGeneration()
+		wsConn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Origin": []string{h.localURL}})
 		if err != nil {
 			t.Fatalf("dial /__rtx5_binary_order_ws failed: %v", err)
 		}

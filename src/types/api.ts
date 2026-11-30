@@ -89,6 +89,7 @@ export interface AuthTokenResponse extends AccountClassificationFields {
   feed_ws_url?: string;
   feed_status_url?: string;
   expires_at?: number | string;
+  expires_in?: number;
 }
 
 export interface ChangePasswordRequest {
@@ -114,6 +115,7 @@ export interface BrokerServer {
   market_api_url?: string;
   server_ip?: string;
   server_port?: number;
+  tcp_addr?: string;
   ws_url?: string;
   feed_url?: string;
   feed_ws_url?: string;
