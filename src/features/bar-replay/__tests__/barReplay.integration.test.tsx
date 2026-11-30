@@ -404,4 +404,60 @@ describe('Bar Replay end-to-end integration (mocked datafeed & chart)', () => {
     const avgStepMs = (performance.now() - startMs) / 100;
     expect(avgStepMs).toBeLessThan(16);
   });
+
+  it('allows panning during bar selection without cutting and cuts cleanly on click', async () => {
+    const fetcher = createMockFetcher(allM1Bars);
+    const { chart, series } = createMockChartAndSeries(allM1Bars);
+    const containerDiv = document.createElement('div');
+    Object.defineProperty(containerDiv, 'getBoundingClientRect', {
+      value: () => ({ left: 0, top: 0, width: 800, height: 400, right: 800, bottom: 400 }),
+    });
+    const chartRef = { current: chart };
+    const seriesRef = { current: series };
+    const containerRef = { current: containerDiv };
+
+    act(() => {
+      useReplayStore.getState().openReplay({
+        panelId: PANEL_ID,
+        symbol: 'EURUSD',
+        timeframe: 'M5',
+        chartType: 'candlestick',
+        accountScopeKey: ACCOUNT_SCOPE,
+        fetcher,
+      });
+    });
+
+    render(
+      <ChartBarReplayHost
+        panelId={PANEL_ID}
+        timeframe="M5"
+        chartRef={chartRef}
+        seriesRef={seriesRef}
+        containerRef={containerRef}
+        getCandlesForSelection={() => allM1Bars}
+      />,
+    );
+
+    expect(useReplayStore.getState().status).toBe('selecting');
+
+    // Drag/pan (> 5px movement) must NOT trigger a cut
+    act(() => {
+      containerDiv.dispatchEvent(new PointerEvent('pointerdown', { clientX: 200, clientY: 180, button: 0, pointerId: 1 }));
+      containerDiv.dispatchEvent(new PointerEvent('pointerup', { clientX: 260, clientY: 180, button: 0, pointerId: 1 }));
+    });
+    expect(useReplayStore.getState().status).toBe('selecting');
+
+    // Clean click (< 5px movement) cuts at the snapped bar
+    await act(async () => {
+      containerDiv.dispatchEvent(new PointerEvent('pointermove', { clientX: 250, clientY: 180, pointerId: 2 }));
+      containerDiv.dispatchEvent(new PointerEvent('pointerdown', { clientX: 250, clientY: 180, button: 0, pointerId: 2 }));
+      containerDiv.dispatchEvent(new PointerEvent('pointerup', { clientX: 251, clientY: 180, button: 0, pointerId: 2 }));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(useReplayStore.getState().status).toBe('paused');
+    });
+    expect(useReplayStore.getState().cursorSec).not.toBeNull();
+  });
 });

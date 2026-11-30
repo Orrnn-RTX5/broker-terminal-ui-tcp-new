@@ -33,6 +33,7 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
   const activePanelId = useReplayStore((state) => state.activePanelId);
   const status = useReplayStore((state) => state.status);
   const cursorSec = useReplayStore((state) => state.cursorSec);
+  const speed = useReplayStore((state) => state.speed);
   const replayTimeframe = useReplayStore((state) => state.timeframe);
   const dataRevision = useReplayStore((state) => state.dataRevision);
   const notice = useReplayStore((state) => state.notice);
@@ -96,6 +97,7 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
             status={status}
             cursorSec={cursorSec}
             timeframe={effectiveTimeframe}
+            speed={speed}
             notice={notice}
             isSimulatedTradingActive={tradingEnabled && status !== 'selecting'}
             onDismissNotice={dismissNotice}

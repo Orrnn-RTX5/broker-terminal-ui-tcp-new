@@ -3073,6 +3073,8 @@ useTradingChartInitialization({
     chartRef,
     seriesRef,
     volumeRef,
+    askPriceLineRef,
+    lastPriceLineRef,
     candlesRef,
     lastRenderedCandlesRef,
     currentCandleRef,
@@ -3186,11 +3188,26 @@ useTradingChartLiveCandleRuntime({
         && Number.isFinite(livePriceRef.current)
         && currentCandleRef.current !== null
         && livePriceBadgeRef.current?.style.display === 'block';
-      const text = hasCurrentPrice ? getChartCandleCountdownText(
-        getSynchronizedChartMarketNowMs(),
-        activeTimeframe,
-        brokerTimeOffsetSecRef.current,
-      ) : '';
+      let text = '';
+      if (hasCurrentPrice) {
+        if (liveMarketDataFrozenRef.current) {
+          const replayState = useReplayStore.getState();
+          const replayCursorSec = replayState.cursorSec;
+          if (replayCursorSec !== null && activeTimeframe !== 'M1') {
+            text = getChartCandleCountdownText(
+              replayCursorSec * 1000,
+              activeTimeframe,
+              brokerTimeOffsetSecRef.current,
+            );
+          }
+        } else {
+          text = getChartCandleCountdownText(
+            getSynchronizedChartMarketNowMs(),
+            activeTimeframe,
+            brokerTimeOffsetSecRef.current,
+          );
+        }
+      }
       countdown.textContent = text;
       countdown.style.display = text ? 'block' : 'none';
     };

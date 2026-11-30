@@ -1,10 +1,11 @@
 import { useEffect, useRef, type RefObject } from 'react';
-import type { IChartApi, ISeriesApi, SeriesType, Time } from 'lightweight-charts';
+import type { IChartApi, IPriceLine, ISeriesApi, SeriesType, Time } from 'lightweight-charts';
 import { onSessionChange } from '../../services/brokerSession';
 import type { IndicatorManager } from '../../services/indicatorManager';
 import type { ChartProperties } from '../../store/useChartSettingsStore';
 import type { Candle, ChartType, Timeframe } from '../../types/chart';
 import { formatChartSeriesData, getDisplayVolume, getVolumeBarColor, shouldShowVolumeForChartType } from '../../components/TradingChart.helpers';
+import { getTradingChartShiftRightOffset } from '../../utils/chartTimeFormat';
 import { isBarReplayEnabled } from './flags';
 import { useReplayStore } from './useReplayStore';
 
@@ -17,6 +18,8 @@ export interface UseChartBarReplayBindingOptions {
   chartRef: RefObject<IChartApi | null>;
   seriesRef: RefObject<ISeriesApi<SeriesType> | null>;
   volumeRef: RefObject<ISeriesApi<SeriesType> | null>;
+  askPriceLineRef?: RefObject<IPriceLine | null>;
+  lastPriceLineRef?: RefObject<IPriceLine | null>;
   candlesRef: RefObject<Candle[]>;
   lastRenderedCandlesRef: RefObject<Candle[]>;
   currentCandleRef: RefObject<Candle | null>;
@@ -64,6 +67,8 @@ export const useChartBarReplayBinding = (
     chartRef,
     seriesRef,
     volumeRef,
+    askPriceLineRef,
+    lastPriceLineRef,
     candlesRef,
     lastRenderedCandlesRef,
     currentCandleRef,
@@ -128,6 +133,25 @@ export const useChartBarReplayBinding = (
     const replayCandles = state.candles;
     const latest = state.latestCandle ?? replayCandles[replayCandles.length - 1] ?? null;
 
+    // Remove stale live ASK / LAST price lines during replay so faraway live prices
+    // never compress the historical replay Y-axis auto-scale.
+    if (askPriceLineRef?.current) {
+      try {
+        seriesRef.current.removePriceLine(askPriceLineRef.current);
+      } catch {
+        // Ignore already-removed price line.
+      }
+      askPriceLineRef.current = null;
+    }
+    if (lastPriceLineRef?.current) {
+      try {
+        seriesRef.current.removePriceLine(lastPriceLineRef.current);
+      } catch {
+        // Ignore already-removed price line.
+      }
+      lastPriceLineRef.current = null;
+    }
+
     if (state.lastUpdateIncremental && latest && lastRenderedCandlesRef.current.length > 0) {
       try {
         const settings = chartSettingsRef.current;
@@ -187,7 +211,20 @@ export const useChartBarReplayBinding = (
       finishLoadingAfterRender: true,
       reason: 'bar-replay',
     });
+
+    // Frame the cut/jumped replay edge comfortably with right-side breathing room & auto-scaled Y axis.
+    try {
+      seriesRef.current.priceScale().applyOptions({ autoScale: true });
+      const rightOffset = getTradingChartShiftRightOffset(
+        replayTimeframe ?? timeframe,
+        chartSettingsRef.current.chartShift,
+      );
+      chartRef.current.timeScale().scrollToPosition(Math.max(8, rightOffset), false);
+    } catch {
+      // Ignore disposed chart/timeScale.
+    }
   }, [
+    askPriceLineRef,
     candlesRef,
     chartRef,
     chartSettingsRef,
@@ -197,6 +234,7 @@ export const useChartBarReplayBinding = (
     dataRevision,
     isDisposedRef,
     isReplayDataFrozen,
+    lastPriceLineRef,
     lastRenderedCandlesRef,
     localIndicatorManager,
     panelId,

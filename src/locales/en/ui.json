@@ -2430,5 +2430,11 @@
   "Net P&L": "Net P&L",
   "Max Drawdown": "Max Drawdown",
   "Bar Replay exited because the symbol changed": "Bar Replay exited because the symbol changed",
-  "Start time is earlier than available data. Jumped to the first available bar.": "Start time is earlier than available data. Jumped to the first available bar."
+  "Start time is earlier than available data. Jumped to the first available bar.": "Start time is earlier than available data. Jumped to the first available bar.",
+  "Drag to reposition (double-click to reset)": "Drag to reposition (double-click to reset)",
+  "Paused": "Paused",
+  "Play": "Play",
+  "Pause": "Pause",
+  "Forward": "Forward",
+  "Resume replay playback": "Resume replay playback"
 }

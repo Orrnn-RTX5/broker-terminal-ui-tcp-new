@@ -8,6 +8,7 @@ export interface ReplayStatusBadgeProps {
   status: ReplayStatus;
   cursorSec: number | null;
   timeframe: Timeframe;
+  speed?: number;
   notice: ReplayNotice | null;
   isSimulatedTradingActive: boolean;
   onDismissNotice: () => void;
@@ -52,6 +53,7 @@ export const ReplayStatusBadge: React.FC<ReplayStatusBadgeProps> = ({
   status,
   cursorSec,
   timeframe,
+  speed,
   notice,
   isSimulatedTradingActive,
   onDismissNotice,
@@ -76,14 +78,15 @@ export const ReplayStatusBadge: React.FC<ReplayStatusBadgeProps> = ({
           data-testid="bar-replay-status-badge"
           role="status"
           aria-live="polite"
-          className="pointer-events-none absolute top-2 right-[68px] z-[28] flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs shadow-md select-none"
+          className="pointer-events-none absolute top-2 right-[76px] z-[28] flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs shadow-md select-none"
           style={{
-            backgroundColor: 'var(--ctx-bg, var(--bg-elevated))',
+            backgroundColor: 'color-mix(in srgb, var(--ctx-bg, var(--bg-elevated)) 92%, transparent)',
             borderColor:
               status === 'error'
                 ? 'var(--color-loss)'
                 : 'color-mix(in srgb, var(--drawing-tool-accent) 45%, var(--ctx-border, var(--border-secondary)))',
             color: 'var(--ctx-text, var(--text-primary))',
+            backdropFilter: 'blur(8px)',
           }}
         >
           {/* Primary REPLAY tag */}
@@ -102,6 +105,9 @@ export const ReplayStatusBadge: React.FC<ReplayStatusBadgeProps> = ({
               />
             )}
             <span>{tr('REPLAY')}</span>
+            {status === 'playing' && typeof speed === 'number' && Number.isFinite(speed) && (
+              <span className="tabular-nums opacity-90">{`${speed}x`}</span>
+            )}
           </span>
 
           {/* Status-specific state readout */}

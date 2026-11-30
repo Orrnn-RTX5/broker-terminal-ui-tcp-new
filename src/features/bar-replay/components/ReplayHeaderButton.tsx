@@ -1,6 +1,7 @@
 import React from 'react';
 import { Rewind } from 'lucide-react';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
+import { useReplayStore } from '../useReplayStore';
 
 export interface ReplayHeaderButtonProps {
   active: boolean;
@@ -22,23 +23,21 @@ export const ReplayHeaderButton: React.FC<ReplayHeaderButtonProps> = ({
   className = '',
 }) => {
   const tr = useUiTranslation();
+  const isPlaying = useReplayStore((state) => active && state.status === 'playing');
 
   const label = tr('Bar Replay');
   const tooltip = disabled && disabledTooltip ? tr(disabledTooltip) : label;
 
-  const baseStyle: DesktopAppRegionStyle = {
+  const buttonStyle: DesktopAppRegionStyle = {
     WebkitAppRegion: 'no-drag',
+    position: 'relative',
     ...(active
       ? {
           backgroundColor: 'color-mix(in srgb, var(--drawing-tool-accent) 16%, transparent)',
           borderColor: 'color-mix(in srgb, var(--drawing-tool-accent) 55%, transparent)',
           color: 'var(--drawing-tool-accent)',
         }
-      : {
-          backgroundColor: 'transparent',
-          borderColor: 'transparent',
-          color: disabled ? 'var(--text-tertiary)' : 'var(--text-secondary)',
-        }),
+      : undefined),
   };
 
   return (
@@ -47,6 +46,7 @@ export const ReplayHeaderButton: React.FC<ReplayHeaderButtonProps> = ({
       data-testid="bar-replay-header-button"
       aria-label={label}
       aria-pressed={active}
+      aria-disabled={disabled || undefined}
       disabled={disabled}
       title={tooltip}
       onClick={() => {
@@ -55,20 +55,22 @@ export const ReplayHeaderButton: React.FC<ReplayHeaderButtonProps> = ({
         }
       }}
       className={[
-        'inline-flex h-7 min-w-7 items-center justify-center rounded border px-1.5 transition-colors select-none',
-        'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--drawing-tool-accent)]',
-        disabled
-          ? 'cursor-not-allowed opacity-45'
-          : active
-            ? 'cursor-pointer'
-            : 'cursor-pointer hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]',
+        'rtx-toolbar-icon-button',
+        disabled ? 'cursor-not-allowed opacity-45' : '',
         className,
       ]
         .filter(Boolean)
         .join(' ')}
-      style={baseStyle}
+      style={buttonStyle}
     >
-      <Rewind size={15} strokeWidth={1.85} aria-hidden="true" />
+      <Rewind size={16} strokeWidth={1.75} aria-hidden="true" />
+      {isPlaying && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1 right-1 h-1.5 w-1.5 animate-pulse rounded-full"
+          style={{ backgroundColor: 'var(--drawing-tool-accent)' }}
+        />
+      )}
     </button>
   );
 };

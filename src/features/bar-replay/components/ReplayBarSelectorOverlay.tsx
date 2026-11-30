@@ -18,28 +18,35 @@ export interface ReplayBarSelectorOverlayProps {
 interface HoverBarState {
   x: number;
   timeSec: number;
+  plotWidth: number;
   containerWidth: number;
 }
 
+const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const SHORT_MONTHS = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
 ] as const;
+
+const CLICK_DRAG_THRESHOLD_PX = 5;
+const RIGHT_PRICE_SCALE_GUTTER_FALLBACK_PX = 64;
+const BOTTOM_TIME_SCALE_GUTTER_PX = 28;
 
 const pad2 = (value: number): string => String(value).padStart(2, '0');
 
 const formatSelectorTime = (timeSec: number, timeframe: Timeframe): string => {
   const date = new Date(timeSec * 1000);
   if (Number.isNaN(date.getTime())) return '';
+  const dow = SHORT_DAYS[date.getUTCDay()];
   const day = pad2(date.getUTCDate());
   const month = SHORT_MONTHS[date.getUTCMonth()];
   const yearShort = String(date.getUTCFullYear()).slice(-2);
   if (timeframe === 'D1' || timeframe === 'W1' || timeframe === 'MN') {
-    return `${day} ${month} '${yearShort}`;
+    return `${dow} ${day} ${month} '${yearShort}`;
   }
   const hours = pad2(date.getUTCHours());
   const minutes = pad2(date.getUTCMinutes());
-  return `${day} ${month} '${yearShort} ${hours}:${minutes}`;
+  return `${dow} ${day} ${month} '${yearShort} ${hours}:${minutes}`;
 };
 
 const toUnixSeconds = (rawTime: Time | null): number | null => {
@@ -58,13 +65,13 @@ const toUnixSeconds = (rawTime: Time | null): number | null => {
 };
 
 const findNearestCandleIndex = (candles: readonly Candle[], targetSec: number): number => {
-  const length = candles.length;
-  if (length === 0) return -1;
+  const count = candles.length;
+  if (count === 0) return -1;
   if (targetSec <= candles[0].time) return 0;
-  if (targetSec >= candles[length - 1].time) return length - 1;
+  if (targetSec >= candles[count - 1].time) return count - 1;
 
   let lo = 0;
-  let hi = length - 1;
+  let hi = count - 1;
   while (lo <= hi) {
     const mid = (lo + hi) >>> 1;
     const midTime = candles[mid].time;
@@ -75,14 +82,20 @@ const findNearestCandleIndex = (candles: readonly Candle[], targetSec: number): 
       hi = mid - 1;
     }
   }
-
   const leftIdx = Math.max(0, hi);
-  const rightIdx = Math.min(length - 1, lo);
+  const rightIdx = Math.min(count - 1, lo);
   return Math.abs(candles[leftIdx].time - targetSec) <= Math.abs(candles[rightIdx].time - targetSec)
     ? leftIdx
     : rightIdx;
 };
 
+/**
+ * Interactive Bar Replay start-point selector overlay.
+ *
+ * Uses `pointer-events: none` on the visual layer while listening directly on the
+ * chart container so traders can freely pan left/right and mouse-wheel zoom to find
+ * any historical candle — a clean click (< 5px pointer travel) cuts at that bar.
+ */
 const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayProps, 'active'>> = ({
   chart,
   containerRef,
@@ -92,15 +105,23 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
   onCancel,
 }) => {
   const tr = useUiTranslation();
-  const overlayRef = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<HoverBarState | null>(null);
+  const hoverRef = useRef<HoverBarState | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const pendingClientXRef = useRef<number | null>(null);
+  const pointerDownRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+
+  useEffect(() => {
+    hoverRef.current = hover;
+  }, [hover]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      onCancel();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+      }
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => {
@@ -110,13 +131,30 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
 
   const resolveBarAtClientX = useCallback(
     (clientX: number): HoverBarState | null => {
-      if (candles.length === 0) return null;
-      const targetEl = containerRef.current ?? overlayRef.current;
-      const rect = targetEl?.getBoundingClientRect();
-      const left = rect ? rect.left : 0;
-      const width = rect ? rect.width : 0;
-      const rawLocalX = clientX - left;
-      const localX = width > 0 ? Math.max(0, Math.min(width, rawLocalX)) : Math.max(0, rawLocalX);
+      const container = containerRef.current;
+      if (!container || candles.length === 0) return null;
+
+      const rect = container.getBoundingClientRect();
+      const containerWidth = rect.width;
+      let plotWidth = containerWidth;
+      if (chart) {
+        try {
+          const tsWidth = chart.timeScale().width();
+          if (typeof tsWidth === 'number' && Number.isFinite(tsWidth) && tsWidth > 0) {
+            plotWidth = Math.min(containerWidth, tsWidth);
+          } else {
+            plotWidth = Math.max(0, containerWidth - RIGHT_PRICE_SCALE_GUTTER_FALLBACK_PX);
+          }
+        } catch {
+          plotWidth = Math.max(0, containerWidth - RIGHT_PRICE_SCALE_GUTTER_FALLBACK_PX);
+        }
+      }
+
+      const rawLocalX = clientX - rect.left;
+      if (rawLocalX < 0 || (plotWidth > 0 && rawLocalX > plotWidth)) {
+        return null;
+      }
+      const localX = Math.max(0, Math.min(plotWidth, rawLocalX));
 
       let candleIndex = -1;
       let snappedX: number | null = null;
@@ -149,13 +187,13 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
             }
           }
         } catch {
-          // Chart instance may be disposed during rapid teardown; fall through safely.
+          // Chart may be disposing; fall through safely.
         }
       }
 
       if (candleIndex < 0) {
-        if (width > 0) {
-          const ratio = Math.max(0, Math.min(1, localX / width));
+        if (plotWidth > 0) {
+          const ratio = Math.max(0, Math.min(1, localX / plotWidth));
           candleIndex = Math.round(ratio * (candles.length - 1));
         } else {
           candleIndex = candles.length - 1;
@@ -166,82 +204,120 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
       if (!candle) return null;
 
       const resolvedX = snappedX !== null ? snappedX : localX;
-      const clampedX = width > 0 ? Math.max(0, Math.min(width, resolvedX)) : Math.max(0, resolvedX);
+      const clampedX = plotWidth > 0 ? Math.max(0, Math.min(plotWidth, resolvedX)) : Math.max(0, resolvedX);
 
       return {
         x: clampedX,
         timeSec: candle.time,
-        containerWidth: width,
+        plotWidth,
+        containerWidth,
       };
     },
     [candles, chart, containerRef],
   );
 
-  const handlePointerMove = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      event.stopPropagation();
-      const next = resolveBarAtClientX(event.clientX);
-      setHover(next);
-    },
-    [resolveBarAtClientX],
-  );
+  // Bind non-blocking pointer listeners on the chart container so pan & wheel-zoom stay native!
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
 
-  const handlePointerDown = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.pointerType === 'mouse' && event.button !== 0) {
-        return;
+    const prevCursor = container.style.cursor;
+    container.style.cursor = 'crosshair';
+
+    const flushHover = () => {
+      rafRef.current = null;
+      if (pendingClientXRef.current === null) return;
+      const next = resolveBarAtClientX(pendingClientXRef.current);
+      setHover(next);
+    };
+
+    const handlePointerMove = (event: PointerEvent) => {
+      pendingClientXRef.current = event.clientX;
+      if (rafRef.current === null && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        rafRef.current = window.requestAnimationFrame(flushHover);
+      } else if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+        flushHover();
       }
-      const snapped = resolveBarAtClientX(event.clientX) ?? hover;
+    };
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      const rect = container.getBoundingClientRect();
+      const localY = event.clientY - rect.top;
+      if (rect.height > BOTTOM_TIME_SCALE_GUTTER_PX && localY > rect.height - BOTTOM_TIME_SCALE_GUTTER_PX) {
+        return; // Allow dragging bottom time axis to scale without selecting a bar.
+      }
+      pointerDownRef.current = {
+        x: event.clientX,
+        y: event.clientY,
+        pointerId: event.pointerId,
+      };
+    };
+
+    const handlePointerUp = (event: PointerEvent) => {
+      const start = pointerDownRef.current;
+      pointerDownRef.current = null;
+      if (!start || start.pointerId !== event.pointerId) return;
+
+      const dx = event.clientX - start.x;
+      const dy = event.clientY - start.y;
+      if (Math.hypot(dx, dy) > CLICK_DRAG_THRESHOLD_PX) {
+        return; // User panned the chart — do not cut yet.
+      }
+
+      const snapped = resolveBarAtClientX(event.clientX) ?? hoverRef.current;
       if (snapped) {
         onSelectBarTime(snapped.timeSec);
       }
-    },
-    [hover, onSelectBarTime, resolveBarAtClientX],
-  );
+    };
 
-  const handlePointerLeave = useCallback(() => {
-    setHover(null);
-  }, []);
+    const handlePointerLeave = () => {
+      pendingClientXRef.current = null;
+      pointerDownRef.current = null;
+      setHover(null);
+    };
 
-  const stopEvent = useCallback((event: React.SyntheticEvent) => {
-    event.stopPropagation();
-  }, []);
+    container.addEventListener('pointermove', handlePointerMove, { passive: true });
+    container.addEventListener('pointerdown', handlePointerDown);
+    container.addEventListener('pointerup', handlePointerUp);
+    container.addEventListener('pointerleave', handlePointerLeave);
 
-  const handleContextMenu = useCallback((event: React.MouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-  }, []);
+    return () => {
+      container.style.cursor = prevCursor;
+      container.removeEventListener('pointermove', handlePointerMove);
+      container.removeEventListener('pointerdown', handlePointerDown);
+      container.removeEventListener('pointerup', handlePointerUp);
+      container.removeEventListener('pointerleave', handlePointerLeave);
+      if (rafRef.current !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [containerRef, onSelectBarTime, resolveBarAtClientX]);
 
+  const rightShroudWidth = hover ? Math.max(0, hover.plotWidth - hover.x) : 0;
+  const pillHalfWidth = 84;
   const pillLeft = hover
-    ? hover.containerWidth > 140
-      ? Math.max(70, Math.min(hover.containerWidth - 70, hover.x))
+    ? hover.plotWidth > pillHalfWidth * 2
+      ? Math.max(pillHalfWidth, Math.min(hover.plotWidth - pillHalfWidth, hover.x))
       : hover.x
     : 0;
 
   return (
     <div
-      ref={overlayRef}
       role="region"
       aria-label={tr('Select starting bar for replay')}
       data-testid="bar-replay-selector-overlay"
-      className="absolute inset-0 z-[26] cursor-crosshair select-none touch-none"
-      onPointerMove={handlePointerMove}
-      onPointerDown={handlePointerDown}
-      onPointerLeave={handlePointerLeave}
-      onMouseDown={stopEvent}
-      onClick={stopEvent}
-      onDoubleClick={stopEvent}
-      onContextMenu={handleContextMenu}
+      className="pointer-events-none absolute inset-0 z-[26] select-none overflow-hidden"
     >
       {/* Top selection hint pill */}
       <div
-        className="pointer-events-none absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium shadow-md whitespace-nowrap"
+        className="pointer-events-none absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-md whitespace-nowrap"
         style={{
-          backgroundColor: 'var(--ctx-bg, var(--bg-elevated))',
-          borderColor: 'var(--ctx-border, var(--border-secondary))',
+          backgroundColor: 'color-mix(in srgb, var(--ctx-bg, var(--bg-elevated)) 92%, transparent)',
+          borderColor: 'color-mix(in srgb, var(--drawing-tool-accent) 40%, var(--ctx-border, var(--border-secondary)))',
           color: 'var(--ctx-text, var(--text-primary))',
+          backdropFilter: 'blur(8px)',
         }}
       >
         <Scissors
@@ -255,33 +331,34 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
 
       {hover && (
         <>
-          {/* Semi-transparent dimmed future-bar shroud to the right of the vertical line */}
+          {/* Dimmed future-bar shroud confined to plot area (stops before right price scale) */}
           <div
             data-testid="bar-replay-selector-shroud"
-            className="pointer-events-none absolute top-0 right-0 bottom-0"
+            className="pointer-events-none absolute top-0 bottom-[26px]"
             style={{
               left: `${hover.x}px`,
-              backgroundColor: 'color-mix(in srgb, var(--bg-primary) 26%, rgba(15, 23, 42, 0.16))',
+              width: `${rightShroudWidth}px`,
+              backgroundColor: 'color-mix(in srgb, var(--bg-primary) 54%, transparent)',
             }}
           />
 
-          {/* Vertical accent cut line */}
+          {/* Vertical RTX5 accent cut line */}
           <div
             data-testid="bar-replay-selector-line"
-            className="pointer-events-none absolute top-0 bottom-0 w-[2px]"
+            className="pointer-events-none absolute top-0 bottom-[26px] w-[2px]"
             style={{
-              left: `${hover.x}px`,
-              transform: 'translateX(-1px)',
+              transform: `translate3d(${hover.x - 1}px, 0, 0)`,
               backgroundColor: 'var(--drawing-tool-accent)',
+              boxShadow: '0 0 8px color-mix(in srgb, var(--drawing-tool-accent) 55%, transparent)',
             }}
           />
 
-          {/* Centered scissors badge on the vertical line */}
+          {/* Centered scissors badge on the vertical cut line */}
           <div
             className="pointer-events-none absolute top-1/2 flex h-7 w-7 items-center justify-center rounded-full shadow-md"
             style={{
-              left: `${hover.x}px`,
-              transform: 'translate(-50%, -50%)',
+              left: 0,
+              transform: `translate3d(${hover.x - 14}px, -50%, 0)`,
               backgroundColor: 'var(--drawing-tool-accent)',
               color: '#ffffff',
               border: '2px solid var(--bg-primary)',
@@ -290,13 +367,13 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
             <Scissors size={14} strokeWidth={2} aria-hidden="true" />
           </div>
 
-          {/* Bottom timestamp pill */}
+          {/* Bottom axis timestamp pill (aligned cleanly with time scale) */}
           <div
             data-testid="bar-replay-selector-time-pill"
-            className="pointer-events-none absolute bottom-1 rounded px-2 py-0.5 text-[11px] font-medium shadow-sm whitespace-nowrap"
+            className="pointer-events-none absolute bottom-1 rounded px-2 py-0.5 text-[11px] font-medium shadow-sm whitespace-nowrap tabular-nums"
             style={{
-              left: `${pillLeft}px`,
-              transform: 'translateX(-50%)',
+              left: 0,
+              transform: `translate3d(${pillLeft}px, 0, 0) translateX(-50%)`,
               backgroundColor: 'var(--drawing-tool-accent)',
               color: '#ffffff',
               fontFamily: 'var(--font-mono)',
