@@ -15,6 +15,7 @@ import { getPanelIdFromChartContextId } from '../services/chartCommandTarget';
 import { useAppStore } from '../store/useAppStore';
 import { useChartSettingsStore } from '../store/useChartSettingsStore';
 import { resolveExactBrokerSymbolValue } from '../utils/exactBrokerSymbol';
+import { isReplayLiveTradingBlocked, REPLAY_TRADING_DISABLED_TOOLTIP } from '../features/bar-replay/liveOrderGuard';
 
 interface GlobalShortcutsProps {
   onOpenOrderPanel: (symbol: string, price: { bid: number; ask: number }) => void;
@@ -196,6 +197,10 @@ export function GlobalShortcuts({
       priority: 100,
       allowInInput: true,
       handler: () => {
+        if (isReplayLiveTradingBlocked()) {
+          showFeedback(REPLAY_TRADING_DISABLED_TOOLTIP);
+          return;
+        }
         const target = resolveActiveChartTarget(selectedSymbol);
         if (isOrderPanelOpen) {
           showFeedback(null);
@@ -229,6 +234,10 @@ export function GlobalShortcuts({
       priority: 95,
       handler: (event) => {
         if (isShortcutOverlay(event)) return;
+        if (isReplayLiveTradingBlocked()) {
+          showFeedback(REPLAY_TRADING_DISABLED_TOOLTIP);
+          return;
+        }
         const target = resolveActiveChartTarget(selectedSymbol);
         onQuickBuy(target.symbol);
         showFeedback(`Quick Buy - ${target.symbol} (Shift+B)`);
@@ -243,6 +252,10 @@ export function GlobalShortcuts({
       priority: 95,
       handler: (event) => {
         if (isShortcutOverlay(event)) return;
+        if (isReplayLiveTradingBlocked()) {
+          showFeedback(REPLAY_TRADING_DISABLED_TOOLTIP);
+          return;
+        }
         const target = resolveActiveChartTarget(selectedSymbol);
         onQuickSell(target.symbol);
         showFeedback(`Quick Sell - ${target.symbol} (Shift+S)`);

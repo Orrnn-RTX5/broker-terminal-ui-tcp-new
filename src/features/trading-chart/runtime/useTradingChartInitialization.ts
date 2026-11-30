@@ -107,6 +107,7 @@ interface UseTradingChartInitializationOptions {
   livePriceBadgeRef: RefObject<HTMLDivElement | null>;
   livePriceLineRef: RefObject<HTMLDivElement | null>;
   livePriceRef: RefObject<number | null>;
+  liveMarketDataFrozenRef?: RefObject<boolean>;
   loadedIndicatorStorageScopeRef: RefObject<string | null>;
   loadMoreHistoryRef: RefObject<(() => Promise<void>) | null>;
   localIndicatorManager: IndicatorManager;
@@ -151,7 +152,7 @@ export const useTradingChartInitialization = (options: UseTradingChartInitializa
     historyRequestCoordinatorRef, indicatorStorageScopeRef, isActiveRef, isAdvancedUntitledLight,
     isChartInteractionActiveRef, isChartUserInteractingRef, isDisposedRef,
     isVisibleRangeHistoryLoadSuppressed, lastPriceLineRef, latestCandleJumpPendingRef,
-    livePriceBadgeRef, livePriceLineRef, livePriceRef, loadedIndicatorStorageScopeRef,
+    livePriceBadgeRef, livePriceLineRef, livePriceRef, liveMarketDataFrozenRef, loadedIndicatorStorageScopeRef,
     loadMoreHistoryRef, localIndicatorManager, overlayRef, postInteractionCoordinatorRef,
     priceLineRef, repaintTradeOverlayGeometryRef, resolvedPriceDigitsRef, resolvedPricePointRef,
     scheduleDrawingRenderAfterChartData, scheduleQueuedChartRenderFlush, seriesRef,
@@ -381,12 +382,14 @@ useChartInitializationLifetime(() => {
         || !chartRef.current
         || !autoScrollEnabledRef.current
         || !chartSettingsRef.current.chartAutoScroll
+        || liveMarketDataFrozenRef?.current
       ) return;
 
       autoScrollTimer = setTimeout(() => {
         const activeTimeframe = timeScaleTimeframeRef.current || timeframe;
         if (
           !isDisposedRef.current &&
+          !liveMarketDataFrozenRef?.current &&
           chartRef.current &&
           !isChartUserInteractingRef.current &&
           shouldScrollToRealtime(

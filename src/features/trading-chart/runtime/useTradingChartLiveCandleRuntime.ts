@@ -1169,7 +1169,7 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
         }
       },
       onCandle: (candle) => {
-        if (liveEffectClosed) return;
+        if (liveEffectClosed || liveMarketDataFrozenRef.current) return;
         const [validatedCandle] = runtimeCallbacksRef.current.reconcileCandlesWithLiveQuote(
           [classifyServerM1CandleFinality(candle)],
           'stream update',

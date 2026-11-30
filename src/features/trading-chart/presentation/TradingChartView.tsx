@@ -36,6 +36,10 @@ import type {
 import type { AddChartIndicatorRequest } from '../model/indicatorRequest';
 import { LIVE_PRICE_SCALE_WIDTH_FALLBACK_PX } from '../../../components/TradingChart.helpers';
 import { CHART_AXIS_FONT_FAMILY } from './chartTheme';
+import { ChartBarReplayHost } from '../../bar-replay/components/ChartBarReplayHost';
+import { isReplayTradingEnabled } from '../../bar-replay/flags';
+import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
+import type { Candle } from '../../../types/chart';
 
 type LoadingPhase = 'connecting' | 'receiving' | 'ready' | 'hidden';
 
@@ -140,6 +144,11 @@ interface TradingChartViewProps {
   useEnterpriseLightChartPalette: boolean;
   vertLineRef: RefObject<HTMLDivElement | null>;
   volumeStep?: number;
+  chartRef?: RefObject<IChartApi | null>;
+  seriesRef?: RefObject<ISeriesApi<SeriesType> | null>;
+  replayPanelId?: string;
+  isReplayActiveOnPanel?: boolean;
+  getCandlesForSelection?: () => readonly Candle[];
 }
 
 export const TradingChartView = (props: TradingChartViewProps) => {
@@ -163,7 +172,8 @@ export const TradingChartView = (props: TradingChartViewProps) => {
     setTextInputOverlay, setTextInputValue, showOneClick, symbol, templateDialogMode,
     templateDialogOpen, textInputOverlay, textInputValue, timeframe, timeLabelRef,
     toggleOneClickTrading, tradeAllowed, tr, useEnterpriseLightChartPalette, vertLineRef,
-    volumeStep,
+    volumeStep, chartRef, seriesRef, replayPanelId, isReplayActiveOnPanel = false,
+    getCandlesForSelection,
   } = props;
 
   const [zoomControlsOpen, setZoomControlsOpen] = useState(false);
@@ -512,8 +522,12 @@ return (
       <div
         ref={containerRef}
         tabIndex={-1}
-        className="absolute inset-0 w-full h-full"
-        style={{ zIndex: chartSettings.chartOnForeground ? 11 : 0 }}
+        className="absolute inset-x-0 top-0 w-full"
+        style={{
+          bottom: isReplayActiveOnPanel ? 36 : 0,
+          height: isReplayActiveOnPanel ? 'calc(100% - 36px)' : '100%',
+          zIndex: chartSettings.chartOnForeground ? 11 : 0,
+        }}
       />
 
       {zoomControlsOpen && (
@@ -574,10 +588,13 @@ return (
       {/* Drawing Overlay — always pointer-events:none so chart canvas receives all mouse events */}
       <div
         ref={overlayRef}
-        className="chart-drawing-overlay absolute inset-0"
+        className="chart-drawing-overlay absolute inset-x-0 top-0"
         style={{
           position: 'absolute',
-          inset: 0,
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: isReplayActiveOnPanel ? 36 : 0,
           pointerEvents: 'none',
           zIndex: chartSettings.chartOnForeground ? 5 : 10,
         }}
@@ -699,17 +716,30 @@ return (
       <DrawingContextMenu onClose={() => { }} />
 
       {/* One-Click Trading Panel (Alt+T or HUD button to toggle) */}
-      <OneClickTrading
-        symbol={symbol}
-        timeframe={timeframe}
-        visible={chartSettings.showQuickTradingButtons && showOneClick}
-        tradeAllowed={tradeAllowed}
-        marketStatus={marketStatus}
-        priceDigits={priceDigits}
-        minVolume={minVolume}
-        maxVolume={maxVolume}
-        volumeStep={volumeStep}
-      />
+      {!(isReplayActiveOnPanel && isReplayTradingEnabled()) && (
+        <OneClickTrading
+          symbol={symbol}
+          timeframe={timeframe}
+          visible={chartSettings.showQuickTradingButtons && showOneClick}
+          tradeAllowed={tradeAllowed && !isReplayActiveOnPanel}
+          marketStatus={marketStatus}
+          priceDigits={priceDigits}
+          minVolume={minVolume}
+          maxVolume={maxVolume}
+          volumeStep={volumeStep}
+        />
+      )}
+
+      {chartRef && seriesRef && replayPanelId && getCandlesForSelection && (
+        <ChartBarReplayHost
+          panelId={replayPanelId}
+          timeframe={activeTimeframe}
+          chartRef={chartRef}
+          seriesRef={seriesRef}
+          containerRef={containerRef}
+          getCandlesForSelection={getCandlesForSelection}
+        />
+      )}
 
 
 

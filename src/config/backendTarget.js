@@ -42,6 +42,8 @@ const buildTimeEnvValues = () => Object.fromEntries(Object.entries({
   VITE_PUBLIC_MARKET_API: import.meta.env.VITE_PUBLIC_MARKET_API || '',
   VITE_DESKTOP_BACKEND_URL: import.meta.env.VITE_DESKTOP_BACKEND_URL || '',
   VITE_DIRECT_BACKEND_URL: import.meta.env.VITE_DIRECT_BACKEND_URL || '',
+  VITE_ENABLE_BAR_REPLAY: import.meta.env.VITE_ENABLE_BAR_REPLAY || '',
+  VITE_ENABLE_REPLAY_TRADING: import.meta.env.VITE_ENABLE_REPLAY_TRADING || '',
 }).filter(([, value]) => value !== ''));
 export const isElectronRuntime = () => typeof window !== 'undefined' && Boolean(
   window.electron?.window || window.electronAPI || window.rtx5Electron || window.location?.protocol === 'file:'

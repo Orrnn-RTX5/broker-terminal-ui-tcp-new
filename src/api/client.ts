@@ -7,6 +7,7 @@ import {
   toLocalDevProxyUrl,
 } from '../config/api';
 import { getBackendTarget, getRuntimeBrokerConfiguration, isDesktopBackendTarget, normalizeBrokerInfoForTarget } from '../config/backendTarget.js';
+import { assertLiveOrdersAllowed } from '../features/bar-replay/liveOrderGuard';
 import { debugLog, redactUrlForDebugLog } from '../utils/debugLogging';
 import { commitBrokerAccountSessionScope, getAccessToken, getCommittedBrokerAccountSessionGeneration, getCommittedBrokerAccountSessionScope, getCommittedPasswordServerUrl, getRefreshToken as getBoundRefreshToken } from '../services/brokerSession';
 import { captureBrokerPasswordRoute } from '../services/brokerPasswordRoute';
@@ -1000,6 +1001,10 @@ const createRequestTimeoutError = (timeoutMs: number): DOMException => (
   new DOMException(requestTimeoutMessage(timeoutMs), 'TimeoutError')
 );
 
+const isAccountCloseAllEndpoint = (method: string, endpoint: string): boolean => (
+  method === 'POST' && /^\/accounts\/[^/]+\/close-all\/?$/i.test(endpoint)
+);
+
 const executeRequest = async <T>(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   endpoint: string,
@@ -1009,6 +1014,9 @@ const executeRequest = async <T>(
   const authenticationRoute = publishedAuthenticationRoute;
   const orderPrefix = orderEndpointPrefix(method, endpoint);
   const normalizedEndpoint = orderPrefix ? endpoint : normalizeEndpoint(endpoint);
+  if (orderPrefix || isAccountCloseAllEndpoint(method, normalizedEndpoint)) {
+    assertLiveOrdersAllowed(`http-rest:${method}:${normalizedEndpoint}`);
+  }
   const isAuthEndpoint = !orderPrefix && AUTH_ENDPOINTS.includes(normalizedEndpoint);
   const operation = orderPrefix || method === 'GET' ? undefined : credentialOperation(normalizedEndpoint);
   const shouldSkipAuth = Boolean(options?.skipAuth || isAuthEndpoint);

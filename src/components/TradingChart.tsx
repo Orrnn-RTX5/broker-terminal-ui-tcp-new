@@ -112,6 +112,10 @@ import { useTradingChartLivePriceOverlay } from '../features/trading-chart/prese
 import { useTradingChartLoadingPresentation } from '../features/trading-chart/presentation/useTradingChartLoadingPresentation';
 import { getCurrentClosedMarketRenderCandles, getCurrentClosedMarketSessionCloseSeconds } from '../utils/currentClosedMarketTail';
 import { subscribeBrokerWatermarkChanges } from '../utils/brokerWatermark';
+import { useChartBarReplayBinding } from '../features/bar-replay/useChartBarReplayBinding';
+import { useReplayShortcuts } from '../features/bar-replay/useReplayShortcuts';
+import { isBarReplayEnabled } from '../features/bar-replay/flags';
+import { useReplayStore } from '../features/bar-replay/useReplayStore';
 
 export type { ChartType, Timeframe } from '../types/chart';
 
@@ -294,7 +298,12 @@ export const TradingChart = React.memo(function TradingChart({
   // authoritative final candles must continue to repair/display chart history.
   const marketClosedForPresentation = marketStatus.status === 'closed'
     && !isLikelyAlwaysOpenCryptoSymbol(symbol);
-  const liveMarketDataFrozen = false;
+  const replayPanelKey = panelId || 'main-chart';
+  const replayStatusForPanel = useReplayStore((state) => (
+    isBarReplayEnabled() && state.activePanelId === replayPanelKey ? state.status : 'idle'
+  ));
+  const isReplayActiveOnPanel = replayStatusForPanel !== 'idle';
+  const liveMarketDataFrozen = isReplayActiveOnPanel && replayStatusForPanel !== 'selecting';
   // Keep quote demand even when trading is blocked. Weekend/forex-closed status
   // must not hide a live crypto chart (BTCUSD) that the feed is still streaming.
   useQuoteSubscription(symbol ? [symbol] : [], chartQuoteSourceId, { enabled: visibleRuntime.quote });
@@ -1909,7 +1918,8 @@ export const TradingChart = React.memo(function TradingChart({
       ? leftVisibleTimeFromRenderedData ?? leftVisibleTimeRef.current
       : null;
     const protectedHistory = protectedDisplayedHistoryRef.current;
-    if (shouldRestoreProtectedHistoryForFullRender({
+    const isBarReplayRender = pending.reason === 'bar-replay';
+    if (!isBarReplayRender && shouldRestoreProtectedHistoryForFullRender({
       activeTimeframe,
       incomingCount: candlesForRender.length,
       protectedCount: protectedHistory.length,
@@ -1925,7 +1935,9 @@ export const TradingChart = React.memo(function TradingChart({
       renderedPriceReferenceRef.current = createRenderedPriceReference(candlesForRender);
       reloadAggregationCandles(candlesForRender, activeTimeframe);
     }
-    candlesForRender = getClosedMarketRenderCandles(candlesForRender);
+    if (!isBarReplayRender) {
+      candlesForRender = getClosedMarketRenderCandles(candlesForRender);
+    }
 
     const { sortedCandles, seriesData, volumeData, periodSeparators } = formatChartSeriesData(
       candlesForRender,
@@ -2072,7 +2084,7 @@ export const TradingChart = React.memo(function TradingChart({
       if (latestRenderedCandle) {
         repaintLivePriceOverlayFromCurrentPrice(latestRenderedCandle);
       }
-      if (seriesData.length >= defaultVisibleBars || (!initialHistoryLoadPendingRef.current && seriesData.length > 1)) {
+      if (!isBarReplayRender && (seriesData.length >= defaultVisibleBars || (!initialHistoryLoadPendingRef.current && seriesData.length > 1))) {
         hasDisplayedHistoryRef.current = true;
         if (candlesForRender.length >= protectedDisplayedHistoryRef.current.length) {
           protectedDisplayedHistoryRef.current = candlesForRender;
@@ -2295,6 +2307,7 @@ useTradingChartInitialization({
     livePriceBadgeRef,
     livePriceLineRef,
     livePriceRef,
+    liveMarketDataFrozenRef,
     loadedIndicatorStorageScopeRef,
     localIndicatorManager,
     overlayRef,
@@ -2533,8 +2546,15 @@ useTradingChartInitialization({
 
   // Keep the chart initialization listener pointed at the latest paged-history loader.
   useEffect(() => {
-    loadMoreHistoryRef.current = loadMoreHistory;
-  }, [loadMoreHistory]);
+    loadMoreHistoryRef.current = liveMarketDataFrozen
+      ? async () => {
+        const earliest = lastRenderedCandlesRef.current[0]?.time;
+        if (typeof earliest === 'number' && Number.isFinite(earliest)) {
+          await useReplayStore.getState().loadEarlierReplayHistory(earliest);
+        }
+      }
+      : loadMoreHistory;
+  }, [liveMarketDataFrozen, loadMoreHistory]);
 
   useEffect(() => {
     setActiveTimeframe(timeframe);
@@ -3206,11 +3226,59 @@ useTradingChartInitialization({
   useSelectedHistoryRequestOwner({
     symbol,
     timeframe,
-    enabled: visibleRuntime.history,
+    enabled: visibleRuntime.history && !liveMarketDataFrozen,
     scopeRevision: brokerAccountSessionScope,
     load: loadSelectedHistory,
     abort: () => historyRequestCoordinatorRef.current.abort(),
   });
+
+  const handleRestoreLiveAfterReplay = useCallback((
+    restoreTimeframe: Timeframe,
+    savedVisibleRange: { from: number; to: number } | null,
+  ) => {
+    if (restoreTimeframe && restoreTimeframe !== activeTimeframe) {
+      setActiveTimeframe(restoreTimeframe);
+    }
+    void Promise.resolve(loadHistory(symbol, restoreTimeframe)).then(() => {
+      if (savedVisibleRange && chartRef.current && !isDisposedRef.current) {
+        try {
+          chartRef.current.timeScale().setVisibleRange({
+            from: savedVisibleRange.from as Time,
+            to: savedVisibleRange.to as Time,
+          });
+        } catch {
+          // Ignore if restored visible range is out of bounds after live reload.
+        }
+      }
+    });
+  }, [activeTimeframe, loadHistory, symbol]);
+
+  useChartBarReplayBinding({
+    panelId: replayPanelKey,
+    symbol,
+    timeframe: activeTimeframe,
+    chartType: localChartType,
+    brokerAccountSessionScope,
+    chartRef,
+    seriesRef,
+    volumeRef,
+    askPriceLineRef,
+    lastPriceLineRef,
+    candlesRef,
+    lastRenderedCandlesRef,
+    currentCandleRef,
+    chartSettingsRef,
+    chartThemeRef,
+    localIndicatorManager,
+    isDisposedRef,
+    updateChartData,
+    updateLegendDOM,
+    repaintLivePriceOverlayFromCurrentPrice,
+    scheduleDrawingRenderAfterChartData,
+    onRestoreLiveAfterReplay: handleRestoreLiveAfterReplay,
+  });
+
+  useReplayShortcuts(isReplayActiveOnPanel && isActive);
 
   const activeTradeSnapshotsRef = useRef<Map<string, ActiveTradeSnapshot>>(new Map());
   const lastCrossRefreshDispatchAtRef = useRef(0);
@@ -3309,11 +3377,26 @@ useTradingChartLiveCandleRuntime({
         && Number.isFinite(livePriceRef.current)
         && currentCandleRef.current !== null
         && livePriceBadgeRef.current?.style.display === 'block';
-      const text = hasCurrentPrice ? getChartCandleCountdownText(
-        getSynchronizedChartMarketNowMs(),
-        activeTimeframe,
-        brokerTimeOffsetSecRef.current,
-      ) : '';
+      let text = '';
+      if (hasCurrentPrice) {
+        if (liveMarketDataFrozenRef.current) {
+          const replayState = useReplayStore.getState();
+          const replayCursorSec = replayState.cursorSec;
+          if (replayCursorSec !== null && activeTimeframe !== 'M1') {
+            text = getChartCandleCountdownText(
+              replayCursorSec * 1000,
+              activeTimeframe,
+              brokerTimeOffsetSecRef.current,
+            );
+          }
+        } else {
+          text = getChartCandleCountdownText(
+            getSynchronizedChartMarketNowMs(),
+            activeTimeframe,
+            brokerTimeOffsetSecRef.current,
+          );
+        }
+      }
       countdown.textContent = text;
       countdown.style.display = text ? 'block' : 'none';
     };
@@ -3707,6 +3790,10 @@ useTradingChartDrawingCommands({
   }, [isActive, isChartCommandTarget, setCtxMenu, toggleOneClickTrading]);
 
   // ─── Trade Annotations on Chart (MT5-style entry/exit markers + live trails) ───
+  const tradeRuntimeVisibleRuntime = useMemo(() => (
+    isReplayActiveOnPanel ? { ...visibleRuntime, overlay: false } : visibleRuntime
+  ), [isReplayActiveOnPanel, visibleRuntime]);
+
 useTradingChartTradeRuntime({
     activeChartSourceId,
     activeToolRef,
@@ -3747,9 +3834,9 @@ useTradingChartTradeRuntime({
     symbol,
     timeframe,
     tr,
-    tradeAllowed,
+    tradeAllowed: tradeAllowed && !isReplayActiveOnPanel,
     tradeLevelCrossRefreshPendingRef,
-    visibleRuntime,
+    visibleRuntime: tradeRuntimeVisibleRuntime,
   });
 
 
@@ -4073,6 +4160,11 @@ useTradingChartTradeRuntime({
         useEnterpriseLightChartPalette={useEnterpriseLightChartPalette}
         vertLineRef={vertLineRef}
         volumeStep={volumeStep}
+        chartRef={chartRef}
+        seriesRef={seriesRef}
+        replayPanelId={replayPanelKey}
+        isReplayActiveOnPanel={isReplayActiveOnPanel}
+        getCandlesForSelection={getDrawingSeriesData}
       />
       {attachedLocalBot && (
         <div

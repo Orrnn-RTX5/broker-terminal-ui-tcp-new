@@ -53,6 +53,8 @@ import { useBulkCloseConfirmStore } from '../store/useBulkCloseConfirmStore';
 import { useDockLayoutStore } from '../store/useDockLayoutStore';
 import { resolveTradeAccountMetrics } from './BottomDock.trade';
 import { formatAccountAmount, resolveAccountCurrencyDigits } from '../utils/accountCurrency';
+import { isReplayTradingEnabled } from '../features/bar-replay/flags';
+import { ReplayTradingTab } from '../features/bar-replay/components/ReplayTradingTab';
 
 const findTerminalPanelId = (node: unknown): string | null => {
   if (!node || typeof node !== 'object') return null;
@@ -128,7 +130,8 @@ type TabType =
   | 'Script Editor'
   | 'Strategy Tester'
   | 'Visual Replay'
-  | 'Live Bots';
+  | 'Live Bots'
+  | 'Replay';
 
 interface PendingOrrnnScriptLaunch {
   scriptId: string;
@@ -155,8 +158,14 @@ const TABS: { id: TabType; locked?: boolean }[] = [
   { id: 'Live Bots' },
 ];
 
+const getVisibleBottomDockTabs = (): { id: TabType; locked?: boolean }[] => (
+  isReplayTradingEnabled() ? [...TABS, { id: 'Replay' }] : TABS
+);
+
 const isAvailableTab = (tab: string | null | undefined): tab is TabType => (
-  Boolean(tab) && TABS.some((candidate) => candidate.id === tab) && !isUnavailableDockSection(tab as TabType)
+  Boolean(tab)
+  && getVisibleBottomDockTabs().some((candidate) => candidate.id === tab)
+  && (tab === 'Replay' || !isUnavailableDockSection(tab as Exclude<TabType, 'Replay'>))
 );
 
 const TAB_HOVER_COMMENTS: Record<TabType, string> = {
@@ -174,6 +183,7 @@ const TAB_HOVER_COMMENTS: Record<TabType, string> = {
   'Strategy Tester': 'Strategy Tester and Optimization workspace',
   'Visual Replay': 'Visual Strategy Replay controls and playback journal',
   'Live Bots': 'Live Server Algo Bots Monitor (Demo-only and e-Consent guarded)',
+  Replay: 'Simulated Bar Replay trading panel',
 };
 
 export function BottomDock({
@@ -559,6 +569,16 @@ export function BottomDock({
                     <RetainedLazyFeature active={activeTab === 'Company'}><MemoCompanyTab active={activeTab === 'Company'} /></RetainedLazyFeature>
                 </div>
 
+                {isReplayTradingEnabled() && (
+                    <div
+                        className="h-full min-h-0"
+                        hidden={activeTab !== 'Replay'}
+                        aria-hidden={activeTab !== 'Replay'}
+                    >
+                        <RetainedLazyFeature active={activeTab === 'Replay'}><ReplayTradingTab /></RetainedLazyFeature>
+                    </div>
+                )}
+
                 {/* Placeholder Tabs */}
                 {['Mailbox', 'Alerts'].includes(activeTab) && (
                     <PlaceholderTab title={activeTab} />
@@ -572,8 +592,8 @@ export function BottomDock({
             >
                 <div className="rtx-bottom-dock__tab-content flex h-full min-w-0 items-stretch overflow-x-hidden overflow-y-visible">
                 <div className="rtx-dock-tab-scroller flex h-full min-w-0 flex-nowrap items-stretch overflow-x-auto overflow-y-visible">
-                    {TABS.map((tab) => {
-                        const unavailableReason = tab.locked && isUnavailableDockSection(tab.id)
+                    {getVisibleBottomDockTabs().map((tab) => {
+                        const unavailableReason = tab.locked && tab.id !== 'Replay' && isUnavailableDockSection(tab.id)
                             ? unavailableDockSections[tab.id]
                             : undefined;
                         return (
@@ -604,7 +624,7 @@ export function BottomDock({
                                     ? 'active-tab'
                                     : ''}`}
                             >
-                                {tr(tab.id)}
+                                {tab.id === 'Replay' ? tr('Replay Trading') : tr(tab.id)}
                                 {unavailableReason ? (
                                     <span className="inline-flex shrink-0" aria-hidden="true"><Icon name="lock" size="xs" /></span>
                                 ) : null}

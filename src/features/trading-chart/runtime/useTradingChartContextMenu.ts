@@ -18,6 +18,8 @@ import { toggleChartBackgroundLogoInStore } from '../../../utils/brokerWatermark
 import type { ChartTemplate } from '../../../store/useTemplateStore';
 import type { AddChartIndicatorRequest } from '../model/indicatorRequest';
 import type { Candle, ChartType, Timeframe } from '../../../types/chart';
+import { isBarReplayEnabled } from '../../bar-replay/flags';
+import { useReplayStore } from '../../bar-replay/useReplayStore';
 
 export const OPEN_CHART_STRATEGY_PROPERTIES_EVENT = 'rtx:open-chart-strategy-properties';
 
@@ -243,6 +245,24 @@ export function useTradingChartContextMenuController({
   }, [activeChartSourceId, applyChartTypeInPlace, setLocalChartType]);
 
   const handleCtxTimeframeChange = useCallback((nextTimeframe: Timeframe) => {
+    if (isBarReplayEnabled()) {
+      const replay = useReplayStore.getState();
+      const targetPanelKey = panelId || 'main-chart';
+      if (
+        replay.status !== 'idle'
+        && replay.status !== 'selecting'
+        && replay.activePanelId === targetPanelKey
+      ) {
+        void replay.switchTimeframe(nextTimeframe).then((switched) => {
+          if (!switched) return;
+          commandBus.dispatch({
+            type: 'SET_TIMEFRAME',
+            payload: { timeframe: nextTimeframe, targetContextId: activeChartSourceId, panelId },
+          });
+        });
+        return;
+      }
+    }
     commandBus.dispatch({
       type: 'SET_TIMEFRAME',
       payload: { timeframe: nextTimeframe, targetContextId: activeChartSourceId, panelId },

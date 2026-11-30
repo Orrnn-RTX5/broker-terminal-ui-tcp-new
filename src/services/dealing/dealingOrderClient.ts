@@ -11,6 +11,7 @@
  */
 
 import { getBinaryOrderRawFrameTransport } from '../binaryTcpOrderClient';
+import { assertLiveOrdersAllowed } from '../../features/bar-replay/liveOrderGuard';
 import type { RequoteDecisionTransport } from '../../hooks/useDealingRequest';
 import { useDealingStore } from '../../store/useDealingStore';
 import {
@@ -693,6 +694,7 @@ async function sendRawBinaryOrderFrame(
   opts?: SendRawBinaryDealingOptions,
   credentialGeneration?: number,
 ): Promise<Uint8Array> {
+  assertLiveOrdersAllowed('dealing-raw-binary-frame');
   if (!(encodedFrame0x38 instanceof Uint8Array) || encodedFrame0x38.byteLength < WIRE_ORDER_REQ_HEADER_SIZE + 2) {
     throw transport.createOrderError('Invalid raw 0x38 order frame length', {
       status: 400,

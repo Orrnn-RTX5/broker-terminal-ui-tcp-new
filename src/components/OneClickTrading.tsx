@@ -46,6 +46,7 @@ import { OneClickDisclaimerDialog } from './ui/OneClickDisclaimerDialog';
 import './OneClickTrading.css';
 import { hasAuthenticatedTradingSession, requireTradingAuth } from '../services/tradingAuthGate';
 import { MT5_QUOTE_TICK_STALE_MS, useQuoteTickDirection } from '../hooks/useQuoteTickDirection';
+import { isReplayLiveTradingBlocked, REPLAY_TRADING_DISABLED_TOOLTIP } from '../features/bar-replay/liveOrderGuard';
 
 interface OneClickTradingProps {
     symbol: string;
@@ -346,9 +347,12 @@ export const OneClickTrading: React.FC<OneClickTradingProps> = ({
     const marketBlockedMessage = effectiveMarketStatus.label;
     const marketOpenForTrading = isMarketStatusLoading || !shouldBlockSymbolTrading(effectiveMarketStatus, symbol);
     const staleQuoteMessage = tr('Cannot place this trade because the quote for {{symbol}} is stale. Please wait for a fresh quote and try again.', { symbol });
-    const canSubmitOrder = tradeAllowed && marketOpenForTrading && isVolumeValid && hasExecutablePrice;
-    const tradeControlDisabled = hasTradingSession && !canSubmitOrder;
-    const orderBlockedReason = !tradeAllowed
+    const replayTradingBlocked = isReplayLiveTradingBlocked();
+    const canSubmitOrder = !replayTradingBlocked && tradeAllowed && marketOpenForTrading && isVolumeValid && hasExecutablePrice;
+    const tradeControlDisabled = replayTradingBlocked || (hasTradingSession && !canSubmitOrder);
+    const orderBlockedReason = replayTradingBlocked
+        ? tr(REPLAY_TRADING_DISABLED_TOOLTIP)
+        : !tradeAllowed
         ? hasExecutablePrice ? staleQuoteMessage : tr('No live quote is available for {{symbol}}. Please wait for a fresh quote and try again.', { symbol })
         : !marketOpenForTrading
             ? marketBlockedMessage
@@ -428,6 +432,7 @@ export const OneClickTrading: React.FC<OneClickTradingProps> = ({
     }, []);
 
     const placeOrder = useCallback(async (side: 'buy' | 'sell') => {
+        if (isReplayLiveTradingBlocked()) return;
         let intentAtMs = captureTradeOrderIntent();
         if (!requireTradingAuth({
             source: 'one-click-trading',

@@ -30,6 +30,8 @@ export type WebRuntimeConfig = {
   VITE_BROKER_ID: string
   FEED_BROKER_ID: string
   USE_MOCK_DISCOVERY: boolean
+  ENABLE_BAR_REPLAY: boolean
+  ENABLE_REPLAY_TRADING: boolean
 }
 
 const first = (...values: Array<string | undefined>): string => {
@@ -82,6 +84,8 @@ export const createWebRuntimeConfig = (env: Record<string, string>): WebRuntimeC
     PUBLIC_CANDLE_BRIDGE: truthy(first(env.PUBLIC_CANDLE_BRIDGE, env.VITE_PUBLIC_CANDLE_BRIDGE)),
     PUBLIC_MARKET_API: first(env.PUBLIC_MARKET_API, env.VITE_PUBLIC_MARKET_API, 'gateway-v2'),
     USE_MOCK_DISCOVERY: truthy(first(env.USE_MOCK_DISCOVERY, env.VITE_USE_MOCK_DISCOVERY)),
+    ENABLE_BAR_REPLAY: truthy(first(env.ENABLE_BAR_REPLAY, env.VITE_ENABLE_BAR_REPLAY)),
+    ENABLE_REPLAY_TRADING: truthy(first(env.ENABLE_REPLAY_TRADING, env.VITE_ENABLE_REPLAY_TRADING)),
   }
   config.CONFIG_ERRORS = validateBrokerRuntimeConfig(config, { desktop: !config.PINNED_BROKER, allowLocal: !config.PINNED_BROKER }).errors
   return config

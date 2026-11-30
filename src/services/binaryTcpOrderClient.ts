@@ -13,6 +13,7 @@
 
 import { isDesktopBackendTarget } from '../config/backendTarget.js';
 import { getAccessToken, onSessionChange } from './brokerSession';
+import { assertLiveOrdersAllowed } from '../features/bar-replay/liveOrderGuard';
 import { desktopPipelineSuspended, desktopRouteGeneration } from './desktopBrokerRouting';
 // dealing begin
 import {
@@ -2710,6 +2711,7 @@ async function sendBinaryTcpOrderViaHttp(
 export async function sendBinaryTcpOrder(
   params: BinaryTcpOrderParams,
 ): Promise<DecodedBinaryOrderResp> {
+  assertLiveOrdersAllowed('binary-tcp-order');
   const validated = validateBinaryOrderReq(params);
   const accessToken = getPublishedOrderAccessToken();
   const generation = desktopRouteGeneration;
