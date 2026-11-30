@@ -310,31 +310,12 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
       data-testid="bar-replay-selector-overlay"
       className="pointer-events-none absolute inset-0 z-[26] select-none overflow-hidden"
     >
-      {/* Top selection hint pill */}
-      <div
-        className="pointer-events-none absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-md whitespace-nowrap"
-        style={{
-          backgroundColor: 'color-mix(in srgb, var(--ctx-bg, var(--bg-elevated)) 92%, transparent)',
-          borderColor: 'color-mix(in srgb, var(--drawing-tool-accent) 40%, var(--ctx-border, var(--border-secondary)))',
-          color: 'var(--ctx-text, var(--text-primary))',
-          backdropFilter: 'blur(8px)',
-        }}
-      >
-        <Scissors
-          size={13}
-          strokeWidth={2}
-          aria-hidden="true"
-          style={{ color: 'var(--drawing-tool-accent)' }}
-        />
-        <span>{tr('Click a bar to start replay (Esc to cancel)')}</span>
-      </div>
-
       {hover && (
         <>
-          {/* Dimmed future-bar shroud confined to plot area (stops before right price scale) */}
+          {/* Dimmed future-bar shroud confined to plot area (stops before right price scale & bottom bar) */}
           <div
             data-testid="bar-replay-selector-shroud"
-            className="pointer-events-none absolute top-0 bottom-[26px]"
+            className="pointer-events-none absolute top-0 bottom-[62px]"
             style={{
               left: `${hover.x}px`,
               width: `${rightShroudWidth}px`,
@@ -345,32 +326,31 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
           {/* Vertical RTX5 accent cut line */}
           <div
             data-testid="bar-replay-selector-line"
-            className="pointer-events-none absolute top-0 bottom-[26px] w-[2px]"
+            className="pointer-events-none absolute top-0 bottom-[62px] w-[2px]"
             style={{
               transform: `translate3d(${hover.x - 1}px, 0, 0)`,
               backgroundColor: 'var(--drawing-tool-accent)',
-              boxShadow: '0 0 8px color-mix(in srgb, var(--drawing-tool-accent) 55%, transparent)',
             }}
           />
 
-          {/* Centered scissors badge on the vertical cut line */}
+          {/* Centered scissors icon on the vertical cut line */}
           <div
-            className="pointer-events-none absolute top-1/2 flex h-7 w-7 items-center justify-center rounded-full shadow-md"
+            className="pointer-events-none absolute top-1/2 flex h-6 w-6 items-center justify-center rounded-full shadow-sm"
             style={{
               left: 0,
-              transform: `translate3d(${hover.x - 14}px, -50%, 0)`,
-              backgroundColor: 'var(--drawing-tool-accent)',
-              color: '#ffffff',
-              border: '2px solid var(--bg-primary)',
+              transform: `translate3d(${hover.x - 12}px, -50%, 0)`,
+              backgroundColor: 'var(--bg-primary)',
+              color: 'var(--text-primary)',
+              border: '1px solid var(--border-secondary)',
             }}
           >
-            <Scissors size={14} strokeWidth={2} aria-hidden="true" />
+            <Scissors size={13} strokeWidth={1.85} aria-hidden="true" />
           </div>
 
-          {/* Bottom axis timestamp pill (aligned cleanly with time scale) */}
+          {/* Bottom axis timestamp pill (aligned cleanly above the docked replay bar) */}
           <div
             data-testid="bar-replay-selector-time-pill"
-            className="pointer-events-none absolute bottom-1 rounded px-2 py-0.5 text-[11px] font-medium shadow-sm whitespace-nowrap tabular-nums"
+            className="pointer-events-none absolute bottom-[38px] rounded px-2 py-0.5 text-[11px] font-medium shadow-sm whitespace-nowrap tabular-nums"
             style={{
               left: 0,
               transform: `translate3d(${pillLeft}px, 0, 0) translateX(-50%)`,

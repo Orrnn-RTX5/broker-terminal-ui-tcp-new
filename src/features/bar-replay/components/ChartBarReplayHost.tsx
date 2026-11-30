@@ -6,7 +6,6 @@ import { isBarReplayEnabled, isReplayTradingEnabled } from '../flags';
 import { useReplayStore } from '../useReplayStore';
 import { ReplayBarSelectorOverlay } from './ReplayBarSelectorOverlay';
 import { ReplayDatePickerModal } from './ReplayDatePickerModal';
-import { ReplayQuickTradeOverlay } from './ReplayQuickTradeOverlay';
 import { ReplayResumeModal } from './ReplayResumeModal';
 import { ReplaySessionSummaryModal } from './ReplaySessionSummaryModal';
 import { ReplayStatusBadge } from './ReplayStatusBadge';
@@ -125,7 +124,7 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
             <ReplayToolbar
               panelId={panelId}
               timeframe={effectiveTimeframe}
-              showSettingsButton={tradingEnabled}
+              showSettingsButton={false}
               onOpenSettings={handleOpenSettings}
             />
           )}
@@ -154,16 +153,13 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
           />
 
           {tradingEnabled && status !== 'selecting' && !resumePromptSession && (
-            <>
-              <ReplayQuickTradeOverlay panelId={panelId} />
-              <ReplayTradeOverlays
-                panelId={panelId}
-                chart={chartInstance}
-                series={seriesInstance}
-                containerRef={containerRef}
-                dataRevision={dataRevision}
-              />
-            </>
+            <ReplayTradeOverlays
+              panelId={panelId}
+              chart={chartInstance}
+              series={seriesInstance}
+              containerRef={containerRef}
+              dataRevision={dataRevision}
+            />
           )}
         </>
       )}

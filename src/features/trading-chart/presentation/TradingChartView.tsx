@@ -522,8 +522,12 @@ return (
       <div
         ref={containerRef}
         tabIndex={-1}
-        className="absolute inset-0 w-full h-full"
-        style={{ zIndex: chartSettings.chartOnForeground ? 11 : 0 }}
+        className="absolute inset-x-0 top-0 w-full"
+        style={{
+          bottom: isReplayActiveOnPanel ? 36 : 0,
+          height: isReplayActiveOnPanel ? 'calc(100% - 36px)' : '100%',
+          zIndex: chartSettings.chartOnForeground ? 11 : 0,
+        }}
       />
 
       {zoomControlsOpen && (
@@ -584,10 +588,13 @@ return (
       {/* Drawing Overlay — always pointer-events:none so chart canvas receives all mouse events */}
       <div
         ref={overlayRef}
-        className="chart-drawing-overlay absolute inset-0"
+        className="chart-drawing-overlay absolute inset-x-0 top-0"
         style={{
           position: 'absolute',
-          inset: 0,
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: isReplayActiveOnPanel ? 36 : 0,
           pointerEvents: 'none',
           zIndex: chartSettings.chartOnForeground ? 5 : 10,
         }}
