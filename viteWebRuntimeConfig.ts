@@ -58,6 +58,7 @@ export const createWebRuntimeConfig = (env: Record<string, string>): WebRuntimeC
   )).replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:').replace(/\/ws\/(v2|feed)$/i, '')
   const target = first(env.BACKEND_TARGET, env.BACKEND_MODE, env.VITE_BACKEND_TARGET, env.VITE_BACKEND_MODE, 'web')
   const truthy = (value: string): boolean => /^(true|1|yes|on)$/i.test(value)
+  const truthyDefault = (value: string, fallback: boolean): boolean => (value ? truthy(value) : fallback)
   const config: WebRuntimeConfig = {
     CONFIG_SOURCE: 'build', PINNED_BROKER: !/^(desktop|electron|direct)$/i.test(target), CONFIG_ERRORS: [],
     BACKEND_TARGET: target,
@@ -84,8 +85,8 @@ export const createWebRuntimeConfig = (env: Record<string, string>): WebRuntimeC
     PUBLIC_CANDLE_BRIDGE: truthy(first(env.PUBLIC_CANDLE_BRIDGE, env.VITE_PUBLIC_CANDLE_BRIDGE)),
     PUBLIC_MARKET_API: first(env.PUBLIC_MARKET_API, env.VITE_PUBLIC_MARKET_API, 'gateway-v2'),
     USE_MOCK_DISCOVERY: truthy(first(env.USE_MOCK_DISCOVERY, env.VITE_USE_MOCK_DISCOVERY)),
-    ENABLE_BAR_REPLAY: truthy(first(env.ENABLE_BAR_REPLAY, env.VITE_ENABLE_BAR_REPLAY)),
-    ENABLE_REPLAY_TRADING: truthy(first(env.ENABLE_REPLAY_TRADING, env.VITE_ENABLE_REPLAY_TRADING)),
+    ENABLE_BAR_REPLAY: truthyDefault(first(env.ENABLE_BAR_REPLAY, env.VITE_ENABLE_BAR_REPLAY), true),
+    ENABLE_REPLAY_TRADING: truthyDefault(first(env.ENABLE_REPLAY_TRADING, env.VITE_ENABLE_REPLAY_TRADING), true),
   }
   config.CONFIG_ERRORS = validateBrokerRuntimeConfig(config, { desktop: !config.PINNED_BROKER, allowLocal: !config.PINNED_BROKER }).errors
   return config

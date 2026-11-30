@@ -1570,6 +1570,18 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	c.serveEmbeddedSPA(w, r)
 }
 
+func envBoolDefault(key string, fallback bool) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	switch v {
+	case "true", "1", "yes", "on":
+		return true
+	case "false", "0", "no", "off":
+		return false
+	default:
+		return fallback
+	}
+}
+
 func (c *WebTerminalServer) serveBrokerRuntimeConfigJS(w http.ResponseWriter, r *http.Request) {
 	httpOrigin, wsOrigin, _, _ := c.requestOrigin(r)
 	bid, bnm, target := c.linkIdentity(c.linkForRequest(r))
@@ -1608,6 +1620,8 @@ func (c *WebTerminalServer) serveBrokerRuntimeConfigJS(w http.ResponseWriter, r 
 		"DISPLAY_SERVER":            displayServer,
 		"PUBLIC_MARKET_API":         "gateway-v2",
 		"USE_DEV_PROXY":             "false",
+		"ENABLE_BAR_REPLAY":         envBoolDefault("ENABLE_BAR_REPLAY", true),
+		"ENABLE_REPLAY_TRADING":     envBoolDefault("ENABLE_REPLAY_TRADING", true),
 	}
 	b, _ := json.Marshal(cfgMap)
 
