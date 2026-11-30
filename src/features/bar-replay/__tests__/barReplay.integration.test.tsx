@@ -460,4 +460,40 @@ describe('Bar Replay end-to-end integration (mocked datafeed & chart)', () => {
     });
     expect(useReplayStore.getState().cursorSec).not.toBeNull();
   });
+
+  it('starts Bar Replay directly from ReplayTradingTab CTA and toggles Play/Pause inline', async () => {
+    render(<ReplayTradingTab />);
+
+    const startBtn = screen.getByTestId('replay-tab-start-btn');
+    expect(startBtn).toBeInTheDocument();
+
+    fireEvent.click(startBtn);
+    expect(useReplayStore.getState().status).toBe('selecting');
+    expect(isReplayLiveTradingBlocked()).toBe(true);
+
+    // Load a mocked session at paused state and verify inline Play/Pause toggle works
+    const fetcher = createMockFetcher(allM1Bars);
+    useReplayStore.getState().exitReplay({ saveSession: false, showSummary: false });
+    act(() => {
+      useReplayStore.getState().openReplay({
+        panelId: PANEL_ID,
+        symbol: 'EURUSD',
+        timeframe: 'M5',
+        chartType: 'candlestick',
+        accountScopeKey: ACCOUNT_SCOPE,
+        fetcher,
+      });
+    });
+    await act(async () => {
+      await useReplayStore.getState().selectBarTime(allM1Bars[180].time);
+    });
+
+    expect(useReplayStore.getState().status).toBe('paused');
+    const playToggle = screen.getByTestId('replay-tab-play-btn');
+    fireEvent.click(playToggle);
+    expect(useReplayStore.getState().status).toBe('playing');
+
+    fireEvent.click(screen.getByTestId('replay-tab-play-btn'));
+    expect(useReplayStore.getState().status).toBe('paused');
+  });
 });

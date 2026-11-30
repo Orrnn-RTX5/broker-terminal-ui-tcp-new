@@ -2436,5 +2436,15 @@
   "Play": "Play",
   "Pause": "Pause",
   "Forward": "Forward",
-  "Resume replay playback": "Resume replay playback"
+  "Resume replay playback": "Resume replay playback",
+  "Virtual Funds Only": "Virtual Funds Only",
+  "Bar Replay Trading": "Bar Replay Trading",
+  "Replay historical candles and practice orders with virtual funds. Live broker trading stays locked.": "Replay historical candles and practice orders with virtual funds. Live broker trading stays locked.",
+  "Starting Balance": "Starting Balance",
+  "Inherited symbol specs": "Inherited symbol specs",
+  "Zero live risk": "Zero live risk",
+  "Start Bar Replay": "Start Bar Replay",
+  "Ended": "Ended",
+  "Vol": "Vol",
+  "Press Play to place simulated orders": "Press Play to place simulated orders"
 }
