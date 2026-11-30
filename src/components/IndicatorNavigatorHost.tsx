@@ -1,9 +1,15 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import { commandBus } from '../services/commandBus';
 import { getActiveChartCommandTarget } from '../services/chartCommandTarget';
+import { getChartIndicatorBridge } from '../services/indicatorManager';
 import { useChartSettingsStore } from '../store/useChartSettingsStore';
+import { deriveIndicatorInstanceUuid } from '../features/orrnn-editor/orrnnCompilerService';
 import type { Timeframe } from '../types/chart';
-import { IndicatorNavigator, type IndicatorInfo } from './IndicatorNavigator';
+import {
+  IndicatorNavigator,
+  type IndicatorInfo,
+  type OrrnnIndicatorAddRequest,
+} from './IndicatorNavigator';
 
 type IndicatorRequest = {
   category?: string;
@@ -27,9 +33,8 @@ export const IndicatorNavigatorHost = memo(function IndicatorNavigatorHost({
     });
   }), []);
 
-  if (!request) return null;
-
-  const addIndicator = (indicator: IndicatorInfo) => {
+  const addIndicator = useCallback((indicator: IndicatorInfo) => {
+    if (!request) return;
     const activeTarget = getActiveChartCommandTarget(selectedSymbol, timeframe);
     const targetContextId = request.targetContextId ?? activeTarget.targetContextId;
     const targetSymbol = request.symbol ?? activeTarget.symbol ?? selectedSymbol;
@@ -56,9 +61,58 @@ export const IndicatorNavigatorHost = memo(function IndicatorNavigatorHost({
       });
     }
     setRequest(null);
-  };
+  }, [request, selectedSymbol, timeframe]);
 
-  return <IndicatorNavigator isOpen initialCategory={request.category}
-    targetContextId={request.targetContextId}
-    onClose={() => setRequest(null)} onAddIndicator={addIndicator} />;
+  const addOrrnnIndicator = useCallback(async (orrnnReq: OrrnnIndicatorAddRequest) => {
+    if (!request) return;
+    const activeTarget = getActiveChartCommandTarget(selectedSymbol, timeframe);
+    const targetContextId = request.targetContextId ?? activeTarget.targetContextId;
+    const targetSymbol = ((request.symbol ?? activeTarget.symbol ?? selectedSymbol) || 'EURUSD').trim().toUpperCase() || 'EURUSD';
+    const targetTimeframe = ((activeTarget.timeframe ?? timeframe) || 'M1').trim() || 'M1';
+    const bridge = getChartIndicatorBridge(targetContextId);
+    const host = bridge?.getOrrnnHost?.();
+
+    if (!host || typeof host.addOrReplaceIndicator !== 'function') {
+      throw new Error('Open a chart first to attach an Orrnn indicator.');
+    }
+
+    let rx5Bytes = orrnnReq.rx5Loader ? await orrnnReq.rx5Loader() : null;
+    if (!rx5Bytes || rx5Bytes.byteLength === 0) {
+      const source = await orrnnReq.sourceLoader();
+      if (!source) {
+        throw new Error(`No source available for ${orrnnReq.name}`);
+      }
+      const { compileOrrnnSource } = await import('../features/orrnn-editor/orrnnCompilerCore');
+      const compiled = compileOrrnnSource(source, {
+        scriptId: orrnnReq.scriptId,
+        authorId: orrnnReq.kind === 'catalog' ? 'orrnn-builtin' : 'local-trader',
+      });
+      if (!compiled.ok || !compiled.rx5Bytes) {
+        throw new Error(compiled.diagnostics[0]?.message || `Failed to compile ${orrnnReq.name}`);
+      }
+      rx5Bytes = compiled.rx5Bytes;
+    }
+
+    await host.addOrReplaceIndicator({
+      instanceId: deriveIndicatorInstanceUuid(orrnnReq.scriptId, targetSymbol),
+      scriptId: orrnnReq.scriptId,
+      rx5Bytes,
+      symbol: targetSymbol,
+      timeframe: targetTimeframe,
+    });
+    setRequest(null);
+  }, [request, selectedSymbol, timeframe]);
+
+  if (!request) return null;
+
+  return (
+    <IndicatorNavigator
+      isOpen
+      initialCategory={request.category}
+      targetContextId={request.targetContextId}
+      onClose={() => setRequest(null)}
+      onAddIndicator={addIndicator}
+      onAddOrrnnIndicator={addOrrnnIndicator}
+    />
+  );
 });

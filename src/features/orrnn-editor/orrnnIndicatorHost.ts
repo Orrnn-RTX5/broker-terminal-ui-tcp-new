@@ -1765,17 +1765,21 @@ export class OrrnnIndicatorHost {
     slot: InternalIndicatorSlot,
     plot: PlotSeriesOutput,
     resolveColor: (raw?: string) => string = resolveOrrnnColorToken,
+    offScaleTelemetry = false,
   ): ISeriesApi<SeriesType, Time> | null {
     const existing = slot.plotSeriesMap.get(plot.id);
     if (existing) return existing;
     if (!this.chart) return null;
 
     const color = resolveColor(plot.color);
+    const suppressAutoscale = color === 'transparent' || offScaleTelemetry;
     const commonOpts = {
       title: plot.title,
-      visible: slot.visible,
+      visible: offScaleTelemetry ? false : slot.visible,
       lastValueVisible: false,
       priceLineVisible: false,
+      ...(offScaleTelemetry ? { priceScaleId: 'orrnn-overlay-aux' } : {}),
+      ...(suppressAutoscale ? { autoscaleInfoProvider: () => null } : {}),
     };
 
     let series: ISeriesApi<SeriesType, Time>;
@@ -1830,16 +1834,59 @@ export class OrrnnIndicatorHost {
       return resolved;
     };
 
+    // Compute base candlestick bounds on Pane 0 so non-price telemetry plots (e.g. OB counts, signal flags)
+    // attached to overlay=true scripts cannot flatten the market price axis.
+    let overlayBaseMin = Number.POSITIVE_INFINITY;
+    let overlayBaseMax = Number.NEGATIVE_INFINITY;
+    if (slot.paneIndex === 0 && this.bars.length > 0) {
+      for (let i = 0; i < this.bars.length; i++) {
+        const b = this.bars[i];
+        if (Number.isFinite(b.low) && b.low < overlayBaseMin) overlayBaseMin = b.low;
+        if (Number.isFinite(b.high) && b.high > overlayBaseMax) overlayBaseMax = b.high;
+      }
+    }
+    const hasOverlayPriceBounds =
+      slot.paneIndex === 0 &&
+      Number.isFinite(overlayBaseMin) &&
+      Number.isFinite(overlayBaseMax) &&
+      overlayBaseMin > 0;
+
     // Update or create plot series
     for (const plot of outputs.plots) {
+      const pts = plot.points;
+      let isOffScaleTelemetry = false;
+      if (hasOverlayPriceBounds && pts.length > 0) {
+        let pMin = Number.POSITIVE_INFINITY;
+        let pMax = Number.NEGATIVE_INFINITY;
+        let finiteCount = 0;
+        for (let i = 0; i < pts.length; i++) {
+          const v = pts[i].value;
+          if (Number.isFinite(v)) {
+            finiteCount++;
+            if (v < pMin) pMin = v;
+            if (v > pMax) pMax = v;
+          }
+        }
+        if (finiteCount > 0 && (pMin < overlayBaseMin * 0.45 || pMax > overlayBaseMax * 2.2)) {
+          isOffScaleTelemetry = true;
+        }
+      }
+
       const existed = slot.plotSeriesMap.has(plot.id);
-      const series = this.ensurePlotSeries(slot, plot, resolveCachedColor);
+      const series = this.ensurePlotSeries(slot, plot, resolveCachedColor, isOffScaleTelemetry);
       if (series) {
         if (existed) {
-          series.applyOptions({ visible: slot.visible });
+          if (isOffScaleTelemetry) {
+            series.applyOptions({
+              visible: false,
+              priceScaleId: 'orrnn-overlay-aux',
+              autoscaleInfoProvider: () => null,
+            });
+          } else {
+            series.applyOptions({ visible: slot.visible });
+          }
         }
         const plotDefaultColor = plot.color;
-        const pts = plot.points;
         let hasColorOverride = plot.hasPointColors === true;
         if (!hasColorOverride && plot.hasPointColors === undefined) {
           for (let i = 0; i < pts.length; i++) {
