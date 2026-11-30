@@ -1,4 +1,5 @@
 import { RTX5_WS_URL, buildApiV2WsUrl } from '../config/api';
+import { assertLiveOrdersAllowed } from '../features/bar-replay/liveOrderGuard';
 import { getRuntimeBrokerConfiguration, isConfiguredBrokerEndpoint, isDesktopBackendTarget } from '../config/backendTarget.js';
 import { isLocalViteDevServer } from '../config/localDevProxy';
 import {
@@ -996,6 +997,7 @@ export class TradeWebSocketClient {
     clientOrderId = createTradeOrderUuid(),
     timing: TradeSocketOrderTimingContext = {},
   ): Promise<TradeSocketOrderFilled> {
+    assertLiveOrdersAllowed('trade-socket:placeOrder');
     const localStartedAtMs = tradeOrderNow();
     const intentAtMs = normalizeEarlierMonotonicTime(timing.intentAtMs, localStartedAtMs);
     const apiStartedAtMs = normalizeEarlierMonotonicTime(timing.apiStartedAtMs, localStartedAtMs);
@@ -1215,6 +1217,7 @@ export class TradeWebSocketClient {
     volumeOrOptions?: number | TradeSocketClosePositionOptions,
     maybeOptions?: TradeSocketClosePositionOptions,
   ): Promise<TradeSocketClosePositionResult> {
+    assertLiveOrdersAllowed('trade-socket:closePosition');
     const requestId = createTradeOrderUuid();
     const ticket = toPositiveSafeInteger(positionId);
     if (ticket === undefined) {
@@ -1315,6 +1318,7 @@ export class TradeWebSocketClient {
     positionId: number | string,
     data: TradeSocketModifyPositionPayload,
   ): Promise<TradeSocketPositionResult> {
+    assertLiveOrdersAllowed('trade-socket:modifyPosition');
     const requestId = createTradeOrderUuid();
     const ticket = toPositiveSafeInteger(positionId);
     if (ticket === undefined) {
@@ -1435,6 +1439,7 @@ export class TradeWebSocketClient {
     payload: TradeSocketPlacePendingOrderPayload,
     explicitClientOrderId?: string,
   ): Promise<TradeSocketOrderResult> {
+    assertLiveOrdersAllowed('trade-socket:placePendingOrder');
     const requestId = createTradeOrderUuid();
     const accountLogin = toPositiveSafeInteger(payload.account_login ?? payload.login ?? payload.accountLogin)
       ?? this.resolveSubscribedAccountLogin()
@@ -1581,6 +1586,7 @@ export class TradeWebSocketClient {
     orderId: number | string,
     data: TradeSocketModifyPendingOrderPayload,
   ): Promise<TradeSocketOrderResult> {
+    assertLiveOrdersAllowed('trade-socket:modifyPendingOrder');
     const requestId = createTradeOrderUuid();
     const ticket = toPositiveSafeInteger(orderId);
     if (ticket === undefined) {
@@ -1761,6 +1767,7 @@ export class TradeWebSocketClient {
     orderId: number | string,
     options: TradeSocketCancelOrderOptions = {},
   ): Promise<void> {
+    assertLiveOrdersAllowed('trade-socket:cancelOrder');
     const requestId = createTradeOrderUuid();
     const ticket = toPositiveSafeInteger(orderId);
     if (ticket === undefined) {
