@@ -310,6 +310,55 @@ describe('ChartIndicatorLegend interaction contract', () => {
     fireEvent.click(screen.getByTestId('chart-indicator-legend-collapse'));
     expect(screen.getByTestId('chart-indicator-pill-ma-1')).toBeInTheDocument();
   });
+
+  it('keeps remove clicks functional after pointerDown and resets custom dragged position after all indicators close', () => {
+    const onRemove = vi.fn();
+    const initial = [
+      { id: 'ppo-1', name: 'Percentage Price Oscillator', type: 'orrnn', parameters: { paneIndex: 1 }, visible: true },
+    ];
+
+    const { rerender } = render(
+      <ChartIndicatorLegend
+        indicators={initial}
+        hasTopHud
+        autoPosition={{ left: 6, top: 82 }}
+        onRemoveIndicator={onRemove}
+      />,
+    );
+
+    const grip = screen.getByTestId('chart-indicator-legend-drag');
+    fireEvent.pointerDown(grip, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 60, clientY: 90 });
+    fireEvent.pointerUp(window);
+
+    expect(screen.getByTestId('chart-indicator-legend').style.top).not.toBe('82px');
+
+    const removeBtn = screen.getByTestId('chart-indicator-remove-ppo-1');
+    fireEvent.pointerDown(removeBtn, { button: 0, clientX: 120, clientY: 90 });
+    fireEvent.mouseDown(removeBtn, { button: 0, clientX: 120, clientY: 90 });
+    fireEvent.click(removeBtn);
+    expect(onRemove).toHaveBeenCalledWith('ppo-1', 'orrnn');
+
+    rerender(
+      <ChartIndicatorLegend
+        indicators={[]}
+        hasTopHud
+        autoPosition={{ left: 6, top: 82 }}
+        onRemoveIndicator={onRemove}
+      />,
+    );
+    expect(screen.queryByTestId('chart-indicator-legend')).not.toBeInTheDocument();
+
+    rerender(
+      <ChartIndicatorLegend
+        indicators={initial}
+        hasTopHud
+        autoPosition={{ left: 6, top: 82 }}
+        onRemoveIndicator={onRemove}
+      />,
+    );
+    expect(screen.getByTestId('chart-indicator-legend').style.top).toBe('82px');
+  });
 });
 
 describe('IndicatorNavigator Configure & Active Settings flows', () => {

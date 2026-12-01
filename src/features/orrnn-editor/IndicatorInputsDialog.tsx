@@ -440,6 +440,18 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
     styleTargets,
   ]);
 
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isOpen, onClose]);
+
   if (!isOpen || !manifest) return null;
 
   const normalizeNumericValue = (input: Rx5ManifestInput, parsed: number): number => {

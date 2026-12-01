@@ -49,9 +49,19 @@ export const ChartIndicatorLegend: React.FC<ChartIndicatorLegendProps> = ({
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [customPos, setCustomPos] = useState<{ left: number; top: number } | null>(null);
+  const [prevIsEmpty, setPrevIsEmpty] = useState(indicators.length === 0);
   const [dragging, setDragging] = useState(false);
   const legendRef = useRef<HTMLDivElement>(null);
   const dragMovedRef = useRef(false);
+
+  const isEmpty = indicators.length === 0;
+  if (prevIsEmpty !== isEmpty) {
+    setPrevIsEmpty(isEmpty);
+    if (isEmpty) {
+      setCustomPos(null);
+      setCollapsed(false);
+    }
+  }
 
   useEffect(() => {
     if (!customPos) return;
@@ -73,7 +83,7 @@ export const ChartIndicatorLegend: React.FC<ChartIndicatorLegendProps> = ({
     return () => window.removeEventListener('resize', clampToParent);
   }, [customPos]);
 
-  if (indicators.length === 0) return null;
+  if (isEmpty) return null;
 
   const stopCanvasPointer = (event: React.SyntheticEvent) => {
     event.stopPropagation();
@@ -171,6 +181,8 @@ export const ChartIndicatorLegend: React.FC<ChartIndicatorLegendProps> = ({
           <button
             type="button"
             data-testid="chart-indicator-legend-collapse"
+            onPointerDown={stopCanvasPointer}
+            onMouseDown={stopCanvasPointer}
             onClick={(event) => {
               event.stopPropagation();
               setCollapsed((v) => !v);
@@ -267,6 +279,8 @@ export const ChartIndicatorLegend: React.FC<ChartIndicatorLegendProps> = ({
                   data-testid={`chart-indicator-toggle-${ind.id}`}
                   aria-label={isVisible ? `${tr('Hide')} ${ind.name}` : `${tr('Show')} ${ind.name}`}
                   title={isVisible ? tr('Hide') : tr('Show')}
+                  onPointerDown={stopCanvasPointer}
+                  onMouseDown={stopCanvasPointer}
                   onClick={(event) => {
                     event.stopPropagation();
                     onToggleIndicator(ind.id, ind.type);
@@ -283,6 +297,8 @@ export const ChartIndicatorLegend: React.FC<ChartIndicatorLegendProps> = ({
                   data-testid={`chart-indicator-settings-${ind.id}`}
                   aria-label={`${tr('Settings')} ${ind.name}`}
                   title={tr('Inputs & Settings')}
+                  onPointerDown={stopCanvasPointer}
+                  onMouseDown={stopCanvasPointer}
                   onClick={(event) => {
                     event.stopPropagation();
                     onEditIndicator(ind.id, ind.type);
@@ -299,6 +315,8 @@ export const ChartIndicatorLegend: React.FC<ChartIndicatorLegendProps> = ({
                   data-testid={`chart-indicator-remove-${ind.id}`}
                   aria-label={`${tr('Remove')} ${ind.name}`}
                   title={tr('Remove')}
+                  onPointerDown={stopCanvasPointer}
+                  onMouseDown={stopCanvasPointer}
                   onClick={(event) => {
                     event.stopPropagation();
                     onRemoveIndicator(ind.id, ind.type);

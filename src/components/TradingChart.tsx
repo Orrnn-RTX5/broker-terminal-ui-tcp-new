@@ -915,8 +915,14 @@ export const TradingChart = React.memo(function TradingChart({
   }, [localIndicatorManager, persistCurrentIndicators, refreshCurrentIndicators]);
 
   const clearLocalIndicators = useCallback(() => {
-    for (const entry of localIndicatorManager.getRx5Indicators()) {
-      void localIndicatorManager.removeRx5Indicator(entry.instanceId);
+    const rx5Ids = localIndicatorManager.getRx5Indicators().map((entry) => entry.instanceId);
+    for (const instanceId of rx5Ids) {
+      void localIndicatorManager.removeRx5Indicator(instanceId)
+        .catch(() => undefined)
+        .finally(() => {
+          refreshCurrentIndicators();
+          persistCurrentIndicators();
+        });
     }
     localIndicatorManager.clearAll();
     refreshCurrentIndicators();
@@ -4298,12 +4304,18 @@ useTradingChartTradeRuntime({
   }, [activeChartSourceId, indicatorPropsEditor]);
 
   const handleRemoveActiveIndicator = useCallback((id: string, type: string) => {
-    void indicatorPropsEditor.removeIndicator(
-      type === 'orrnn' ? 'orrnn' : 'builtin',
-      id,
-      activeChartSourceId,
-    );
-  }, [activeChartSourceId, indicatorPropsEditor]);
+    void indicatorPropsEditor
+      .removeIndicator(
+        type === 'orrnn' ? 'orrnn' : 'builtin',
+        id,
+        activeChartSourceId,
+      )
+      .catch(() => undefined)
+      .finally(() => {
+        refreshCurrentIndicators();
+        persistCurrentIndicators();
+      });
+  }, [activeChartSourceId, indicatorPropsEditor, persistCurrentIndicators, refreshCurrentIndicators]);
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (

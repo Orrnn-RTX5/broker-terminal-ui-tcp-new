@@ -472,6 +472,81 @@ hline(30, title = "OS", color = color.profit, linestyle = "dashed")
     expect(removedPanes).toEqual([1]);
   });
 
+  it('notifies subscribers immediately and closes sub-pane even when workspace deleteIndicator rejects or slot is already gone', async () => {
+    const indMock = createMockIndicatorWorker();
+    cleanups.push(indMock.cleanup);
+
+    const host = new OrrnnIndicatorHost(() => indMock.port);
+    cleanups.push(() => host.dispose());
+
+    const { chart, baseSeries, removedPanes } = createMockLwcChart();
+    host.setChart(chart, baseSeries);
+    host.setBars(generateBars(60));
+
+    let rejectDelete!: (reason?: unknown) => void;
+    const deleteIndicator = vi.fn(
+      () => new Promise<void>((_resolve, reject) => {
+        rejectDelete = reject;
+      }),
+    );
+
+    host.attachWorkspaceSync({
+      getSnapshot: vi.fn(async () => ({ rev: 1, scripts: [], indicators: [] })),
+      getChanges: vi.fn(async () => ({ rev: 1, changes: [] })),
+      upsertScript: vi.fn(),
+      fetchScriptRx5: vi.fn(),
+      deleteScript: vi.fn(async () => undefined),
+      upsertIndicator: vi.fn(async (input) => ({
+        ...input,
+        entity_rev: 1,
+        updated_by_client: 'test',
+        updated_at: '2026-12-01T12:00:00Z',
+      })),
+      deleteIndicator,
+      subscribe: vi.fn(() => () => undefined),
+    });
+
+    const oscRx5 = compileOrrnnSource(`//@orrnn=1
+indicator("Percentage Price Oscillator", overlay = false)
+plot(ta.ema(close, 12) - ta.ema(close, 26), title = "PPO", color = color.info)
+`).rx5Bytes!;
+
+    await host.addOrReplaceIndicator({
+      instanceId: 'inst-ppo',
+      scriptId: 'ta.ppo',
+      rx5Bytes: oscRx5,
+      skipSync: true,
+    });
+    expect(host.getIndicators().map((i) => i.instanceId)).toEqual(['inst-ppo']);
+
+    const snapshotsAfterNotify: string[][] = [];
+    const unsub = host.subscribe(() => {
+      snapshotsAfterNotify.push(host.getIndicators().map((i) => i.instanceId));
+    });
+    cleanups.push(unsub);
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const removePromise = host.removeIndicator('inst-ppo');
+
+    expect(removedPanes).toEqual([1]);
+    expect(host.getIndicators()).toEqual([]);
+
+    // UI subscriber must already receive the removed indicator before remote DELETE finishes.
+    await vi.waitFor(() => {
+      expect(snapshotsAfterNotify[0]).toEqual([]);
+      expect(deleteIndicator).toHaveBeenCalledWith('inst-ppo');
+    });
+
+    rejectDelete(new Error('Delete indicator failed (500)'));
+    await expect(removePromise).resolves.toBeUndefined();
+    warnSpy.mockRestore();
+
+    // Repeated remove on an already-missing instance still notifies listeners so stale pills reconcile.
+    const countBeforeSecond = snapshotsAfterNotify.length;
+    await host.removeIndicator('inst-ppo');
+    expect(snapshotsAfterNotify.length).toBeGreaterThan(countBeforeSecond);
+  });
+
   it('syncs scripts/indicators via REST, BroadcastChannel, EventKind=8, tombstones, and 409/410 recovery', async () => {
     let wireListener: ((ev: { eventKind: 8; accountLogin: number; timestampMs: number; channel: string; payload: unknown; rawText: string }) => void) | null = null;
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {

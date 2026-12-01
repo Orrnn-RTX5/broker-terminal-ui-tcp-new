@@ -1611,7 +1611,10 @@ export class OrrnnIndicatorHost {
 
   async removeIndicator(instanceId: string, opts?: { skipSync?: boolean }): Promise<void> {
     const slot = this.slots.get(instanceId);
-    if (!slot) return;
+    if (!slot) {
+      this.notify();
+      return;
+    }
 
     this.clearSlotChartArtifacts(slot);
     this.slots.delete(instanceId);
@@ -1629,11 +1632,27 @@ export class OrrnnIndicatorHost {
     }
 
     if (this.worker) {
-      await this.sendWorkerRequest({ type: 'dispose', instanceId }).catch(() => undefined);
+      let disposeTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        this.sendWorkerRequest({ type: 'dispose', instanceId }).catch(() => undefined),
+        new Promise<void>((resolve) => {
+          disposeTimer = setTimeout(resolve, 150);
+        }),
+      ]);
+      if (disposeTimer !== undefined) {
+        clearTimeout(disposeTimer);
+      }
     }
 
+    // Notify subscribers before remote sync so UI pills close together with the chart series/pane even if workspace DELETE fails or lags.
+    this.notify();
+
     if (!opts?.skipSync && this.syncAdapter) {
-      await this.syncAdapter.deleteIndicator(instanceId);
+      try {
+        await this.syncAdapter.deleteIndicator(instanceId);
+      } catch (err) {
+        console.warn('[OrrnnIndicatorHost] Failed to sync indicator deletion:', err);
+      }
     }
     this.notify();
   }

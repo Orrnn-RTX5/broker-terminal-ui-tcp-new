@@ -258,6 +258,25 @@ hline(70, title = "Overbought", color = color.loss, linestyle = "dashed")
     );
   });
 
+  it('closes IndicatorInputsDialog when pressing Escape', () => {
+    const compiled = buildSampleCompiled();
+    const onClose = vi.fn();
+
+    render(
+      <IndicatorInputsDialog
+        isOpen
+        manifest={compiled.manifest!}
+        visualSchema={compiled.visualSchema}
+        onApply={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    expect(screen.getByTestId('orrnn-indicator-inputs-dialog')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('enforces STEP-10 zero hex/rgb/font-face rule and zero third-party branding across new and updated files', () => {
     const hexPattern = new RegExp('#[0-9a-fA-F]{3,8}\\b');
     const rgbPattern = new RegExp('\\brgba?\\s*\\(', 'i');

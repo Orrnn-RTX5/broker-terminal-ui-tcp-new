@@ -293,6 +293,17 @@ export function useIndicatorPropertiesEditor(options?: {
 
   const removeIndicator = useCallback(
     async (kind: 'builtin' | 'orrnn', id: string, overrideContextId?: string): Promise<void> => {
+      setModalState((prev) => {
+        if (!prev) return null;
+        if (kind === 'builtin' && prev.kind === 'edit-builtin' && prev.id === id) {
+          return null;
+        }
+        if (kind === 'orrnn' && prev.kind === 'edit-orrnn' && prev.instanceId === id) {
+          return null;
+        }
+        return prev;
+      });
+
       const bridge = getChartIndicatorBridge(overrideContextId ?? defaultContextId);
       if (!bridge) return;
 
@@ -310,7 +321,11 @@ export function useIndicatorPropertiesEditor(options?: {
 
       const host = bridge.getOrrnnHost?.();
       if (host) {
-        await host.removeIndicator(id);
+        try {
+          await host.removeIndicator(id);
+        } catch (err) {
+          console.warn('[useIndicatorPropertiesEditor] Failed to remove indicator:', err);
+        }
       }
     },
     [defaultContextId],

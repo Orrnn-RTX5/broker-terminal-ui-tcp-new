@@ -225,23 +225,97 @@ export const TradingChartView = (props: TradingChartViewProps) => {
     return () => observer.disconnect();
   }, [hasTopHud, chartSettings.showOHLC, chartSettings.showTicker, chartSettings.showQuickTradingButtons, symbol, timeframe, loadingPhase]);
 
-  const effectiveHudBottom = hasTopHud ? hudBottom : 0;
-  const oneClickVisible = Boolean(
-    oneClickBounds &&
+  const isOneClickEnabled = Boolean(
     chartSettings.showQuickTradingButtons &&
     showOneClick &&
     !(isReplayActiveOnPanel && isReplayTradingEnabled()),
   );
+
+  useEffect(() => {
+    const wrapper = chartWrapperRef.current;
+    if (!wrapper || !isOneClickEnabled) {
+      setOneClickBounds(null);
+      return undefined;
+    }
+
+    let resizeObserver: ResizeObserver | null = null;
+    let observedOctEl: HTMLElement | null = null;
+
+    const measureOneClick = () => {
+      const octEl = wrapper.querySelector<HTMLElement>('.rtx-oct');
+      if (typeof ResizeObserver !== 'undefined' && octEl !== observedOctEl) {
+        resizeObserver?.disconnect();
+        resizeObserver = null;
+        observedOctEl = octEl;
+        if (octEl) {
+          resizeObserver = new ResizeObserver(measureOneClick);
+          resizeObserver.observe(octEl);
+        }
+      }
+      if (!octEl) {
+        setOneClickBounds((prev) => (prev === null ? prev : null));
+        return;
+      }
+      const wrapperRect = wrapper.getBoundingClientRect();
+      const octRect = octEl.getBoundingClientRect();
+      const width = octRect.width > 0 ? octRect.width : octEl.offsetWidth;
+      const height = octRect.height > 0 ? octRect.height : octEl.offsetHeight;
+      if (width <= 0 || height <= 0) {
+        setOneClickBounds((prev) => (prev === null ? prev : null));
+        return;
+      }
+      const left = octRect.width > 0 ? Math.round(octRect.left - wrapperRect.left) : octEl.offsetLeft;
+      const top = octRect.height > 0 ? Math.round(octRect.top - wrapperRect.top) : octEl.offsetTop;
+      const next = {
+        left,
+        top,
+        right: left + Math.round(width),
+        bottom: top + Math.round(height),
+      };
+      setOneClickBounds((prev) => (
+        prev &&
+        prev.left === next.left &&
+        prev.top === next.top &&
+        prev.right === next.right &&
+        prev.bottom === next.bottom
+          ? prev
+          : next
+      ));
+    };
+
+    measureOneClick();
+
+    const mutationObserver = typeof MutationObserver !== 'undefined'
+      ? new MutationObserver(measureOneClick)
+      : null;
+    mutationObserver?.observe(wrapper, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style'],
+    });
+    window.addEventListener('resize', measureOneClick);
+
+    return () => {
+      mutationObserver?.disconnect();
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', measureOneClick);
+    };
+  }, [isOneClickEnabled, symbol, timeframe, loadingPhase]);
+
+  const effectiveHudBottom = hasTopHud ? hudBottom : 0;
   const legendAutoLeft = 6;
   const baseLegendTop = effectiveHudBottom > 0 ? Math.ceil(effectiveHudBottom + 6) : 6;
-  const legendAutoTop = (
-    oneClickVisible &&
-    oneClickBounds &&
-    oneClickBounds.left < legendAutoLeft + 260 &&
-    oneClickBounds.right > legendAutoLeft &&
-    oneClickBounds.top < baseLegendTop + 56
-  )
-    ? Math.max(baseLegendTop, Math.ceil(oneClickBounds.bottom + 8))
+  const legendAutoTop = isOneClickEnabled
+    ? oneClickBounds
+      ? (
+          oneClickBounds.left < legendAutoLeft + 260 &&
+          oneClickBounds.right > legendAutoLeft &&
+          oneClickBounds.top < baseLegendTop + 56
+        )
+        ? Math.max(baseLegendTop, Math.ceil(oneClickBounds.bottom + 8))
+        : baseLegendTop
+      : Math.max(baseLegendTop, hasTopHud ? 78 : 74)
     : baseLegendTop;
 
   useEffect(() => {
@@ -577,11 +651,7 @@ return (
       <ChartIndicatorLegend
         indicators={currentIndicators}
         hasTopHud={hasTopHud}
-        hasOneClickPanel={Boolean(
-          chartSettings.showQuickTradingButtons &&
-          showOneClick &&
-          !(isReplayActiveOnPanel && isReplayTradingEnabled()),
-        )}
+        hasOneClickPanel={isOneClickEnabled}
         autoPosition={{ left: legendAutoLeft, top: legendAutoTop }}
         indicatorsHidden={chartIndicatorsHidden}
         isAdvancedUntitledLight={isAdvancedUntitledLight}
@@ -820,7 +890,6 @@ return (
           minVolume={minVolume}
           maxVolume={maxVolume}
           volumeStep={volumeStep}
-          onBoundsChange={setOneClickBounds}
         />
       )}
 

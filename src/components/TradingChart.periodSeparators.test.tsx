@@ -305,4 +305,33 @@ describe('Period separators UI reliability', () => {
     expect(source).toContain('separatorOffsetSeconds: (time) => getChartDisplayOffsetSeconds(time, activeTimeframe, brokerTimeOffsetSecRef.current)');
     expect(source).toContain('PERIOD_SEPARATOR_PIXEL_DEDUP_DISTANCE');
   });
+
+  it('renders OneClickTrading without a drag grip while positioning the movable indicator legend below Buy/Sell', () => {
+    useChartSettingsStore.setState({ showQuickTradingButtons: true });
+    const baseProps = buildChartViewProps(false);
+    const props = {
+      ...baseProps,
+      chartSettings: {
+        ...baseProps.chartSettings,
+        showQuickTradingButtons: true,
+      },
+      showOneClick: true,
+      currentIndicators: [
+        {
+          id: 'ppo-1',
+          name: 'Percentage Price Oscillator',
+          type: 'orrnn',
+          parameters: { source: 'close', fast: 12, slow: 26, paneIndex: 1 },
+          visible: true,
+        },
+      ],
+    };
+
+    const { container, getByTestId, queryByTestId } = render(<TradingChartView {...props} />);
+    expect(container.querySelector('.rtx-oct')).toBeInTheDocument();
+    expect(queryByTestId('one-click-drag-handle')).not.toBeInTheDocument();
+
+    const legendEl = getByTestId('chart-indicator-legend');
+    expect(parseFloat(legendEl.style.top)).toBeGreaterThanOrEqual(74);
+  });
 });
