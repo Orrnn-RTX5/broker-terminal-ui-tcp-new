@@ -336,25 +336,34 @@ func (c *WebTerminalServer) linkForRequest(r *http.Request) *brokerLink {
 	}
 	if r != nil {
 		if xbid := strings.TrimSpace(r.Header.Get("X-Broker-ID")); xbid != "" {
+			expectedTCP := strings.TrimSpace(r.Header.Get(expectedTCPHeader))
+			c.mu.RLock()
+			var matched *DiscoveredBroker
+			for i := range c.cachedBrokers {
+				cand := c.cachedBrokers[i]
+				if !strings.EqualFold(strings.TrimSpace(cand.BrokerID), xbid) || strings.TrimSpace(cand.TCPAddr) == "" {
+					continue
+				}
+				if expectedTCP != "" && strings.EqualFold(strings.TrimSpace(cand.TCPAddr), expectedTCP) {
+					b := cand
+					matched = &b
+					break
+				}
+				if matched == nil {
+					b := cand
+					matched = &b
+				}
+			}
+			c.mu.RUnlock()
+			if matched != nil {
+				return c.ensureLink(matched.BrokerID, matched.BrokerName, matched.TCPAddr)
+			}
 			c.linksMu.RLock()
 			existing := c.links[linkKey(xbid, "")]
 			c.linksMu.RUnlock()
 			if existing != nil {
 				existing.touch()
 				return existing
-			}
-			c.mu.RLock()
-			var matched *DiscoveredBroker
-			for i := range c.cachedBrokers {
-				if strings.EqualFold(strings.TrimSpace(c.cachedBrokers[i].BrokerID), xbid) && strings.TrimSpace(c.cachedBrokers[i].TCPAddr) != "" {
-					b := c.cachedBrokers[i]
-					matched = &b
-					break
-				}
-			}
-			c.mu.RUnlock()
-			if matched != nil {
-				return c.ensureLink(matched.BrokerID, matched.BrokerName, matched.TCPAddr)
 			}
 		}
 	}
@@ -365,20 +374,33 @@ func (c *WebTerminalServer) canonicalBrokerIDForLink(link *brokerLink) string {
 	if link == nil {
 		return ""
 	}
+	linkID := strings.TrimSpace(link.id)
 	target := strings.TrimSpace(link.target)
 	if target != "" {
 		c.mu.RLock()
+		firstAtTarget := ""
 		for _, b := range c.cachedBrokers {
-			if strings.EqualFold(strings.TrimSpace(b.TCPAddr), target) {
-				if bid := strings.TrimSpace(b.BrokerID); bid != "" {
-					c.mu.RUnlock()
-					return bid
-				}
+			if !strings.EqualFold(strings.TrimSpace(b.TCPAddr), target) {
+				continue
+			}
+			bid := strings.TrimSpace(b.BrokerID)
+			if bid == "" {
+				continue
+			}
+			if linkID != "" && strings.EqualFold(bid, linkID) {
+				c.mu.RUnlock()
+				return bid
+			}
+			if firstAtTarget == "" {
+				firstAtTarget = bid
 			}
 		}
 		c.mu.RUnlock()
+		if firstAtTarget != "" {
+			return firstAtTarget
+		}
 	}
-	return strings.TrimSpace(link.id)
+	return linkID
 }
 
 const (

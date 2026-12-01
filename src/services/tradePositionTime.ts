@@ -1,5 +1,38 @@
 type PositionTimeRecord = Record<string, unknown>;
 
+const parseMt5UtcTimestampMs = (value: string): number | null => {
+  const match = value.trim().match(/^(\d{4})\.(\d{1,2})\.(\d{1,2})(?:[ T](\d{1,2})(?::(\d{1,2})(?::(\d{1,2}))?)?)?$/);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4] ?? 0);
+  const minute = Number(match[5] ?? 0);
+  const second = Number(match[6] ?? 0);
+
+  if (
+    !Number.isInteger(year)
+    || !Number.isInteger(month)
+    || !Number.isInteger(day)
+    || month < 1
+    || month > 12
+    || day < 1
+    || day > 31
+    || hour < 0
+    || hour > 23
+    || minute < 0
+    || minute > 59
+    || second < 0
+    || second > 59
+  ) {
+    return null;
+  }
+
+  const timestampMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  return Number.isFinite(timestampMs) ? timestampMs : null;
+};
+
 const toIsoFromTradeTimestamp = (value: unknown): string | null => {
   if (value == null || value === '') return null;
 
@@ -10,6 +43,11 @@ const toIsoFromTradeTimestamp = (value: unknown): string | null => {
     const numeric = Number(trimmed);
     if (Number.isFinite(numeric)) {
       return toIsoFromTradeTimestamp(numeric);
+    }
+
+    const mt5UtcMs = parseMt5UtcTimestampMs(trimmed);
+    if (mt5UtcMs !== null) {
+      return new Date(mt5UtcMs).toISOString();
     }
 
     const parsed = Date.parse(trimmed);
@@ -33,9 +71,10 @@ export const resolvePositionOpenTime = (
   record: PositionTimeRecord,
   fallbackIso?: string,
 ): string => {
+  // Prefer authoritative broker execution timestamps over client click-time
+  // admission metadata (chartEntryTime), which is kept only as a fallback until
+  // the broker snapshot/event arrives.
   const candidates = [
-    record.chartEntryTime,
-    record.chart_entry_time,
     record.opened_at,
     record.openedAt,
     record.openTime,
@@ -43,6 +82,7 @@ export const resolvePositionOpenTime = (
     record.time_open,
     record.timeOpen,
     record.time_create_msc,
+    record.time_create_ms,
     record.time_msc,
     record.time_create,
     record.timeCreate,
@@ -51,6 +91,8 @@ export const resolvePositionOpenTime = (
     record.open_time_captured,
     record.time_setup_msc,
     record.time_setup,
+    record.chartEntryTime,
+    record.chart_entry_time,
   ];
 
   for (const candidate of candidates) {

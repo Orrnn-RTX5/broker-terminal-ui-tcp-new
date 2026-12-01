@@ -111,21 +111,20 @@ describe('instant startup shell source contract', () => {
     expect(inlineHeadScripts[1]).toContain('prepareInstantShellAndMetrics');
   });
 
-  it('preloads shared desktop artwork and ignores stale broker presentation', () => {
+  it('does not preload unused login hero artwork or stale broker presentation on desktop startup', () => {
     const shell = runInstantShell({
       electron: true,
       runtimeConfig: { API_HOST: 'https://brand-new.example', BROKER_LOGIN_HERO_URL: 'https://cdn.new.example/hero.jpg' },
       cachedPresentation: { brokerId: 'myprop-trade', brokerName: 'Achiever', login_hero_url: 'https://old-broker.example/hero.jpg' },
     });
-    expect(shell.querySelector('link[rel="preload"][media="(min-width: 761px)"]')?.getAttribute('href')).toBe('./login/trading-desk-hero.webp');
-    expect(shell.querySelector('link[rel="preload"][media="(max-width: 760px)"]')?.getAttribute('href')).toBe('./login/trading-desk-hero-mobile.webp');
+    expect(shell.querySelectorAll('link[rel="preload"]')).toHaveLength(0);
     expect(shell.querySelector('link[href*="old-broker.example"]')).toBeNull();
     expect(shell.querySelector('link[href*="cdn.new.example"]')).toBeNull();
   });
   it('does not preload external artwork before desktop selection or with invalid settings', () => {
     const shell = runInstantShell({ electron: true, runtimeConfig: { API_HOST: 'https://new.example', WS_HOST: '', BROKER_LOGIN_HERO_URL: 'https://cdn.new.example/hero.jpg' } });
     expect(shell.querySelector('link[href*="cdn.new.example"]')).toBeNull();
-    expect(shell.querySelector('link[rel="preload"][media="(min-width: 761px)"]')?.getAttribute('href')).toBe('./login/trading-desk-hero.webp');
+    expect(shell.querySelectorAll('link[rel="preload"]')).toHaveLength(0);
   });
   it('measures the first revealed workspace after its paint and stops watching subsequent changes', async () => {
     const animationFrames: FrameRequestCallback[] = [];
@@ -159,13 +158,11 @@ describe('instant startup shell source contract', () => {
     expect(shell.querySelectorAll('link[rel="preload"]')).toHaveLength(0);
   });
 
-  it.each(['desktop', 'electron', 'direct'])('preloads the login artwork for an anonymous %s runtime', (target) => {
+  it.each(['desktop', 'electron', 'direct'])('skips unused login artwork preloads for an anonymous %s runtime', (target) => {
     const shell = runInstantShell({ runtimeConfig: { BACKEND_TARGET: target }, hostname: 'localhost' });
 
     expect(shell.documentElement.getAttribute('data-rtx-initial-view')).toBe('login');
-    // Shared hero artwork only; the vendor wordmark is no longer part of the login title.
-    expect(Array.from(shell.querySelectorAll('link[rel="preload"]')).map(link => link.getAttribute('href')))
-      .toEqual(['./login/trading-desk-hero.webp', './login/trading-desk-hero-mobile.webp']);
+    expect(shell.querySelectorAll('link[rel="preload"]')).toHaveLength(0);
   });
 
   it.each([

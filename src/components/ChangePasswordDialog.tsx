@@ -1,12 +1,20 @@
 import { useUiTranslation } from '../hooks/useUiTranslation';
-import { useEffect, useId, useRef, useState, type FormEvent, type Ref } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Copy, Eye, EyeOff } from 'lucide-react';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useDialogFocusScope } from '../hooks/useDialogFocusScope';
 import { useDraggableSheet } from '../hooks/useDraggableSheet';
-import { ApiError } from '../api/client';
 import { tradeApi } from '../api/trade';
+import {
+    extractPasswordIssueFromError,
+    getLiveConfirmPasswordMismatch,
+    PASSWORD_MISMATCH_ISSUE,
+    validatePasswordChangeInput,
+    type PasswordChangeType,
+    type PasswordFieldKey,
+    type PasswordValidationIssue,
+} from '../utils/passwordValidation';
 
 interface ChangePasswordDialogProps {
     isOpen: boolean;
@@ -14,16 +22,34 @@ interface ChangePasswordDialogProps {
     accountLogin?: string;
 }
 
+interface ChangePasswordDialogContentProps {
+    onClose: () => void;
+    accountLogin: string;
+}
+
 interface PasswordFieldProps {
     id: string;
     label: string;
     value: string;
     onChange: (value: string) => void;
+    onBlur?: () => void;
     placeholder: string;
     inputRef?: Ref<HTMLInputElement>;
+    invalid?: boolean;
+    errorId?: string;
 }
 
-function PasswordField({ id, label, value, onChange, placeholder, inputRef }: PasswordFieldProps) {
+function PasswordField({
+    id,
+    label,
+    value,
+    onChange,
+    onBlur,
+    placeholder,
+    inputRef,
+    invalid = false,
+    errorId,
+}: PasswordFieldProps) {
     const tr = useUiTranslation();
     const [visible, setVisible] = useState(false);
     const { copied, copy, reset } = useCopyFeedback();
@@ -46,9 +72,12 @@ function PasswordField({ id, label, value, onChange, placeholder, inputRef }: Pa
                     spellCheck={false}
                     autoCorrect="off"
                     autoCapitalize="none"
+                    aria-invalid={invalid || undefined}
+                    aria-describedby={invalid && errorId ? errorId : undefined}
                     value={value}
                     onChange={event => onChange(event.target.value)}
-                    className={`${visible ? '' : 'rtx-secret-input '}w-full bg-[#0d0d11] border border-zinc-700 rounded pl-3 pr-[4.5rem] py-2 text-sm text-zinc-200 focus:outline-none focus:border-zinc-600`}
+                    onBlur={onBlur}
+                    className={`${visible ? '' : 'rtx-secret-input '}w-full bg-[#0d0d11] border ${invalid ? 'border-red-500 focus:border-red-500' : 'border-zinc-700 focus:border-zinc-600'} rounded pl-3 pr-[4.5rem] py-2 text-sm text-zinc-200 focus:outline-none`}
                     placeholder={placeholder}
                 />
                 <div className="absolute inset-y-0 right-1 flex items-center gap-0.5">
@@ -82,39 +111,114 @@ function PasswordField({ id, label, value, onChange, placeholder, inputRef }: Pa
     );
 }
 
-export function ChangePasswordDialog({ isOpen, onClose, accountLogin }: ChangePasswordDialogProps) {
+function ChangePasswordDialogContent({ onClose, accountLogin }: ChangePasswordDialogContentProps) {
     const tr = useUiTranslation();
     const [oldPassword, setOldPassword] = useState('');
     const [newPassword, setNewPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
-    const [type, setType] = useState<'master' | 'investor'>('master');
+    const [type, setType] = useState<PasswordChangeType>('master');
+    const [confirmTouched, setConfirmTouched] = useState(false);
 
     const [isLoading, setIsLoading] = useState(false);
-    const [error, setError] = useState('');
+    const [validationError, setValidationError] = useState<PasswordValidationIssue | null>(null);
     const [success, setSuccess] = useState('');
     const dialogId = useId();
+    const errorId = `${dialogId}-error`;
     const dialogRef = useRef<HTMLDivElement>(null);
     const initialFocusRef = useRef<HTMLInputElement>(null);
-    useDialogFocusScope({ isOpen: isOpen && Boolean(accountLogin), dialogRef, onClose, initialFocusRef });
-    const { dragStyle, dragHandleProps } = useDraggableSheet({ isOpen: isOpen && Boolean(accountLogin), elementRef: dialogRef });
+    const currentPasswordRef = useRef<HTMLInputElement>(null);
+    const newPasswordRef = useRef<HTMLInputElement>(null);
+    const confirmPasswordRef = useRef<HTMLInputElement>(null);
+    const isMountedRef = useRef(true);
+    const requestIdRef = useRef(0);
 
-    if (!isOpen || !accountLogin || typeof document === 'undefined') return null;
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, []);
+
+    useDialogFocusScope({ isOpen: true, dialogRef, onClose, initialFocusRef });
+    const { dragStyle, dragHandleProps } = useDraggableSheet({ isOpen: true, elementRef: dialogRef });
+
+    const setCurrentPasswordInput = useCallback((node: HTMLInputElement | null) => {
+        currentPasswordRef.current = node;
+        if (type === 'master') initialFocusRef.current = node;
+    }, [type]);
+
+    const setNewPasswordInput = useCallback((node: HTMLInputElement | null) => {
+        newPasswordRef.current = node;
+        if (type === 'investor') initialFocusRef.current = node;
+    }, [type]);
+
+    const focusField = (field?: PasswordFieldKey) => {
+        if (field === 'current') currentPasswordRef.current?.focus();
+        else if (field === 'new') newPasswordRef.current?.focus();
+        else if (field === 'confirm') confirmPasswordRef.current?.focus();
+    };
+
+    const handleOldPasswordChange = (value: string) => {
+        setOldPassword(value);
+        setSuccess('');
+        setValidationError(getLiveConfirmPasswordMismatch(newPassword, confirmPassword, confirmTouched));
+    };
+
+    const handleNewPasswordChange = (value: string) => {
+        setNewPassword(value);
+        setSuccess('');
+        setValidationError(getLiveConfirmPasswordMismatch(value, confirmPassword, confirmTouched));
+    };
+
+    const handleConfirmPasswordChange = (value: string) => {
+        setConfirmPassword(value);
+        setSuccess('');
+        const nextTouched = Boolean(value) && confirmTouched;
+        if (!value) setConfirmTouched(false);
+        setValidationError(getLiveConfirmPasswordMismatch(newPassword, value, nextTouched));
+    };
+
+    const handleConfirmPasswordBlur = () => {
+        if (!confirmPassword) return;
+        setConfirmTouched(true);
+        if (newPassword && newPassword !== confirmPassword) {
+            setValidationError(PASSWORD_MISMATCH_ISSUE);
+        }
+    };
+
+    const handleTypeChange = (nextType: PasswordChangeType) => {
+        requestIdRef.current += 1;
+        setType(nextType);
+        setOldPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
+        setConfirmTouched(false);
+        setIsLoading(false);
+        setValidationError(null);
+        setSuccess('');
+    };
 
     const handleSubmit = async (e: FormEvent) => {
         e.preventDefault();
-        if ((type === 'master' && !oldPassword) || !newPassword || !confirmPassword) {
-            setError('Please fill in all fields');
-            return;
-        }
-
-        if (newPassword !== confirmPassword) {
-            setError('New passwords do not match');
-            return;
-        }
-
-        setIsLoading(true);
-        setError('');
+        if (isLoading) return;
         setSuccess('');
+
+        const issue = validatePasswordChangeInput({
+            type,
+            currentPassword: oldPassword,
+            newPassword,
+            confirmPassword,
+        });
+        if (issue) {
+            if (issue.code === 'PASSWORD_MISMATCH') setConfirmTouched(true);
+            setValidationError(issue);
+            focusField(issue.field);
+            return;
+        }
+
+        const requestId = ++requestIdRef.current;
+        setIsLoading(true);
+        setValidationError(null);
 
         try {
             const response = type === 'master'
@@ -126,19 +230,25 @@ export function ChangePasswordDialog({ isOpen, onClose, accountLogin }: ChangePa
                     password: newPassword,
                 });
 
+            if (!isMountedRef.current || requestId !== requestIdRef.current) return;
+
             setOldPassword('');
             setNewPassword('');
             setConfirmPassword('');
-            setSuccess(response.message || 'Password changed successfully');
+            setConfirmTouched(false);
+            setSuccess(
+                response.message
+                || (type === 'master' ? 'Password changed successfully' : 'Investor password changed successfully'),
+            );
         } catch (err) {
-            const message = err instanceof ApiError
-                ? err.message
-                : err instanceof Error
-                    ? err.message
-                    : 'Password changes are unavailable';
-            setError(message);
+            if (!isMountedRef.current || requestId !== requestIdRef.current) return;
+            const resolved = extractPasswordIssueFromError(err, type);
+            setValidationError(resolved);
+            focusField(resolved.field);
         } finally {
-            setIsLoading(false);
+            if (isMountedRef.current && requestId === requestIdRef.current) {
+                setIsLoading(false);
+            }
         }
     };
 
@@ -167,11 +277,7 @@ export function ChangePasswordDialog({ isOpen, onClose, accountLogin }: ChangePa
                         <select
                             id={`${dialogId}-type`}
                             value={type}
-                            onChange={(e) => {
-                                setType(e.target.value as 'master' | 'investor');
-                                setError('');
-                                setSuccess('');
-                            }}
+                            onChange={(e) => handleTypeChange(e.target.value as PasswordChangeType)}
                             className="w-full bg-[#0d0d11] border border-zinc-700 rounded px-3 py-2 text-sm text-zinc-200 focus:outline-none focus:border-zinc-600"
                         >
                             <option value="master">{tr("Master Password")}</option>
@@ -183,42 +289,50 @@ export function ChangePasswordDialog({ isOpen, onClose, accountLogin }: ChangePa
                         <PasswordField
                             key={`${accountLogin}:${type}:current`}
                             id={`${dialogId}-current`}
-                            inputRef={initialFocusRef}
+                            inputRef={setCurrentPasswordInput}
                             label={tr("Current Password")}
                             value={oldPassword}
-                            onChange={setOldPassword}
+                            onChange={handleOldPasswordChange}
                             placeholder={tr("Enter current password")}
+                            invalid={validationError?.field === 'current'}
+                            errorId={errorId}
                         />
                     )}
 
                     <PasswordField
                         key={`${accountLogin}:${type}:new`}
                         id={`${dialogId}-new`}
-                        inputRef={type === 'investor' ? initialFocusRef : undefined}
+                        inputRef={setNewPasswordInput}
                         label={tr("New Password")}
                         value={newPassword}
-                        onChange={setNewPassword}
+                        onChange={handleNewPasswordChange}
                         placeholder={tr("Enter new password")}
+                        invalid={validationError?.field === 'new'}
+                        errorId={errorId}
                     />
 
                     <PasswordField
                         key={`${accountLogin}:${type}:confirm`}
                         id={`${dialogId}-confirm`}
+                        inputRef={confirmPasswordRef}
                         label={tr("Confirm New Password")}
                         value={confirmPassword}
-                        onChange={setConfirmPassword}
+                        onChange={handleConfirmPasswordChange}
+                        onBlur={handleConfirmPasswordBlur}
                         placeholder={tr("Confirm new password")}
+                        invalid={validationError?.field === 'confirm'}
+                        errorId={errorId}
                     />
 
-                    {error && (
-                        <div role="alert" className="p-2 bg-red-500/10 border border-red-500/20 text-red-500 text-xs rounded">
-                            {error}
+                    {validationError && (
+                        <div id={errorId} role="alert" className="p-2 bg-red-500/10 border border-red-500/20 text-red-500 text-xs rounded">
+                            {tr(validationError.message)}
                         </div>
                     )}
 
                     {success && (
                         <div role="status" className="p-2 bg-green-500/10 border border-green-500/20 text-green-500 text-xs rounded">
-                            {success}
+                            {tr(success)}
                         </div>
                     )}
 
@@ -235,5 +349,17 @@ export function ChangePasswordDialog({ isOpen, onClose, accountLogin }: ChangePa
             </div>
         </div>,
         document.body
+    );
+}
+
+export function ChangePasswordDialog({ isOpen, onClose, accountLogin }: ChangePasswordDialogProps) {
+    if (!isOpen || !accountLogin || typeof document === 'undefined') return null;
+
+    return (
+        <ChangePasswordDialogContent
+            key={accountLogin}
+            onClose={onClose}
+            accountLogin={accountLogin}
+        />
     );
 }

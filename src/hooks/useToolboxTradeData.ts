@@ -158,7 +158,7 @@ export const normalizeToolboxAccount = (raw: unknown, previous?: Account | null)
 
 const getPositionTicket = (position: unknown): number => {
   const record = position as RawPositionLike | null | undefined;
-  return toNumber(record?.ticket ?? record?.position_id ?? record?.position_ticket ?? record?.id, 0);
+  return toNumber(record?.position_ticket ?? record?.position_id ?? record?.ticket ?? record?.id, 0);
 };
 
 const pickPositiveToolboxPrice = (...values: unknown[]): number => {
@@ -206,7 +206,7 @@ export const normalizeToolboxPosition = (raw: unknown): ToolboxTradePosition => 
   const chartEntryPrice = rawChartEntryPrice > 0 ? stripFloatPrecisionNoise(rawChartEntryPrice) : undefined;
   const openTime = resolvePositionOpenTime(
     rawRecord,
-    chartEntryTime || normalized.openTime || (typeof normalized.time_create === 'string' ? normalized.time_create : undefined),
+    normalized.openTime || (typeof normalized.time_create === 'string' ? normalized.time_create : undefined) || chartEntryTime,
   );
   const digits = resolveSpecDigits(rawRecord.digits, normalized.digits);
   const sl = stripFloatPrecisionNoise(toNumber(rawRecord.price_sl ?? rawRecord.sl ?? normalized.sl, normalized.sl));

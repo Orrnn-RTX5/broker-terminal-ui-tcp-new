@@ -69,7 +69,7 @@ import { createChartHistoryBackfillDiagnostics, createSelectedTimeframeHistoryCo
 import { getChartPriceFromQuote, createRenderedPriceReference, isPriceCompatibleWithReference, normalizeCandlesToReference, resetLiveQuoteGuardState, type RenderedPriceReference } from '../services/chartPriceGuards';
 import { ChartOverlayGeometryPrimitive } from '../utils/chartOverlayGeometryPrimitive';
 import { getRawQuoteSides } from '../utils/spreadMarkup';
-import { getEffectiveChartColors, useChartSettingsStore } from '../store/useChartSettingsStore';
+import { getChartPropertiesForSymbol, getEffectiveChartColors, useChartSettingsStore } from '../store/useChartSettingsStore';
 import { defaultChartObjectState, getChartObjectState, useChartObjectStateStore } from '../store/useChartObjectStateStore';
 import { getChartDisplayOffsetSeconds, getTradingChartDefaultVisibleBars, getTradingChartShiftRightOffset, formatTradingChartCrosshairLabel, formatTradingChartTickLabel, getTradingChartTickMarkCharacterLength, shouldTradingChartFooterPromoteLeftEdgeDateLabel } from '../utils/chartTimeFormat';
 import { getSynchronizedMarketNowMs, synchronizeMarketClock, type SynchronizedMarketClockAnchor } from '../utils/synchronizedMarketClock';
@@ -78,7 +78,7 @@ import { isShortcutInput, isShortcutLocalScope, isShortcutOverlay, shouldIgnoreS
 import { isChartLegendPainted, paintChartLegend } from '../utils/chartLegend';
 import { activateActiveChartSource, bindActiveChartSourceInteractions, findLargestChartCanvas, getActiveChartSource, getActiveChartSourceId, registerActiveChartSource, subscribeActiveChartSource } from '../services/activeChartSource';
 import { formatHistoryForOhlcv, getVisibleLogicalRangeForDataRender, upsertCandleIntoHistory, type LogicalRangeLike } from '../utils/candleHistory';
-import { formatChartSeriesData, getAreaTrendDirection, getAreaTrendSeriesOptions, getDisplayVolume, getLeftVisibleTimeFromLogicalRange, getLivePriceOverlayColors, getLivePriceSeriesColor, getRenderedPrependedBarCount, getSeparatorPriority, getVisibleLogicalRangeAnchoredToTime, getVolumeBarColor, getVolumeSeriesColor, isDenseMinuteSeparatorTimeframe, isPotentialMarketClosedPlaceholderCandle, shouldRestoreProtectedHistoryForFullRender, shouldApplyVisibleRangeResetForRender, shouldShowVolumeForChartType, TRADING_CHART_TIME_SCALE_LIVE_SHIFT_OPTIONS } from './TradingChart.helpers';
+import { formatChartSeriesData, getAreaTrendDirection, getAreaTrendSeriesOptions, getDisplayVolume, getLeftVisibleTimeFromLogicalRange, getLivePriceOverlayColors, getLivePriceSeriesColor, getRenderedPrependedBarCount, getSeparatorPriority, getVisibleLogicalRangeAnchoredToTime, getVolumeBarColor, getVolumeSeriesColor, isPotentialMarketClosedPlaceholderCandle, shouldRestoreProtectedHistoryForFullRender, shouldApplyVisibleRangeResetForRender, shouldShowVolumeForChartType, TRADING_CHART_TIME_SCALE_LIVE_SHIFT_OPTIONS } from './TradingChart.helpers';
 import type { Candle, ChartType, Timeframe } from '../types/chart';
 import { resolveChartIndicatorType, type AddChartIndicatorRequest } from '../features/trading-chart/model/indicatorRequest';
 import { cancelBrowserIdleCallback, HISTORY_RENDER_IDLE_TIMEOUT_MS, HISTORY_VISIBLE_RANGE_SUPPRESSION_MS, mergeCandleCollections, requestBrowserIdleCallback, shouldBuildVolumeData, shouldScrollToRealtime } from '../features/trading-chart/runtime/chartRuntime';
@@ -96,7 +96,7 @@ import { useTradingChartContextMenuController, useTradingChartContextMenuState }
 import { useTradingChartViewportReset } from '../features/trading-chart/runtime/useTradingChartViewportReset';
 import { TRADING_VIEW_HANDLE_SCALE, TRADING_VIEW_HANDLE_SCROLL } from '../features/trading-chart/runtime/chartInteractionOptions';
 import { useTradingChartTradeRuntime, type ActiveTradeSnapshot } from '../features/trading-chart/runtime/useTradingChartTradeRuntime';
-import { buildChartTheme, CHART_AXIS_FONT_FAMILY, isLightChartBackground, LIGHT_CHART_AXIS_FONT_FAMILY, MINUTE_SEPARATOR_PIXEL_DEDUP_DISTANCE, readChartAxisFontSize, readChartPriceScaleMinWidth } from '../features/trading-chart/presentation/chartTheme';
+import { buildChartTheme, CHART_AXIS_FONT_FAMILY, isLightChartBackground, LIGHT_CHART_AXIS_FONT_FAMILY, PERIOD_SEPARATOR_PIXEL_DEDUP_DISTANCE, readChartAxisFontSize, readChartPriceScaleMinWidth } from '../features/trading-chart/presentation/chartTheme';
 import { TradingChartView } from '../features/trading-chart/presentation/TradingChartView';
 import { useTradingChartLivePriceOverlay } from '../features/trading-chart/presentation/useTradingChartLivePriceOverlay';
 import { useTradingChartLoadingPresentation } from '../features/trading-chart/presentation/useTradingChartLoadingPresentation';
@@ -334,6 +334,7 @@ export const TradingChart = React.memo(function TradingChart({
     timeframe: activeTimeframe,
   };
   const overlayRef = useRef<HTMLDivElement>(null);
+  const periodSeparatorOverlayRef = useRef<HTMLDivElement>(null);
   const periodSeparatorsRef = useRef<PeriodSeparator[]>([]);
   const firstRenderedCandleTimeRef = useRef<number | null>(null);
   const lastRenderedCandlesRef = useRef<Candle[]>([]);
@@ -342,6 +343,9 @@ export const TradingChart = React.memo(function TradingChart({
   const protectedDisplayedHistoryRef = useRef<Candle[]>([]);
   const periodSeparatorNodesRef = useRef<HTMLDivElement[]>([]);
   const periodSeparatorRenderPendingRef = useRef(false);
+  const periodSeparatorFrameRef = useRef<number | null>(null);
+  const periodSeparatorFollowupFrameRef = useRef<number | null>(null);
+  const periodSeparatorTimeoutRef = useRef<number | null>(null);
   const chartExportMetadataRef = useRef({ symbol, timeframe: activeTimeframe });
   const bindDrawingManagerToChart = useCallback((): boolean => {
     const chart = chartRef.current;
@@ -398,7 +402,24 @@ export const TradingChart = React.memo(function TradingChart({
     };
   }, [activeChartSourceId, symbol]);
 
-  const clearPeriodSeparators = useCallback(() => {
+  const cancelScheduledPeriodSeparatorRender = useCallback(() => {
+    periodSeparatorRenderPendingRef.current = false;
+    if (typeof window === 'undefined') return;
+    if (periodSeparatorFrameRef.current !== null) {
+      window.cancelAnimationFrame(periodSeparatorFrameRef.current);
+      periodSeparatorFrameRef.current = null;
+    }
+    if (periodSeparatorFollowupFrameRef.current !== null) {
+      window.cancelAnimationFrame(periodSeparatorFollowupFrameRef.current);
+      periodSeparatorFollowupFrameRef.current = null;
+    }
+    if (periodSeparatorTimeoutRef.current !== null) {
+      window.clearTimeout(periodSeparatorTimeoutRef.current);
+      periodSeparatorTimeoutRef.current = null;
+    }
+  }, []);
+
+  const clearPeriodSeparatorNodes = useCallback(() => {
     for (const marker of periodSeparatorNodesRef.current) {
       try {
         marker.remove();
@@ -408,6 +429,11 @@ export const TradingChart = React.memo(function TradingChart({
     }
     periodSeparatorNodesRef.current = [];
   }, []);
+
+  const clearPeriodSeparators = useCallback(() => {
+    cancelScheduledPeriodSeparatorRender();
+    clearPeriodSeparatorNodes();
+  }, [cancelScheduledPeriodSeparatorRender, clearPeriodSeparatorNodes]);
 
   // Custom crosshair follows the shared Cursors flyout. Cross and Dot show it.
   const cursorMode = useChartCursorStore((state) => state.mode);
@@ -869,7 +895,7 @@ export const TradingChart = React.memo(function TradingChart({
   }, [marketStatus.serverTimeMs, symbol, synchronizeChartMarketClock]);
 
   const chartSettings = useChartSettingsStore(state =>
-    state.symbolProperties[symbol] || state.globalProperties
+    getChartPropertiesForSymbol(state, symbol)
   );
   const chartSettingsRef = useRef(chartSettings);
   chartSettingsRef.current = chartSettings;
@@ -1250,26 +1276,87 @@ export const TradingChart = React.memo(function TradingChart({
   ), []);
 
   const renderPeriodSeparators = useCallback(() => {
-    clearPeriodSeparators();
+    clearPeriodSeparatorNodes();
 
-    if (isDisposedRef.current || !chartRef.current || !overlayRef.current) return;
+    const separatorHost = periodSeparatorOverlayRef.current ?? overlayRef.current;
+    if (isDisposedRef.current || !chartRef.current || !separatorHost) return;
     if (!chartSettingsRef.current.showPeriodSeparators) return;
 
-    const separators = periodSeparatorsRef.current;
+    const activeTf = prevTimeframeRef.current || timeframe;
+    const activeSym = prevSymbolRef.current || symbol;
+    let separators = periodSeparatorsRef.current;
+    if (separators.length === 0) {
+      const fallbackCandles = lastRenderedCandlesRef.current.length > 1
+        ? lastRenderedCandlesRef.current
+        : candlesRef.current;
+      if (fallbackCandles.length > 1) {
+        separators = formatChartSeriesData(
+          fallbackCandles,
+          prevChartTypeRef.current || chartType,
+          chartThemeRef.current,
+          chartSettingsRef.current,
+          {
+            symbol: activeSym,
+            timeframe: activeTf,
+            brokerOffsetSeconds: brokerTimeOffsetSecRef.current,
+            separatorOffsetSeconds: (time) => getChartDisplayOffsetSeconds(time, activeTf, brokerTimeOffsetSecRef.current),
+            periodSeparatorInterval: chartSettingsRef.current.periodSeparatorInterval,
+          },
+          { includeVolumeData: false },
+        ).periodSeparators;
+        periodSeparatorsRef.current = separators;
+      }
+    }
     if (separators.length === 0) return;
 
     const chart = chartRef.current;
     const timeScale = chart.timeScale();
-    const chartWidth = containerRef.current?.offsetWidth ?? overlayRef.current.offsetWidth;
-    const color = isChartSurfaceLight()
-      ? 'rgba(71, 84, 103, 0.26)'
-      : 'rgba(226, 232, 240, 0.30)';
+    const containerWidth = containerRef.current?.offsetWidth
+      || separatorHost.offsetWidth
+      || containerRef.current?.clientWidth
+      || separatorHost.clientWidth
+      || 0;
+    let priceScaleWidth = 0;
+    try {
+      const measured = seriesRef.current?.priceScale().width();
+      if (typeof measured === 'number' && Number.isFinite(measured) && measured > 0) {
+        priceScaleWidth = measured;
+      }
+    } catch {
+      // Ignore if series or price scale is mid-teardown.
+    }
+    let timeScaleHeight = 0;
+    try {
+      const measured = timeScale.height();
+      if (typeof measured === 'number' && Number.isFinite(measured) && measured > 0) {
+        timeScaleHeight = measured;
+      }
+    } catch {
+      // Ignore if time scale height is unavailable in mocks.
+    }
+    const plotWidth = priceScaleWidth > 0 && containerWidth > priceScaleWidth
+      ? containerWidth - priceScaleWidth
+      : containerWidth;
+    if (plotWidth <= 0) return;
+
+    const lightSurface = isChartSurfaceLight();
+    const getSeparatorColor = (type: PeriodSeparator['type']): string => {
+      if (type === 'session_gap') {
+        return lightSurface ? 'rgba(51, 65, 85, 0.68)' : 'rgba(226, 232, 240, 0.66)';
+      }
+      if (type === 'hour') {
+        return lightSurface ? 'rgba(71, 84, 103, 0.42)' : 'rgba(203, 213, 225, 0.38)';
+      }
+      return lightSurface ? 'rgba(71, 84, 103, 0.54)' : 'rgba(203, 213, 225, 0.50)';
+    };
+    const lookupCandles = lastRenderedCandlesRef.current.length > 0
+      ? lastRenderedCandlesRef.current
+      : candlesRef.current;
 
     const resolveSeparatorCoordinate = (separator: PeriodSeparator): number | null => {
       const directCoordinate = timeScale.timeToCoordinate(separator.time as Time);
       if (directCoordinate != null && Number.isFinite(directCoordinate)) return directCoordinate;
 
-      const activeTf = prevTimeframeRef.current || timeframe;
       const timeframeSeconds = getTimeframeSeconds(activeTf as AggTimeframe);
       const maxDistanceSeconds = Number.isFinite(timeframeSeconds) && timeframeSeconds > 0
         ? timeframeSeconds * 1.5
@@ -1277,7 +1364,7 @@ export const TradingChart = React.memo(function TradingChart({
       let nearest: Candle | null = null;
       let nearestDistance = Number.POSITIVE_INFINITY;
 
-      for (const candle of candlesRef.current) {
+      for (const candle of lookupCandles) {
         const distance = Math.abs(candle.time - separator.time);
         if (distance < nearestDistance) {
           nearest = candle;
@@ -1295,35 +1382,33 @@ export const TradingChart = React.memo(function TradingChart({
     const rawRenderCandidates: Array<{ separator: PeriodSeparator; x: number }> = [];
     separators.forEach(separator => {
       const x = resolveSeparatorCoordinate(separator);
-      if (x == null || !Number.isFinite(x) || x < -2 || x > chartWidth + 2) return;
+      if (x == null || !Number.isFinite(x) || x < -2 || x > plotWidth + 2) return;
       rawRenderCandidates.push({ separator, x });
     });
 
-    const activeTf = prevTimeframeRef.current || timeframe;
-    const renderCandidates = isDenseMinuteSeparatorTimeframe(activeTf)
-      ? rawRenderCandidates
-        .sort((left, right) => left.x - right.x)
-        .reduce<Array<{ separator: PeriodSeparator; x: number }>>((deduped, candidate) => {
-          const previous = deduped[deduped.length - 1];
-          if (!previous || Math.abs(candidate.x - previous.x) > MINUTE_SEPARATOR_PIXEL_DEDUP_DISTANCE) {
-            deduped.push(candidate);
-            return deduped;
-          }
-
-          const candidatePriority = getSeparatorPriority(candidate.separator);
-          const previousPriority = getSeparatorPriority(previous.separator);
-          if (
-            candidatePriority > previousPriority ||
-            (candidatePriority === previousPriority && candidate.separator.time > previous.separator.time)
-          ) {
-            deduped[deduped.length - 1] = candidate;
-          }
+    const renderCandidates = rawRenderCandidates
+      .sort((left, right) => left.x - right.x)
+      .reduce<Array<{ separator: PeriodSeparator; x: number }>>((deduped, candidate) => {
+        const previous = deduped[deduped.length - 1];
+        if (!previous || Math.abs(candidate.x - previous.x) > PERIOD_SEPARATOR_PIXEL_DEDUP_DISTANCE) {
+          deduped.push(candidate);
           return deduped;
-        }, [])
-      : rawRenderCandidates;
+        }
 
+        const candidatePriority = getSeparatorPriority(candidate.separator);
+        const previousPriority = getSeparatorPriority(previous.separator);
+        if (
+          candidatePriority > previousPriority ||
+          (candidatePriority === previousPriority && candidate.separator.time > previous.separator.time)
+        ) {
+          deduped[deduped.length - 1] = candidate;
+        }
+        return deduped;
+      }, []);
+
+    const bottomOffsetPx = Math.round(timeScaleHeight);
     renderCandidates.forEach(({ separator, x }) => {
-
+      const color = getSeparatorColor(separator.type);
       const marker = document.createElement('div');
       marker.className = `rtx-period-separator rtx-period-separator--${separator.type}`;
       marker.title = `Period separator: ${separator.type.replace('_', ' ')}`;
@@ -1333,10 +1418,10 @@ export const TradingChart = React.memo(function TradingChart({
       marker.style.cssText = `
         position: absolute;
         top: 0;
-        bottom: 0;
+        bottom: ${bottomOffsetPx}px;
         left: ${Math.round(x)}px;
         width: 1px;
-        background-image: repeating-linear-gradient(to bottom, ${color} 0 2px, transparent 2px 6px);
+        background-image: repeating-linear-gradient(to bottom, ${color} 0 4px, transparent 4px 8px);
         background-repeat: repeat-y;
         opacity: 1;
         z-index: 25;
@@ -1344,10 +1429,10 @@ export const TradingChart = React.memo(function TradingChart({
         transform: translateX(-0.5px);
       `;
 
-      overlayRef.current?.appendChild(marker);
+      separatorHost.appendChild(marker);
       periodSeparatorNodesRef.current.push(marker);
     });
-  }, [clearPeriodSeparators, isChartSurfaceLight]);
+  }, [chartType, clearPeriodSeparatorNodes, isChartSurfaceLight, symbol, timeframe]);
 
   postInteractionCallbacksRef.current.paintSeparators = renderPeriodSeparators;
 
@@ -1363,15 +1448,23 @@ export const TradingChart = React.memo(function TradingChart({
     }
 
     if (periodSeparatorRenderPendingRef.current) return;
+    cancelScheduledPeriodSeparatorRender();
     periodSeparatorRenderPendingRef.current = true;
 
-    window.requestAnimationFrame(() => {
+    periodSeparatorFrameRef.current = window.requestAnimationFrame(() => {
+      periodSeparatorFrameRef.current = null;
       periodSeparatorRenderPendingRef.current = false;
       renderPeriodSeparators();
-      window.requestAnimationFrame(renderPeriodSeparators);
-      window.setTimeout(renderPeriodSeparators, 80);
+      periodSeparatorFollowupFrameRef.current = window.requestAnimationFrame(() => {
+        periodSeparatorFollowupFrameRef.current = null;
+        renderPeriodSeparators();
+      });
+      periodSeparatorTimeoutRef.current = window.setTimeout(() => {
+        periodSeparatorTimeoutRef.current = null;
+        renderPeriodSeparators();
+      }, 80);
     });
-  }, [renderPeriodSeparators]);
+  }, [cancelScheduledPeriodSeparatorRender, renderPeriodSeparators]);
 
   useEffect(() => {
     if (chartSettings.showPeriodSeparators) {
@@ -1380,6 +1473,33 @@ export const TradingChart = React.memo(function TradingChart({
     }
     clearPeriodSeparators();
   }, [chartSettings.showPeriodSeparators, clearPeriodSeparators, schedulePeriodSeparatorRender]);
+
+  useEffect(() => {
+    const activeTf = prevTimeframeRef.current || timeframe;
+    const activeSym = prevSymbolRef.current || symbol;
+    const sourceCandles = lastRenderedCandlesRef.current.length > 1
+      ? lastRenderedCandlesRef.current
+      : candlesRef.current;
+    if (sourceCandles.length > 1) {
+      periodSeparatorsRef.current = formatChartSeriesData(
+        sourceCandles,
+        prevChartTypeRef.current || chartType,
+        chartThemeRef.current,
+        chartSettingsRef.current,
+        {
+          symbol: activeSym,
+          timeframe: activeTf,
+          brokerOffsetSeconds: brokerTimeOffsetSecRef.current,
+          separatorOffsetSeconds: (time) => getChartDisplayOffsetSeconds(time, activeTf, brokerTimeOffsetSecRef.current),
+          periodSeparatorInterval: chartSettings.periodSeparatorInterval,
+        },
+        { includeVolumeData: false },
+      ).periodSeparators;
+    }
+    if (chartSettingsRef.current.showPeriodSeparators) {
+      schedulePeriodSeparatorRender();
+    }
+  }, [chartSettings.periodSeparatorInterval, chartType, schedulePeriodSeparatorRender, symbol, timeframe]);
 
   const isPotentialMarketClosedPlaceholder = useCallback((candle: Candle): boolean => {
     return isPotentialMarketClosedPlaceholderCandle(candle, {
@@ -1761,6 +1881,8 @@ export const TradingChart = React.memo(function TradingChart({
         symbol: activeSymbol,
         timeframe: activeTimeframe,
         brokerOffsetSeconds: brokerTimeOffsetSecRef.current,
+        separatorOffsetSeconds: (time) => getChartDisplayOffsetSeconds(time, activeTimeframe, brokerTimeOffsetSecRef.current),
+        periodSeparatorInterval: settings.periodSeparatorInterval,
       },
       { includeVolumeData, assumeSortedUnique: true },
     );
@@ -1808,7 +1930,6 @@ export const TradingChart = React.memo(function TradingChart({
           pending.selectionKey,
         );
       }
-      schedulePeriodSeparatorRender();
 
       const totalBars = seriesData.length;
       const defaultVisibleBars = getTradingChartDefaultVisibleBars(activeTimeframe);
@@ -1891,6 +2012,7 @@ export const TradingChart = React.memo(function TradingChart({
       renderedPriceReferenceRef.current = createRenderedPriceReference(candlesForRender);
       lastRenderedCandlesRef.current = sortedCandles;
       firstRenderedCandleTimeRef.current = sortedCandles[0]?.time ?? null;
+      schedulePeriodSeparatorRender();
       applyAreaTrendColors();
       const latestRenderedCandle = currentCandleRef.current ?? sortedCandles[sortedCandles.length - 1] ?? null;
       if (latestRenderedCandle) {
@@ -2074,10 +2196,11 @@ export const TradingChart = React.memo(function TradingChart({
       historyRequestCoordinatorRef.current.abort();
       cancelQueuedChartRender();
       cancelScheduledDrawingRender();
+      cancelScheduledPeriodSeparatorRender();
       isChartInteractionActiveRef.current = false;
       postInteractionCoordinatorRef.current?.clear();
     };
-  }, [cancelQueuedChartRender, cancelScheduledDrawingRender]);
+  }, [cancelQueuedChartRender, cancelScheduledDrawingRender, cancelScheduledPeriodSeparatorRender]);
 
   // Initialize chart
 useTradingChartInitialization({
@@ -2539,9 +2662,10 @@ useTradingChartInitialization({
       if (visibleRange && Number.isFinite(visibleRange.from) && Number.isFinite(visibleRange.to)) {
         try { chart.timeScale().setVisibleLogicalRange(visibleRange); } catch { /* chart may be rebuilding */ }
       }
+      schedulePeriodSeparatorRender();
     }
     return true;
-  }, [activeChartSourceId, createPriceSeries, discardRetainedPublicChartSurface, flushQueuedChartRender, getDrawingSeriesData, rememberVisibleLogicalRange, requestChartDataRender, symbol, timeframe]);
+  }, [activeChartSourceId, createPriceSeries, discardRetainedPublicChartSurface, flushQueuedChartRender, getDrawingSeriesData, rememberVisibleLogicalRange, requestChartDataRender, schedulePeriodSeparatorRender, symbol, timeframe]);
 
   // Create series when chart type, symbol, or timeframe changes
   useTradingChartReconfiguration({
@@ -2754,7 +2878,8 @@ useTradingChartInitialization({
       scrollToLatestCandleNow(chartRef.current);
       syncLeftVisibleTime();
     }
-  }, [ctxChartShift, scrollToLatestCandleNow, syncLeftVisibleTime, timeframe]);
+    schedulePeriodSeparatorRender();
+  }, [ctxChartShift, schedulePeriodSeparatorRender, scrollToLatestCandleNow, syncLeftVisibleTime, timeframe]);
 
   useEffect(() => {
     autoScrollEnabledRef.current = chartSettings.chartAutoScroll;
@@ -2935,7 +3060,6 @@ useTradingChartInitialization({
         })));
       } else {
         volumeRef.current.setData([]);
-        schedulePeriodSeparatorRender();
       }
       const current = currentCandleRef.current;
       if (current) {
@@ -2943,6 +3067,9 @@ useTradingChartInitialization({
       }
     }
 
+    if (currentSettings.showPeriodSeparators) {
+      schedulePeriodSeparatorRender();
+    }
     requestChartTradeOverlayRefresh(drawingRuntimeContextRef.current.contextId, 'rebuild');
   }, [
     areaTrendDirectionRef,
@@ -3078,6 +3205,8 @@ useTradingChartInitialization({
     candlesRef,
     lastRenderedCandlesRef,
     currentCandleRef,
+    brokerTimeOffsetSecRef,
+    periodSeparatorsRef,
     chartSettingsRef,
     chartThemeRef,
     localIndicatorManager,
@@ -3086,6 +3215,7 @@ useTradingChartInitialization({
     updateLegendDOM,
     repaintLivePriceOverlayFromCurrentPrice,
     scheduleDrawingRenderAfterChartData,
+    schedulePeriodSeparatorRender,
     onRestoreLiveAfterReplay: handleRestoreLiveAfterReplay,
   });
 
@@ -3787,6 +3917,7 @@ return (
       ohlcLowRef={ohlcLowRef}
       ohlcOpenRef={ohlcOpenRef}
       overlayRef={overlayRef}
+      periodSeparatorOverlayRef={periodSeparatorOverlayRef}
       panelId={panelId}
       priceDigits={resolvedPriceDigits ?? undefined}
       priceLabelRef={priceLabelRef}

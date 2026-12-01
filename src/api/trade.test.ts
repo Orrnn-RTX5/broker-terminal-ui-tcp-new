@@ -1274,6 +1274,69 @@ describe('trade v2 API contract calls', () => {
     expect(lastFetchCall().init.redirect).toBe('error');
   });
 
+  it('classifies password change server errors specifically without leaking secrets or logging out', async () => {
+    setToken('active-session-token');
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse({ code: 'INVALID_CURRENT_PASSWORD', message: 'Current password is incorrect' }, { status: 401 }),
+    );
+    await expect(authV2Api.changePassword({
+      current_password: 'wrong-current-password',
+      new_password: 'NewValidPassword@101',
+    })).rejects.toMatchObject({
+      status: 401,
+      message: 'Current Master Password is incorrect.',
+      data: { code: 'INVALID_CURRENT_PASSWORD', field: 'current' },
+    });
+    expect(localStorage.getItem('auth_token')).toBe('active-session-token');
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse({ error: 'New password must be at least 8 characters' }, { status: 400 }),
+    );
+    await expect(authV2Api.changePassword({
+      current_password: 'valid-current-password',
+      new_password: 'Raj@101',
+    })).rejects.toMatchObject({
+      status: 400,
+      message: 'New Password must be at least 8 characters long.',
+      data: { code: 'PASSWORD_TOO_SHORT', field: 'new' },
+    });
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse({ error: 'Investor password cannot match master password' }, { status: 400 }),
+    );
+    await expect(accountV2Api.setInvestorPassword(123456, { password: 'SameAsMaster@101' })).rejects.toMatchObject({
+      status: 400,
+      message: 'Investor Password must be different from your Master Password.',
+      data: { code: 'INVESTOR_SAME_AS_MASTER', field: 'new' },
+    });
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse({ code: 'TOKEN_EXPIRED', message: 'Token expired' }, { status: 401 }),
+    );
+    await expect(authV2Api.changePassword({
+      current_password: 'valid-current-password',
+      new_password: 'NewValidPassword@101',
+    })).rejects.toMatchObject({
+      status: 401,
+      message: 'Your session has expired. Please log in again.',
+      data: { code: 'SESSION_EXPIRED' },
+    });
+
+    const reflected = 'my-secret-master-fixture';
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse({ message: reflected, error: reflected }, { status: 400 }),
+    );
+    await expect(authV2Api.changePassword({
+      current_password: reflected,
+      new_password: 'NewValidPassword@101',
+    })).rejects.toMatchObject({
+      status: 400,
+      message: 'Unable to change the password.',
+      data: { code: 'PASSWORD_CHANGE_FAILED' },
+    });
+  });
+
   it('purges active account identity and cached session tokens on local logout', () => {
     const scope = { brokerId: 'test-broker', serverUrl: RTX5_API_URL, login: '123456' };
     const authToken = 'fixture-access';

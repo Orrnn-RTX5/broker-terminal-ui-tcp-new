@@ -123,6 +123,7 @@ interface TradingChartViewProps {
   ohlcLowRef: RefObject<HTMLSpanElement | null>;
   ohlcOpenRef: RefObject<HTMLSpanElement | null>;
   overlayRef: RefObject<HTMLDivElement | null>;
+  periodSeparatorOverlayRef?: RefObject<HTMLDivElement | null>;
   panelId?: string;
   priceDigits?: number;
   priceLabelRef: RefObject<HTMLDivElement | null>;
@@ -168,7 +169,7 @@ export const TradingChartView = (props: TradingChartViewProps) => {
     isActive, isAdvancedUntitledLight, livePriceBadgeRef, livePriceCountdownRef, livePriceLineRef,
     livePriceValueRef, loadingMessageIdx, loadingMessages, loadingPhase, retainedPublicChartSurface, localChartType,
     marketStatus, maxVolume, minVolume, ohlcCloseRef, ohlcHighRef, ohlcLowRef, ohlcOpenRef,
-    overlayRef, panelId, priceDigits, priceLabelRef, setBackgroundImageDialogOpen, setTemplateDialogOpen,
+    overlayRef, periodSeparatorOverlayRef, panelId, priceDigits, priceLabelRef, setBackgroundImageDialogOpen, setTemplateDialogOpen,
     setTextInputOverlay, setTextInputValue, showOneClick, symbol, templateDialogMode,
     templateDialogOpen, textInputOverlay, textInputValue, timeframe, timeLabelRef,
     toggleOneClickTrading, tradeAllowed, tr, useEnterpriseLightChartPalette, vertLineRef,
@@ -600,6 +601,22 @@ return (
         }}
       />
 
+      {/* Period Separators Overlay — stays above the opaque chart canvas even when Chart on foreground is enabled */}
+      <div
+        ref={periodSeparatorOverlayRef}
+        className="rtx-period-separator-overlay absolute inset-x-0 top-0"
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: isReplayActiveOnPanel ? 36 : 0,
+          pointerEvents: 'none',
+          overflow: 'hidden',
+          zIndex: chartSettings.chartOnForeground ? 12 : 10,
+        }}
+      />
+
       {/* ── Custom crosshair — 5 GPU-composited divs, all pointer-events:none ── */}
       {/* TradingView-style dashed guides; the hook clips them to the plot. */}
       <div ref={vertLineRef} style={{
@@ -737,6 +754,12 @@ return (
           chartRef={chartRef}
           seriesRef={seriesRef}
           containerRef={containerRef}
+          chartBackground={chartTheme.background}
+          showQuickTrading={chartSettings.showQuickTradingButtons && showOneClick}
+          priceDigits={priceDigits}
+          minVolume={minVolume}
+          maxVolume={maxVolume}
+          volumeStep={volumeStep}
           getCandlesForSelection={getCandlesForSelection}
         />
       )}

@@ -527,6 +527,8 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light :is(
   .rtx-bottom-dock__tabs .rtx-dock-tab.rtx-bulk-close,
   .rtx-bottom-dock .rtx-trade-subtab-btn,
   .rtx-bottom-dock .rtx-history-time-btn,
+  .rtx-bottom-dock .rtx-toolbox-cat-btn,
+  .rtx-bottom-dock .rtx-news-subtab-btn,
   .rtx-bottom-dock .rtx-journal-time-btn,
   .rtx-market-watch__view-tabs button
 ):is(:focus, :focus-visible) {

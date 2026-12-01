@@ -88,7 +88,7 @@ const normalizeImmediatePosition = (
     },
 ): Position | null => {
     const record = raw && typeof raw === 'object' ? raw as LooseRecord : {};
-    const id = Number.parseInt(String(record.ticket ?? record.id ?? ''), 10);
+    const id = Number.parseInt(String(record.position_ticket ?? record.position_id ?? record.ticket ?? record.id ?? ''), 10);
     if (!Number.isFinite(id) || id <= 0) return null;
 
     const openPrice = pickPositiveOpenPrice(
@@ -99,22 +99,53 @@ const normalizeImmediatePosition = (
         record.price,
         fallback.chartEntryPrice,
     );
-    const currentPrice = toNumber(record.price_current ?? record.current_price ?? record.currentPrice, openPrice);
+    const rawCurrentPrice = record.price_current ?? record.current_price ?? record.currentPrice;
+    const parsedCurrentPrice = Number(rawCurrentPrice);
+    const hasBackendCurrentPrice = record.hasBackendCurrentPrice !== false
+        && record.pnl_available !== false
+        && rawCurrentPrice !== undefined
+        && rawCurrentPrice !== null
+        && rawCurrentPrice !== ''
+        && Number.isFinite(parsedCurrentPrice)
+        && parsedCurrentPrice > 0;
+    const currentPrice = hasBackendCurrentPrice ? parsedCurrentPrice : 0;
+    const rawProfit = record.profit ?? record.unrealized_pl ?? record.unrealizedPnL;
+    const parsedProfit = Number(rawProfit);
+    const hasBackendProfit = record.hasBackendProfit !== false
+        && record.pnl_available !== false
+        && rawProfit !== undefined
+        && rawProfit !== null
+        && rawProfit !== ''
+        && Number.isFinite(parsedProfit);
+    const profit = hasBackendProfit ? parsedProfit : 0;
     const rawSide = String(record.side ?? fallback.side).toLowerCase();
+    const volume = toNumber(record.volume ?? record.quantity, fallback.volume);
+    const openTime = resolvePositionOpenTime(record, fallback.chartEntryTime);
 
     return {
         id,
         symbol: String(record.symbol ?? fallback.symbol),
         side: rawSide === 'sell' || rawSide === 'short' ? 'SELL' : 'BUY',
-        volume: toNumber(record.volume ?? record.quantity, fallback.volume),
+        volume,
+        quantity: volume,
         openPrice,
+        open_price: openPrice,
+        price_open: openPrice,
         currentPrice,
-        openTime: resolvePositionOpenTime(record, fallback.chartEntryTime),
+        current_price: currentPrice,
+        price_current: currentPrice,
+        hasBackendCurrentPrice,
+        hasBackendProfit,
+        openTime,
+        time_create: openTime,
+        open_time: openTime,
+        time: openTime,
         sl: toNumber(record.price_sl ?? record.sl, 0),
         tp: toNumber(record.price_tp ?? record.tp, 0),
         swap: toNumber(record.swap, 0),
         commission: toNumber(record.commission, 0),
-        unrealizedPnL: toNumber(record.profit ?? record.unrealized_pl ?? record.unrealizedPnL, 0),
+        unrealizedPnL: profit,
+        profit,
         chartEntryPrice: fallback.chartEntryPrice,
         chartEntryTime: fallback.chartEntryTime,
     };

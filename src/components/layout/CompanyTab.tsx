@@ -29,6 +29,11 @@ export function CompanyTab({ url = DEFAULT_COMPANY_URL }: CompanyTabProps) {
     if (!resolvedUrl) {
         return (
             <div className="rtx-company-tab" data-testid="company-tab">
+                <div className="rtx-company-toolbar rtx-trade-view-bar" data-dock-inner-header="true">
+                    <span className="rtx-company-tab-label rtx-trade-subtab-btn" aria-selected="true">
+                        {tr('Company')}
+                    </span>
+                </div>
                 <div className="rtx-company-state" role="status">{tr('Broker company information')}</div>
             </div>
         );
@@ -36,17 +41,23 @@ export function CompanyTab({ url = DEFAULT_COMPANY_URL }: CompanyTabProps) {
 
     return (
         <div className="rtx-company-tab" data-testid="company-tab">
-            <div className="rtx-company-toolbar" data-dock-inner-header="true">
-                <button
-                    type="button"
-                    className="rtx-company-btn"
-                    title={tr('Refresh')}
-                    aria-label={tr('Refresh')}
-                    onClick={handleReload}
-                >
-                    <Icon name="refresh" size="xs" />
-                </button>
-                {loading ? <span className="rtx-company-status" role="status">{tr('Loading…')}</span> : null}
+            <div className="rtx-company-toolbar rtx-trade-view-bar" data-dock-inner-header="true">
+                <span className="rtx-company-tab-label rtx-trade-subtab-btn" aria-selected="true">
+                    {tr('Company')}
+                </span>
+                <div className="rtx-company-toolbar__meta">
+                    {loading ? <span className="rtx-company-status" role="status">{tr('Loading…')}</span> : null}
+                    <button
+                        type="button"
+                        className="rtx-company-btn rtx-history-refresh-btn"
+                        title={tr('Refresh')}
+                        aria-label={tr('Refresh')}
+                        onClick={handleReload}
+                    >
+                        <Icon name="refresh" size="xs" className={loading ? 'animate-spin' : ''} />
+                        <span>{tr('Refresh')}</span>
+                    </button>
+                </div>
             </div>
             <div className="rtx-company-body">
                 <iframe

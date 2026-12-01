@@ -14,6 +14,8 @@ export const WORKSPACE_VIEW_RESET_EVENT = 'rtx:reset-workspace-view';
 export const SESSION_VIEW_KEYS = {
   bottomDockTab: 'rtx5_session_bottomdock_tab',
   tradeView: 'rtx5_session_trade_view',
+  toolboxCategory: 'rtx5_session_toolbox_category',
+  toolboxView: 'rtx5_session_toolbox_view',
   historyView: 'rtx5_session_history_view',
   historyPeriod: 'rtx5_session_history_period',
   historySymbolFilter: 'rtx5_session_history_symbol_filter',

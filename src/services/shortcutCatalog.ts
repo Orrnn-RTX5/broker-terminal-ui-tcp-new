@@ -7,7 +7,7 @@ import { useDockLayoutStore } from '../store/useDockLayoutStore';
 import { useDrawingSidebarStore } from '../store/useDrawingSidebarStore';
 import { openBottomDockTab } from './bottomDockNavigation';
 import { resetWorkspaceLayout } from './resetLayout';
-import { useChartSettingsStore, type ChartProperties } from '../store/useChartSettingsStore';
+import { getChartPropertiesForSymbol, useChartSettingsStore, type ChartProperties } from '../store/useChartSettingsStore';
 
 export type ShortcutHelpEntry = Pick<ShortcutDefinition,
   'id' | 'key' | 'ctrl' | 'shift' | 'alt' | 'meta' | 'description' | 'category' | 'enabled'
@@ -90,7 +90,7 @@ export const runTerminalShortcutAction = (id: string): void => {
   const emit = (event: string, detail?: unknown) => window.dispatchEvent(new CustomEvent(event, { detail }));
   const toggleChartProperty = (key: keyof Pick<ChartProperties, 'showPeriodSeparators' | 'showTradeHistoryArrows' | 'showOHLC' | 'chartAutoScroll' | 'chartShift'>) => {
     const state = useChartSettingsStore.getState();
-    const current = state.symbolProperties[target.symbol] || state.globalProperties;
+    const current = getChartPropertiesForSymbol(state, target.symbol);
     const enabled = !current[key];
     state.updateSymbolProperty(target.symbol, key, enabled);
     return enabled;

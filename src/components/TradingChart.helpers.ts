@@ -15,7 +15,10 @@ import {
 } from '../utils/marketClosedGaps';
 import {
   getPeriodSeparators,
+  shouldEmitSessionGapSeparatorsForInterval,
   type PeriodSeparator,
+  type PeriodSeparatorInterval,
+  type PeriodSeparatorOffset,
 } from '../utils/periodSeparators';
 import {
   normalizeCandlePageAscending,
@@ -381,14 +384,16 @@ export const isDenseMinuteSeparatorTimeframe = (timeframe: Timeframe | string): 
 export const getSeparatorPriority = (separator: PeriodSeparator): number => {
   switch (separator.type) {
     case 'session_gap':
-      return 5;
+      return 6;
     case 'year':
-      return 4;
+      return 5;
     case 'month':
-      return 3;
+      return 4;
     case 'week':
-      return 2;
+      return 3;
     case 'day':
+      return 2;
+    case 'hour':
       return 1;
     default:
       return 0;
@@ -402,6 +407,8 @@ export const shouldRecomputeMarketGapSeparatorsForCandle = (
     symbol: string;
     timeframe: Timeframe | string;
     brokerOffsetSeconds?: number;
+    separatorOffsetSeconds?: PeriodSeparatorOffset;
+    periodSeparatorInterval?: PeriodSeparatorInterval;
   },
 ): boolean => {
   if (!marketGapOptions || !Number.isFinite(candle.time)) return false;
@@ -415,7 +422,8 @@ export const shouldRecomputeMarketGapSeparatorsForCandle = (
   if (getPeriodSeparators(
     sortedCandles.slice(candleIndex - 1, candleIndex + 1),
     marketGapOptions.timeframe,
-    marketGapOptions.brokerOffsetSeconds ?? 0,
+    marketGapOptions.separatorOffsetSeconds ?? marketGapOptions.brokerOffsetSeconds ?? 0,
+    marketGapOptions.periodSeparatorInterval ?? 'auto',
   ).length > 0) return true;
 
   const { gaps } = buildMarketClosedGapSeries(sortedCandles, marketGapOptions);
@@ -445,6 +453,8 @@ export const formatChartSeriesData = (
     symbol: string;
     timeframe: Timeframe | string;
     brokerOffsetSeconds?: number;
+    separatorOffsetSeconds?: PeriodSeparatorOffset;
+    periodSeparatorInterval?: PeriodSeparatorInterval;
   },
   options: {
     includeVolumeData?: boolean;
@@ -484,30 +494,39 @@ export const formatChartSeriesData = (
     ? getPeriodSeparators(
       renderedCandles,
       marketGapOptions.timeframe,
-      marketGapOptions.brokerOffsetSeconds ?? 0,
+      marketGapOptions.separatorOffsetSeconds ?? marketGapOptions.brokerOffsetSeconds ?? 0,
+      marketGapOptions.periodSeparatorInterval ?? 'auto',
     )
     : [];
   const periodSeparatorByTime = new Map<number, PeriodSeparator>();
   basePeriodSeparators.forEach(separator => {
     periodSeparatorByTime.set(separator.time, separator);
   });
-  marketGaps.forEach(gap => {
-    const separatorTime = gap.endTime;
-    if (!Number.isFinite(separatorTime)) return;
-    const insertionIndex = renderedCandles.findIndex(candle => candle.time === separatorTime);
-    const firstCandleAfterGap = renderedCandles[insertionIndex];
-    const previousCandle = renderedCandles[insertionIndex - 1];
-    if (!firstCandleAfterGap || !previousCandle) return;
-    if (!shouldAddMarketGapSessionSeparator(previousCandle, firstCandleAfterGap, marketGapOptions?.timeframe ?? '')) {
-      return;
-    }
+  const allowSessionGapSeparators = marketGapOptions
+    ? shouldEmitSessionGapSeparatorsForInterval(
+      marketGapOptions.periodSeparatorInterval ?? 'auto',
+      String(marketGapOptions.timeframe),
+    )
+    : false;
+  if (allowSessionGapSeparators) {
+    marketGaps.forEach(gap => {
+      const separatorTime = gap.endTime;
+      if (!Number.isFinite(separatorTime)) return;
+      const insertionIndex = renderedCandles.findIndex(candle => candle.time === separatorTime);
+      const firstCandleAfterGap = renderedCandles[insertionIndex];
+      const previousCandle = renderedCandles[insertionIndex - 1];
+      if (!firstCandleAfterGap || !previousCandle) return;
+      if (!shouldAddMarketGapSessionSeparator(previousCandle, firstCandleAfterGap, marketGapOptions?.timeframe ?? '')) {
+        return;
+      }
 
-    periodSeparatorByTime.set(firstCandleAfterGap.time, {
-      time: firstCandleAfterGap.time,
-      index: insertionIndex,
-      type: 'session_gap',
+      periodSeparatorByTime.set(firstCandleAfterGap.time, {
+        time: firstCandleAfterGap.time,
+        index: insertionIndex,
+        type: 'session_gap',
+      });
     });
-  });
+  }
   if (marketGapOptions && isDenseMinuteSeparatorTimeframe(marketGapOptions.timeframe)) {
     marketGaps.forEach(gap => {
       periodSeparatorByTime.forEach((separator, time) => {

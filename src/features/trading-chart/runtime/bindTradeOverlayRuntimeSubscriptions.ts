@@ -1,7 +1,7 @@
 import type { RefObject } from 'react';
 import type { IChartApi } from 'lightweight-charts';
 import { useAppStore } from '../../../store/useAppStore';
-import { useChartSettingsStore } from '../../../store/useChartSettingsStore';
+import { getChartPropertiesForSymbol, useChartSettingsStore } from '../../../store/useChartSettingsStore';
 import { getChartObjectState, useChartObjectStateStore } from '../../../store/useChartObjectStateStore';
 import { TRADE_OVERLAY_REFRESH_EVENT, type TradeOverlayRefreshDetail } from '../../../services/tradeOverlayRefreshEvents';
 import {
@@ -151,8 +151,8 @@ export const bindTradeOverlayRuntimeSubscriptions = ({
     });
 
     const unsubscribeChartSettings = useChartSettingsStore.subscribe((state, previousState) => {
-      const currentProperties = state.symbolProperties[symbol] || state.globalProperties;
-      const previousProperties = previousState.symbolProperties[symbol] || previousState.globalProperties;
+      const currentProperties = getChartPropertiesForSymbol(state, symbol);
+      const previousProperties = getChartPropertiesForSymbol(previousState, symbol);
       if (
         currentProperties.showTradeLevels !== previousProperties.showTradeLevels
         || currentProperties.showTradeHistory !== previousProperties.showTradeHistory

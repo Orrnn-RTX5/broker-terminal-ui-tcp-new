@@ -1,0 +1,228 @@
+/* Bar Replay Trading — Launch sheet styling (Dark & Light MT5/RTX5 parity) */
+
+.rtx-replay-launch {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 20px;
+  overflow: auto;
+}
+
+.rtx-replay-launch__sheet {
+  width: 100%;
+  max-width: 780px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: linear-gradient(180deg, #27272b 0%, #222226 100%);
+  box-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  overflow: hidden;
+}
+
+.rtx-replay-launch__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 13px 18px;
+}
+
+.rtx-replay-launch__identity {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.rtx-replay-launch__icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #f4f4f6;
+}
+
+.rtx-replay-launch__copy {
+  min-width: 0;
+  text-align: left;
+}
+
+.rtx-replay-launch__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.rtx-replay-launch__title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: #f5f5f7;
+}
+
+.rtx-replay-launch__desc {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #a1a1aa;
+}
+
+.rtx-replay-launch__action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.rtx-replay-launch__cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 15px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--drawing-tool-accent, #2962ff);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.005em;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+  transition: filter 120ms ease, opacity 120ms ease;
+}
+
+.rtx-replay-launch__cta:hover {
+  filter: brightness(1.08);
+}
+
+.rtx-replay-launch__cta:active {
+  filter: brightness(0.95);
+}
+
+.rtx-replay-launch__cta:focus-visible {
+  outline: 2px solid var(--drawing-tool-accent, #2962ff);
+  outline-offset: 2px;
+}
+
+.rtx-replay-launch__feedback {
+  font-size: 11px;
+  color: var(--color-loss, #ff4d4f);
+}
+
+.rtx-replay-launch__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 0;
+  padding: 7px 18px;
+  background: rgba(0, 0, 0, 0.18);
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 11px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.rtx-replay-launch__spec {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  color: #c2c2cc;
+}
+
+.rtx-replay-launch__spec + .rtx-replay-launch__spec {
+  margin-left: 14px;
+  padding-left: 14px;
+  border-left: 1px solid rgba(255, 255, 255, 0.11);
+}
+
+.rtx-replay-launch__spec-label {
+  color: #94949f;
+}
+
+.rtx-replay-launch__spec-value {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: #ffffff;
+}
+
+/* Light theme parity */
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-launch__sheet {
+  background: #ffffff;
+  border-color: #d4d8e0;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-launch__icon {
+  background: #f4f6f9;
+  border-color: #dbe0e8;
+  color: #1e293b;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-launch__title {
+  color: #0f172a;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-launch__desc {
+  color: #475569;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-launch__footer {
+  background: #f8fafc;
+  border-top-color: #e2e8f0;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-launch__spec {
+  color: #334155;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-launch__spec + .rtx-replay-launch__spec {
+  border-left-color: #cbd5e1;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-launch__spec-label {
+  color: #64748b;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-launch__spec-value {
+  color: #0f172a;
+}
+
+@media (max-width: 640px) {
+  .rtx-replay-launch {
+    padding: 8px 12px;
+  }
+
+  .rtx-replay-launch__header {
+    flex-wrap: wrap;
+    padding: 12px 14px;
+    gap: 12px;
+  }
+
+  .rtx-replay-launch__footer {
+    padding: 7px 14px;
+    gap: 6px 14px;
+  }
+
+  .rtx-replay-launch__spec + .rtx-replay-launch__spec {
+    margin-left: 0;
+    padding-left: 0;
+    border-left: 0;
+  }
+}

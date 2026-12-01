@@ -12,6 +12,7 @@ import {
   clampChartOpacityPercent,
   defaultChartProperties,
   getChartDirectionalQuoteColors,
+  getChartPropertiesForSymbol,
   getColorSchemeDisplayLabel,
   getEffectiveChartColors,
   getPresetSchemeColors,
@@ -863,5 +864,36 @@ describe('chart settings trade history overlay defaults', () => {
       root?.classList.remove('rtx-advanced-view', 'rtx-skin-untitled-light');
       useChartSettingsStore.setState(initial);
     }
+  });
+
+  it('deduplicates case-variant symbol keys in updateSymbolProperty so showPeriodSeparators cannot be shadowed', () => {
+    const initial = useChartSettingsStore.getState();
+    try {
+      useChartSettingsStore.setState({
+        globalProperties: { ...defaultChartProperties, showPeriodSeparators: true },
+        symbolProperties: {
+          eurusd: { ...defaultChartProperties, showPeriodSeparators: true, showGrid: false },
+        },
+      });
+
+      useChartSettingsStore.getState().updateSymbolProperty('EURUSD', 'showPeriodSeparators', false);
+
+      const nextState = useChartSettingsStore.getState();
+      expect(Object.keys(nextState.symbolProperties)).toEqual(['EURUSD']);
+      expect(getChartPropertiesForSymbol(nextState, 'eurusd').showPeriodSeparators).toBe(false);
+      expect(getChartPropertiesForSymbol(nextState, 'EURUSD').showPeriodSeparators).toBe(false);
+      expect(getChartPropertiesForSymbol(nextState, 'EURUSD').showGrid).toBe(false);
+    } finally {
+      useChartSettingsStore.setState(initial);
+    }
+  });
+
+  it('defaults periodSeparatorInterval to auto and normalizes persisted interval values', () => {
+    expect(defaultChartProperties.periodSeparatorInterval).toBe('auto');
+    expect(normalizeChartProperties({ periodSeparatorInterval: 'hour' }).periodSeparatorInterval).toBe('hour');
+    expect(normalizeChartProperties({ periodSeparatorInterval: 'week' }).periodSeparatorInterval).toBe('week');
+    expect(
+      normalizeChartProperties({ periodSeparatorInterval: 'invalid' as never }).periodSeparatorInterval,
+    ).toBe('auto');
   });
 });

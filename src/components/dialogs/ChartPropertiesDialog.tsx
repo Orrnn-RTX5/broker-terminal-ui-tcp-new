@@ -2,6 +2,8 @@ import { useUiTranslation } from '../../hooks/useUiTranslation';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  defaultChartProperties,
+  getChartPropertiesForSymbol,
   getColorSchemeDisplayLabel,
   getEffectiveChartColors,
   getPresetSchemeColors,
@@ -27,6 +29,14 @@ import { commandBus } from '../../services/commandBus';
 import { isShortcutOwnedBy, shouldIgnoreShortcutEvent } from '../../services/keyboardShortcutManager';
 import { useDraggableSheet } from '../../hooks/useDraggableSheet';
 import { isChartBackgroundLogoVisible } from '../../utils/brokerWatermark';
+import {
+  getDefaultPeriodSeparatorInterval,
+  isPeriodSeparatorIntervalValidForTimeframe,
+  PERIOD_SEPARATOR_EXPLICIT_INTERVALS,
+  PERIOD_SEPARATOR_INTERVAL_LABELS,
+  resolveEffectivePeriodSeparatorInterval,
+  type PeriodSeparatorInterval,
+} from '../../utils/periodSeparators';
 import './chart-properties-dialog.css';
 
 interface ChartPropertiesDialogProps {
@@ -171,7 +181,7 @@ export const ChartPropertiesDialog: React.FC<ChartPropertiesDialogProps> = ({
     setSyncQuoteColorsWithChart,
     resetSymbolToDefaults,
   } = useChartSettingsStore();
-  const state = symbolProperties[symbol] || globalProperties;
+  const state = getChartPropertiesForSymbol({ globalProperties, symbolProperties }, symbol);
   const selectedChartType: ChartType = currentChartType ?? (
     state.chartType === 'Bar'
       ? 'bar'
@@ -181,7 +191,13 @@ export const ChartPropertiesDialog: React.FC<ChartPropertiesDialogProps> = ({
           ? 'area'
           : 'candlestick'
   );
-  const showState = symbolProperties[symbol] || globalProperties;
+  const showState = state;
+  const selectedPeriodInterval: PeriodSeparatorInterval = showState.periodSeparatorInterval ?? 'auto';
+  const autoPeriodInterval = getDefaultPeriodSeparatorInterval(timeframe);
+  const effectivePeriodInterval = resolveEffectivePeriodSeparatorInterval(selectedPeriodInterval, timeframe);
+  const isSteppedUpPeriodInterval = selectedPeriodInterval !== 'auto'
+    && !isPeriodSeparatorIntervalValidForTimeframe(selectedPeriodInterval, timeframe)
+    && effectivePeriodInterval !== null;
   const effectiveColors = getEffectiveChartColors(state, { isAdvancedUntitledLight });
   const previewBackground = effectiveColors.background || '#000000';
   const previewGridColors = getChartGridLineColors({
@@ -235,9 +251,7 @@ export const ChartPropertiesDialog: React.FC<ChartPropertiesDialogProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const current = useChartSettingsStore.getState();
-    const source = symbol
-      ? (current.symbolProperties[symbol] || current.globalProperties)
-      : current.globalProperties;
+    const source = getChartPropertiesForSymbol(current, symbol);
     initialPropertiesRef.current = {
       ...source,
       colors: { ...source.colors },
@@ -272,6 +286,9 @@ export const ChartPropertiesDialog: React.FC<ChartPropertiesDialogProps> = ({
       updateSymbolProperty(symbol, key, value);
     } else {
       useChartSettingsStore.getState().updateGlobalProperty(key, value);
+    }
+    if (key === 'showTradeLevels' || key === 'showTradeHistory' || key === 'showTradeHistoryArrows') {
+      window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay'));
     }
   };
 
@@ -326,6 +343,23 @@ export const ChartPropertiesDialog: React.FC<ChartPropertiesDialogProps> = ({
     } else {
       useChartSettingsStore.getState().resetToDefaults();
     }
+    const defaultRuntimeChartType: ChartType = defaultChartProperties.chartType === 'Bar'
+      ? 'bar'
+      : defaultChartProperties.chartType === 'Line'
+        ? 'line'
+        : defaultChartProperties.chartType === 'Area'
+          ? 'area'
+          : 'candlestick';
+    onChartTypeChange?.(defaultRuntimeChartType);
+    commandBus.dispatch({
+      type: 'SET_CHART_SHIFT',
+      payload: { enabled: defaultChartProperties.chartShift, targetContextId },
+    });
+    commandBus.dispatch({
+      type: 'SET_AUTO_SCROLL',
+      payload: { enabled: defaultChartProperties.chartAutoScroll, targetContextId },
+    });
+    window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay'));
   };
 
   const restoreInitialProperties = () => {
@@ -361,6 +395,7 @@ export const ChartPropertiesDialog: React.FC<ChartPropertiesDialogProps> = ({
       type: 'SET_AUTO_SCROLL',
       payload: { enabled: initialProperties.chartAutoScroll, targetContextId },
     });
+    window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay'));
   };
 
   const handleCancel = () => {
@@ -503,6 +538,41 @@ export const ChartPropertiesDialog: React.FC<ChartPropertiesDialogProps> = ({
                         />
                         <span className="rtx-cp-checkbox-label text-[12px] text-[#ccc] group-hover:text-white transition-colors">{tr(label)}</span>
                       </label>
+                      {key === 'showPeriodSeparators' && (
+                        <div className="col-span-2 flex items-center gap-3 pl-5 pr-1 py-1 my-0.5 bg-white/[0.02] border border-[#2c2c34] rounded">
+                          <label className="rtx-cp-label flex items-center gap-2 flex-1 min-w-0 text-[11.5px] text-[#ccc]">
+                            <span className="shrink-0">{tr('Period interval')}</span>
+                            <select
+                              aria-label={tr('Period interval')}
+                              value={selectedPeriodInterval}
+                              disabled={!showState.showPeriodSeparators}
+                              onChange={(e) => updateActiveChartProperty('periodSeparatorInterval', e.target.value as PeriodSeparatorInterval)}
+                              className="rtx-cp-select flex-1 min-w-0 bg-[#26262a] border border-[#3e3e46] text-[11.5px] px-2 py-0.5 rounded text-[#e4e4e7] outline-none focus:border-blue-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              <option value="auto" style={colorSchemeOptionStyle}>
+                                {autoPeriodInterval
+                                  ? `${tr('Auto')} (${tr(PERIOD_SEPARATOR_INTERVAL_LABELS[autoPeriodInterval])})`
+                                  : tr('Auto')}
+                              </option>
+                              {PERIOD_SEPARATOR_EXPLICIT_INTERVALS.map((intervalOption) => (
+                                <option
+                                  key={intervalOption}
+                                  value={intervalOption}
+                                  disabled={!isPeriodSeparatorIntervalValidForTimeframe(intervalOption, timeframe)}
+                                  style={colorSchemeOptionStyle}
+                                >
+                                  {tr(PERIOD_SEPARATOR_INTERVAL_LABELS[intervalOption])}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          {isSteppedUpPeriodInterval && effectivePeriodInterval && (
+                            <span className="text-[11px] text-[#9ca3af] shrink-0">
+                              {`${tr('Using')} ${tr(PERIOD_SEPARATOR_INTERVAL_LABELS[effectivePeriodInterval])}`}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       {key === 'showGrid' && (
                         <div className="col-span-2 grid grid-cols-2 gap-3 pl-5 pr-1 py-1 my-0.5 bg-white/[0.02] border border-[#2c2c34] rounded">
                           <label className="rtx-cp-label flex items-center gap-2 text-[11.5px] text-[#ccc]">

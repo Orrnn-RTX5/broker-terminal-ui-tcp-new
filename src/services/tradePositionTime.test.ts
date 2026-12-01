@@ -24,6 +24,27 @@ describe('trade position time normalization', () => {
     )).toBe('2026-06-17T08:01:15.000Z');
   });
 
+  it('prefers authoritative broker open timestamps over client click-time chartEntryTime', () => {
+    expect(resolvePositionOpenTime({
+      ticket: 104,
+      chartEntryTime: '2026-11-30T17:07:05.000Z',
+      time_create: '2026-11-28T07:25:26.000Z',
+    })).toBe('2026-11-28T07:25:26.000Z');
+
+    expect(resolvePositionOpenTime({
+      ticket: 105,
+      chart_entry_time: '2026-11-30T17:07:05.000Z',
+      opened_at: '2026-11-30T17:06:58.000Z',
+    })).toBe('2026-11-30T17:06:58.000Z');
+  });
+
+  it('parses MT5 dot-formatted timestamps explicitly in UTC without local-timezone shift', () => {
+    expect(resolvePositionOpenTime({
+      ticket: 106,
+      time_open: '2026.11.28 12:55:26',
+    })).toBe('2026-11-28T12:55:26.000Z');
+  });
+
   it('normalizes optional chart entry time', () => {
     expect(resolveOptionalPositionTime('2026-06-17T08:02:30.000Z')).toBe('2026-06-17T08:02:30.000Z');
     expect(resolveOptionalPositionTime('')).toBeUndefined();

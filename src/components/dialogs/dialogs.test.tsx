@@ -57,6 +57,73 @@ describe('dialog components', () => {
     expect(useChartSettingsStore.getState().symbolProperties.BTCUSD.showTradeHistoryArrows).toBe(false);
   });
 
+  it('restores default trade history and chart settings on Reset to Defaults even when global properties were customized', async () => {
+    const user = userEvent.setup();
+    const onChartTypeChange = vi.fn();
+    const dispatchSpy = vi.spyOn(commandBus, 'dispatch');
+    const flushSpy = vi.fn();
+    window.addEventListener('rtx:flush-trade-overlay', flushSpy);
+
+    useChartSettingsStore.setState({
+      globalProperties: {
+        ...defaultChartProperties,
+        showTradeHistory: false,
+        showTradeHistoryArrows: false,
+        showPeriodSeparators: false,
+        chartShift: true,
+      },
+      symbolProperties: {
+        BTCUSD: {
+          ...defaultChartProperties,
+          chartType: 'Line',
+          showTradeHistory: false,
+          showTradeHistoryArrows: false,
+          showPeriodSeparators: false,
+          chartShift: true,
+        },
+      },
+    });
+
+    try {
+      render(
+        <ChartPropertiesDialog
+          isOpen
+          onClose={vi.fn()}
+          symbol="BTCUSD"
+          timeframe="M1"
+          currentChartType="line"
+          targetContextId="trading-chart:chart-a"
+          onChartTypeChange={onChartTypeChange}
+        />,
+      );
+
+      await user.click(screen.getByText('Show', { exact: true }));
+      expect(screen.getByLabelText('Show entry/close line')).not.toBeChecked();
+      expect(screen.getByLabelText('Show entry/close arrows')).not.toBeChecked();
+
+      await user.click(screen.getByRole('button', { name: 'Reset to Defaults' }));
+
+      expect(screen.getByLabelText('Show entry/close line')).toBeChecked();
+      expect(screen.getByLabelText('Show entry/close arrows')).toBeChecked();
+      expect(useChartSettingsStore.getState().symbolProperties.BTCUSD).toMatchObject({
+        chartType: 'Candlesticks',
+        chartShift: false,
+        chartAutoScroll: true,
+        showPeriodSeparators: true,
+        showTradeHistory: true,
+        showTradeHistoryArrows: true,
+      });
+      expect(onChartTypeChange).toHaveBeenCalledWith('candlestick');
+      expect(dispatchSpy).toHaveBeenCalledWith({
+        type: 'SET_CHART_SHIFT',
+        payload: { enabled: false, targetContextId: 'trading-chart:chart-a' },
+      });
+      expect(flushSpy).toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('rtx:flush-trade-overlay', flushSpy);
+    }
+  });
+
   it.each(['Close', 'Escape', 'Backdrop', 'OK'])('retains enabled OHLC after %s dismissal and reopening', async (dismissal) => {
     const user = userEvent.setup();
     const onClose = vi.fn();
@@ -82,6 +149,49 @@ describe('dialog components', () => {
     await user.click(screen.getByLabelText('Show OHLC'));
     await user.click(screen.getByText('Cancel', { exact: true }));
     expect(useChartSettingsStore.getState().symbolProperties.XAUUSD.showOHLC).toBe(true);
+  });
+
+  it('lets users choose Period interval in Show tab, guards invalid timeframes, steps up on higher timeframes, and reverts on Cancel', async () => {
+    const user = userEvent.setup();
+    useChartSettingsStore.setState({
+      globalProperties: { ...defaultChartProperties },
+      symbolProperties: {},
+    });
+
+    const { rerender } = render(
+      <ChartPropertiesDialog isOpen onClose={vi.fn()} symbol="EURUSD" timeframe="H1" />,
+    );
+
+    await user.click(screen.getByText('Show', { exact: true }));
+    const select = screen.getByLabelText('Period interval') as HTMLSelectElement;
+    expect(select).toHaveValue('auto');
+    expect(select).not.toBeDisabled();
+
+    // On H1, Every Hour is disabled while Every Day..Every Year are enabled
+    expect((screen.getByRole('option', { name: 'Every Hour' }) as HTMLOptionElement).disabled).toBe(true);
+    expect((screen.getByRole('option', { name: 'Every Day' }) as HTMLOptionElement).disabled).toBe(false);
+    expect((screen.getByRole('option', { name: 'Every Week' }) as HTMLOptionElement).disabled).toBe(false);
+
+    // Selecting Every Day applies live
+    await user.selectOptions(select, 'day');
+    expect(useChartSettingsStore.getState().symbolProperties.EURUSD.periodSeparatorInterval).toBe('day');
+
+    // Unchecking Show period separators disables the interval selector
+    await user.click(screen.getByLabelText('Show period separators'));
+    expect(select).toBeDisabled();
+    await user.click(screen.getByLabelText('Show period separators'));
+    expect(select).not.toBeDisabled();
+
+    // Cancel reverts periodSeparatorInterval back to auto
+    await user.click(screen.getByText('Cancel', { exact: true }));
+    expect(useChartSettingsStore.getState().symbolProperties.EURUSD.periodSeparatorInterval).toBe('auto');
+
+    // Persisted 'day' preference steps up visually to 'Using Every Week' when viewing D1
+    useChartSettingsStore.getState().updateSymbolProperty('EURUSD', 'periodSeparatorInterval', 'day');
+    rerender(<ChartPropertiesDialog isOpen onClose={vi.fn()} symbol="EURUSD" timeframe="D1" />);
+    expect((screen.getByRole('option', { name: 'Every Day' }) as HTMLOptionElement).disabled).toBe(true);
+    expect((screen.getByRole('option', { name: 'Every Week' }) as HTMLOptionElement).disabled).toBe(false);
+    expect(screen.getByText('Using Every Week')).toBeInTheDocument();
   });
 
   it('renders SaveWorkspaceDialog and cancels', async () => {

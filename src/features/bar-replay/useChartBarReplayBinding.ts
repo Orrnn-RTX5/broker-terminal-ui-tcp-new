@@ -4,8 +4,9 @@ import { onSessionChange } from '../../services/brokerSession';
 import type { IndicatorManager } from '../../services/indicatorManager';
 import type { ChartProperties } from '../../store/useChartSettingsStore';
 import type { Candle, ChartType, Timeframe } from '../../types/chart';
-import { formatChartSeriesData, getDisplayVolume, getVolumeBarColor, shouldShowVolumeForChartType } from '../../components/TradingChart.helpers';
-import { getTradingChartShiftRightOffset } from '../../utils/chartTimeFormat';
+import { formatChartSeriesData, getDisplayVolume, getVolumeBarColor, shouldRecomputeMarketGapSeparatorsForCandle, shouldShowVolumeForChartType } from '../../components/TradingChart.helpers';
+import type { PeriodSeparator } from '../../utils/periodSeparators';
+import { getChartDisplayOffsetSeconds, getTradingChartShiftRightOffset } from '../../utils/chartTimeFormat';
 import { isBarReplayEnabled } from './flags';
 import { useReplayStore } from './useReplayStore';
 
@@ -23,6 +24,8 @@ export interface UseChartBarReplayBindingOptions {
   candlesRef: RefObject<Candle[]>;
   lastRenderedCandlesRef: RefObject<Candle[]>;
   currentCandleRef: RefObject<Candle | null>;
+  brokerTimeOffsetSecRef?: RefObject<number>;
+  periodSeparatorsRef?: RefObject<PeriodSeparator[]>;
   chartSettingsRef: RefObject<ChartProperties>;
   chartThemeRef: RefObject<import('../../types/chart').TradingViewChartTheme>;
   localIndicatorManager: IndicatorManager;
@@ -42,6 +45,7 @@ export interface UseChartBarReplayBindingOptions {
   updateLegendDOM: (open: number, high: number, low: number, close: number, volume: number) => void;
   repaintLivePriceOverlayFromCurrentPrice: (candle: Candle) => void;
   scheduleDrawingRenderAfterChartData: (activeSymbol: string, activeTimeframe: Timeframe) => void;
+  schedulePeriodSeparatorRender?: () => void;
   onRestoreLiveAfterReplay: (restoreTimeframe: Timeframe, visibleRange: { from: number; to: number } | null) => void;
 }
 
@@ -72,6 +76,8 @@ export const useChartBarReplayBinding = (
     candlesRef,
     lastRenderedCandlesRef,
     currentCandleRef,
+    brokerTimeOffsetSecRef,
+    periodSeparatorsRef,
     chartSettingsRef,
     chartThemeRef,
     localIndicatorManager,
@@ -80,6 +86,7 @@ export const useChartBarReplayBinding = (
     updateLegendDOM,
     repaintLivePriceOverlayFromCurrentPrice,
     scheduleDrawingRenderAfterChartData,
+    schedulePeriodSeparatorRender,
     onRestoreLiveAfterReplay,
   } = options;
 
@@ -155,12 +162,20 @@ export const useChartBarReplayBinding = (
     if (state.lastUpdateIncremental && latest && lastRenderedCandlesRef.current.length > 0) {
       try {
         const settings = chartSettingsRef.current;
+        const activeTf = replayTimeframe ?? timeframe;
+        const marketGapOptions = {
+          symbol,
+          timeframe: activeTf,
+          brokerOffsetSeconds: brokerTimeOffsetSecRef?.current ?? 0,
+          separatorOffsetSeconds: (time: number) => getChartDisplayOffsetSeconds(time, activeTf, brokerTimeOffsetSecRef?.current ?? 0),
+          periodSeparatorInterval: settings.periodSeparatorInterval,
+        };
         const formatted = formatChartSeriesData(
           [latest],
           chartType,
           chartThemeRef.current,
           settings,
-          { symbol, timeframe: replayTimeframe ?? timeframe, brokerOffsetSeconds: 0 },
+          marketGapOptions,
           { includeVolumeData: false, assumeSortedUnique: true },
         );
         const point = formatted.seriesData[0];
@@ -183,6 +198,21 @@ export const useChartBarReplayBinding = (
         lastRenderedCandlesRef.current = replayCandles;
         currentCandleRef.current = latest;
 
+        if (
+          periodSeparatorsRef
+          && shouldRecomputeMarketGapSeparatorsForCandle(replayCandles, latest, marketGapOptions)
+        ) {
+          periodSeparatorsRef.current = formatChartSeriesData(
+            replayCandles,
+            chartType,
+            chartThemeRef.current,
+            settings,
+            marketGapOptions,
+            { includeVolumeData: false },
+          ).periodSeparators;
+        }
+        schedulePeriodSeparatorRender?.();
+
         updateLegendDOM(latest.open, latest.high, latest.low, latest.close, getDisplayVolume(latest, settings));
         repaintLivePriceOverlayFromCurrentPrice(latest);
 
@@ -194,7 +224,7 @@ export const useChartBarReplayBinding = (
           close: bar.close,
           volume: bar.volume,
         })));
-        scheduleDrawingRenderAfterChartData(symbol, replayTimeframe ?? timeframe);
+        scheduleDrawingRenderAfterChartData(symbol, activeTf);
         return;
       } catch {
         // Fall through to authoritative full setData if lightweight-charts rejects an out-of-order incremental point.
@@ -225,6 +255,7 @@ export const useChartBarReplayBinding = (
     }
   }, [
     askPriceLineRef,
+    brokerTimeOffsetSecRef,
     candlesRef,
     chartRef,
     chartSettingsRef,
@@ -238,9 +269,11 @@ export const useChartBarReplayBinding = (
     lastRenderedCandlesRef,
     localIndicatorManager,
     panelId,
+    periodSeparatorsRef,
     repaintLivePriceOverlayFromCurrentPrice,
     replayTimeframe,
     scheduleDrawingRenderAfterChartData,
+    schedulePeriodSeparatorRender,
     seriesRef,
     symbol,
     timeframe,

@@ -297,3 +297,52 @@ func TestTerminalRouteBindingRequiresAnExactCompletePair(t *testing.T) {
 		})
 	}
 }
+
+func TestCookielessRoutingRefreshesMovedBrokerTargetAndPreservesSharedTargetBrokerID(t *testing.T) {
+	srv := &WebTerminalServer{
+		sessionTokens: make(map[string]string),
+		cachedBrokers: []DiscoveredBroker{
+			{BrokerID: "alpha", BrokerName: "Alpha", TCPAddr: "185.126.217.108:4443", Online: true},
+			{BrokerID: "Orrnn", BrokerName: "Orrnn", TCPAddr: "185.126.217.108:4443", Online: true},
+		},
+	}
+	// Startup default had an older TCP address and lowercase broker ID.
+	srv.setDefaultBroker("orrnn", "Orrnn", "51.195.188.172:4443")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v2/auth/login", nil)
+	req.Header.Set("X-Broker-ID", "Orrnn")
+	req.Header.Set(expectedBrokerHeader, "Orrnn")
+	req.Header.Set(expectedTCPHeader, "185.126.217.108:4443")
+
+	chosen := srv.linkForRequest(req)
+	if chosen == nil || chosen.target != "185.126.217.108:4443" {
+		t.Fatalf("cookieless request resolved to %+v, want target 185.126.217.108:4443", chosen)
+	}
+	if !srv.matchesTerminalRoute(req.Header, chosen) {
+		t.Fatalf("matchesTerminalRoute returned false for refreshed link %+v", chosen)
+	}
+	if got := srv.canonicalBrokerIDForLink(chosen); got != "Orrnn" {
+		t.Fatalf("canonicalBrokerIDForLink(chosen) = %q, want %q (must not be hijacked by alpha on shared TCP target)", got, "Orrnn")
+	}
+}
+
+func TestSwitchBrokerReturnsCanonicalBrokerIDCasing(t *testing.T) {
+	srv := &WebTerminalServer{
+		sessionTokens: make(map[string]string),
+		cachedBrokers: []DiscoveredBroker{
+			{BrokerID: "Orrnn", BrokerName: "Orrnn", TCPAddr: testRemoteTarget, Online: true},
+		},
+	}
+	srv.setDefaultBroker("orrnn", "Orrnn", testRemoteTarget)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/tcp-client/switch-broker",
+		strings.NewReader(`{"broker_id":"Orrnn","broker_name":"Orrnn","tcp_addr":"`+testRemoteTarget+`"}`))
+	rec := httptest.NewRecorder()
+	srv.serveHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("switch-broker status = %d, want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `"broker_id":"Orrnn"`) {
+		t.Fatalf("switch-broker body = %s, want canonical broker_id Orrnn", rec.Body.String())
+	}
+}

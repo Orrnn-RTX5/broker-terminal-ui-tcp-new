@@ -32,8 +32,15 @@ const CATEGORY_FILTERS = [
     { value: 'market', label: 'Market' },
 ] as const;
 
+const NEWS_VIEW_TABS = [
+    { id: 'all', label: 'All' },
+    { id: 'unread', label: 'Unread' },
+    { id: 'important', label: 'Important' },
+] as const;
+
 type CategoryFilter = (typeof CATEGORY_FILTERS)[number]['value'];
 type ScopeFilter = 'all' | 'symbol';
+type NewsViewFilter = (typeof NEWS_VIEW_TABS)[number]['id'];
 
 function loadReadIds(): string[] {
     try {
@@ -76,6 +83,7 @@ export function NewsTab({ active = true }: NewsTabProps) {
     const [errorKind, setErrorKind] = useState<NewsErrorKind | null>(null);
     const [scope, setScope] = useState<ScopeFilter>('all');
     const [category, setCategory] = useState<CategoryFilter>('all');
+    const [viewFilter, setViewFilter] = useState<NewsViewFilter>('all');
     const [selectedId, setSelectedId] = useState<number | null>(null);
     const [initialReadIds] = useState<string[]>(loadReadIds);
     const [readIds, setReadIds] = useState<Set<string>>(() => new Set(initialReadIds));
@@ -134,11 +142,27 @@ export function NewsTab({ active = true }: NewsTabProps) {
 
     const symbolCurrencies = useMemo(() => deriveSymbolCurrencies(selectedSymbol), [selectedSymbol]);
 
-    const visibleItems = useMemo(() => items.filter((item) => {
+    const scopedCategoryItems = useMemo(() => items.filter((item) => {
         if (category !== 'all' && item.category !== category) return false;
         if (scope === 'symbol' && symbolCurrencies.length > 0 && !symbolCurrencies.includes(item.currency)) return false;
         return true;
     }), [items, category, scope, symbolCurrencies]);
+
+    const visibleItems = useMemo(() => scopedCategoryItems.filter((item) => {
+        if (viewFilter === 'unread') return !readIds.has(String(item.id));
+        if (viewFilter === 'important') return item.priority >= 1;
+        return true;
+    }), [scopedCategoryItems, viewFilter, readIds]);
+
+    const { unreadCount, importantCount } = useMemo(() => {
+        let unread = 0;
+        let important = 0;
+        for (const item of scopedCategoryItems) {
+            if (!readIds.has(String(item.id))) unread += 1;
+            if (item.priority >= 1) important += 1;
+        }
+        return { unreadCount: unread, importantCount: important };
+    }, [scopedCategoryItems, readIds]);
 
     const selectedItem = useMemo(
         () => (selectedId === null ? null : items.find((item) => item.id === selectedId) ?? null),
@@ -167,7 +191,12 @@ export function NewsTab({ active = true }: NewsTabProps) {
     if (!enabled) {
         return (
             <div className="rtx-news-tab" data-testid="news-tab">
-                <div className="rtx-news-state" role="status">{tr('News is disabled in Options')}</div>
+                <div className="rtx-news-toolbar rtx-trade-view-bar" data-dock-inner-header="true">
+                    <span className="rtx-news-subtab-btn rtx-trade-subtab-btn" aria-selected="true" style={{ cursor: 'default' }}>
+                        {tr('News')}
+                    </span>
+                </div>
+                <div className="rtx-news-state rtx-news-state--centered" role="status">{tr('News is disabled in Options')}</div>
             </div>
         );
     }
@@ -182,42 +211,65 @@ export function NewsTab({ active = true }: NewsTabProps) {
         ? (errorKind === 'unavailable' ? tr('News is not available on this server yet') : tr('Could not load news'))
         : null;
 
+    const activeCategoryLabel = CATEGORY_FILTERS.find((option) => option.value === category)?.label ?? 'All';
+    const activeScopeLabel = scope === 'symbol' ? (selectedSymbol || 'Current symbol') : 'All';
+
     return (
         <div className="rtx-news-tab" data-testid="news-tab">
-            <div className="rtx-news-toolbar" data-dock-inner-header="true">
-                <select
-                    className="rtx-news-select"
-                    aria-label={tr('News scope')}
-                    value={scope}
-                    onChange={(event) => setScope(event.target.value === 'symbol' ? 'symbol' : 'all')}
-                >
-                    <option value="all">{tr('All')}</option>
-                    <option value="symbol">{tr('Current symbol')}</option>
-                </select>
-                <select
-                    className="rtx-news-select"
-                    aria-label={tr('News category')}
-                    value={category}
-                    onChange={(event) => setCategory(event.target.value as CategoryFilter)}
-                >
-                    {CATEGORY_FILTERS.map((option) => (
-                        <option key={option.value} value={option.value}>{tr(option.label)}</option>
+            <div className="rtx-news-toolbar rtx-trade-view-bar" role="tablist" aria-label={tr('News filters')} data-dock-inner-header="true">
+                <div className="rtx-news-toolbar__tabs">
+                    {NEWS_VIEW_TABS.map((tab) => (
+                        <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={viewFilter === tab.id}
+                            onClick={() => setViewFilter((current) => (tab.id !== 'all' && current === tab.id ? 'all' : tab.id))}
+                            className="rtx-news-subtab-btn rtx-trade-subtab-btn"
+                        >
+                            {tr(tab.label)}
+                        </button>
                     ))}
-                </select>
-                <button
-                    type="button"
-                    className="rtx-news-refresh"
-                    title={tr('Refresh')}
-                    aria-label={tr('Refresh')}
-                    disabled={loading}
-                    onClick={() => { void load(); }}
-                >
-                    <Icon name="refresh" size="xs" />
-                </button>
-                {banner ? <span className="rtx-news-banner" role="status">{banner}</span> : null}
+                </div>
+                <div className="rtx-news-toolbar__meta">
+                    {banner ? <span className="rtx-news-banner" role="status">{banner}</span> : null}
+                    <select
+                        className="rtx-news-select"
+                        aria-label={tr('News scope')}
+                        value={scope}
+                        onChange={(event) => setScope(event.target.value === 'symbol' ? 'symbol' : 'all')}
+                    >
+                        <option value="all">{tr('All')}</option>
+                        <option value="symbol">{tr('Current symbol')}</option>
+                    </select>
+                    <select
+                        className="rtx-news-select"
+                        aria-label={tr('News category')}
+                        value={category}
+                        onChange={(event) => setCategory(event.target.value as CategoryFilter)}
+                    >
+                        {CATEGORY_FILTERS.map((option) => (
+                            <option key={option.value} value={option.value}>{tr(option.label)}</option>
+                        ))}
+                    </select>
+                    <span className="rtx-news-toolbar__count">
+                        {visibleItems.length} {tr('records')}
+                    </span>
+                    <button
+                        type="button"
+                        className="rtx-news-refresh rtx-history-refresh-btn"
+                        title={tr('Refresh')}
+                        aria-label={tr('Refresh')}
+                        disabled={loading}
+                        onClick={() => { void load(); }}
+                    >
+                        <Icon name="refresh" size="xs" className={loading ? 'animate-spin' : ''} />
+                        <span>{loading ? tr('Loading…') : tr('Refresh')}</span>
+                    </button>
+                </div>
             </div>
             <div className="rtx-news-body">
-                <div className="rtx-news-scroll">
+                <div className="rtx-news-scroll scrollbar-thin scrollbar-thumb-zinc-700">
                     <table className="rtx-news-table">
                         <thead className="rtx-news-head">
                             <tr>
@@ -228,13 +280,14 @@ export function NewsTab({ active = true }: NewsTabProps) {
                             </tr>
                         </thead>
                         <tbody>
-                            {visibleItems.map((item) => {
+                            {visibleItems.map((item, index) => {
                                 const unread = !readIds.has(String(item.id));
                                 const cleanTitle = formatNewsText(item.title, { singleLine: true });
                                 return (
                                     <tr
                                         key={item.id}
                                         className="rtx-news-row"
+                                        data-row-parity={index % 2 === 0 ? 'odd' : 'even'}
                                         data-unread={unread || undefined}
                                         data-selected={selectedId === item.id || undefined}
                                         data-important={item.priority >= 1 || undefined}
@@ -272,7 +325,7 @@ export function NewsTab({ active = true }: NewsTabProps) {
                             <h3 className="rtx-news-reader__title">{selectedTitle}</h3>
                             <button
                                 type="button"
-                                className="rtx-news-refresh"
+                                className="rtx-news-reader__close"
                                 title={tr('Close')}
                                 aria-label={tr('Close')}
                                 onClick={() => setSelectedId(null)}
@@ -288,6 +341,32 @@ export function NewsTab({ active = true }: NewsTabProps) {
                         <div className="rtx-news-reader__text" data-testid="news-article-body">{selectedBody}</div>
                     </aside>
                 ) : null}
+            </div>
+            <div className="rtx-news-summary-bar" role="group" aria-label={tr('News summary')}>
+                <div className="rtx-news-summary-bar__metrics">
+                    <span className="rtx-news-summary-bar__status-icon" aria-hidden="true">
+                        <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none">
+                            <circle cx="6" cy="6" r="4.5" stroke="currentColor" />
+                            <path d="M3.5 6h5" stroke="currentColor" />
+                        </svg>
+                    </span>
+                    <span className="rtx-news-summary-bar__metric">
+                        <span>{tr('Scope')}:</span>
+                        <span>{tr(activeScopeLabel)}</span>
+                    </span>
+                    <span className="rtx-news-summary-bar__metric">
+                        <span>{tr('Category')}:</span>
+                        <span>{tr(activeCategoryLabel)}</span>
+                    </span>
+                    <span className="rtx-news-summary-bar__metric">
+                        <span>{tr('Unread')}:</span>
+                        <span>{unreadCount}</span>
+                    </span>
+                    <span className="rtx-news-summary-bar__metric">
+                        <span>{tr('Important')}:</span>
+                        <span>{importantCount}</span>
+                    </span>
+                </div>
             </div>
         </div>
     );

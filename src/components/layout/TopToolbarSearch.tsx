@@ -5,7 +5,7 @@ import { commandBus } from '../../services/commandBus';
 import { getActiveChartCommandTarget } from '../../services/chartCommandTarget';
 import { runTerminalShortcutAction } from '../../services/shortcutCatalog';
 import { useAppStore } from '../../store/useAppStore';
-import { useChartSettingsStore } from '../../store/useChartSettingsStore';
+import { getChartPropertiesForSymbol, useChartSettingsStore } from '../../store/useChartSettingsStore';
 import { TREND_LINE_TOOLS } from '../../drawing-tools/toolCatalog';
 import { GANN_FIBONACCI_TOOLS } from '../../drawing-tools/gannFibonacciToolCatalog';
 import { CHART_PATTERN_TOOLS } from '../../drawing-tools/chartPatternToolCatalog';
@@ -1788,10 +1788,16 @@ export const TopToolbarSearch: React.FC<TopToolbarSearchProps> = ({
             btn.click();
           } else {
             const store = useChartSettingsStore.getState();
-            const symbolProps = (selectedSymbol ? store.symbolProperties[selectedSymbol] : undefined) ?? store.globalProperties;
-            const current = symbolProps.showPeriodSeparators !== false;
-            store.updateGlobalProperty('showPeriodSeparators', !current);
-            store.updateSymbolProperty(selectedSymbol, 'showPeriodSeparators', !current);
+            const symbolProps = getChartPropertiesForSymbol(store, selectedSymbol);
+            const nextValue = !(symbolProps.showPeriodSeparators !== false);
+            store.updateGlobalProperty('showPeriodSeparators', nextValue);
+            const symbolsToSync = Array.from(new Set([
+              ...(selectedSymbol && selectedSymbol !== 'STALE' ? [selectedSymbol] : []),
+              ...Object.keys(store.symbolProperties),
+            ]));
+            for (const sym of symbolsToSync) {
+              store.updateSymbolProperty(sym, 'showPeriodSeparators', nextValue);
+            }
           }
         },
       },
