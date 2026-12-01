@@ -102,6 +102,15 @@ export const INDICATOR_STYLE_PALETTE = [
 ] as const;
 
 const SOURCE_OPTIONS = ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4'] as const;
+const SOURCE_LABELS: Readonly<Record<(typeof SOURCE_OPTIONS)[number], string>> = {
+  close: 'Close',
+  open: 'Open',
+  high: 'High',
+  low: 'Low',
+  hl2: 'HL/2 (Median)',
+  hlc3: 'HLC/3 (Typical)',
+  ohlc4: 'OHLC/4 (Weighted)',
+};
 const TIMEFRAME_OPTIONS = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN'] as const;
 const LINE_WIDTH_OPTIONS = [1, 2, 3, 4] as const;
 const LINE_STYLE_OPTIONS = ['solid', 'dashed', 'dotted'] as const;
@@ -395,6 +404,7 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
       : [...TIMEFRAME_OPTIONS],
   );
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [numericDrafts, setNumericDrafts] = useState<Record<string, string>>({});
   const [presetName, setPresetName] = useState('');
   const [savedPresets, setSavedPresets] = useState<IndicatorPresetRecord[]>(() =>
     manifest ? loadPresetsForScript(manifest.id) : [],
@@ -405,6 +415,7 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
     if (!isOpen) return;
     setActiveTab('inputs');
     setValues({ ...defaults, ...(initialValues ?? {}) });
+    setNumericDrafts({});
     setVisible(initialVisible);
     setScopeMode(initialScopeMode);
     setStyleOverrides(mergeStyleOverrides(styleTargets, initialStyleOverrides));
@@ -431,21 +442,74 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
 
   if (!isOpen || !manifest) return null;
 
+  const normalizeNumericValue = (input: Rx5ManifestInput, parsed: number): number => {
+    let clamped = parsed;
+    if (input.min !== undefined) clamped = Math.max(input.min, clamped);
+    if (input.max !== undefined) clamped = Math.min(input.max, clamped);
+    return input.type === 'int' ? Math.round(clamped) : clamped;
+  };
+
+  const commitAllDrafts = (): Record<string, number | boolean | string> => {
+    const resolved: Record<string, number | boolean | string> = { ...values };
+    for (const inp of manifest.inputs) {
+      if (inp.type !== 'int' && inp.type !== 'float') continue;
+      if (!Object.prototype.hasOwnProperty.call(numericDrafts, inp.id)) continue;
+      const draft = numericDrafts[inp.id].trim();
+      if (draft !== '' && draft !== '-' && draft !== '.' && draft !== '-.') {
+        const parsed = Number(draft);
+        if (Number.isFinite(parsed)) {
+          resolved[inp.id] = normalizeNumericValue(inp, parsed);
+          continue;
+        }
+      }
+      resolved[inp.id] = values[inp.id] ?? inp.defval;
+    }
+    return resolved;
+  };
+
+  const commitNumericDraft = (input: Rx5ManifestInput) => {
+    const raw = numericDrafts[input.id];
+    if (raw === undefined) return;
+    const trimmed = raw.trim();
+    if (trimmed !== '' && trimmed !== '-' && trimmed !== '.' && trimmed !== '-.') {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        const nextNum = normalizeNumericValue(input, parsed);
+        setValues((prev) => ({ ...prev, [input.id]: nextNum }));
+      }
+    }
+    setNumericDrafts((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, input.id)) return prev;
+      const next = { ...prev };
+      delete next[input.id];
+      return next;
+    });
+  };
+
   const setFieldValue = (input: Rx5ManifestInput, raw: string | boolean) => {
+    if (input.type === 'int' || input.type === 'float') {
+      const text = String(raw);
+      setNumericDrafts((prev) => ({ ...prev, [input.id]: text }));
+      const trimmed = text.trim();
+      if (trimmed === '' || trimmed === '-' || trimmed === '.' || trimmed === '-.') {
+        return;
+      }
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed)) return;
+      const withinMin = input.min === undefined || parsed >= input.min;
+      const withinMax = input.max === undefined || parsed <= input.max;
+      if (withinMin && withinMax) {
+        setValues((prev) => ({
+          ...prev,
+          [input.id]: input.type === 'int' ? Math.round(parsed) : parsed,
+        }));
+      }
+      return;
+    }
+
     setValues((prev) => {
       if (input.type === 'bool') {
         return { ...prev, [input.id]: Boolean(raw) };
-      }
-      if (input.type === 'int' || input.type === 'float') {
-        const parsed = Number(raw);
-        if (!Number.isFinite(parsed)) return prev;
-        let clamped = parsed;
-        if (input.min !== undefined) clamped = Math.max(input.min, clamped);
-        if (input.max !== undefined) clamped = Math.min(input.max, clamped);
-        return {
-          ...prev,
-          [input.id]: input.type === 'int' ? Math.round(clamped) : clamped,
-        };
       }
       return { ...prev, [input.id]: String(raw) };
     });
@@ -484,6 +548,7 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
 
   const handleReset = () => {
     setValues({ ...defaults });
+    setNumericDrafts({});
     setVisible(true);
     setScopeMode('symbol_all_tf');
     setStyleOverrides(buildDefaultStyleOverrides(styleTargets));
@@ -498,10 +563,13 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
       setPresetStatus('Enter a preset name before saving.');
       return;
     }
+    const resolvedValues = commitAllDrafts();
+    setValues(resolvedValues);
+    setNumericDrafts({});
     const nextList = savePresetForScript({
       name: cleanName,
       scriptId: manifest.id,
-      inputs: { ...values },
+      inputs: { ...resolvedValues },
       styleOverrides: { ...styleOverrides },
       visibleTimeframes: getCurrentVisibleTimeframes(),
       scopeMode,
@@ -521,6 +589,7 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
       }
     }
     setValues(merged);
+    setNumericDrafts({});
     setStyleOverrides(mergeStyleOverrides(styleTargets, preset.styleOverrides));
     setVisible(preset.visible !== false);
     setScopeMode(preset.scopeMode === 'symbol_tf' ? 'symbol_tf' : 'symbol_all_tf');
@@ -537,7 +606,10 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
   };
 
   const handleExportSet = () => {
-    const content = serializeManifestInputsToSetFile(manifest.inputs, values, {
+    const resolvedValues = commitAllDrafts();
+    setValues(resolvedValues);
+    setNumericDrafts({});
+    const content = serializeManifestInputsToSetFile(manifest.inputs, resolvedValues, {
       title: manifest.title,
       headerComment: 'RTX5 Orrnn Indicator Parameter Set',
     });
@@ -551,11 +623,14 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
   };
 
   const handleExportJson = () => {
+    const resolvedValues = commitAllDrafts();
+    setValues(resolvedValues);
+    setNumericDrafts({});
     const payload = {
       schema: 'orrnn.indicator.preset.v1',
       scriptId: manifest.id,
       title: manifest.title,
-      inputs: values,
+      inputs: resolvedValues,
       styleOverrides,
       visibleTimeframes: getCurrentVisibleTimeframes(),
       scopeMode,
@@ -592,6 +667,7 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
           }
         }
         setValues(nextValues);
+        setNumericDrafts({});
         if (parsed.styleOverrides && typeof parsed.styleOverrides === 'object') {
           setStyleOverrides(
             mergeStyleOverrides(styleTargets, parsed.styleOverrides as Record<string, IndicatorPlotStyleOverride>),
@@ -613,6 +689,7 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
       } else {
         const parsedSet = parseSetFileForManifestInputs(manifest.inputs, rawText);
         setValues(parsedSet.values);
+        setNumericDrafts({});
         setPresetStatus(
           `Imported ${parsedSet.appliedCount} input(s) from ${file.name}.`,
         );
@@ -624,8 +701,11 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
+    const resolvedValues = commitAllDrafts();
+    setValues(resolvedValues);
+    setNumericDrafts({});
     onApply({
-      inputs: values,
+      inputs: resolvedValues,
       visible,
       scopeMode,
       styleOverrides,
@@ -697,7 +777,7 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
                 {inp.type === 'source' &&
                   SOURCE_OPTIONS.map((opt) => (
                     <option key={opt} value={opt}>
-                      {opt}
+                      {SOURCE_LABELS[opt] ?? opt}
                     </option>
                   ))}
                 {inp.type === 'timeframe' &&
@@ -718,11 +798,12 @@ export const IndicatorInputsDialog: React.FC<IndicatorInputsDialogProps> = ({
             <input
               id={controlId}
               type="number"
-              value={Number(val)}
+              value={Object.prototype.hasOwnProperty.call(numericDrafts, inp.id) ? numericDrafts[inp.id] : String(val)}
               min={inp.min}
               max={inp.max}
               step={inp.step ?? (inp.type === 'int' ? 1 : 0.1)}
               onChange={(e) => setFieldValue(inp, e.currentTarget.value)}
+              onBlur={() => commitNumericDraft(inp)}
               style={{ fontFamily: 'var(--font-mono)' }}
               className="h-7 min-w-0 flex-1 rounded-[var(--radius-sm)] border border-[var(--border-secondary)] bg-[var(--bg-elevated)] px-2 text-right text-[12px] tabular-nums text-[var(--text-primary)] focus:border-[var(--color-info)] focus:outline-none"
             />

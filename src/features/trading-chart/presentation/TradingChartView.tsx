@@ -194,12 +194,55 @@ export const TradingChartView = (props: TradingChartViewProps) => {
 
   const [zoomControlsOpen, setZoomControlsOpen] = useState(false);
   const zoomControlsRef = useRef<HTMLDivElement>(null);
+  const chartWrapperRef = useRef<HTMLDivElement>(null);
+  const hudRef = useRef<HTMLDivElement>(null);
+  const [hudBottom, setHudBottom] = useState<number>(28);
+  const [oneClickBounds, setOneClickBounds] = useState<{ left: number; top: number; right: number; bottom: number } | null>(null);
   const closeZoomMode = useCallback(() => {
     if (zoomControlsRef.current?.contains(document.activeElement)) {
       containerRef.current?.focus({ preventScroll: true });
     }
     setZoomControlsOpen(false);
   }, [containerRef]);
+
+  const hasTopHud = Boolean(chartSettings.showQuickTradingButtons || chartSettings.showTicker || chartSettings.showOHLC);
+
+  useEffect(() => {
+    if (!hasTopHud) return undefined;
+    const measureHud = () => {
+      const hudEl = hudRef.current;
+      if (!hudEl) return;
+      const bottom = hudEl.offsetTop + hudEl.offsetHeight;
+      if (bottom > 0) setHudBottom(bottom);
+    };
+    measureHud();
+    if (typeof ResizeObserver === 'undefined' || !hudRef.current) {
+      window.addEventListener('resize', measureHud);
+      return () => window.removeEventListener('resize', measureHud);
+    }
+    const observer = new ResizeObserver(measureHud);
+    observer.observe(hudRef.current);
+    return () => observer.disconnect();
+  }, [hasTopHud, chartSettings.showOHLC, chartSettings.showTicker, chartSettings.showQuickTradingButtons, symbol, timeframe, loadingPhase]);
+
+  const effectiveHudBottom = hasTopHud ? hudBottom : 0;
+  const oneClickVisible = Boolean(
+    oneClickBounds &&
+    chartSettings.showQuickTradingButtons &&
+    showOneClick &&
+    !(isReplayActiveOnPanel && isReplayTradingEnabled()),
+  );
+  const legendAutoLeft = 6;
+  const baseLegendTop = effectiveHudBottom > 0 ? Math.ceil(effectiveHudBottom + 6) : 6;
+  const legendAutoTop = (
+    oneClickVisible &&
+    oneClickBounds &&
+    oneClickBounds.left < legendAutoLeft + 260 &&
+    oneClickBounds.right > legendAutoLeft &&
+    oneClickBounds.top < baseLegendTop + 56
+  )
+    ? Math.max(baseLegendTop, Math.ceil(oneClickBounds.bottom + 8))
+    : baseLegendTop;
 
   useEffect(() => {
     if (!isActive || !zoomControlsOpen || ctxMenu.visible) return;
@@ -223,6 +266,7 @@ export const TradingChartView = (props: TradingChartViewProps) => {
 
 return (
     <div
+      ref={chartWrapperRef}
       className="rtx-chart-wrapper relative w-full h-full bg-[#0d0d0d]"
       data-chart-context-id={activeChartSourceId}
       data-show-background-logo={isChartBackgroundLogoVisible(chartSettings) ? 'true' : 'false'}
@@ -468,7 +512,7 @@ return (
         const hudQuoteColors = getChartDirectionalQuoteColors(chartSettings, { isAdvancedUntitledLight });
 
         return isAdvancedUntitledLight ? (
-          <div className="rtx-chart-hud" style={{
+          <div ref={hudRef} className="rtx-chart-hud" style={{
             position: 'absolute', top: 6, left: 6, zIndex: 28, pointerEvents: 'none',
             background: chartTheme.background, padding: '2px 6px', borderRadius: '3px',
             fontFamily: 'var(--font-sans)', fontSize: 'var(--rtx-ui-font-size, 14px)', fontWeight: 'var(--rtx-font-weight-body, 400)', lineHeight: '16px', letterSpacing: 'normal',
@@ -508,7 +552,7 @@ return (
             )}
           </div>
         ) : (
-          <div className="rtx-chart-hud" style={{
+          <div ref={hudRef} className="rtx-chart-hud" style={{
             position: 'absolute', top: 6, left: 6, zIndex: 28, pointerEvents: 'none',
             background: chartTheme.background, padding: '2px 6px', borderRadius: '3px',
             fontFamily: 'var(--font-mono)', fontSize: 'var(--rtx-ui-font-size, 14px)', fontWeight: 'var(--rtx-font-weight-body, 400)', lineHeight: '16px', color: chartTheme.axisText,
@@ -532,12 +576,13 @@ return (
 
       <ChartIndicatorLegend
         indicators={currentIndicators}
-        hasTopHud={Boolean(chartSettings.showQuickTradingButtons || chartSettings.showTicker || chartSettings.showOHLC)}
+        hasTopHud={hasTopHud}
         hasOneClickPanel={Boolean(
           chartSettings.showQuickTradingButtons &&
           showOneClick &&
           !(isReplayActiveOnPanel && isReplayTradingEnabled()),
         )}
+        autoPosition={{ left: legendAutoLeft, top: legendAutoTop }}
         indicatorsHidden={chartIndicatorsHidden}
         isAdvancedUntitledLight={isAdvancedUntitledLight}
         tr={tr}
@@ -775,6 +820,7 @@ return (
           minVolume={minVolume}
           maxVolume={maxVolume}
           volumeStep={volumeStep}
+          onBoundsChange={setOneClickBounds}
         />
       )}
 

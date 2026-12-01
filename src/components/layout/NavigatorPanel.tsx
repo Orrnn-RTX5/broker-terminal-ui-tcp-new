@@ -69,7 +69,7 @@ import * as tradeApiModule from '../../api/trade';
 import { brokerV2Api } from '../../api/trade';
 import { parseTokenExpiresAt } from '../../api/client';
 import { toLocalDevProxyUrl } from '../../config/api';
-import { getBackendTarget, getRuntimeDiscoveryBaseUrl, isDesktopBackendTarget } from '../../config/backendTarget.js';
+import { getBackendTarget, getRuntimeConfiguredBrokerId, getRuntimeDiscoveryBaseUrl, isDesktopBackendTarget } from '../../config/backendTarget.js';
 import { assertBrokerRequestAllowed } from '../../api/brokerRequestGuard';
 import { captureBrokerPasswordRoute } from '../../services/brokerPasswordRoute';
 import {
@@ -655,28 +655,77 @@ export const NavigatorPanel: React.FC = () => {
         };
     }, [sessionScope, knownBrokerServerName]);
 
-    // Keep every saved account for future login. While authenticated, scope the tree to
-    // the session. Logged out, list them all (as MT5 does) so an update or a logout never
-    // makes saved accounts look deleted. Accounts of another deployment are marked, not hidden.
-    const visibleSavedAccounts = useMemo(
-        () => (isAuthenticated
-            ? savedAccounts.filter(account => isSavedAccountInBrokerSession(account, brokerScope, accountServerIdentities))
-            : savedAccounts),
-        [isAuthenticated, savedAccounts, brokerScope, accountServerIdentities],
-    );
-    // Deployment the terminal currently points at. Logged out, this comes from the
-    // reconciled storage routing keys (no session scope exists yet).
-    const currentDeployment = useMemo(() => (brokerScope.authenticated
-        ? { brokerId: brokerScope.brokerId, serverUrl: brokerScope.serverUrl }
-        : {
-            brokerId: getStoredNavigatorValue('broker_id') || getStoredNavigatorValue('rtx_broker_id'),
+    const desktopBackend = isDesktopBackendTarget();
+    const [desktopRouteTick, setDesktopRouteTick] = useState(0);
+    useEffect(() => {
+        if (!desktopBackend || typeof window === 'undefined') return undefined;
+        const syncRoute = () => setDesktopRouteTick((v) => v + 1);
+        window.addEventListener('rtx5:broker-routing-changed', syncRoute);
+        window.addEventListener('rtx5:native-route-acknowledged', syncRoute);
+        return () => {
+            window.removeEventListener('rtx5:broker-routing-changed', syncRoute);
+            window.removeEventListener('rtx5:native-route-acknowledged', syncRoute);
+        };
+    }, [desktopBackend]);
+
+    // Deployment the terminal currently points at. Logged out, prefer the active
+    // desktop runtime broker configuration, falling back to storage routing keys.
+    const currentDeployment = useMemo(() => {
+        void desktopRouteTick;
+        if (brokerScope.authenticated) {
+            return { brokerId: brokerScope.brokerId, serverUrl: brokerScope.serverUrl };
+        }
+        const desktopBrokerId = desktopBackend
+            ? (getDesktopTcpRoute().brokerId || getRuntimeConfiguredBrokerId() || '').trim()
+            : '';
+        return {
+            brokerId: desktopBrokerId || getStoredNavigatorValue('broker_id') || getStoredNavigatorValue('rtx_broker_id'),
             serverUrl: getStoredNavigatorValue('server_url') || getStoredNavigatorValue('backend_url'),
-        }), [brokerScope]);
-    const isOutsideCurrentDeployment = (account: SavedAccount): boolean => !isAuthenticated && Boolean(
-        (account.brokerId && currentDeployment.brokerId && account.brokerId !== currentDeployment.brokerId)
+        };
+    }, [brokerScope, desktopBackend, desktopRouteTick]);
+
+    const isOutsideCurrentDeployment = useCallback((account: SavedAccount): boolean => !isAuthenticated && Boolean(
+        (account.brokerId && currentDeployment.brokerId
+            && account.brokerId.trim().toLowerCase() !== currentDeployment.brokerId.trim().toLowerCase())
         || (account.serverUrl && currentDeployment.serverUrl
             && normalizeSavedAccountServer(account.serverUrl) !== normalizeSavedAccountServer(currentDeployment.serverUrl)),
+    ), [currentDeployment.brokerId, currentDeployment.serverUrl, isAuthenticated]);
+
+    // Keep every saved account for future login. While authenticated, scope the tree to
+    // the session. On a broker-configured desktop client while logged out, scope to the
+    // configured deployment so leftover test accounts from unrelated brokers never leak in;
+    // unpinned generic deployments keep listing all saved logins marked "other server".
+    const desktopBrokerScoped = desktopBackend && Boolean(
+        getDesktopTcpRoute().brokerId || getRuntimeConfiguredBrokerId(),
     );
+    const visibleSavedAccounts = useMemo(() => {
+        if (isAuthenticated) {
+            return savedAccounts.filter(account => isSavedAccountInBrokerSession(account, brokerScope, accountServerIdentities));
+        }
+        if (desktopBrokerScoped && currentDeployment.brokerId) {
+            const targetId = currentDeployment.brokerId.trim().toLowerCase();
+            return savedAccounts.filter((account) => {
+                if (isOutsideCurrentDeployment(account)) return false;
+                if (account.brokerId) {
+                    return account.brokerId.trim().toLowerCase() === targetId;
+                }
+                if (account.serverUrl && currentDeployment.serverUrl) {
+                    return normalizeSavedAccountServer(account.serverUrl) === normalizeSavedAccountServer(currentDeployment.serverUrl);
+                }
+                return false;
+            });
+        }
+        return savedAccounts;
+    }, [
+        isAuthenticated,
+        savedAccounts,
+        brokerScope,
+        accountServerIdentities,
+        desktopBrokerScoped,
+        currentDeployment.brokerId,
+        currentDeployment.serverUrl,
+        isOutsideCurrentDeployment,
+    ]);
     // A validated session exists independently of its optional saved bookmark.
     // Restored/legacy accounts must not be presented as logged out. Never use
     // a same-login bookmark from an unproven broker to fill this row's name.

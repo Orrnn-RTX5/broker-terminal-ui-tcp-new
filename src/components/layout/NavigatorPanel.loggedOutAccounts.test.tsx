@@ -112,4 +112,31 @@ describe('Navigator accounts across the session boundary', () => {
     expect(localStorage.getItem('rtx_saved_username')).toBe('200001');
     expect(localStorage.getItem('rtx_last_login')).toBe('200001');
   });
+
+  it('hides unrelated other-broker accounts when running as a broker-configured desktop client', async () => {
+    const win = window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, string> };
+    win.__RTX_RUNTIME_CONFIG__ = {
+      BACKEND_TARGET: 'desktop',
+      BROKER_ID: 'flexy',
+      BROKER_NAME: 'Flexy_Market',
+    };
+    localStorage.setItem('broker_id', 'flexy');
+    storeState.isAuthenticated = false;
+    storeState.accountId = '';
+    storeState.savedAccounts = [
+      { login: 200012, name: 'Flexy Live', server: 'Flexy_Market', brokerId: 'flexy', isLive: true, lastUsed: 2 },
+      { login: 200025, name: 'Yo4x Test', server: 'yo4x', brokerId: 'yo4x', isLive: false, lastUsed: 1 },
+      { login: 200003, name: 'Demo Check', server: 'tradex', brokerId: 'tradex', isLive: false, lastUsed: 1 },
+    ];
+
+    try {
+      render(<NavigatorPanel />);
+      expect(await screen.findByText('200012: Flexy Live')).toBeInTheDocument();
+      expect(screen.queryByText(/200025/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/200003/)).not.toBeInTheDocument();
+      expect(screen.queryByText('other server')).not.toBeInTheDocument();
+    } finally {
+      delete win.__RTX_RUNTIME_CONFIG__;
+    }
+  });
 });

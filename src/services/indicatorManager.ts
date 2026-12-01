@@ -3,8 +3,8 @@
  * Calculates and manages technical indicators using background Web Workers
  */
 
-import type { IChartApi, ISeriesApi, SeriesType, Time } from 'lightweight-charts';
-import { LineSeries } from 'lightweight-charts';
+import type { IChartApi, IPriceLine, ISeriesApi, SeriesType, Time } from 'lightweight-charts';
+import { HistogramSeries, LineSeries } from 'lightweight-charts';
 import { getWorkerManager } from './aggregationWorkerManager';
 import { getActiveChartSource } from './activeChartSource';
 import {
@@ -108,6 +108,7 @@ export class IndicatorManager {
   private indicators: Map<string, IndicatorConfig> = new Map();
   private indicatorSeries: Map<string, ISeriesApi<SeriesType>> = new Map();
   private indicatorValues: Map<string, Map<number, number>> = new Map();
+  private rsiPriceLines: Map<string, { overbought: IPriceLine; oversold: IPriceLine }> = new Map();
   private chart: IChartApi | null = null;
   private rx5BaseSeries: ISeriesApi<SeriesType, Time> | null = null;
   private rx5Host: OrrnnIndicatorHost | null = null;
@@ -258,9 +259,20 @@ export class IndicatorManager {
     this.applyVisibility();
   }
 
+  private resolvePlotStyleKey(key: string): {
+    baseId: string;
+    role: 'main' | 'upper' | 'lower' | 'signal' | 'histogram';
+  } {
+    if (key.endsWith('_upper')) return { baseId: key.slice(0, -'_upper'.length), role: 'upper' };
+    if (key.endsWith('_lower')) return { baseId: key.slice(0, -'_lower'.length), role: 'lower' };
+    if (key.endsWith('_signal')) return { baseId: key.slice(0, -'_signal'.length), role: 'signal' };
+    if (key.endsWith('_histogram')) return { baseId: key.slice(0, -'_histogram'.length), role: 'histogram' };
+    return { baseId: key, role: 'main' };
+  }
+
   private resolveBuiltInSeriesAppearance(
     config: IndicatorConfig,
-    role: 'main' | 'upper' | 'lower',
+    role: 'main' | 'upper' | 'lower' | 'signal' | 'histogram',
   ): {
     color: string;
     lineWidth: 1 | 2 | 3 | 4;
@@ -278,14 +290,96 @@ export class IndicatorManager {
           ? (typeof config.parameters.lowerColor === 'string' && config.parameters.lowerColor
             ? config.parameters.lowerColor
             : '#E91E63')
-          : (config.color || this.getDefaultColor(config.type));
+          : role === 'signal'
+            ? 'token:tv_orange'
+            : role === 'histogram'
+              ? 'token:tv_aqua'
+              : (config.color || this.getDefaultColor(config.type));
     const rawColor = ov?.color ?? fallbackColor;
     const color = rawColor.startsWith('token:') ? resolveOrrnnColorToken(rawColor) : rawColor;
-    const lineWidth = toLwcLineWidth(ov?.lineWidth ?? config.lineWidth ?? (role === 'main' ? 2 : 1));
-    const lineStyle = toLwcLineStyle(ov?.lineStyle ?? config.lineStyle);
+    const defaultWidth = role === 'main' ? 2 : 1;
+    const lineWidth = toLwcLineWidth(ov?.lineWidth ?? (role === 'main' ? config.lineWidth : undefined) ?? defaultWidth);
+    const lineStyle = toLwcLineStyle(ov?.lineStyle ?? (role === 'main' ? config.lineStyle : undefined));
     const plotVisible = ov ? ov.visible !== false : true;
     const visible = !this.hidden && this.isConfigVisibleOnActiveTimeframe(config) && plotVisible;
     return { color, lineWidth, lineStyle, visible };
+  }
+
+  private resolveHlineAppearance(
+    config: IndicatorConfig,
+    hlineKey: 'hline_overbought' | 'hline_oversold',
+  ): {
+    price: number;
+    color: string;
+    lineWidth: 1 | 2 | 3 | 4;
+    lineStyle: ReturnType<typeof toLwcLineStyle>;
+    visible: boolean;
+  } {
+    const isOverbought = hlineKey === 'hline_overbought';
+    const rawPrice = isOverbought ? config.parameters.overbought : config.parameters.oversold;
+    const fallbackPrice = isOverbought ? 70 : 30;
+    const parsedPrice = Number(rawPrice);
+    const price = Number.isFinite(parsedPrice) ? parsedPrice : fallbackPrice;
+    const ov = config.styleOverrides?.[hlineKey];
+    const rawColor = ov?.color ?? (isOverbought ? 'token:tv_red' : 'token:tv_green');
+    const color = rawColor.startsWith('token:') ? resolveOrrnnColorToken(rawColor) : rawColor;
+    const lineWidth = toLwcLineWidth(ov?.lineWidth ?? 1);
+    const lineStyle = toLwcLineStyle(ov?.lineStyle ?? 'dashed');
+    const hlineVisible = ov ? ov.visible !== false : true;
+    const visible = !this.hidden && this.isConfigVisibleOnActiveTimeframe(config) && hlineVisible;
+    return { price, color, lineWidth, lineStyle, visible };
+  }
+
+  private syncRsiPriceLines(id: string, config: IndicatorConfig): void {
+    if (config.type.toLowerCase() !== 'rsi') return;
+    const series = this.indicatorSeries.get(id);
+    if (!series) return;
+
+    const ob = this.resolveHlineAppearance(config, 'hline_overbought');
+    const os = this.resolveHlineAppearance(config, 'hline_oversold');
+
+    let lines = this.rsiPriceLines.get(id);
+    if (!lines) {
+      lines = {
+        overbought: series.createPriceLine({
+          price: ob.price,
+          color: ob.color,
+          lineWidth: ob.lineWidth,
+          lineStyle: ob.lineStyle,
+          axisLabelVisible: true,
+          lineVisible: ob.visible,
+          title: 'Overbought',
+        }),
+        oversold: series.createPriceLine({
+          price: os.price,
+          color: os.color,
+          lineWidth: os.lineWidth,
+          lineStyle: os.lineStyle,
+          axisLabelVisible: true,
+          lineVisible: os.visible,
+          title: 'Oversold',
+        }),
+      };
+      this.rsiPriceLines.set(id, lines);
+      return;
+    }
+
+    lines.overbought.applyOptions({
+      price: ob.price,
+      color: ob.color,
+      lineWidth: ob.lineWidth,
+      lineStyle: ob.lineStyle,
+      axisLabelVisible: ob.visible,
+      lineVisible: ob.visible,
+    });
+    lines.oversold.applyOptions({
+      price: os.price,
+      color: os.color,
+      lineWidth: os.lineWidth,
+      lineStyle: os.lineStyle,
+      axisLabelVisible: os.visible,
+      lineVisible: os.visible,
+    });
   }
 
   private applySeriesAppearance(id: string, config: IndicatorConfig): void {
@@ -299,7 +393,8 @@ export class IndicatorManager {
         visible: style.visible,
       });
     }
-    if (config.type === 'bollinger' || config.type === 'bb') {
+    const typeLower = config.type.toLowerCase();
+    if (typeLower === 'bollinger' || typeLower === 'bb') {
       const upperSeries = this.indicatorSeries.get(`${id}_upper`);
       if (upperSeries) {
         const upperStyle = this.resolveBuiltInSeriesAppearance(config, 'upper');
@@ -320,22 +415,43 @@ export class IndicatorManager {
           visible: lowerStyle.visible,
         });
       }
+    } else if (typeLower === 'macd') {
+      const signalSeries = this.indicatorSeries.get(`${id}_signal`);
+      if (signalSeries) {
+        const signalStyle = this.resolveBuiltInSeriesAppearance(config, 'signal');
+        signalSeries.applyOptions({
+          color: signalStyle.color,
+          lineWidth: signalStyle.lineWidth,
+          lineStyle: signalStyle.lineStyle,
+          visible: signalStyle.visible,
+        });
+      }
+      const histogramSeries = this.indicatorSeries.get(`${id}_histogram`);
+      if (histogramSeries) {
+        const histStyle = this.resolveBuiltInSeriesAppearance(config, 'histogram');
+        histogramSeries.applyOptions({
+          color: histStyle.color,
+          visible: histStyle.visible,
+        });
+      }
+    } else if (typeLower === 'rsi') {
+      this.syncRsiPriceLines(id, config);
     }
   }
 
   private applyVisibility(): void {
     this.indicatorSeries.forEach((series, key) => {
-      const baseId = key.replace(/_(upper|lower)$/, '');
-      const role: 'main' | 'upper' | 'lower' = key.endsWith('_upper')
-        ? 'upper'
-        : key.endsWith('_lower')
-          ? 'lower'
-          : 'main';
+      const { baseId, role } = this.resolvePlotStyleKey(key);
       const config = this.indicators.get(baseId);
       const style = config
         ? this.resolveBuiltInSeriesAppearance(config, role)
         : { visible: false };
       series.applyOptions({ visible: style.visible });
+    });
+    this.indicators.forEach((config, id) => {
+      if (config.type.toLowerCase() === 'rsi') {
+        this.syncRsiPriceLines(id, config);
+      }
     });
   }
 
@@ -409,8 +525,8 @@ export class IndicatorManager {
 
     this.indicators.set(storedConfig.id, storedConfig);
 
-    if (storedConfig.type === 'bollinger' || storedConfig.type === 'bb') {
-      // Create middle (main) series
+    const typeLower = storedConfig.type.toLowerCase();
+    if (typeLower === 'bollinger' || typeLower === 'bb') {
       const middleSeries = this.createIndicatorSeries(
         {
           ...storedConfig,
@@ -422,7 +538,6 @@ export class IndicatorManager {
         this.indicatorSeries.set(storedConfig.id, middleSeries);
       }
 
-      // Create upper series
       const upperSeries = this.createIndicatorSeries(
         {
           ...storedConfig,
@@ -435,7 +550,6 @@ export class IndicatorManager {
         this.indicatorSeries.set(`${storedConfig.id}_upper`, upperSeries);
       }
 
-      // Create lower series
       const lowerSeries = this.createIndicatorSeries(
         {
           ...storedConfig,
@@ -447,11 +561,44 @@ export class IndicatorManager {
       if (lowerSeries) {
         this.indicatorSeries.set(`${storedConfig.id}_lower`, lowerSeries);
       }
+    } else if (typeLower === 'macd') {
+      const histogramSeries = this.createHistogramSeries(
+        {
+          ...storedConfig,
+          id: `${storedConfig.id}_histogram`,
+          name: `${storedConfig.name} Histogram`,
+        },
+        'histogram',
+        storedConfig.id,
+      );
+      if (histogramSeries) {
+        this.indicatorSeries.set(`${storedConfig.id}_histogram`, histogramSeries);
+      }
+
+      const mainSeries = this.createIndicatorSeries(storedConfig, 'main', storedConfig.id);
+      if (mainSeries) {
+        this.indicatorSeries.set(storedConfig.id, mainSeries);
+      }
+
+      const signalSeries = this.createIndicatorSeries(
+        {
+          ...storedConfig,
+          id: `${storedConfig.id}_signal`,
+          name: `${storedConfig.name} Signal`,
+        },
+        'signal',
+        storedConfig.id,
+      );
+      if (signalSeries) {
+        this.indicatorSeries.set(`${storedConfig.id}_signal`, signalSeries);
+      }
     } else {
-      // Standard single line indicator series
       const series = this.createIndicatorSeries(storedConfig, 'main');
       if (series) {
         this.indicatorSeries.set(storedConfig.id, series);
+        if (typeLower === 'rsi') {
+          this.syncRsiPriceLines(storedConfig.id, storedConfig);
+        }
       }
     }
 
@@ -465,27 +612,27 @@ export class IndicatorManager {
   removeIndicator(id: string): void {
     if (!this.chart) return;
 
-    const series = this.indicatorSeries.get(id);
-    if (series) {
-      this.chart.removeSeries(series);
-      this.indicatorSeries.delete(id);
+    const rsiLines = this.rsiPriceLines.get(id);
+    const mainSeries = this.indicatorSeries.get(id);
+    if (rsiLines && mainSeries) {
+      try {
+        mainSeries.removePriceLine(rsiLines.overbought);
+        mainSeries.removePriceLine(rsiLines.oversold);
+      } catch {
+        // Series already disposed with chart teardown
+      }
+    }
+    this.rsiPriceLines.delete(id);
+
+    for (const key of [id, `${id}_upper`, `${id}_lower`, `${id}_signal`, `${id}_histogram`]) {
+      const series = this.indicatorSeries.get(key);
+      if (series) {
+        this.chart.removeSeries(series);
+        this.indicatorSeries.delete(key);
+      }
+      this.indicatorValues.delete(key);
     }
 
-    // Also check for and clean up Bollinger Bands companion series
-    const upper = this.indicatorSeries.get(`${id}_upper`);
-    if (upper) {
-      this.chart.removeSeries(upper);
-      this.indicatorSeries.delete(`${id}_upper`);
-    }
-    const lower = this.indicatorSeries.get(`${id}_lower`);
-    if (lower) {
-      this.chart.removeSeries(lower);
-      this.indicatorSeries.delete(`${id}_lower`);
-    }
-
-    this.indicatorValues.delete(id);
-    this.indicatorValues.delete(`${id}_upper`);
-    this.indicatorValues.delete(`${id}_lower`);
     this.indicators.delete(id);
   }
 
@@ -551,9 +698,9 @@ export class IndicatorManager {
       if (options.visibleTimeframes !== undefined) {
         config.visibleTimeframes = options.visibleTimeframes.slice();
       }
-      this.applySeriesAppearance(id, config);
     }
 
+    this.applySeriesAppearance(id, config);
     this.calculateIndicator(id);
   }
 
@@ -572,16 +719,25 @@ export class IndicatorManager {
       typeof color === 'string' && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(color) ? color : undefined;
     this.indicators.forEach((config, id) => {
       if (!this.isConfigVisibleOnActiveTimeframe(config)) return;
+      const typeLower = config.type.toLowerCase();
       const series: Array<[string, string, unknown]> = [[id, config.name, config.color]];
-      if (config.type === 'bollinger' || config.type === 'bb') {
+      if (typeLower === 'bollinger' || typeLower === 'bb') {
         series.push(
-          [`${id}_upper`, `${config.name} Upper`, config.parameters.upperColor],
-          [`${id}_lower`, `${config.name} Lower`, config.parameters.lowerColor],
+          [`${id}_upper`, `${config.name} Upper`, config.styleOverrides?.upper?.color ?? config.parameters.upperColor],
+          [`${id}_lower`, `${config.name} Lower`, config.styleOverrides?.lower?.color ?? config.parameters.lowerColor],
+        );
+      } else if (typeLower === 'macd') {
+        series.push(
+          [`${id}_signal`, `${config.name} Signal`, config.styleOverrides?.signal?.color],
+          [`${id}_histogram`, `${config.name} Histogram`, config.styleOverrides?.histogram?.color],
         );
       }
-      for (const [key, label, color] of series) {
+      for (const [key, label, rawColor] of series) {
         const value = this.indicatorValues.get(key)?.get(time);
-        if (typeof value === 'number' && Number.isFinite(value)) rows.push({ label, value, color: colorOf(color) });
+        const resolved = typeof rawColor === 'string' && rawColor.startsWith('token:')
+          ? resolveOrrnnColorToken(rawColor)
+          : rawColor;
+        if (typeof value === 'number' && Number.isFinite(value)) rows.push({ label, value, color: colorOf(resolved) });
       }
     });
     return rows;
@@ -592,13 +748,13 @@ export class IndicatorManager {
    */
   private createIndicatorSeries(
     config: IndicatorConfig,
-    role: 'main' | 'upper' | 'lower' = 'main',
+    role: 'main' | 'upper' | 'lower' | 'signal' = 'main',
+    sharedScaleId?: string,
   ): ISeriesApi<SeriesType> | null {
     if (!this.chart) return null;
 
     const style = this.resolveBuiltInSeriesAppearance(config, role);
 
-    // Most indicators use line series
     const series = this.chart.addSeries(LineSeries, {
       color: style.color,
       lineWidth: style.lineWidth,
@@ -606,11 +762,120 @@ export class IndicatorManager {
       lastValueVisible: false, // Fix: Hide indicator price labels on Y-axis
       priceLineVisible: false, // Fix: Hide indicator horizontal lines
       title: config.name,
-      priceScaleId: this.needsSeparateScale(config.type) ? config.id : 'right',
+      priceScaleId: sharedScaleId ?? (this.needsSeparateScale(config.type) ? config.id : 'right'),
       visible: style.visible,
     });
 
     return series;
+  }
+
+  private createHistogramSeries(
+    config: IndicatorConfig,
+    role: 'histogram',
+    sharedScaleId: string,
+  ): ISeriesApi<SeriesType> | null {
+    if (!this.chart) return null;
+
+    const style = this.resolveBuiltInSeriesAppearance(config, role);
+
+    return this.chart.addSeries(HistogramSeries, {
+      color: style.color,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      title: config.name,
+      priceScaleId: sharedScaleId,
+      visible: style.visible,
+    });
+  }
+
+  private extractSourcePrices(ohlc: readonly OHLCData[], sourceRaw: unknown): number[] {
+    const source = String(sourceRaw ?? 'close').trim().toLowerCase();
+    return ohlc.map((c) => {
+      switch (source) {
+        case 'open':
+          return c.open;
+        case 'high':
+          return c.high;
+        case 'low':
+          return c.low;
+        case 'hl2':
+          return (c.high + c.low) / 2;
+        case 'hlc3':
+          return (c.high + c.low + c.close) / 3;
+        case 'ohlc4':
+          return (c.open + c.high + c.low + c.close) / 4;
+        case 'close':
+        default:
+          return c.close;
+      }
+    });
+  }
+
+  private computeSMMA(prices: readonly number[], period: number): number[] {
+    const out: number[] = new Array<number>(prices.length).fill(NaN);
+    if (period <= 0 || prices.length < period) return out;
+    let sum = 0;
+    for (let i = 0; i < period; i++) sum += prices[i];
+    let prev = sum / period;
+    out[period - 1] = prev;
+    for (let i = period; i < prices.length; i++) {
+      prev = (prev * (period - 1) + prices[i]) / period;
+      out[i] = prev;
+    }
+    return out;
+  }
+
+  private computeLWMA(prices: readonly number[], period: number): number[] {
+    const out: number[] = new Array<number>(prices.length).fill(NaN);
+    if (period <= 0 || prices.length < period) return out;
+    const denom = (period * (period + 1)) / 2;
+    for (let i = period - 1; i < prices.length; i++) {
+      let weightedSum = 0;
+      for (let w = 0; w < period; w++) {
+        weightedSum += prices[i - period + 1 + w] * (w + 1);
+      }
+      out[i] = weightedSum / denom;
+    }
+    return out;
+  }
+
+  private inferBarStepSec(ohlc: readonly OHLCData[]): number {
+    for (let i = ohlc.length - 1; i > 0; i--) {
+      const diff = Number(ohlc[i].time) - Number(ohlc[i - 1].time);
+      if (Number.isFinite(diff) && diff > 0) return diff;
+    }
+    return 60;
+  }
+
+  private buildShiftedSeriesData(
+    ohlc: readonly OHLCData[],
+    values: readonly number[],
+    shiftRaw: unknown,
+  ): Array<{ time: Time; value: number }> {
+    const parsedShift = Math.round(Number(shiftRaw ?? 0));
+    const shift = Number.isFinite(parsedShift) ? Math.max(-200, Math.min(200, parsedShift)) : 0;
+    const len = ohlc.length;
+    if (len === 0) return [];
+    const lastTime = Number(ohlc[len - 1]?.time);
+    const stepSec = this.inferBarStepSec(ohlc);
+    const data: Array<{ time: Time; value: number }> = [];
+
+    for (let i = 0; i < values.length; i++) {
+      const value = values[i];
+      if (!Number.isFinite(value)) continue;
+      const targetIdx = i + shift;
+      if (targetIdx < 0) continue;
+      let time: Time | undefined;
+      if (targetIdx < len) {
+        time = ohlc[targetIdx]?.time;
+      } else if (Number.isFinite(lastTime)) {
+        time = (lastTime + (targetIdx - len + 1) * stepSec) as Time;
+      }
+      if (time !== undefined) {
+        data.push({ time, value });
+      }
+    }
+    return data;
   }
 
   /**
@@ -623,25 +888,30 @@ export class IndicatorManager {
     if (!config || !series || this.ohlcData.length === 0) return;
 
     const currentOHLC = [...this.ohlcData];
-    const prices = currentOHLC.map(c => c.close);
+    const prices = this.extractSourcePrices(currentOHLC, config.parameters.source);
     const worker = getWorkerManager();
 
     switch (config.type.toLowerCase()) {
       case 'ma':
       case 'sma': {
-        const period = Number(config.parameters.period) || 20;
+        const period = Math.max(1, Math.round(Number(config.parameters.period) || 20));
         const method = String(config.parameters.type ?? 'SMA').trim().toUpperCase();
+        const shift = config.parameters.shift;
+        if (method === 'SMMA' || method === 'LWMA' || method === 'WMA') {
+          const computed = method === 'SMMA'
+            ? this.computeSMMA(prices, period)
+            : this.computeLWMA(prices, period);
+          const data = this.buildShiftedSeriesData(currentOHLC, computed, shift);
+          this.cacheIndicatorValues(id, data);
+          series.setData(data);
+          break;
+        }
         const calcFn = method === 'EMA'
           ? (cb: (values: number[]) => void) => worker.calculateEMA(prices, period, cb)
           : (cb: (values: number[]) => void) => worker.calculateSMA(prices, period, cb);
         calcFn((values) => {
           if (!this.indicators.has(id)) return;
-          const data = values
-            .map((value, index) => ({
-              time: currentOHLC[index]?.time,
-              value
-            }))
-            .filter(d => d.time !== undefined && !isNaN(d.value));
+          const data = this.buildShiftedSeriesData(currentOHLC, values, shift);
           this.cacheIndicatorValues(id, data);
           series.setData(data);
         });
@@ -649,15 +919,11 @@ export class IndicatorManager {
       }
 
       case 'ema': {
-        const period = Number(config.parameters.period) || 12;
+        const period = Math.max(1, Math.round(Number(config.parameters.period) || 12));
+        const shift = config.parameters.shift;
         worker.calculateEMA(prices, period, (emaValues) => {
           if (!this.indicators.has(id)) return;
-          const data = emaValues
-            .map((value, index) => ({
-              time: currentOHLC[index]?.time,
-              value
-            }))
-            .filter(d => d.time !== undefined && !isNaN(d.value));
+          const data = this.buildShiftedSeriesData(currentOHLC, emaValues, shift);
           this.cacheIndicatorValues(id, data);
           series.setData(data);
         });
@@ -665,7 +931,7 @@ export class IndicatorManager {
       }
 
       case 'rsi': {
-        const period = Number(config.parameters.period) || 14;
+        const period = Math.max(1, Math.round(Number(config.parameters.period) || 14));
         worker.calculateRSI(prices, period, (rsiValues) => {
           if (!this.indicators.has(id)) return;
           const data = rsiValues
@@ -673,7 +939,7 @@ export class IndicatorManager {
               time: currentOHLC[index]?.time,
               value
             }))
-            .filter(d => d.time !== undefined && !isNaN(d.value));
+            .filter((d): d is { time: Time; value: number } => d.time !== undefined && !isNaN(d.value));
           this.cacheIndicatorValues(id, data);
           series.setData(data);
         });
@@ -681,9 +947,9 @@ export class IndicatorManager {
       }
 
       case 'macd': {
-        const fast = Number(config.parameters.fast) || 12;
-        const slow = Number(config.parameters.slow) || 26;
-        const signal = Number(config.parameters.signal) || 9;
+        const fast = Math.max(1, Math.round(Number(config.parameters.fast) || 12));
+        const slow = Math.max(1, Math.round(Number(config.parameters.slow) || 26));
+        const signal = Math.max(1, Math.round(Number(config.parameters.signal) || 9));
         worker.calculateMACD(prices, fast, slow, signal, (res) => {
           if (!this.indicators.has(id)) return;
           const data = res.macd
@@ -691,17 +957,42 @@ export class IndicatorManager {
               time: currentOHLC[index]?.time,
               value
             }))
-            .filter(d => d.time !== undefined && !isNaN(d.value));
+            .filter((d): d is { time: Time; value: number } => d.time !== undefined && !isNaN(d.value));
           this.cacheIndicatorValues(id, data);
           series.setData(data);
+
+          const signalSeries = this.indicatorSeries.get(`${id}_signal`);
+          if (signalSeries) {
+            const signalData = res.signal
+              .map((value, index) => ({
+                time: currentOHLC[index]?.time,
+                value,
+              }))
+              .filter((d): d is { time: Time; value: number } => d.time !== undefined && !isNaN(d.value));
+            this.cacheIndicatorValues(`${id}_signal`, signalData);
+            signalSeries.setData(signalData);
+          }
+
+          const histogramSeries = this.indicatorSeries.get(`${id}_histogram`);
+          if (histogramSeries) {
+            const histogramData = res.histogram
+              .map((value, index) => ({
+                time: currentOHLC[index]?.time,
+                value,
+              }))
+              .filter((d): d is { time: Time; value: number } => d.time !== undefined && !isNaN(d.value));
+            this.cacheIndicatorValues(`${id}_histogram`, histogramData);
+            histogramSeries.setData(histogramData);
+          }
         });
         break;
       }
 
       case 'bollinger':
       case 'bb': {
-        const period = Number(config.parameters.period) || 20;
+        const period = Math.max(1, Math.round(Number(config.parameters.period) || 20));
         const stdDev = Number(config.parameters.stdDev) || 2;
+        const shift = config.parameters.shift;
         worker.calculateBollinger(prices, period, stdDev, (res) => {
           if (!this.indicators.has(id)) return;
 
@@ -710,32 +1001,17 @@ export class IndicatorManager {
           const lowerSeries = this.indicatorSeries.get(`${id}_lower`);
 
           if (middleSeries) {
-            const middleData = res.middle
-              .map((value, index) => ({
-                time: currentOHLC[index]?.time,
-                value
-              }))
-              .filter(d => d.time !== undefined && !isNaN(d.value));
+            const middleData = this.buildShiftedSeriesData(currentOHLC, res.middle, shift);
             this.cacheIndicatorValues(id, middleData);
             middleSeries.setData(middleData);
           }
           if (upperSeries) {
-            const upperData = res.upper
-              .map((value, index) => ({
-                time: currentOHLC[index]?.time,
-                value
-              }))
-              .filter(d => d.time !== undefined && !isNaN(d.value));
+            const upperData = this.buildShiftedSeriesData(currentOHLC, res.upper, shift);
             this.cacheIndicatorValues(`${id}_upper`, upperData);
             upperSeries.setData(upperData);
           }
           if (lowerSeries) {
-            const lowerData = res.lower
-              .map((value, index) => ({
-                time: currentOHLC[index]?.time,
-                value
-              }))
-              .filter(d => d.time !== undefined && !isNaN(d.value));
+            const lowerData = this.buildShiftedSeriesData(currentOHLC, res.lower, shift);
             this.cacheIndicatorValues(`${id}_lower`, lowerData);
             lowerSeries.setData(lowerData);
           }

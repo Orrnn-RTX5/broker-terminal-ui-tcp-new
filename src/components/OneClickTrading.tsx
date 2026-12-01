@@ -5,8 +5,8 @@ import { useUiTranslation } from '../hooks/useUiTranslation';
  * Toggled by Alt+T, sits on top-left of chart
  */
 
-import React, { useState, useCallback, useEffect, useId, useMemo, useRef } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import React, { useState, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
+import { ChevronDown, ChevronUp, GripVertical } from 'lucide-react';
 import { useAppStore, type Position } from '../store/useAppStore';
 import { useLastSymbolStore } from '../store/useLastSymbolStore';
 import api from '../services/api';
@@ -48,6 +48,13 @@ import { hasAuthenticatedTradingSession, requireTradingAuth } from '../services/
 import { MT5_QUOTE_TICK_STALE_MS, useQuoteTickDirection } from '../hooks/useQuoteTickDirection';
 import { isReplayLiveTradingBlocked, REPLAY_TRADING_DISABLED_TOOLTIP } from '../features/bar-replay/liveOrderGuard';
 
+export interface OneClickTradingBounds {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+}
+
 interface OneClickTradingProps {
     symbol: string;
     visible: boolean;
@@ -58,6 +65,7 @@ interface OneClickTradingProps {
     minVolume?: number;
     maxVolume?: number;
     volumeStep?: number;
+    onBoundsChange?: (bounds: OneClickTradingBounds | null) => void;
 }
 
 export const MT5_ONE_CLICK_STALE_MS = MT5_QUOTE_TICK_STALE_MS;
@@ -210,6 +218,7 @@ export const OneClickTrading: React.FC<OneClickTradingProps> = ({
     minVolume,
     maxVolume,
     volumeStep,
+    onBoundsChange,
 }) => {
     const tr = useUiTranslation();
     const disclaimerOwnerId = useId();
@@ -262,25 +271,94 @@ export const OneClickTrading: React.FC<OneClickTradingProps> = ({
     useEffect(() => { setBlockedMessage(null); setError(null); }, [symbol]);
     const panelRef = useRef<HTMLDivElement>(null);
     const [compact, setCompact] = useState(false);
-    useEffect(() => {
-        const parent = panelRef.current?.parentElement;
-        if (!parent || !visible) return;
-        const update = (width: number) => {
-            if (width > 0) setCompact(width < 290);
-        };
-        update(parent.getBoundingClientRect().width);
-        if (typeof ResizeObserver === 'undefined') {
-            const onResize = () => update(parent.getBoundingClientRect().width);
-            window.addEventListener('resize', onResize);
-            return () => window.removeEventListener('resize', onResize);
+    const [panelPosition, setPanelPosition] = useState<{ left: number; top: number } | null>(null);
+    const [isDraggingPanel, setIsDraggingPanel] = useState(false);
+
+    const reportPanelBounds = useCallback(() => {
+        if (!onBoundsChange) return;
+        const el = panelRef.current;
+        if (!visible || !symbol || !el) {
+            onBoundsChange(null);
+            return;
         }
-        const observer = new ResizeObserver(entries => {
-            const entry = entries.find(item => item.target === parent);
-            if (entry) update(entry.contentRect.width);
+        const left = panelPosition ? panelPosition.left : el.offsetLeft || 10;
+        const top = panelPosition ? panelPosition.top : el.offsetTop || 28;
+        onBoundsChange({
+            left,
+            top,
+            right: left + el.offsetWidth,
+            bottom: top + el.offsetHeight,
         });
+    }, [onBoundsChange, panelPosition, symbol, visible]);
+
+    useLayoutEffect(() => {
+        reportPanelBounds();
+    }, [reportPanelBounds, error, blockedMessage, compact]);
+
+    useEffect(() => () => {
+        onBoundsChange?.(null);
+    }, [onBoundsChange]);
+
+    useEffect(() => {
+        const el = panelRef.current;
+        const parent = el?.parentElement;
+        if (!parent || !el || !visible) return;
+        const syncLayout = () => {
+            const width = parent.getBoundingClientRect().width;
+            if (width > 0) setCompact(width < 290);
+            setPanelPosition((prev) => {
+                if (!prev) return null;
+                const maxLeft = Math.max(4, parent.clientWidth - el.offsetWidth - 4);
+                const maxTop = Math.max(4, parent.clientHeight - el.offsetHeight - 4);
+                const nextLeft = Math.max(4, Math.min(maxLeft, prev.left));
+                const nextTop = Math.max(4, Math.min(maxTop, prev.top));
+                if (nextLeft === prev.left && nextTop === prev.top) return prev;
+                return { left: nextLeft, top: nextTop };
+            });
+            reportPanelBounds();
+        };
+        if (typeof ResizeObserver === 'undefined') {
+            window.addEventListener('resize', syncLayout);
+            return () => window.removeEventListener('resize', syncLayout);
+        }
+        const observer = new ResizeObserver(() => syncLayout());
         observer.observe(parent);
+        observer.observe(el);
         return () => observer.disconnect();
-    }, [visible, symbol]);
+    }, [visible, symbol, reportPanelBounds]);
+
+    const handlePanelDragStart = useCallback((event: React.PointerEvent) => {
+        if (event.button !== 0) return;
+        const el = panelRef.current;
+        const parent = el?.parentElement;
+        if (!el || !parent) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const startX = event.clientX;
+        const startY = event.clientY;
+        const originLeft = el.offsetLeft;
+        const originTop = el.offsetTop;
+        setIsDraggingPanel(true);
+
+        const onPointerMove = (moveEvent: PointerEvent) => {
+            const maxLeft = Math.max(4, parent.clientWidth - el.offsetWidth - 4);
+            const maxTop = Math.max(4, parent.clientHeight - el.offsetHeight - 4);
+            const nextLeft = Math.round(Math.max(4, Math.min(maxLeft, originLeft + (moveEvent.clientX - startX))));
+            const nextTop = Math.round(Math.max(4, Math.min(maxTop, originTop + (moveEvent.clientY - startY))));
+            setPanelPosition({ left: nextLeft, top: nextTop });
+        };
+
+        const onPointerUp = () => {
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+            window.removeEventListener('pointercancel', onPointerUp);
+            setIsDraggingPanel(false);
+        };
+
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerUp);
+    }, []);
     const authIdentity = useAppStore((state) => `${state.isAuthenticated}:${state.accountId}:${state.authToken}`);
     const hasTradingSession = Boolean(authIdentity) && hasAuthenticatedTradingSession();
 
@@ -722,10 +800,18 @@ export const OneClickTrading: React.FC<OneClickTradingProps> = ({
     return (
         <div
             ref={panelRef}
-            className="rtx-oct absolute top-[28px] left-[10px] z-30 select-none drop-shadow-2xl"
+            className="rtx-oct absolute z-30 select-none drop-shadow-2xl"
             data-compact={compact}
             data-insufficient-margin={hasInsufficientAccountFunds ? 'true' : 'false'}
-            style={{ pointerEvents: 'auto', fontFamily: 'var(--font-sans)', display: 'inline-block', width: 'fit-content', maxWidth: 'calc(100% - 20px)' }}
+            style={{
+                top: panelPosition ? panelPosition.top : 28,
+                left: panelPosition ? panelPosition.left : 10,
+                pointerEvents: 'auto',
+                fontFamily: 'var(--font-sans)',
+                display: 'inline-block',
+                width: 'fit-content',
+                maxWidth: 'calc(100% - 20px)',
+            }}
         >
             <div
                 data-testid="one-click-trading-row"
@@ -740,6 +826,33 @@ export const OneClickTrading: React.FC<OneClickTradingProps> = ({
                     boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.08), 0 6px 20px rgba(0,0,0,0.42)',
                 }}
             >
+                <div
+                    role="presentation"
+                    data-testid="one-click-drag-handle"
+                    title={tr('Drag to move (double-click to reset)')}
+                    aria-label={tr('Move One-Click Trading panel')}
+                    onPointerDown={handlePanelDragStart}
+                    onDoubleClick={(event) => {
+                        event.stopPropagation();
+                        setPanelPosition(null);
+                    }}
+                    style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 14,
+                        minWidth: 14,
+                        height: btnHeight,
+                        background: 'linear-gradient(180deg, #1f2937 0%, #111827 100%)',
+                        borderRight: '1px solid rgba(255,255,255,0.12)',
+                        color: '#9ca3af',
+                        cursor: isDraggingPanel ? 'grabbing' : 'grab',
+                        touchAction: 'none',
+                        flexShrink: 0,
+                    }}
+                >
+                    <GripVertical size={12} aria-hidden="true" />
+                </div>
                 {renderTradeButton('sell')}
 
                 {/* ── Volume Control (Center) ── */}

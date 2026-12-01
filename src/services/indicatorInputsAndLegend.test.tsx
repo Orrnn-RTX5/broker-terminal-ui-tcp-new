@@ -63,14 +63,34 @@ vi.mock('./aggregationWorkerManager', () => ({
 
 function createMockChart(): {
   chart: IChartApi;
-  seriesMocks: Array<{ applyOptions: ReturnType<typeof vi.fn>; setData: ReturnType<typeof vi.fn> }>;
+  seriesMocks: Array<{
+    applyOptions: ReturnType<typeof vi.fn>;
+    setData: ReturnType<typeof vi.fn>;
+    createPriceLine: ReturnType<typeof vi.fn>;
+    removePriceLine: ReturnType<typeof vi.fn>;
+    priceLines: Array<{ applyOptions: ReturnType<typeof vi.fn>; options: Record<string, unknown> }>;
+  }>;
 } {
-  const seriesMocks: Array<{ applyOptions: ReturnType<typeof vi.fn>; setData: ReturnType<typeof vi.fn> }> = [];
+  const seriesMocks: Array<{
+    applyOptions: ReturnType<typeof vi.fn>;
+    setData: ReturnType<typeof vi.fn>;
+    createPriceLine: ReturnType<typeof vi.fn>;
+    removePriceLine: ReturnType<typeof vi.fn>;
+    priceLines: Array<{ applyOptions: ReturnType<typeof vi.fn>; options: Record<string, unknown> }>;
+  }> = [];
   const chart = {
     addSeries: vi.fn(() => {
+      const priceLines: Array<{ applyOptions: ReturnType<typeof vi.fn>; options: Record<string, unknown> }> = [];
       const api = {
         applyOptions: vi.fn(),
         setData: vi.fn(),
+        createPriceLine: vi.fn((opts: Record<string, unknown>) => {
+          const line = { applyOptions: vi.fn(), options: opts };
+          priceLines.push(line);
+          return line;
+        }),
+        removePriceLine: vi.fn(),
+        priceLines,
       };
       seriesMocks.push(api);
       return api;
@@ -100,20 +120,24 @@ describe('Built-in indicator inputs metadata & IndicatorManager updates', () => 
       parameters: { period: 25, deviation: 2.5 },
     });
     expect(bbModel).not.toBeNull();
-    expect(bbModel?.initialValues).toEqual({ period: 25, stdDev: 2.5 });
+    expect(bbModel?.initialValues).toEqual({ period: 25, stdDev: 2.5, source: 'close', shift: 0 });
     expect(bbModel?.visualSchema.plots.map((p) => p.id)).toEqual(['plot_0', 'upper', 'lower']);
-    expect(formatIndicatorLegendLabel('Moving Average', { type: 'EMA', period: 50 })).toBe(
+    expect(formatIndicatorLegendLabel('Moving Average', { type: 'EMA', period: 50, source: 'close', shift: 0 })).toBe(
       'Moving Average (EMA, 50)',
+    );
+    expect(formatIndicatorLegendLabel('Moving Average', { type: 'SMA', period: 20, source: 'hlc3', shift: 2 })).toBe(
+      'Moving Average (SMA, 20, hlc3)',
     );
   });
 
-  it('recalculates MA with SMA/EMA method, updates series styles, and gates visibility by timeframe', () => {
+  it('recalculates MA with SMA/EMA/SMMA/LWMA methods, source, and bar shift, updates series styles, and gates visibility by timeframe', () => {
     const manager = new IndicatorManager();
     const { chart, seriesMocks } = createMockChart();
     manager.setChart(chart);
     manager.setOHLCData([
-      { time: 100 as never, open: 1, high: 2, low: 1, close: 1.5 },
-      { time: 200 as never, open: 1.5, high: 2, low: 1.2, close: 1.8 },
+      { time: 100 as never, open: 1, high: 4, low: 1, close: 1.5 },
+      { time: 200 as never, open: 2, high: 5, low: 2, close: 2.5 },
+      { time: 300 as never, open: 3, high: 6, low: 3, close: 3.5 },
     ]);
 
     manager.addIndicator({
@@ -123,11 +147,11 @@ describe('Built-in indicator inputs metadata & IndicatorManager updates', () => 
       parameters: { type: 'SMA', period: 20 },
       visible: true,
     });
-    expect(workerMocks.calculateSMA).toHaveBeenCalledWith([1.5, 1.8], 20, expect.any(Function));
+    expect(workerMocks.calculateSMA).toHaveBeenCalledWith([1.5, 2.5, 3.5], 20, expect.any(Function));
 
     manager.updateIndicator(
       'ma-1',
-      { type: 'EMA', period: 9 },
+      { type: 'EMA', period: 9, source: 'hl2', shift: 1 },
       {
         visible: true,
         styleOverrides: {
@@ -142,7 +166,13 @@ describe('Built-in indicator inputs metadata & IndicatorManager updates', () => 
       },
     );
 
-    expect(workerMocks.calculateEMA).toHaveBeenCalledWith([1.5, 1.8], 9, expect.any(Function));
+    // hl2 = (high + low) / 2 -> [2.5, 3.5, 4.5]
+    expect(workerMocks.calculateEMA).toHaveBeenCalledWith([2.5, 3.5, 4.5], 9, expect.any(Function));
+    expect(seriesMocks[0].setData).toHaveBeenLastCalledWith([
+      { time: 200, value: 2.5 },
+      { time: 300, value: 3.5 },
+      { time: 400, value: 4.5 },
+    ]);
     expect(seriesMocks[0].applyOptions).toHaveBeenCalledWith(
       expect.objectContaining({
         lineWidth: 3,
@@ -150,16 +180,87 @@ describe('Built-in indicator inputs metadata & IndicatorManager updates', () => 
       }),
     );
 
+    // SMMA and LWMA methods compute directly and respect shift & source
+    manager.updateIndicator('ma-1', { type: 'LWMA', period: 2, source: 'close', shift: 0 });
+    expect(seriesMocks[0].setData).toHaveBeenLastCalledWith([
+      { time: 200, value: (1.5 * 1 + 2.5 * 2) / 3 },
+      { time: 300, value: (2.5 * 1 + 3.5 * 2) / 3 },
+    ]);
+
     manager.setActiveTimeframe('M1');
     expect(seriesMocks[0].applyOptions).toHaveBeenLastCalledWith({ visible: false });
 
     manager.setActiveTimeframe('H1');
     expect(seriesMocks[0].applyOptions).toHaveBeenLastCalledWith({ visible: true });
   });
+
+  it('renders RSI Overbought/Oversold level lines and MACD main, Signal, and Histogram series', () => {
+    const manager = new IndicatorManager();
+    const { chart, seriesMocks } = createMockChart();
+    manager.setChart(chart);
+    manager.setOHLCData([
+      { time: 100 as never, open: 10, high: 12, low: 9, close: 11 },
+      { time: 200 as never, open: 11, high: 13, low: 10, close: 12 },
+    ]);
+
+    manager.addIndicator({
+      id: 'rsi-1',
+      name: 'RSI',
+      type: 'rsi',
+      parameters: { period: 14, overbought: 75, oversold: 25 },
+      visible: true,
+    });
+    const rsiSeries = seriesMocks[0];
+    expect(rsiSeries.createPriceLine).toHaveBeenCalledTimes(2);
+    expect(rsiSeries.priceLines[0].options.price).toBe(75);
+    expect(rsiSeries.priceLines[1].options.price).toBe(25);
+
+    manager.updateIndicator(
+      'rsi-1',
+      { period: 10, overbought: 80, oversold: 20 },
+      {
+        styleOverrides: {
+          hline_overbought: { color: 'token:tv_purple', lineWidth: 2, visible: true, lineStyle: 'solid' },
+          hline_oversold: { color: 'token:tv_aqua', lineWidth: 1, visible: false, lineStyle: 'dotted' },
+        },
+      },
+    );
+    expect(rsiSeries.priceLines[0].applyOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ price: 80, lineVisible: true, lineWidth: 2 }),
+    );
+    expect(rsiSeries.priceLines[1].applyOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ price: 20, lineVisible: false }),
+    );
+
+    manager.addIndicator({
+      id: 'macd-1',
+      name: 'MACD',
+      type: 'macd',
+      parameters: { fast: 12, slow: 26, signal: 9, source: 'close' },
+      visible: true,
+    });
+    // MACD adds 3 series: histogram, main MACD line, and Signal line
+    expect(seriesMocks).toHaveLength(4);
+    expect(seriesMocks[1].setData).toHaveBeenCalledWith([
+      { time: 100, value: 0.1 },
+      { time: 200, value: 0.1 },
+    ]);
+    expect(seriesMocks[2].setData).toHaveBeenCalledWith([
+      { time: 100, value: 0.5 },
+      { time: 200, value: 0.5 },
+    ]);
+    expect(seriesMocks[3].setData).toHaveBeenCalledWith([
+      { time: 100, value: 0.4 },
+      { time: 200, value: 0.4 },
+    ]);
+
+    manager.removeIndicator('macd-1');
+    expect((chart.removeSeries as ReturnType<typeof vi.fn>)).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('ChartIndicatorLegend interaction contract', () => {
-  it('renders pills with Settings, Hide/Show, Remove actions, double-click edit, and collapse toggle', () => {
+  it('renders pills with Settings, Hide/Show, Remove actions, double-click edit, autoPosition, and drag handle reset', () => {
     const onEdit = vi.fn();
     const onToggle = vi.fn();
     const onRemove = vi.fn();
@@ -175,11 +276,17 @@ describe('ChartIndicatorLegend interaction contract', () => {
       <ChartIndicatorLegend
         indicators={indicators}
         hasTopHud
+        autoPosition={{ left: 8, top: 82 }}
         onEditIndicator={onEdit}
         onToggleIndicator={onToggle}
         onRemoveIndicator={onRemove}
       />,
     );
+
+    const legendEl = screen.getByTestId('chart-indicator-legend');
+    expect(legendEl.style.top).toBe('82px');
+    expect(legendEl.style.left).toBe('8px');
+    expect(screen.getByTestId('chart-indicator-legend-drag')).toBeInTheDocument();
 
     expect(screen.getByText('Moving Average (SMA, 20)')).toBeInTheDocument();
     expect(screen.getByText('RSI (14)')).toBeInTheDocument();
@@ -196,9 +303,10 @@ describe('ChartIndicatorLegend interaction contract', () => {
     fireEvent.click(screen.getByTestId('chart-indicator-remove-orrnn-1'));
     expect(onRemove).toHaveBeenCalledWith('orrnn-1', 'orrnn');
 
-    // Collapse & expand legend when > 3 indicators
+    // Collapse & expand legend when > 3 indicators (drag handle remains available when collapsed)
     fireEvent.click(screen.getByTestId('chart-indicator-legend-collapse'));
     expect(screen.queryByTestId('chart-indicator-pill-ma-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('chart-indicator-legend-drag')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('chart-indicator-legend-collapse'));
     expect(screen.getByTestId('chart-indicator-pill-ma-1')).toBeInTheDocument();
   });
@@ -232,7 +340,7 @@ describe('IndicatorNavigator Configure & Active Settings flows', () => {
     expect(onAddIndicator).toHaveBeenCalledWith(expect.objectContaining({
       name: 'Moving Average',
       category: 'Trend',
-      parameters: { type: 'EMA', period: 50 },
+      parameters: expect.objectContaining({ type: 'EMA', period: 50, source: 'close', shift: 0 }),
       visible: true,
       styleOverrides: expect.objectContaining({
         plot_0: expect.objectContaining({ color: 'token:tv_green' }),
@@ -310,7 +418,7 @@ plot(ta.sma(close, len), title = "Line")
 
     expect(updateBuiltInIndicator).toHaveBeenCalledWith(
       'rsi-1',
-      { period: 21 },
+      expect.objectContaining({ period: 21, source: 'close', overbought: 70, oversold: 30 }),
       expect.objectContaining({ visible: true }),
     );
 

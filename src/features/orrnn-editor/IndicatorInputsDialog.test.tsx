@@ -216,6 +216,48 @@ hline(70, title = "Overbought", color = color.loss, linestyle = "dashed")
     expect(revokeSpy).toHaveBeenCalledTimes(2);
   });
 
+  it('allows clearing and typing multi-digit or decimal numbers freely before Apply', () => {
+    const compiled = buildSampleCompiled();
+    const onApply = vi.fn();
+    render(
+      <IndicatorInputsDialog
+        isOpen
+        manifest={compiled.manifest!}
+        visualSchema={compiled.visualSchema}
+        onApply={onApply}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const lenInput = screen.getByLabelText('Period') as HTMLInputElement;
+    fireEvent.change(lenInput, { target: { value: '' } });
+    expect(lenInput.value).toBe('');
+    fireEvent.change(lenInput, { target: { value: '1' } });
+    expect(lenInput.value).toBe('1');
+    fireEvent.change(lenInput, { target: { value: '10' } });
+    expect(lenInput.value).toBe('10');
+
+    const multInput = screen.getByLabelText('Multiplier') as HTMLInputElement;
+    fireEvent.change(multInput, { target: { value: '0' } });
+    expect(multInput.value).toBe('0');
+    fireEvent.change(multInput, { target: { value: '0.5' } });
+    expect(multInput.value).toBe('0.5');
+
+    fireEvent.change(lenInput, { target: { value: '1' } });
+    fireEvent.blur(lenInput);
+    expect(lenInput.value).toBe('2');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(onApply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inputs: expect.objectContaining({
+          len: 2,
+          mult: 0.5,
+        }),
+      }),
+    );
+  });
+
   it('enforces STEP-10 zero hex/rgb/font-face rule and zero third-party branding across new and updated files', () => {
     const hexPattern = new RegExp('#[0-9a-fA-F]{3,8}\\b');
     const rgbPattern = new RegExp('\\brgba?\\s*\\(', 'i');

@@ -17,6 +17,14 @@ export interface BuiltInIndicatorSpec {
   defaultColorToken: string;
   inputs: Rx5ManifestInput[];
   plots: Rx5PlotSchema[];
+  hlines?: Array<{
+    id: string;
+    price: number;
+    title: string;
+    color: string;
+    line_style?: 'solid' | 'dashed' | 'dotted';
+    line_width?: number;
+  }>;
 }
 
 const BUILTIN_SPECS: Readonly<Record<CanonicalBuiltInIndicatorType, BuiltInIndicatorSpec>> = {
@@ -31,7 +39,7 @@ const BUILTIN_SPECS: Readonly<Record<CanonicalBuiltInIndicatorType, BuiltInIndic
         title: 'Method',
         type: 'enum',
         defval: 'SMA',
-        options: ['SMA', 'EMA'],
+        options: ['SMA', 'EMA', 'SMMA', 'LWMA'],
         optimizable: true,
       },
       {
@@ -43,6 +51,24 @@ const BUILTIN_SPECS: Readonly<Record<CanonicalBuiltInIndicatorType, BuiltInIndic
         max: 500,
         step: 1,
         optimizable: true,
+      },
+      {
+        id: 'source',
+        title: 'Source',
+        type: 'source',
+        defval: 'close',
+        tooltip: 'Price input applied to the moving average calculation',
+      },
+      {
+        id: 'shift',
+        title: 'Shift',
+        type: 'int',
+        defval: 0,
+        min: -200,
+        max: 200,
+        step: 1,
+        unit: 'bars',
+        tooltip: 'Horizontal bar offset forward (+) or backward (-)',
       },
     ],
     plots: [
@@ -71,6 +97,24 @@ const BUILTIN_SPECS: Readonly<Record<CanonicalBuiltInIndicatorType, BuiltInIndic
         max: 500,
         step: 1,
         optimizable: true,
+      },
+      {
+        id: 'source',
+        title: 'Source',
+        type: 'source',
+        defval: 'close',
+        tooltip: 'Price input applied to the EMA calculation',
+      },
+      {
+        id: 'shift',
+        title: 'Shift',
+        type: 'int',
+        defval: 0,
+        min: -200,
+        max: 200,
+        step: 1,
+        unit: 'bars',
+        tooltip: 'Horizontal bar offset forward (+) or backward (-)',
       },
     ],
     plots: [
@@ -109,6 +153,24 @@ const BUILTIN_SPECS: Readonly<Record<CanonicalBuiltInIndicatorType, BuiltInIndic
         max: 10,
         step: 0.1,
         optimizable: true,
+      },
+      {
+        id: 'source',
+        title: 'Source',
+        type: 'source',
+        defval: 'close',
+        tooltip: 'Price input applied to the middle band and standard deviation',
+      },
+      {
+        id: 'shift',
+        title: 'Shift',
+        type: 'int',
+        defval: 0,
+        min: -200,
+        max: 200,
+        step: 1,
+        unit: 'bars',
+        tooltip: 'Horizontal bar offset forward (+) or backward (-)',
       },
     ],
     plots: [
@@ -154,6 +216,33 @@ const BUILTIN_SPECS: Readonly<Record<CanonicalBuiltInIndicatorType, BuiltInIndic
         step: 1,
         optimizable: true,
       },
+      {
+        id: 'source',
+        title: 'Source',
+        type: 'source',
+        defval: 'close',
+        tooltip: 'Price input applied to the RSI calculation',
+      },
+      {
+        id: 'overbought',
+        title: 'Overbought',
+        type: 'float',
+        defval: 70,
+        min: 50,
+        max: 100,
+        step: 1,
+        group: 'Levels',
+      },
+      {
+        id: 'oversold',
+        title: 'Oversold',
+        type: 'float',
+        defval: 30,
+        min: 0,
+        max: 50,
+        step: 1,
+        group: 'Levels',
+      },
     ],
     plots: [
       {
@@ -163,6 +252,24 @@ const BUILTIN_SPECS: Readonly<Record<CanonicalBuiltInIndicatorType, BuiltInIndic
         color: 'token:tv_orange',
         line_width: 2,
         pane: 1,
+      },
+    ],
+    hlines: [
+      {
+        id: 'hline_overbought',
+        price: 70,
+        title: 'Overbought Level',
+        color: 'token:tv_red',
+        line_style: 'dashed',
+        line_width: 1,
+      },
+      {
+        id: 'hline_oversold',
+        price: 30,
+        title: 'Oversold Level',
+        color: 'token:tv_green',
+        line_style: 'dashed',
+        line_width: 1,
       },
     ],
   },
@@ -202,14 +309,37 @@ const BUILTIN_SPECS: Readonly<Record<CanonicalBuiltInIndicatorType, BuiltInIndic
         step: 1,
         optimizable: true,
       },
+      {
+        id: 'source',
+        title: 'Source',
+        type: 'source',
+        defval: 'close',
+        tooltip: 'Price input applied to fast and slow EMAs',
+      },
     ],
     plots: [
       {
         id: 'plot_0',
-        title: 'MACD',
+        title: 'MACD Line',
         style: 'line',
         color: 'token:tv_green',
         line_width: 2,
+        pane: 1,
+      },
+      {
+        id: 'signal',
+        title: 'Signal Line',
+        style: 'line',
+        color: 'token:tv_orange',
+        line_width: 1,
+        pane: 1,
+      },
+      {
+        id: 'histogram',
+        title: 'Histogram',
+        style: 'histogram',
+        color: 'token:tv_aqua',
+        line_width: 1,
         pane: 1,
       },
     ],
@@ -304,6 +434,14 @@ function resolveInitialStyleOverrides(
       lineStyle: 'solid',
     };
   }
+  for (const hline of spec.hlines ?? []) {
+    out[hline.id] = {
+      color: hline.color ?? 'token:primary',
+      lineWidth: hline.line_width ?? 1,
+      visible: true,
+      lineStyle: hline.line_style ?? 'dashed',
+    };
+  }
 
   if (config.color && config.color.startsWith('token:')) {
     out.plot_0 = {
@@ -378,7 +516,7 @@ export function buildBuiltInIndicatorDialogModel(
 
   const visualSchema: Rx5VisualSchema = {
     plots: spec.plots,
-    hlines: [],
+    hlines: spec.hlines ?? [],
     drawings: [],
     alerts: [],
   };
@@ -402,7 +540,16 @@ const IGNORED_SUMMARY_PARAM_KEYS = new Set([
   'color',
   'lineWidth',
   'lineStyle',
+  'overbought',
+  'oversold',
 ]);
+
+function shouldIncludeSummaryParam(key: string, val: unknown): boolean {
+  if (IGNORED_SUMMARY_PARAM_KEYS.has(key)) return false;
+  if (key === 'source' && String(val).trim().toLowerCase() === 'close') return false;
+  if (key === 'shift' && Number(val) === 0) return false;
+  return true;
+}
 
 export function formatIndicatorLegendLabel(
   name: string,
@@ -416,6 +563,7 @@ export function formatIndicatorLegendLabel(
       const val = Object.prototype.hasOwnProperty.call(parameters, inp.id)
         ? parameters[inp.id]
         : inp.defval;
+      if (!shouldIncludeSummaryParam(inp.id, val)) continue;
       if (typeof val === 'number' || typeof val === 'string') {
         const text = String(val).trim();
         if (text) parts.push(text);
@@ -423,7 +571,7 @@ export function formatIndicatorLegendLabel(
     }
   } else if (parameters) {
     for (const [key, val] of Object.entries(parameters)) {
-      if (IGNORED_SUMMARY_PARAM_KEYS.has(key)) continue;
+      if (!shouldIncludeSummaryParam(key, val)) continue;
       if (parts.length >= 3) break;
       if (typeof val === 'number' || typeof val === 'string') {
         const text = String(val).trim();
