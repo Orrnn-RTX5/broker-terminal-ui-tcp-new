@@ -15,6 +15,8 @@ import {
     type ChartIndicatorBridge,
     type IndicatorManager,
 } from '../../services/indicatorManager';
+import { useIndicatorPropertiesEditor } from '../../hooks/useIndicatorPropertiesEditor';
+import { IndicatorPropertiesModalHost } from '../IndicatorPropertiesModalHost';
 import { useDockLayoutStore } from '../../store/useDockLayoutStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { onWorkspaceSyncEvent } from '../../services/binaryTcpMarketStream';
@@ -738,6 +740,7 @@ export const NavigatorPanel: React.FC = () => {
     const [strategyPropsWarning, setStrategyPropsWarning] = useState<string | null>(null);
     const [strategyPropsConfirmedSignature, setStrategyPropsConfirmedSignature] = useState<string | null>(null);
     const [strategyPropsSubmitting, setStrategyPropsSubmitting] = useState(false);
+    const indicatorPropsEditor = useIndicatorPropertiesEditor();
     const decodedTitleCacheKeysRef = useRef<Map<string, string>>(new Map());
     const syncClientRef = useRef<OrrnnWorkspaceSyncService | null>(null);
 
@@ -1441,6 +1444,70 @@ export const NavigatorPanel: React.FC = () => {
             }));
         }
     }, []);
+
+    const openBuiltInIndicatorProperties = useCallback((
+        id: string,
+        name: string,
+        indicatorType: string,
+        params: Record<string, string | number>,
+    ) => {
+        const activeTarget = getActiveChartCommandTarget();
+        indicatorPropsEditor.openAttachBuiltIn({
+            id: `${id}-${Date.now()}`,
+            name,
+            indicatorType,
+            parameters: params,
+            targetContextId: activeTarget.targetContextId,
+            symbol: activeTarget.symbol,
+        });
+    }, [indicatorPropsEditor]);
+
+    const openCatalogIndicatorProperties = useCallback(async (entry: BuiltinIndicatorCatalogEntry) => {
+        const scriptId = entry.scriptId || getBuiltinScriptId(entry.id);
+        await indicatorPropsEditor.openAttachOrrnn({
+            kind: 'catalog',
+            id: entry.id,
+            scriptId,
+            name: entry.name,
+            category: entry.category,
+            description: entry.description,
+            rx5Loader: entry.hasNativeRx5 ? () => loadBuiltinRx5Bytes(entry.id) : undefined,
+            sourceLoader: () => loadBuiltinIndicatorSource(entry.id),
+        });
+    }, [indicatorPropsEditor]);
+
+    const buildBuiltInTreeContextItems = useCallback((
+        id: string,
+        name: string,
+        indicatorType: string,
+        params: Record<string, string | number>,
+    ): ContextMenuItemConfig[] => [
+        {
+            label: 'Attach to Chart',
+            icon: <Play size={12} />,
+            action: () => handleAddBuiltInIndicator(id, name, indicatorType, params),
+        },
+        {
+            label: 'Properties...',
+            icon: <SlidersHorizontal size={12} />,
+            action: () => openBuiltInIndicatorProperties(id, name, indicatorType, params),
+        },
+    ], [handleAddBuiltInIndicator, openBuiltInIndicatorProperties]);
+
+    const buildCatalogTreeContextItems = useCallback((
+        entry: BuiltinIndicatorCatalogEntry,
+    ): ContextMenuItemConfig[] => [
+        {
+            label: 'Attach to Chart',
+            icon: <Play size={12} />,
+            action: () => void attachBuiltinCatalogIndicator(entry),
+        },
+        {
+            label: 'Properties...',
+            icon: <SlidersHorizontal size={12} />,
+            action: () => void openCatalogIndicatorProperties(entry),
+        },
+    ], [attachBuiltinCatalogIndicator, openCatalogIndicatorProperties]);
 
     const resolveScriptRx5Bytes = useCallback(async (script: WorkspaceScriptEntry): Promise<Uint8Array | null> => {
         const localFolder = script.localFolder ?? folderForScriptMode(script.mode);
@@ -2200,29 +2267,33 @@ export const NavigatorPanel: React.FC = () => {
                         <TreeItem
                             label={tr("Moving Average")}
                             icon={<Icon name="trending-up" size="sm" />}
-                            tooltip={tr("Double-click to add to active chart")}
+                            tooltip={tr("Double-click to add to active chart · right-click for Properties")}
                             onItemDoubleClick={() => handleAddBuiltInIndicator('ma', 'Moving Average', 'ma', { period: 20, type: 'SMA' })}
+                            onContextMenu={(event) => openScriptContextMenu(event, buildBuiltInTreeContextItems('ma', 'Moving Average', 'ma', { period: 20, type: 'SMA' }))}
                         />
                         <TreeItem
                             label={tr("Bollinger Bands")}
                             icon={<Icon name="trending-up" size="sm" />}
                             isLast
-                            tooltip={tr("Double-click to add to active chart")}
+                            tooltip={tr("Double-click to add to active chart · right-click for Properties")}
                             onItemDoubleClick={() => handleAddBuiltInIndicator('bb', 'Bollinger Bands', 'bb', { period: 20, deviation: 2 })}
+                            onContextMenu={(event) => openScriptContextMenu(event, buildBuiltInTreeContextItems('bb', 'Bollinger Bands', 'bb', { period: 20, deviation: 2 }))}
                         />
                     </TreeItem>
                     <TreeItem label={tr("Oscillators")} icon={<Icon name="folder" size="sm" className="text-amber-300" />}>
                         <TreeItem
                             label={tr("RSI")}
                             icon={<Icon name="trending-up" size="sm" />}
-                            tooltip={tr("Double-click to add to active chart")}
+                            tooltip={tr("Double-click to add to active chart · right-click for Properties")}
                             onItemDoubleClick={() => handleAddBuiltInIndicator('rsi', 'RSI', 'rsi', { period: 14 })}
+                            onContextMenu={(event) => openScriptContextMenu(event, buildBuiltInTreeContextItems('rsi', 'RSI', 'rsi', { period: 14 }))}
                         />
                         <TreeItem
                             label={tr("MACD")}
                             icon={<Icon name="trending-up" size="sm" />}
-                            tooltip={tr("Double-click to add to active chart")}
+                            tooltip={tr("Double-click to add to active chart · right-click for Properties")}
                             onItemDoubleClick={() => handleAddBuiltInIndicator('macd', 'MACD', 'macd', { fast: 12, slow: 26, signal: 9 })}
+                            onContextMenu={(event) => openScriptContextMenu(event, buildBuiltInTreeContextItems('macd', 'MACD', 'macd', { fast: 12, slow: 26, signal: 9 }))}
                         />
                         <TreeItem
                             label={tr("Stochastic")}
@@ -2256,8 +2327,9 @@ export const NavigatorPanel: React.FC = () => {
                                         label={entry.name}
                                         icon={<Rx5FileIcon kind="indicator" compiled />}
                                         isLast={itemIdx === group.items.length - 1}
-                                        tooltip={`${entry.description} — double-click to attach`}
+                                        tooltip={`${entry.description} — double-click to attach · right-click for Properties`}
                                         onItemDoubleClick={() => void attachBuiltinCatalogIndicator(entry)}
+                                        onContextMenu={(event) => openScriptContextMenu(event, buildCatalogTreeContextItems(entry))}
                                     />
                                 ))}
                             </TreeItem>
@@ -2567,6 +2639,12 @@ export const NavigatorPanel: React.FC = () => {
                     setStrategyPropsWarning(null);
                     setStrategyPropsConfirmedSignature(null);
                 }}
+            />
+
+            <IndicatorPropertiesModalHost
+                modalState={indicatorPropsEditor.modalState}
+                onApply={indicatorPropsEditor.applyProperties}
+                onClose={indicatorPropsEditor.closeProperties}
             />
         </div>
     );

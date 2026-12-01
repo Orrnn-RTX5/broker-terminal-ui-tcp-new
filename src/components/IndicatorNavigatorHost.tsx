@@ -57,6 +57,9 @@ export const IndicatorNavigatorHost = memo(function IndicatorNavigatorHost({
           params: indicator.parameters ?? {},
           targetContextId,
           symbol: targetSymbol,
+          ...(indicator.visible !== undefined ? { visible: indicator.visible } : {}),
+          ...(indicator.styleOverrides ? { styleOverrides: indicator.styleOverrides } : {}),
+          ...(indicator.visibleTimeframes ? { visibleTimeframes: indicator.visibleTimeframes } : {}),
         },
       });
     }
@@ -76,7 +79,7 @@ export const IndicatorNavigatorHost = memo(function IndicatorNavigatorHost({
       throw new Error('Open a chart first to attach an Orrnn indicator.');
     }
 
-    let rx5Bytes = orrnnReq.rx5Loader ? await orrnnReq.rx5Loader() : null;
+    let rx5Bytes = orrnnReq.rx5Bytes ?? (orrnnReq.rx5Loader ? await orrnnReq.rx5Loader() : null);
     if (!rx5Bytes || rx5Bytes.byteLength === 0) {
       const source = await orrnnReq.sourceLoader();
       if (!source) {
@@ -99,6 +102,11 @@ export const IndicatorNavigatorHost = memo(function IndicatorNavigatorHost({
       rx5Bytes,
       symbol: targetSymbol,
       timeframe: targetTimeframe,
+      ...(orrnnReq.inputs ? { inputs: orrnnReq.inputs } : {}),
+      ...(orrnnReq.visible !== undefined ? { visible: orrnnReq.visible } : {}),
+      ...(orrnnReq.scopeMode ? { scopeMode: orrnnReq.scopeMode } : {}),
+      ...(orrnnReq.styleOverrides ? { styleOverrides: orrnnReq.styleOverrides } : {}),
+      ...(orrnnReq.visibleTimeframes ? { visibleTimeframes: orrnnReq.visibleTimeframes } : {}),
     });
     setRequest(null);
   }, [request, selectedSymbol, timeframe]);
@@ -110,6 +118,8 @@ export const IndicatorNavigatorHost = memo(function IndicatorNavigatorHost({
       isOpen
       initialCategory={request.category}
       targetContextId={request.targetContextId}
+      targetSymbol={request.symbol}
+      targetTimeframe={timeframe}
       onClose={() => setRequest(null)}
       onAddIndicator={addIndicator}
       onAddOrrnnIndicator={addOrrnnIndicator}

@@ -64,7 +64,14 @@ import { getChartGridRenderingOptions } from '../utils/chartGridOptions';
 import { createChartGridTimeProjection, type ChartGridTimeProjection } from '../utils/chartGridTimeProjection';
 import { getChartCandleCountdownText } from '../utils/chartCandleCountdown';
 import type { PeriodSeparator } from '../utils/periodSeparators';
-import { IndicatorManager, registerChartIndicatorBridge, type IndicatorConfig } from '../services/indicatorManager';
+import {
+  IndicatorManager,
+  registerChartIndicatorBridge,
+  type IndicatorConfig,
+  type UpdateBuiltInIndicatorOptions,
+} from '../services/indicatorManager';
+import { IndicatorPropertiesModalHost } from './IndicatorPropertiesModalHost';
+import { useIndicatorPropertiesEditor } from '../hooks/useIndicatorPropertiesEditor';
 import { OrrnnWorkspaceSyncService } from '../features/orrnn-editor/orrnnCompilerService';
 import { localAlgoRunner, type LocalAttachedBotState } from '../features/orrnn-editor/localAlgoRunner';
 import {
@@ -803,18 +810,30 @@ export const TradingChart = React.memo(function TradingChart({
     const builtInIndicators: IndicatorConfig[] = localIndicatorManager.getIndicators().map(indicator => ({
       ...indicator,
       parameters: { ...indicator.parameters },
+      ...(indicator.styleOverrides ? { styleOverrides: { ...indicator.styleOverrides } } : {}),
+      ...(indicator.visibleTimeframes ? { visibleTimeframes: indicator.visibleTimeframes.slice() } : {}),
     }));
-    const orrnnIndicators: IndicatorConfig[] = localIndicatorManager.getRx5Indicators().map(entry => ({
-      id: entry.instanceId,
-      name: entry.title,
-      type: 'orrnn',
-      parameters: {
-        ...entry.inputs,
-        paneIndex: entry.paneIndex,
-        scriptId: entry.scriptId,
-      },
-      visible: entry.visible,
-    }));
+    const orrnnIndicators: IndicatorConfig[] = localIndicatorManager.getRx5Indicators().map(entry => {
+      const firstPlot = entry.visualSchema?.plots?.[0];
+      const resolvedColor =
+        (firstPlot?.id ? entry.styleOverrides?.[firstPlot.id]?.color : undefined)
+        ?? entry.styleOverrides?.plot_0?.color
+        ?? firstPlot?.color;
+      return {
+        id: entry.instanceId,
+        name: entry.title,
+        type: 'orrnn',
+        color: resolvedColor,
+        ...(entry.styleOverrides ? { styleOverrides: { ...entry.styleOverrides } } : {}),
+        ...(entry.visibleTimeframes ? { visibleTimeframes: entry.visibleTimeframes.slice() } : {}),
+        parameters: {
+          ...entry.inputs,
+          paneIndex: entry.paneIndex,
+          scriptId: entry.scriptId,
+        },
+        visible: entry.visible,
+      };
+    });
     const indicators = [...builtInIndicators, ...orrnnIndicators];
     setCurrentIndicators(indicators);
     window.dispatchEvent(new CustomEvent('indicators:changed', {
@@ -827,6 +846,22 @@ export const TradingChart = React.memo(function TradingChart({
       loadedIndicatorStorageScopeRef.current ?? indicatorStorageScopeRef.current
     );
   }, [localIndicatorManager]);
+
+  const updateBuiltInIndicator = useCallback((
+    id: string,
+    parameters: Record<string, unknown>,
+    options?: UpdateBuiltInIndicatorOptions,
+  ) => {
+    localIndicatorManager.updateIndicator(id, parameters, options);
+    refreshCurrentIndicators();
+    persistCurrentIndicators();
+  }, [localIndicatorManager, persistCurrentIndicators, refreshCurrentIndicators]);
+
+  const toggleBuiltInIndicator = useCallback((id: string) => {
+    localIndicatorManager.toggleIndicator(id);
+    refreshCurrentIndicators();
+    persistCurrentIndicators();
+  }, [localIndicatorManager, persistCurrentIndicators, refreshCurrentIndicators]);
 
   const removeBuiltInIndicator = useCallback((id: string) => {
     localIndicatorManager.removeIndicator(id);
@@ -865,8 +900,14 @@ export const TradingChart = React.memo(function TradingChart({
       name: request.name,
       type: indicatorType,
       parameters,
-      visible: true,
-      color: typeof parameters.color === 'string' ? parameters.color : undefined,
+      visible: request.visible !== false,
+      color: typeof parameters.color === 'string'
+        ? parameters.color
+        : request.styleOverrides?.plot_0?.color,
+      ...(request.lineWidth !== undefined ? { lineWidth: request.lineWidth } : {}),
+      ...(request.lineStyle !== undefined ? { lineStyle: request.lineStyle } : {}),
+      ...(request.styleOverrides ? { styleOverrides: request.styleOverrides } : {}),
+      ...(request.visibleTimeframes ? { visibleTimeframes: request.visibleTimeframes } : {}),
     });
     refreshCurrentIndicators();
     persistCurrentIndicators();
@@ -887,6 +928,10 @@ export const TradingChart = React.memo(function TradingChart({
   }, [chartObjectState.indicatorsHidden, localIndicatorManager]);
 
   useEffect(() => {
+    localIndicatorManager.setActiveTimeframe(activeTimeframe);
+  }, [activeTimeframe, localIndicatorManager]);
+
+  useEffect(() => {
     drawingManager.setDrawingsVisible(activeChartSourceId, !chartObjectState.drawingsHidden);
   }, [activeChartSourceId, chartObjectState.drawingsHidden]);
 
@@ -904,10 +949,20 @@ export const TradingChart = React.memo(function TradingChart({
       getTimeframe: () => prevTimeframeRef.current || activeTimeframe,
       getIndicatorManager: () => localIndicatorManager,
       getOrrnnHost: () => localIndicatorManager.ensureRx5Host(),
+      updateBuiltInIndicator,
+      toggleBuiltInIndicator,
       removeBuiltInIndicator,
       clearAllIndicators: clearLocalIndicators,
     });
-  }, [activeChartSourceId, activeTimeframe, clearLocalIndicators, localIndicatorManager, removeBuiltInIndicator]);
+  }, [
+    activeChartSourceId,
+    activeTimeframe,
+    clearLocalIndicators,
+    localIndicatorManager,
+    removeBuiltInIndicator,
+    toggleBuiltInIndicator,
+    updateBuiltInIndicator,
+  ]);
 
   useEffect(() => {
     const scope = getCommittedBrokerAccountSessionScope();
@@ -2477,6 +2532,11 @@ useTradingChartInitialization({
       name: payload.name,
       indicatorType: payload.indicatorType,
       params: payload.params,
+      ...(payload.visible !== undefined ? { visible: payload.visible } : {}),
+      ...(payload.lineWidth !== undefined ? { lineWidth: payload.lineWidth } : {}),
+      ...(payload.lineStyle !== undefined ? { lineStyle: payload.lineStyle } : {}),
+      ...(payload.styleOverrides ? { styleOverrides: payload.styleOverrides } : {}),
+      ...(payload.visibleTimeframes ? { visibleTimeframes: payload.visibleTimeframes } : {}),
     });
   }), [addLocalIndicator, isChartCommandTarget, symbol]);
 
@@ -4203,6 +4263,48 @@ useTradingChartTradeRuntime({
       } • Click or press F7 for Properties`
     : undefined;
 
+  const indicatorPropsEditor = useIndicatorPropertiesEditor({
+    defaultContextId: activeChartSourceId,
+  });
+
+  const handleConfigureAddIndicator = useCallback((indicator: {
+    name: string;
+    indicatorType: string;
+    params: Record<string, unknown>;
+  }) => {
+    indicatorPropsEditor.openAttachBuiltIn({
+      name: indicator.name,
+      indicatorType: indicator.indicatorType,
+      parameters: indicator.params,
+      targetContextId: activeChartSourceId,
+      symbol,
+    });
+  }, [activeChartSourceId, indicatorPropsEditor, symbol]);
+
+  const handleEditActiveIndicator = useCallback((id: string, type: string) => {
+    indicatorPropsEditor.openEditIndicator(
+      type === 'orrnn' ? 'orrnn' : 'builtin',
+      id,
+      activeChartSourceId,
+    );
+  }, [activeChartSourceId, indicatorPropsEditor]);
+
+  const handleToggleActiveIndicator = useCallback((id: string, type: string) => {
+    indicatorPropsEditor.toggleIndicatorVisibility(
+      type === 'orrnn' ? 'orrnn' : 'builtin',
+      id,
+      activeChartSourceId,
+    );
+  }, [activeChartSourceId, indicatorPropsEditor]);
+
+  const handleRemoveActiveIndicator = useCallback((id: string, type: string) => {
+    void indicatorPropsEditor.removeIndicator(
+      type === 'orrnn' ? 'orrnn' : 'builtin',
+      id,
+      activeChartSourceId,
+    );
+  }, [activeChartSourceId, indicatorPropsEditor]);
+
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
     <div className="relative w-full h-full">
@@ -4296,6 +4398,11 @@ useTradingChartTradeRuntime({
         replayPanelId={replayPanelKey}
         isReplayActiveOnPanel={isReplayActiveOnPanel}
         getCandlesForSelection={getDrawingSeriesData}
+        chartIndicatorsHidden={chartObjectState.indicatorsHidden}
+        onConfigureAddIndicator={handleConfigureAddIndicator}
+        onEditActiveIndicator={handleEditActiveIndicator}
+        onToggleActiveIndicator={handleToggleActiveIndicator}
+        onRemoveActiveIndicator={handleRemoveActiveIndicator}
       />
       {attachedLocalBot && (
         <div
@@ -4372,6 +4479,11 @@ useTradingChartTradeRuntime({
           setStrategyPropsUnsafeWarning(null);
           setStrategyPropsConfirmedSignature(null);
         }}
+      />
+      <IndicatorPropertiesModalHost
+        modalState={indicatorPropsEditor.modalState}
+        onApply={indicatorPropsEditor.applyProperties}
+        onClose={indicatorPropsEditor.closeProperties}
       />
     </div>
   );

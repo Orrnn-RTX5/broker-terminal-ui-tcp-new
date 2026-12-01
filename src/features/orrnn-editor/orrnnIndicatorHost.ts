@@ -47,6 +47,7 @@ import type {
   PolylineOutput,
   RuntimeOutputs,
   Rx5Manifest,
+  Rx5VisualSchema,
   SymbolInfoInput,
   TableOutput,
   TickInput,
@@ -260,13 +261,13 @@ function resolveTimeX(
   return { x: null, side: 'inside' };
 }
 
-function toLwcLineStyle(style?: 'solid' | 'dashed' | 'dotted'): LineStyle {
+export function toLwcLineStyle(style?: 'solid' | 'dashed' | 'dotted'): LineStyle {
   if (style === 'dotted') return LineStyle.Dotted;
   if (style === 'dashed') return LineStyle.Dashed;
   return LineStyle.Solid;
 }
 
-function toLwcLineWidth(width?: number): 1 | 2 | 3 | 4 {
+export function toLwcLineWidth(width?: number): 1 | 2 | 3 | 4 {
   const rounded = Math.round(width ?? 2);
   if (rounded <= 1) return 1;
   if (rounded === 2) return 2;
@@ -968,6 +969,10 @@ export interface HostedIndicatorEntry {
   inputs: Record<string, number | boolean | string>;
   outputs: RuntimeOutputs | null;
   lastElapsedMs: number;
+  styleOverrides?: Record<string, PlotStyleOverride>;
+  visibleTimeframes?: string[];
+  scopeMode?: 'symbol_all_tf' | 'symbol_tf';
+  visualSchema?: Rx5VisualSchema;
 }
 
 export interface PlotStyleOverride {
@@ -1505,13 +1510,21 @@ export class OrrnnIndicatorHost {
     instanceId: string,
     inputs: Record<string, number | boolean | string>,
     visible?: boolean,
-    opts?: { skipSync?: boolean },
+    opts?: {
+      skipSync?: boolean;
+      styleOverrides?: Record<string, PlotStyleOverride>;
+      visibleTimeframes?: string[];
+      scopeMode?: 'symbol_all_tf' | 'symbol_tf';
+    },
   ): Promise<HostedIndicatorEntry | null> {
     const slot = this.slots.get(instanceId);
     if (!slot) return null;
 
     slot.inputs = { ...slot.inputs, ...inputs };
     if (visible !== undefined) slot.visible = visible;
+    if (opts?.styleOverrides !== undefined) slot.styleOverrides = { ...opts.styleOverrides };
+    if (opts?.visibleTimeframes !== undefined) slot.visibleTimeframes = opts.visibleTimeframes.slice();
+    if (opts?.scopeMode !== undefined) slot.scopeMode = opts.scopeMode;
 
     const packedBars = this.packedBarsCache
       ? this.packedBarsCache.slice()
@@ -1748,6 +1761,28 @@ export class OrrnnIndicatorHost {
   }
 
   private toEntry(slot: InternalIndicatorSlot): HostedIndicatorEntry {
+    const visualSchema: Rx5VisualSchema | undefined = slot.lastOutputs
+      ? {
+          plots: slot.lastOutputs.plots.map((p) => ({
+            id: p.id,
+            title: p.title,
+            style: p.style,
+            color: p.color,
+            line_width: p.lineWidth,
+            pane: p.paneIndex,
+          })),
+          hlines: slot.lastOutputs.hlines.map((hl, idx) => ({
+            id: hl.id || `hline_${idx}`,
+            title: hl.title,
+            price: hl.price,
+            color: hl.color,
+            line_style: hl.lineStyle,
+            line_width: hl.lineWidth,
+          })),
+          drawings: [],
+          alerts: [],
+        }
+      : undefined;
     return {
       instanceId: slot.instanceId,
       scriptId: slot.scriptId,
@@ -1759,6 +1794,10 @@ export class OrrnnIndicatorHost {
       inputs: { ...slot.inputs },
       outputs: slot.lastOutputs,
       lastElapsedMs: slot.lastElapsedMs,
+      styleOverrides: slot.styleOverrides ? { ...slot.styleOverrides } : undefined,
+      visibleTimeframes: slot.visibleTimeframes ? slot.visibleTimeframes.slice() : undefined,
+      scopeMode: slot.scopeMode,
+      visualSchema,
     };
   }
 

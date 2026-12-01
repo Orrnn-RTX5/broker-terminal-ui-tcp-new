@@ -87,6 +87,16 @@ export type Command =
       params: Record<string, unknown>;
       targetContextId?: string;
       symbol?: string;
+      visible?: boolean;
+      lineWidth?: number;
+      lineStyle?: 'solid' | 'dashed' | 'dotted';
+      styleOverrides?: Record<string, {
+        color: string;
+        lineWidth: number;
+        visible: boolean;
+        lineStyle?: 'solid' | 'dashed' | 'dotted';
+      }>;
+      visibleTimeframes?: string[];
     };
   }
   | {

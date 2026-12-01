@@ -7,8 +7,24 @@ import type { IChartApi, ISeriesApi, SeriesType, Time } from 'lightweight-charts
 import { LineSeries } from 'lightweight-charts';
 import { getWorkerManager } from './aggregationWorkerManager';
 import { getActiveChartSource } from './activeChartSource';
-import { OrrnnIndicatorHost, type HostedIndicatorEntry } from '../features/orrnn-editor/orrnnIndicatorHost';
+import {
+  OrrnnIndicatorHost,
+  resolveOrrnnColorToken,
+  toLwcLineStyle,
+  toLwcLineWidth,
+  type HostedIndicatorEntry,
+  type PlotStyleOverride,
+} from '../features/orrnn-editor/orrnnIndicatorHost';
 import type { BarInput, IWorkspaceSyncAdapter, TickInput } from '../features/orrnn-editor/orrnnTypes';
+
+export interface UpdateBuiltInIndicatorOptions {
+  visible?: boolean;
+  color?: string;
+  lineWidth?: number;
+  lineStyle?: 'solid' | 'dashed' | 'dotted';
+  styleOverrides?: Record<string, PlotStyleOverride>;
+  visibleTimeframes?: string[];
+}
 
 export interface ChartIndicatorBridge {
   contextId: string;
@@ -16,6 +32,12 @@ export interface ChartIndicatorBridge {
   getTimeframe: () => string;
   getIndicatorManager: () => IndicatorManager;
   getOrrnnHost: () => OrrnnIndicatorHost;
+  updateBuiltInIndicator?: (
+    id: string,
+    parameters: Record<string, unknown>,
+    options?: UpdateBuiltInIndicatorOptions,
+  ) => void;
+  toggleBuiltInIndicator?: (id: string) => void;
   removeBuiltInIndicator?: (id: string) => void;
   clearAllIndicators?: () => void;
 }
@@ -67,6 +89,10 @@ export interface IndicatorConfig {
   parameters: Record<string, unknown>;
   visible: boolean;
   color?: string;
+  lineWidth?: number;
+  lineStyle?: 'solid' | 'dashed' | 'dotted';
+  styleOverrides?: Record<string, PlotStyleOverride>;
+  visibleTimeframes?: string[];
 }
 
 export interface OHLCData {
@@ -207,6 +233,24 @@ export class IndicatorManager {
     this.rx5BaseSeries = null;
   }
 
+  private activeTimeframe = '';
+
+  /** Track current chart timeframe so built-in visibleTimeframes filters work live. */
+  setActiveTimeframe(timeframe: string): void {
+    const normalized = timeframe.trim().toUpperCase();
+    if (this.activeTimeframe === normalized) return;
+    this.activeTimeframe = normalized;
+    this.applyVisibility();
+  }
+
+  private isConfigVisibleOnActiveTimeframe(config?: IndicatorConfig): boolean {
+    if (!config) return false;
+    if (config.visible === false) return false;
+    const tfs = config.visibleTimeframes;
+    if (!tfs || tfs.length === 0 || !this.activeTimeframe) return true;
+    return tfs.some((tf) => tf.trim().toUpperCase() === this.activeTimeframe);
+  }
+
   /** Chart-level visibility gate ("Hide indicators"); stacks with per-indicator visibility. */
   setHidden(hidden: boolean): void {
     if (this.hidden === hidden) return;
@@ -214,11 +258,84 @@ export class IndicatorManager {
     this.applyVisibility();
   }
 
+  private resolveBuiltInSeriesAppearance(
+    config: IndicatorConfig,
+    role: 'main' | 'upper' | 'lower',
+  ): {
+    color: string;
+    lineWidth: 1 | 2 | 3 | 4;
+    lineStyle: ReturnType<typeof toLwcLineStyle>;
+    visible: boolean;
+  } {
+    const plotKey = role === 'main' ? 'plot_0' : role;
+    const ov = config.styleOverrides?.[plotKey];
+    const fallbackColor =
+      role === 'upper'
+        ? (typeof config.parameters.upperColor === 'string' && config.parameters.upperColor
+          ? config.parameters.upperColor
+          : '#E91E63')
+        : role === 'lower'
+          ? (typeof config.parameters.lowerColor === 'string' && config.parameters.lowerColor
+            ? config.parameters.lowerColor
+            : '#E91E63')
+          : (config.color || this.getDefaultColor(config.type));
+    const rawColor = ov?.color ?? fallbackColor;
+    const color = rawColor.startsWith('token:') ? resolveOrrnnColorToken(rawColor) : rawColor;
+    const lineWidth = toLwcLineWidth(ov?.lineWidth ?? config.lineWidth ?? (role === 'main' ? 2 : 1));
+    const lineStyle = toLwcLineStyle(ov?.lineStyle ?? config.lineStyle);
+    const plotVisible = ov ? ov.visible !== false : true;
+    const visible = !this.hidden && this.isConfigVisibleOnActiveTimeframe(config) && plotVisible;
+    return { color, lineWidth, lineStyle, visible };
+  }
+
+  private applySeriesAppearance(id: string, config: IndicatorConfig): void {
+    const mainSeries = this.indicatorSeries.get(id);
+    if (mainSeries) {
+      const style = this.resolveBuiltInSeriesAppearance(config, 'main');
+      mainSeries.applyOptions({
+        color: style.color,
+        lineWidth: style.lineWidth,
+        lineStyle: style.lineStyle,
+        visible: style.visible,
+      });
+    }
+    if (config.type === 'bollinger' || config.type === 'bb') {
+      const upperSeries = this.indicatorSeries.get(`${id}_upper`);
+      if (upperSeries) {
+        const upperStyle = this.resolveBuiltInSeriesAppearance(config, 'upper');
+        upperSeries.applyOptions({
+          color: upperStyle.color,
+          lineWidth: upperStyle.lineWidth,
+          lineStyle: upperStyle.lineStyle,
+          visible: upperStyle.visible,
+        });
+      }
+      const lowerSeries = this.indicatorSeries.get(`${id}_lower`);
+      if (lowerSeries) {
+        const lowerStyle = this.resolveBuiltInSeriesAppearance(config, 'lower');
+        lowerSeries.applyOptions({
+          color: lowerStyle.color,
+          lineWidth: lowerStyle.lineWidth,
+          lineStyle: lowerStyle.lineStyle,
+          visible: lowerStyle.visible,
+        });
+      }
+    }
+  }
+
   private applyVisibility(): void {
     this.indicatorSeries.forEach((series, key) => {
       const baseId = key.replace(/_(upper|lower)$/, '');
+      const role: 'main' | 'upper' | 'lower' = key.endsWith('_upper')
+        ? 'upper'
+        : key.endsWith('_lower')
+          ? 'lower'
+          : 'main';
       const config = this.indicators.get(baseId);
-      series.applyOptions({ visible: !this.hidden && config?.visible !== false });
+      const style = config
+        ? this.resolveBuiltInSeriesAppearance(config, role)
+        : { visible: false };
+      series.applyOptions({ visible: style.visible });
     });
   }
 
@@ -227,7 +344,7 @@ export class IndicatorManager {
     if (this.hidden) return [];
     const values: number[] = [];
     this.indicators.forEach((config, id) => {
-      if (config.visible === false || this.needsSeparateScale(config.type)) return;
+      if (!this.isConfigVisibleOnActiveTimeframe(config) || this.needsSeparateScale(config.type)) return;
       [id, `${id}_upper`, `${id}_lower`].forEach((key) => {
         const value = this.indicatorValues.get(key)?.get(time);
         if (typeof value === 'number' && Number.isFinite(value)) values.push(value);
@@ -277,53 +394,69 @@ export class IndicatorManager {
   addIndicator(config: IndicatorConfig): void {
     if (!this.chart) return;
 
-    this.indicators.set(config.id, config);
+    const normalizedParams = { ...(config.parameters ?? {}) };
+    if (
+      (config.type === 'bollinger' || config.type === 'bb')
+      && normalizedParams.stdDev === undefined
+      && normalizedParams.deviation !== undefined
+    ) {
+      normalizedParams.stdDev = normalizedParams.deviation;
+    }
+    const storedConfig: IndicatorConfig = {
+      ...config,
+      parameters: normalizedParams,
+    };
 
-    if (config.type === 'bollinger' || config.type === 'bb') {
+    this.indicators.set(storedConfig.id, storedConfig);
+
+    if (storedConfig.type === 'bollinger' || storedConfig.type === 'bb') {
       // Create middle (main) series
-      const middleSeries = this.createIndicatorSeries({
-        ...config,
-        name: `${config.name} (Middle)`
-      });
+      const middleSeries = this.createIndicatorSeries(
+        {
+          ...storedConfig,
+          name: `${storedConfig.name} (Middle)`,
+        },
+        'main',
+      );
       if (middleSeries) {
-        this.indicatorSeries.set(config.id, middleSeries);
+        this.indicatorSeries.set(storedConfig.id, middleSeries);
       }
 
       // Create upper series
-      const upperSeries = this.createIndicatorSeries({
-        ...config,
-        id: `${config.id}_upper`,
-        name: `${config.name} (Upper)`,
-        color: typeof config.parameters.upperColor === 'string' && config.parameters.upperColor
-          ? config.parameters.upperColor
-          : '#E91E63'
-      });
+      const upperSeries = this.createIndicatorSeries(
+        {
+          ...storedConfig,
+          id: `${storedConfig.id}_upper`,
+          name: `${storedConfig.name} (Upper)`,
+        },
+        'upper',
+      );
       if (upperSeries) {
-        this.indicatorSeries.set(`${config.id}_upper`, upperSeries);
+        this.indicatorSeries.set(`${storedConfig.id}_upper`, upperSeries);
       }
 
       // Create lower series
-      const lowerSeries = this.createIndicatorSeries({
-        ...config,
-        id: `${config.id}_lower`,
-        name: `${config.name} (Lower)`,
-        color: typeof config.parameters.lowerColor === 'string' && config.parameters.lowerColor
-          ? config.parameters.lowerColor
-          : '#E91E63'
-      });
+      const lowerSeries = this.createIndicatorSeries(
+        {
+          ...storedConfig,
+          id: `${storedConfig.id}_lower`,
+          name: `${storedConfig.name} (Lower)`,
+        },
+        'lower',
+      );
       if (lowerSeries) {
-        this.indicatorSeries.set(`${config.id}_lower`, lowerSeries);
+        this.indicatorSeries.set(`${storedConfig.id}_lower`, lowerSeries);
       }
     } else {
       // Standard single line indicator series
-      const series = this.createIndicatorSeries(config);
+      const series = this.createIndicatorSeries(storedConfig, 'main');
       if (series) {
-        this.indicatorSeries.set(config.id, series);
+        this.indicatorSeries.set(storedConfig.id, series);
       }
     }
 
     // Calculate and display
-    this.calculateIndicator(config.id);
+    this.calculateIndicator(storedConfig.id);
   }
 
   /**
@@ -363,18 +496,64 @@ export class IndicatorManager {
     const config = this.indicators.get(id);
     if (!config) return;
 
-    config.visible = !config.visible;
+    config.visible = config.visible === false;
     this.applyVisibility();
   }
 
   /**
-   * Update indicator parameters
+   * Set explicit visibility on an indicator
    */
-  updateIndicator(id: string, parameters: Record<string, unknown>): void {
+  setIndicatorVisible(id: string, visible: boolean): void {
+    const config = this.indicators.get(id);
+    if (!config) return;
+    config.visible = visible;
+    this.applyVisibility();
+  }
+
+  /**
+   * Update indicator parameters and appearance
+   */
+  updateIndicator(
+    id: string,
+    parameters: Record<string, unknown>,
+    options?: UpdateBuiltInIndicatorOptions,
+  ): void {
     const config = this.indicators.get(id);
     if (!config) return;
 
-    config.parameters = { ...config.parameters, ...parameters };
+    const nextParameters = { ...config.parameters, ...parameters };
+    if (
+      (config.type === 'bollinger' || config.type === 'bb')
+      && nextParameters.stdDev === undefined
+      && nextParameters.deviation !== undefined
+    ) {
+      nextParameters.stdDev = nextParameters.deviation;
+    }
+    config.parameters = nextParameters;
+
+    if (options) {
+      if (options.visible !== undefined) config.visible = options.visible;
+      if (options.color !== undefined) config.color = options.color;
+      if (options.lineWidth !== undefined) config.lineWidth = options.lineWidth;
+      if (options.lineStyle !== undefined) config.lineStyle = options.lineStyle;
+      if (options.styleOverrides !== undefined) {
+        config.styleOverrides = { ...options.styleOverrides };
+        if (options.styleOverrides.plot_0?.color) {
+          config.color = options.styleOverrides.plot_0.color;
+        }
+        if (options.styleOverrides.plot_0?.lineWidth) {
+          config.lineWidth = options.styleOverrides.plot_0.lineWidth;
+        }
+        if (options.styleOverrides.plot_0?.lineStyle) {
+          config.lineStyle = options.styleOverrides.plot_0.lineStyle;
+        }
+      }
+      if (options.visibleTimeframes !== undefined) {
+        config.visibleTimeframes = options.visibleTimeframes.slice();
+      }
+      this.applySeriesAppearance(id, config);
+    }
+
     this.calculateIndicator(id);
   }
 
@@ -392,7 +571,7 @@ export class IndicatorManager {
     const colorOf = (color: unknown): string | undefined =>
       typeof color === 'string' && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(color) ? color : undefined;
     this.indicators.forEach((config, id) => {
-      if (config.visible === false) return;
+      if (!this.isConfigVisibleOnActiveTimeframe(config)) return;
       const series: Array<[string, string, unknown]> = [[id, config.name, config.color]];
       if (config.type === 'bollinger' || config.type === 'bb') {
         series.push(
@@ -411,20 +590,24 @@ export class IndicatorManager {
   /**
    * Create series for indicator
    */
-  private createIndicatorSeries(config: IndicatorConfig): ISeriesApi<SeriesType> | null {
+  private createIndicatorSeries(
+    config: IndicatorConfig,
+    role: 'main' | 'upper' | 'lower' = 'main',
+  ): ISeriesApi<SeriesType> | null {
     if (!this.chart) return null;
 
-    const isCompanion = config.id.endsWith('_upper') || config.id.endsWith('_lower');
+    const style = this.resolveBuiltInSeriesAppearance(config, role);
 
     // Most indicators use line series
     const series = this.chart.addSeries(LineSeries, {
-      color: config.color || this.getDefaultColor(config.type),
-      lineWidth: isCompanion ? 1 : 2, // Thinner lines for Bollinger Band boundaries
+      color: style.color,
+      lineWidth: style.lineWidth,
+      lineStyle: style.lineStyle,
       lastValueVisible: false, // Fix: Hide indicator price labels on Y-axis
       priceLineVisible: false, // Fix: Hide indicator horizontal lines
       title: config.name,
       priceScaleId: this.needsSeparateScale(config.type) ? config.id : 'right',
-      visible: config.visible !== false && !this.hidden
+      visible: style.visible,
     });
 
     return series;
@@ -447,9 +630,13 @@ export class IndicatorManager {
       case 'ma':
       case 'sma': {
         const period = Number(config.parameters.period) || 20;
-        worker.calculateSMA(prices, period, (smaValues) => {
+        const method = String(config.parameters.type ?? 'SMA').trim().toUpperCase();
+        const calcFn = method === 'EMA'
+          ? (cb: (values: number[]) => void) => worker.calculateEMA(prices, period, cb)
+          : (cb: (values: number[]) => void) => worker.calculateSMA(prices, period, cb);
+        calcFn((values) => {
           if (!this.indicators.has(id)) return;
-          const data = smaValues
+          const data = values
             .map((value, index) => ({
               time: currentOHLC[index]?.time,
               value

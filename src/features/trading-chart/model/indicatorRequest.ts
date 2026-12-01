@@ -15,6 +15,16 @@ export interface AddChartIndicatorRequest {
   name: string;
   indicatorType?: string;
   params?: Record<string, unknown>;
+  visible?: boolean;
+  lineWidth?: number;
+  lineStyle?: 'solid' | 'dashed' | 'dotted';
+  styleOverrides?: Record<string, {
+    color: string;
+    lineWidth: number;
+    visible: boolean;
+    lineStyle?: 'solid' | 'dashed' | 'dotted';
+  }>;
+  visibleTimeframes?: string[];
 }
 
 export const getFixedChartPriceRange = (

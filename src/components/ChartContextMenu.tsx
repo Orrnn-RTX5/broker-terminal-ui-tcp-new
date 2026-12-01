@@ -9,6 +9,7 @@ import ReactDOM from 'react-dom';
 import type { ChartType, Timeframe } from '../types/chart';
 import type { PayloadFor } from '../types/commands';
 import type { IndicatorConfig } from '../services/indicatorManager';
+import { formatIndicatorLegendLabel } from '../services/builtinIndicatorMeta';
 import { commandBus } from '../services/commandBus';
 import { resolveDefaultTradeVolume, useSettingsStore } from '../store/useSettingsStore';
 import { useTemplates, useTemplateStore } from '../store/useTemplateStore';
@@ -131,6 +132,12 @@ interface ChartContextMenuProps {
         indicatorType: string;
         params: Record<string, unknown>;
     }) => void;
+    onConfigureAddIndicator?: (indicator: {
+        name: string;
+        indicatorType: string;
+        params: Record<string, unknown>;
+    }) => void;
+    onEditIndicator?: (id: string, type: string) => void;
     onDeleteIndicators: () => void;
     onOpenNewOrder: (draft?: ChartPendingOrderDraft) => void;
     onOpenDOM: () => void;
@@ -529,6 +536,8 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
     onRefresh,
     onOpenZoomControls,
     onAddIndicator,
+    onConfigureAddIndicator,
+    onEditIndicator,
     onDeleteIndicators,
     onOpenNewOrder,
     onOpenDOM,
@@ -655,11 +664,21 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
     };
 
     const handleAddIndicator = (indicator: typeof indicators[number]) => {
-        closeThen(() => onAddIndicator({
-            name: indicator.name,
-            indicatorType: indicator.type,
-            params: indicator.params,
-        }));
+        closeThen(() => {
+            if (onConfigureAddIndicator) {
+                onConfigureAddIndicator({
+                    name: indicator.name,
+                    indicatorType: indicator.type,
+                    params: indicator.params,
+                });
+                return;
+            }
+            onAddIndicator({
+                name: indicator.name,
+                indicatorType: indicator.type,
+                params: indicator.params,
+            });
+        });
     };
 
     const handleSelectDrawingTool = (tool: DrawingToolOption) => {
@@ -947,6 +966,29 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
                 label={tr("Indicator List")}
                 icon={<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="var(--ctx-icon, #8a8a9a)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="1.5" y="2" width="13" height="12" rx="1" /><polyline points="3 11 5 7.5 7.5 9.5 10 5.5 13 7" strokeWidth="1.3" /></svg>}
             >
+                <MenuItem
+                    icon={<Search size={12} strokeWidth={1.6} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
+                    label={tr("Indicators Library...")}
+                    shortcut="Ctrl+I"
+                    onClick={() => closeThen(() => commandBus.dispatch({
+                        type: 'OPEN_INDICATOR_LIST',
+                        payload: { targetContextId, symbol },
+                    }))}
+                />
+                {currentIndicators.length > 0 && onEditIndicator && (
+                    <>
+                        <MenuSeparator />
+                        {currentIndicators.map((ind) => (
+                            <MenuItem
+                                key={ind.id}
+                                icon={<SlidersHorizontal size={12} strokeWidth={1.6} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
+                                label={`${formatIndicatorLegendLabel(ind.name, ind.parameters)} — ${tr('Settings...')}`}
+                                onClick={() => closeThen(() => onEditIndicator(ind.id, ind.type))}
+                            />
+                        ))}
+                    </>
+                )}
+                <MenuSeparator />
                 {indicators.map((ind) => (
                     <MenuItem
                         key={ind.type}

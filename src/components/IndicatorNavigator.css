@@ -450,6 +450,38 @@ html:root .rtx-indicator-details h4 {
   border-color: var(--color-loss);
 }
 
+.rtx-indicator-configure,
+.rtx-indicator-settings {
+  --rtx-type-size: calc(var(--rtx-ui-font-size) - 1px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-shrink: 0;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 4px 7px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 5px;
+  background: var(--bg-quaternary);
+  color: var(--indicator-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.rtx-indicator-configure:hover:not(:disabled),
+.rtx-indicator-settings:hover:not(:disabled) {
+  background: var(--bg-elevated);
+  border-color: var(--color-info, var(--border-tertiary));
+  color: var(--text-primary);
+}
+
+.rtx-indicator-configure:disabled,
+.rtx-indicator-settings:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .rtx-indicator-dialog button:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; }
 .rtx-indicator-empty {
   display: flex;

@@ -13,11 +13,20 @@ import {
   Code2,
   Lock,
   Plus,
+  SlidersHorizontal,
   Star,
   Trash2,
 } from 'lucide-react';
 import { isIndicatorSupported } from '../utils/indicatorSupport';
 import { useDraggableSheet } from '../hooks/useDraggableSheet';
+import { useIndicatorPropertiesEditor } from '../hooks/useIndicatorPropertiesEditor';
+import { IndicatorPropertiesModalHost } from './IndicatorPropertiesModalHost';
+import type { IndicatorPlotStyleOverride } from '../features/orrnn-editor/IndicatorInputsDialog';
+import type { IndicatorScopeMode } from '../features/orrnn-editor/orrnnTypes';
+import {
+  formatIndicatorLegendLabel,
+  resolveBuiltInIndicatorSpec,
+} from '../services/builtinIndicatorMeta';
 import {
   getChartIndicatorBridge,
   subscribeChartIndicatorBridge,
@@ -47,7 +56,10 @@ export interface IndicatorInfo {
   name: string;
   category: string;
   description: string;
-  parameters?: Record<string, string | number>;
+  parameters?: Record<string, unknown>;
+  visible?: boolean;
+  styleOverrides?: Record<string, IndicatorPlotStyleOverride>;
+  visibleTimeframes?: string[];
 }
 
 export interface OrrnnIndicatorAddRequest {
@@ -59,6 +71,12 @@ export interface OrrnnIndicatorAddRequest {
   description: string;
   sourceLoader: () => Promise<string | null>;
   rx5Loader?: () => Promise<Uint8Array | null>;
+  rx5Bytes?: Uint8Array;
+  inputs?: Record<string, number | boolean | string>;
+  visible?: boolean;
+  scopeMode?: IndicatorScopeMode;
+  styleOverrides?: Record<string, IndicatorPlotStyleOverride>;
+  visibleTimeframes?: string[];
 }
 
 interface ActiveChartIndicatorItem {
@@ -66,6 +84,7 @@ interface ActiveChartIndicatorItem {
   name: string;
   kind: 'builtin' | 'orrnn';
   subtitle: string;
+  editable: boolean;
 }
 
 interface IndicatorNavigatorProps {
@@ -75,6 +94,8 @@ interface IndicatorNavigatorProps {
   onAddOrrnnIndicator?: (request: OrrnnIndicatorAddRequest) => Promise<void> | void;
   initialCategory?: string;
   targetContextId?: string;
+  targetSymbol?: string;
+  targetTimeframe?: string;
 }
 
 type LibraryViewState =
@@ -93,7 +114,7 @@ interface RecentIndicatorRecord {
   name: string;
   category: string;
   description: string;
-  parameters?: Record<string, string | number>;
+  parameters?: Record<string, unknown>;
   usedAt: string;
 }
 
@@ -318,16 +339,13 @@ const readActiveChartIndicators = (targetContextId?: string): ActiveChartIndicat
   const builtInItems: ActiveChartIndicatorItem[] = bridge
     .getIndicatorManager()
     .getIndicators()
-    .map((ind) => {
-      const period = ind.parameters?.period;
-      const periodSuffix = typeof period === 'number' || typeof period === 'string' ? ` (${period})` : '';
-      return {
-        id: ind.id,
-        name: ind.name,
-        kind: 'builtin',
-        subtitle: `Built-in · ${String(ind.type).toUpperCase()}${periodSuffix}`,
-      };
-    });
+    .map((ind) => ({
+      id: ind.id,
+      name: ind.name,
+      kind: 'builtin',
+      subtitle: `Built-in · ${formatIndicatorLegendLabel(String(ind.type).toUpperCase(), ind.parameters)}`,
+      editable: Boolean(resolveBuiltInIndicatorSpec(ind.type, ind.name)),
+    }));
 
   const host = bridge.getOrrnnHost?.();
   const orrnnItems: ActiveChartIndicatorItem[] = host
@@ -336,6 +354,7 @@ const readActiveChartIndicators = (targetContextId?: string): ActiveChartIndicat
         name: entry.title,
         kind: 'orrnn',
         subtitle: entry.paneIndex === 0 ? 'Orrnn Script · Overlay' : `Orrnn Script · Pane ${entry.paneIndex}`,
+        editable: true,
       }))
     : [];
 
@@ -352,6 +371,7 @@ const sameActiveIndicatorList = (
     && item.name === b[idx].name
     && item.kind === b[idx].kind
     && item.subtitle === b[idx].subtitle
+    && item.editable === b[idx].editable
   ))
 );
 
@@ -362,6 +382,8 @@ export function IndicatorNavigator({
   onAddOrrnnIndicator,
   initialCategory,
   targetContextId,
+  targetSymbol,
+  targetTimeframe,
 }: IndicatorNavigatorProps) {
   const tr = useUiTranslation();
   const [searchTerm, setSearchTerm] = useState('');
@@ -376,6 +398,11 @@ export function IndicatorNavigator({
   const [activeIndicators, setActiveIndicators] = useState<ActiveChartIndicatorItem[]>(
     () => (isOpen ? readActiveChartIndicators(targetContextId) : []),
   );
+
+  const indicatorPropsEditor = useIndicatorPropertiesEditor({
+    defaultContextId: targetContextId,
+    onError: (msg) => setAttachError(msg),
+  });
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -677,7 +704,7 @@ export function IndicatorNavigator({
       const bridge = getChartIndicatorBridge(targetContextId);
       const host = bridge?.getOrrnnHost?.();
       if (host && typeof host.addOrReplaceIndicator === 'function') {
-        let rx5Bytes = req.rx5Loader ? await req.rx5Loader() : null;
+        let rx5Bytes = req.rx5Bytes ?? (req.rx5Loader ? await req.rx5Loader() : null);
         if (!rx5Bytes || rx5Bytes.byteLength === 0) {
           const source = await req.sourceLoader();
           if (!source) {
@@ -693,14 +720,19 @@ export function IndicatorNavigator({
           }
           rx5Bytes = compiled.rx5Bytes;
         }
-        const targetSymbol = (bridge?.getSymbol?.() || 'EURUSD').trim().toUpperCase() || 'EURUSD';
-        const targetTimeframe = (bridge?.getTimeframe?.() || 'M1').trim() || 'M1';
+        const resolvedSymbol = ((targetSymbol || bridge?.getSymbol?.() || 'EURUSD').trim().toUpperCase() || 'EURUSD');
+        const resolvedTimeframe = ((targetTimeframe || bridge?.getTimeframe?.() || 'M1').trim() || 'M1');
         await host.addOrReplaceIndicator({
-          instanceId: deriveIndicatorInstanceUuid(req.scriptId, targetSymbol),
+          instanceId: deriveIndicatorInstanceUuid(req.scriptId, resolvedSymbol),
           scriptId: req.scriptId,
           rx5Bytes,
-          symbol: targetSymbol,
-          timeframe: targetTimeframe,
+          symbol: resolvedSymbol,
+          timeframe: resolvedTimeframe,
+          ...(req.inputs ? { inputs: req.inputs } : {}),
+          ...(req.visible !== undefined ? { visible: req.visible } : {}),
+          ...(req.scopeMode ? { scopeMode: req.scopeMode } : {}),
+          ...(req.styleOverrides ? { styleOverrides: req.styleOverrides } : {}),
+          ...(req.visibleTimeframes ? { visibleTimeframes: req.visibleTimeframes } : {}),
         });
         recordRecent({
           key: recentKey,
@@ -736,37 +768,94 @@ export function IndicatorNavigator({
     }
   };
 
+  const buildCatalogRequest = (item: BuiltinIndicatorCatalogEntry): OrrnnIndicatorAddRequest => ({
+    kind: 'catalog',
+    id: item.id,
+    scriptId: item.scriptId,
+    name: item.name,
+    category: item.category,
+    description: item.description,
+    rx5Loader: item.hasNativeRx5 ? () => loadBuiltinRx5Bytes(item.id) : undefined,
+    sourceLoader: () => loadBuiltinIndicatorSource(item.id),
+  });
+
+  const buildLocalScriptRequest = (script: LocalOrrnnScriptEntry): OrrnnIndicatorAddRequest => ({
+    kind: 'local',
+    id: script.scriptId,
+    scriptId: script.scriptId,
+    name: script.name,
+    category: 'My Scripts',
+    description: `${script.folder} · ${script.storageKind === 'disk' ? 'Local Disk' : 'Browser Storage'}`,
+    rx5Loader: () => readLocalRx5Bytes(script.folder, script.name),
+    sourceLoader: async () => script.sourceOrrnn ?? null,
+  });
+
   const handleAddCatalogIndicator = (item: BuiltinIndicatorCatalogEntry) => {
     if (item.status === 'blocked_exchange' || (!item.hasNativeRx5 && !item.hasNativeSource)) return;
-    void attachOrrnnRequest(
-      {
-        kind: 'catalog',
-        id: item.id,
-        scriptId: item.scriptId,
-        name: item.name,
-        category: item.category,
-        description: item.description,
-        rx5Loader: item.hasNativeRx5 ? () => loadBuiltinRx5Bytes(item.id) : undefined,
-        sourceLoader: () => loadBuiltinIndicatorSource(item.id),
-      },
-      `catalog:${item.id}`,
-    );
+    void attachOrrnnRequest(buildCatalogRequest(item), `catalog:${item.id}`);
   };
 
   const handleAddLocalScript = (script: LocalOrrnnScriptEntry) => {
-    void attachOrrnnRequest(
-      {
-        kind: 'local',
-        id: script.scriptId,
-        scriptId: script.scriptId,
-        name: script.name,
-        category: 'My Scripts',
-        description: `${script.folder} · ${script.storageKind === 'disk' ? 'Local Disk' : 'Browser Storage'}`,
-        rx5Loader: () => readLocalRx5Bytes(script.folder, script.name),
-        sourceLoader: async () => script.sourceOrrnn ?? null,
+    void attachOrrnnRequest(buildLocalScriptRequest(script), `local:${script.scriptId}`);
+  };
+
+  const handleConfigureQuickIndicator = (
+    category: string,
+    indicator: Omit<IndicatorInfo, 'category'>,
+  ) => {
+    const createdId = createIndicatorInstanceId(indicator.id);
+    indicatorPropsEditor.openAttachBuiltIn({
+      id: createdId,
+      name: indicator.name,
+      indicatorType: indicator.id,
+      category,
+      parameters: indicator.parameters,
+      targetContextId,
+      symbol: targetSymbol,
+      onSubmitOverride: (payload) => {
+        recordRecent({
+          key: `quick:${indicator.id}`,
+          source: 'quick',
+          id: indicator.id,
+          name: indicator.name,
+          category,
+          description: indicator.description,
+          parameters: payload.inputs as Record<string, string | number>,
+        });
+        onAddIndicator({
+          id: createdId,
+          name: indicator.name,
+          category,
+          description: indicator.description,
+          parameters: payload.inputs,
+          visible: payload.visible,
+          styleOverrides: payload.styleOverrides,
+          visibleTimeframes: payload.visibleTimeframes,
+        });
       },
-      `local:${script.scriptId}`,
-    );
+    });
+  };
+
+  const handleConfigureOrrnnRequest = (req: OrrnnIndicatorAddRequest, recentKey: string) => {
+    void indicatorPropsEditor.openAttachOrrnn({
+      ...req,
+      targetContextId,
+      symbol: targetSymbol,
+      timeframe: targetTimeframe,
+      onSubmitOverride: async (payload) => {
+        await attachOrrnnRequest(
+          {
+            ...req,
+            inputs: payload.inputs,
+            visible: payload.visible,
+            scopeMode: payload.scopeMode,
+            styleOverrides: payload.styleOverrides,
+            visibleTimeframes: payload.visibleTimeframes,
+          },
+          recentKey,
+        );
+      },
+    });
   };
 
   const renderQuickRow = (
@@ -775,6 +864,7 @@ export function IndicatorNavigator({
     allowFavoriteButton: boolean,
   ) => {
     const supported = isIndicatorSupported(indicator.id);
+    const configurable = supported && Boolean(resolveBuiltInIndicatorSpec(indicator.id, indicator.name));
     const favKey = `quick:${indicator.id}`;
     const isFav = favoriteSet.has(favKey);
 
@@ -809,6 +899,20 @@ export function IndicatorNavigator({
               className="rtx-indicator-fav"
             >
               <Star size={14} fill={isFav ? 'currentColor' : 'none'} aria-hidden="true" />
+            </button>
+          )}
+          {configurable && (
+            <button
+              type="button"
+              aria-label={`Configure ${indicator.name}`}
+              title={tr('Configure inputs & style before adding')}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleConfigureQuickIndicator(category, indicator);
+              }}
+              className="rtx-indicator-configure"
+            >
+              <SlidersHorizontal size={14} aria-hidden="true" />
             </button>
           )}
           <button
@@ -888,6 +992,21 @@ export function IndicatorNavigator({
           >
             <Star size={14} fill={isFav ? 'currentColor' : 'none'} aria-hidden="true" />
           </button>
+          {isInteractive && (
+            <button
+              type="button"
+              aria-label={`Configure ${item.name}`}
+              title={tr('Configure inputs & style before adding')}
+              disabled={isAttaching || indicatorPropsEditor.loadingKey === item.id}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleConfigureOrrnnRequest(buildCatalogRequest(item), favKey);
+              }}
+              className="rtx-indicator-configure"
+            >
+              <SlidersHorizontal size={14} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             onClick={(e) => {
@@ -954,6 +1073,21 @@ export function IndicatorNavigator({
           >
             <Star size={14} fill={isFav ? 'currentColor' : 'none'} aria-hidden="true" />
           </button>
+          {canAttach && (
+            <button
+              type="button"
+              aria-label={`Configure ${script.name}`}
+              title={tr('Configure inputs & style before adding')}
+              disabled={isAttaching || indicatorPropsEditor.loadingKey === script.scriptId}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleConfigureOrrnnRequest(buildLocalScriptRequest(script), favKey);
+              }}
+              className="rtx-indicator-configure"
+            >
+              <SlidersHorizontal size={14} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             disabled={!canAttach || isAttaching}
@@ -1016,7 +1150,7 @@ export function IndicatorNavigator({
         aria-modal="true"
         aria-labelledby={titleId}
         onKeyDown={(event) => {
-          if (event.key === 'Escape') {
+          if (event.key === 'Escape' && !indicatorPropsEditor.modalState) {
             event.preventDefault();
             event.stopPropagation();
             onClose();
@@ -1222,6 +1356,16 @@ export function IndicatorNavigator({
                     <div
                       key={`${item.kind}-${item.id}`}
                       aria-disabled="false"
+                      onDoubleClick={() => {
+                        if (item.editable) {
+                          indicatorPropsEditor.openEditIndicator(
+                            item.kind,
+                            item.id,
+                            targetContextId,
+                            refreshActiveIndicators,
+                          );
+                        }
+                      }}
                       className="rtx-indicator-row"
                     >
                       <div className="rtx-indicator-details">
@@ -1230,18 +1374,40 @@ export function IndicatorNavigator({
                           {item.subtitle}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleRemoveActive(item);
-                        }}
-                        aria-label={`${tr('Remove')} ${item.name}`}
-                        className="rtx-indicator-remove"
-                      >
-                        <Trash2 size={13} aria-hidden="true" />
-                        {tr('Remove')}
-                      </button>
+                      <div className="rtx-indicator-row-actions">
+                        {item.editable && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              indicatorPropsEditor.openEditIndicator(
+                                item.kind,
+                                item.id,
+                                targetContextId,
+                                refreshActiveIndicators,
+                              );
+                            }}
+                            aria-label={`${tr('Settings')} ${item.name}`}
+                            title={tr('Inputs & Settings')}
+                            className="rtx-indicator-settings"
+                          >
+                            <SlidersHorizontal size={13} aria-hidden="true" />
+                            <span>{tr('Settings')}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRemoveActive(item);
+                          }}
+                          aria-label={`${tr('Remove')} ${item.name}`}
+                          className="rtx-indicator-remove"
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                          {tr('Remove')}
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1384,6 +1550,11 @@ export function IndicatorNavigator({
           </div>
         </div>
       </div>
+      <IndicatorPropertiesModalHost
+        modalState={indicatorPropsEditor.modalState}
+        onApply={indicatorPropsEditor.applyProperties}
+        onClose={indicatorPropsEditor.closeProperties}
+      />
     </div>
   );
 }

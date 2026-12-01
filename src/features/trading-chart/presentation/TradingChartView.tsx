@@ -12,6 +12,7 @@ import { ChartTemplateDialog } from '../../../components/ChartTemplateDialog';
 import { ChartBackgroundImageDialog } from '../../../components/dialogs/ChartBackgroundImageDialog';
 import { DrawingContextMenu } from '../../../components/DrawingContextMenu';
 import { OneClickTrading } from '../../../components/OneClickTrading';
+import { ChartIndicatorLegend } from './ChartIndicatorLegend';
 import { commandBus } from '../../../services/commandBus';
 import { drawingManager } from '../../../services/drawingManager';
 import type { IndicatorConfig } from '../../../services/indicatorManager';
@@ -150,6 +151,15 @@ interface TradingChartViewProps {
   replayPanelId?: string;
   isReplayActiveOnPanel?: boolean;
   getCandlesForSelection?: () => readonly Candle[];
+  chartIndicatorsHidden?: boolean;
+  onConfigureAddIndicator?: (indicator: {
+    name: string;
+    indicatorType: string;
+    params: Record<string, unknown>;
+  }) => void;
+  onEditActiveIndicator?: (id: string, type: string) => void;
+  onToggleActiveIndicator?: (id: string, type: string) => void;
+  onRemoveActiveIndicator?: (id: string, type: string) => void;
 }
 
 export const TradingChartView = (props: TradingChartViewProps) => {
@@ -175,6 +185,11 @@ export const TradingChartView = (props: TradingChartViewProps) => {
     toggleOneClickTrading, tradeAllowed, tr, useEnterpriseLightChartPalette, vertLineRef,
     volumeStep, chartRef, seriesRef, replayPanelId, isReplayActiveOnPanel = false,
     getCandlesForSelection,
+    chartIndicatorsHidden = false,
+    onConfigureAddIndicator,
+    onEditActiveIndicator,
+    onToggleActiveIndicator,
+    onRemoveActiveIndicator,
   } = props;
 
   const [zoomControlsOpen, setZoomControlsOpen] = useState(false);
@@ -515,6 +530,22 @@ return (
         );
       })()}
 
+      <ChartIndicatorLegend
+        indicators={currentIndicators}
+        hasTopHud={Boolean(chartSettings.showQuickTradingButtons || chartSettings.showTicker || chartSettings.showOHLC)}
+        hasOneClickPanel={Boolean(
+          chartSettings.showQuickTradingButtons &&
+          showOneClick &&
+          !(isReplayActiveOnPanel && isReplayTradingEnabled()),
+        )}
+        indicatorsHidden={chartIndicatorsHidden}
+        isAdvancedUntitledLight={isAdvancedUntitledLight}
+        tr={tr}
+        onEditIndicator={onEditActiveIndicator}
+        onToggleIndicator={onToggleActiveIndicator}
+        onRemoveIndicator={onRemoveActiveIndicator}
+      />
+
       {/*
         Chart Container - must have explicit dimensions for lightweight-charts.
         Its native grid is painted below candles/series; never add a DOM grid
@@ -812,6 +843,8 @@ return (
         onRefresh={handleCtxRefresh}
         onOpenZoomControls={() => setZoomControlsOpen(true)}
         onAddIndicator={addLocalIndicator}
+        onConfigureAddIndicator={onConfigureAddIndicator}
+        onEditIndicator={onEditActiveIndicator}
         onDeleteIndicators={handleCtxDeleteIndicators}
         onOpenNewOrder={handleCtxOpenNewOrder}
         onOpenDOM={handleCtxOpenDOM}
