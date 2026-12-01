@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BottomDock } from './BottomDock';
-import { createLiveAccountMetrics } from '../hooks/useLiveAccountMetrics';
+import { useLiveAccountMetrics } from '../hooks/useLiveAccountMetrics';
 import { formatPrice } from '../utils/symbolUtils';
 import { useAppStore, type Account } from '../store/useAppStore';
 import type { ToolboxTradePosition } from '../hooks/useToolboxTradeData';
@@ -30,7 +30,7 @@ const trade = vi.hoisted(() => ({
 vi.mock('../hooks/useToolboxTradeData', () => ({ useToolboxTradeData: () => trade }));
 vi.mock('../hooks/useLiveAccountMetrics', async importOriginal => {
   const actual = await importOriginal<typeof import('../hooks/useLiveAccountMetrics')>();
-  return { ...actual, createLiveAccountMetrics: vi.fn(actual.createLiveAccountMetrics) };
+  return { ...actual, useLiveAccountMetrics: vi.fn(actual.useLiveAccountMetrics) };
 });
 vi.mock('../utils/symbolUtils', async importOriginal => {
   const actual = await importOriginal<typeof import('../utils/symbolUtils')>();
@@ -63,14 +63,14 @@ describe('Trade rendering latency', () => {
     vi.useRealTimers();
     vi.clearAllMocks();
     localStorage.clear();
-    useAppStore.setState({ account: null, ticks: {} });
+    useAppStore.setState({ ticks: {} });
   });
 
   it('does not rerender every trade row for transport timestamps and connection status alone', () => {
     const props = { height: 300, onClosePosition: vi.fn(), onModifyPosition: vi.fn() };
     const { rerender } = render(<BottomDock {...props} />);
     expect(screen.getByText('71')).toBeInTheDocument();
-    vi.mocked(createLiveAccountMetrics).mockClear();
+    vi.mocked(useLiveAccountMetrics).mockClear();
 
     for (let update = 1; update <= 20; update += 1) {
       trade.lastRestAt = update;
@@ -79,7 +79,7 @@ describe('Trade rendering latency', () => {
       rerender(<BottomDock {...props} />);
     }
 
-    expect(createLiveAccountMetrics).not.toHaveBeenCalled();
+    expect(useLiveAccountMetrics).not.toHaveBeenCalled();
     expect(screen.getByText('71')).toBeInTheDocument();
   });
 
@@ -116,7 +116,7 @@ describe('Trade rendering latency', () => {
         unrealizedPL: update, marginLevel: 5000, currency: 'USD', leverage: 100,
         publicationToken: `publication-${update}`,
       };
-      act(() => useAppStore.setState({ account: trade.account }));
+      rerender(<BottomDock {...props} />);
     }
 
     expect(container.querySelector('.rtx-trade-footer')).toHaveAttribute('data-metrics-publication-token', 'publication-20');

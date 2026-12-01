@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { sortMarketWatchSymbols } from './marketWatchView';
 
-type Row = { dailyChange: number; volume: number; dailyChangePrice: number };
+type Row = { dailyChange?: unknown; volume?: unknown; dailyChangePrice?: unknown };
 
 // Verbatim copy of the pre-optimisation comparator (per-comparison resolution).
 const readSortableNumber = (value: unknown): number | null => {
@@ -42,8 +42,7 @@ describe('sortMarketWatchSymbols numeric modes keep the legacy order', () => {
       const symbols = Array.from({ length: size }, () => `S${Math.floor(rnd() * 45)}`); // duplicates likely
       const table = new Map<string, Row>();
       symbols.forEach((symbol) => {
-        // oddValues holds deliberately malformed inputs (NaN, strings, null) that the sort must still handle.
-        const pick = (): number => (rnd() < 0.5 ? (oddValues[Math.floor(rnd() * oddValues.length)] as number) : Math.floor(rnd() * 7) - 3);
+        const pick = () => (rnd() < 0.5 ? oddValues[Math.floor(rnd() * oddValues.length)] : Math.floor(rnd() * 7) - 3);
         if (rnd() < 0.15) return; // no tick at all
         table.set(symbol, { dailyChange: pick(), volume: pick(), dailyChangePrice: pick() });
       });

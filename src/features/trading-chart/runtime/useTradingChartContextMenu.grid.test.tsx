@@ -33,6 +33,7 @@ const renderController = (
     refreshCurrentIndicators: noop,
     resetViewportOnRefresh: overrides?.resetViewportOnRefresh,
     setCtxAutoScroll: noop,
+    setCtxChartShift: noop,
     setCtxMenu: noop,
     setCtxShowTradeHistory: noop,
     setCtxShowTradeHistoryLine: noop,

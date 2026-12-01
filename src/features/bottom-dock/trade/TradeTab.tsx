@@ -4,7 +4,7 @@ import { applyLiveQuoteToPosition, getLivePositionProfit } from '../../../servic
 import { getPositionAggregatesForArray } from '../../../services/livePositionAggregates';
 import { RetainedLazyFeature } from '../../../startup/RetainedLazyFeature';
 import { translateUi, useUiTranslation } from '../../../hooks/useUiTranslation';
-import { selectAccountForDisplay, useAppStore, type Account } from '../../../store/useAppStore';
+import { useAppStore, type Account } from '../../../store/useAppStore';
 import { useChartSettingsStore } from '../../../store/useChartSettingsStore';
 import type { ToolboxTradePosition } from '../../../hooks/useToolboxTradeData';
 import { ContextMenu, type ContextMenuItemConfig } from '../../../components/ui/ContextMenu';
@@ -13,7 +13,7 @@ import { resolveSymbolPriceDigits } from '../../../components/market-watch/marke
 import { formatPrice } from '../../../utils/symbolUtils';
 import { rememberTradeHistoryPositionLevels } from '../../../utils/tradeHistoryLevelCache';
 import {
-  resolveAccountDisplay,
+  resolveTradeAccountMetrics,
   resolveTradeProfit,
 } from '../../../components/BottomDock.trade';
 import { onCommittedBrokerAccountSessionScopeChange } from '../../../services/brokerSession';
@@ -71,7 +71,6 @@ import {
   type TradeSortColumn,
   type TradeSortState,
   type TradeVolumeMode,
-  isFooterCreditShown,
 } from './tradeTabModel';
 
 const ModifyPositionDialog = lazy(() => import('../../../components/ModifyPositionDialog').then(module => ({ default: module.ModifyPositionDialog })));
@@ -87,7 +86,6 @@ type TradeTabProps = {
   positions: ToolboxTradePosition[];
   pendingPositions?: ToolboxTradePosition[];
   account: Account | null;
-  storeBackedAccount?: boolean;
   onClosePosition: ClosePositionAction;
   onModifyPosition: ModifyPositionAction;
   onCancelOrder?: CancelOrderAction;
@@ -107,8 +105,7 @@ const zeroSnapshot = () => 0;
 export const TradeTab = memo(function TradeTab({
     positions,
     pendingPositions = EMPTY_PENDING_POSITIONS,
-    account: rawAccount,
-    storeBackedAccount,
+    account,
     onClosePosition,
     onCancelOrder,
     onCancelBulkOrders,
@@ -119,8 +116,6 @@ export const TradeTab = memo(function TradeTab({
     error,
 }: TradeTabProps) {
     const tr = useUiTranslation();
-    const displayOverride = useAppStore(state => storeBackedAccount ? state.accountDisplayOverride : null);
-    const account = displayOverride ?? rawAccount;
     const accountId = useAppStore(s => s.accountId);
     const [modifyPositionContext, setModifyPositionContext] = useState<ModifyPositionContext | null>(null);
     const modifyPosition = modifyPositionContext?.position ?? null;
@@ -337,32 +332,25 @@ export const TradeTab = memo(function TradeTab({
 
     const totalSwap = activeAgg.totalSwap;
     const totalCommission = activeAgg.totalCommission;
-    const accountCredit = resolveAccountDisplay(account).credit;
+    const [metricsNow, setMetricsNow] = useState(Date.now);
     useEffect(() => {
-        let frame = 0;
+        const timer = window.setInterval(() => setMetricsNow(Date.now()), 1000);
+        return () => window.clearInterval(timer);
+    }, []);
+    const baseAccountResolution = useMemo(() => resolveTradeAccountMetrics(account, metricsNow), [account, metricsNow]);
+    const accountCredit = baseAccountResolution.credit;
+    useEffect(() => {
+        if (!account?.publicationToken) return;
         let nextFrame = 0;
-        const cancel = () => { window.cancelAnimationFrame(frame); window.cancelAnimationFrame(nextFrame); };
-        const mark = (token: string | undefined) => {
-            cancel();
-            if (!token) return;
-            frame = window.requestAnimationFrame(() => {
-                nextFrame = window.requestAnimationFrame(() => {
-                    window.dispatchEvent(new CustomEvent('rtx:account-metrics-rendered', {
-                        detail: { publication_token: token, rendered_at: performance.now() },
-                    }));
-                });
+        const frame = window.requestAnimationFrame(() => {
+            nextFrame = window.requestAnimationFrame(() => {
+                window.dispatchEvent(new CustomEvent('rtx:account-metrics-rendered', {
+                    detail: { publication_token: account.publicationToken, rendered_at: performance.now() },
+                }));
             });
-        };
-        mark(storeBackedAccount ? selectAccountForDisplay(useAppStore.getState())?.publicationToken : account?.publicationToken);
-        const unsubscribe = storeBackedAccount ? useAppStore.subscribe((next, previous) => {
-            const token = selectAccountForDisplay(next)?.publicationToken;
-            if (token !== selectAccountForDisplay(previous)?.publicationToken) mark(token);
-        }) : undefined;
-        return () => {
-            unsubscribe?.();
-            cancel();
-        };
-    }, [account?.publicationToken, account?.metricsScope, storeBackedAccount]);
+        });
+        return () => { window.cancelAnimationFrame(frame); window.cancelAnimationFrame(nextFrame); };
+    }, [account?.publicationToken, account?.metricsScope]);
 
     const formatMarginLevel = useCallback((value: number | null) => {
         if (value === null) return METRIC_UNAVAILABLE;
@@ -474,7 +462,7 @@ export const TradeTab = memo(function TradeTab({
     const visibleFooterMetrics = useMemo(
         () => TRADE_FOOTER_METRIC_DEFS.filter(metric => (
             isFooterMetricVisible(metric.key)
-            && (metric.key !== 'credit' || isFooterCreditShown(accountCredit))
+            && (metric.key !== 'credit' || accountCredit !== 0)
         )),
         [accountCredit, isFooterMetricVisible]
     );
@@ -1097,11 +1085,11 @@ ${rows}
             ) : (
             <TradeTable
                 account={account}
-                storeBackedAccount={storeBackedAccount}
                 columnWidths={columnWidths}
                 displayedLivePositions={displayedLivePositions}
                 metricsPositions={positions}
                 tradeOverrides={tradeOverrides}
+                metricsNow={metricsNow}
                 totalSwap={totalSwap}
                 totalCommission={totalCommission}
                 openCount={activeCount}

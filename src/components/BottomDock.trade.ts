@@ -5,9 +5,6 @@ import {
   accountMetricAvailable,
   accountMetricNumber,
   type AccountMetric,
-  HELD_ACCOUNT_FIELDS,
-  HELD_FIELD_BIT,
-  type HeldAccountMetrics,
 } from '../services/accountMetrics';
 import type { Account } from '../store/useAppStore';
 
@@ -86,14 +83,6 @@ export interface TradeAccountMetricInput {
   metricUpdatedAt?: Account['metricUpdatedAt'];
   // Set by the metrics normalizer when the backend said margin cannot be valued (available:false).
   metricsMarginUnavailable?: boolean;
-  // The server's last valid figures per field (written by the normalizer). Read by applyHeldAccountDisplay only.
-  heldMetrics?: HeldAccountMetrics;
-  metricsCarriedFields?: number;
-  metricsUnavailableFields?: number;
-  currency?: string;
-  currencyConfirmed?: boolean;
-  currencyDigits?: number;
-  metricsQuoteSequence?: number;
 }
 
 /**
@@ -101,7 +90,7 @@ export interface TradeAccountMetricInput {
  * `unavailable` — the backend did not send the value. The terminal does NOT substitute a
  * locally computed number; callers must render an explicit "no value" placeholder.
  */
-export type TradeAccountMetricSource = 'backend' | 'live' | 'unavailable';
+export type TradeAccountMetricSource = 'backend' | 'unavailable';
 
 export interface TradeAccountMetricResolution {
   balance: number | null;
@@ -125,16 +114,10 @@ export interface TradeAccountMetricResolution {
   warnings: string[];
   /** True when the backend said margin cannot be valued; position margin must not stand in for it. */
   marginUnavailable?: boolean;
-  envelopeStale?: boolean;
-  staleFields?: number;
-  unavailableFields?: number;
 }
 
 /** Decode a backend number/Money.amount without deriving or rounding its value. */
 export const toBackendFinancialNumber = (value: unknown): number | null => readBackendNumber(value) ?? null;
-
-// Module scope: no per-call allocation on the account paths.
-const HELD_METRICS_STATUSES: ReadonlySet<string> = new Set(['stale', 'unavailable', 'invalid']);
 
 const toFiniteNumber = (value: unknown, fallback = 0): number => {
   const numeric = Number(value);
@@ -161,8 +144,10 @@ export const readBackendPositionMargin = (position: TradeProfitInput): number | 
 /**
  * Account metrics are BACKEND-AUTHORITATIVE.
  *
- * Resolve the published figures. The dock may project equity and its dependent metrics
- * between verified quote batches. Order checks and account frames use the published figures.
+ * Equity, free margin and margin level are displayed exactly as the trading backend reports
+ * them. The terminal never recomputes them, never compares them against a locally derived
+ * figure, and never substitutes its own number when the two disagree — the backend owns the
+ * swap/commission/conversion rules that a browser cannot reproduce faithfully.
  *
  * When the backend omits a metric it is reported as `null` / `'unavailable'` so the UI can
  * render an explicit placeholder instead of a misleading zero.
@@ -172,7 +157,7 @@ export const readBackendPositionMargin = (position: TradeProfitInput): number | 
  * stale/unavailable/invalid (`metricsStatus`). Age alone does not hide a value: the backend
  * only republishes account metrics when something changes, so a quiet account (for example
  * one with no open positions) keeps its last published figures, as MT5 does. Open-position
- * figures may be projected by the dock between publications. Session changes clear the account.
+ * figures stay live through applyLivePositionProfit. Session changes clear the account.
  */
 export const resolveTradeAccountMetrics = (
   account: TradeAccountMetricInput | null | undefined,
@@ -200,10 +185,8 @@ export const resolveTradeAccountMetrics = (
   const balance = read('balance', account?.balance, account?.hasBackendBalance);
   const credit = read('credit', account?.credit ?? account?.bonus, account?.hasBackendCredit);
   const equity = read('equity', account?.equity, account?.hasBackendEquity);
-  // Margin, free margin and margin level are read through the freshness gate, so a stale, invalid or
-  // unavailable envelope reads them as unavailable here. The footer holds the server's last valid figures
-  // beside them (applyHeldAccountDisplay). A figure the backend never supplied is unavailable, and no local
-  // figure ever stands in for it. A negative used margin is not a reportable requirement.
+  // A negative used margin is not a reportable requirement: report it unavailable
+  // rather than manufacturing a zero or showing a nonsensical negative.
   const marginSupplied = account?.metricsMarginUnavailable === true ? false : account?.hasBackendMargin;
   const rawMargin = read('margin', account?.margin, marginSupplied);
   const margin = rawMargin !== null && rawMargin >= 0 ? rawMargin : null;
@@ -212,14 +195,11 @@ export const resolveTradeAccountMetrics = (
     account?.freeMargin ?? account?.free_margin ?? account?.margin_free ?? account?.margin_available,
     account?.metricsMarginUnavailable === true ? false : account?.hasBackendFreeMargin,
   );
-  // MT5 shows no margin level without margin: a 0 margin, or a server level sent with it, is unavailable.
-  const serverMarginLevel = read(
+  const marginLevel = read(
     'marginLevel',
     account?.marginLevel ?? account?.margin_level,
     account?.metricsMarginUnavailable === true ? false : account?.hasBackendMarginLevel,
   );
-  // A margin of 0 has no margin level. An unsupplied margin leaves the server's level as reported.
-  const marginLevel = margin !== null && margin <= 0 ? null : serverMarginLevel;
   const unrealizedPL = read(
     'unrealizedPL',
     account?.unrealizedPL ?? account?.floating_pnl ?? account?.floating ?? account?.profit ?? account?.unrealized_pl,
@@ -254,76 +234,131 @@ export const resolveTradeAccountMetrics = (
   };
 };
 
-/** Resolve the displayed server figures independently of the values used by order validation. */
-export const applyHeldAccountDisplay = (
+/**
+ * Keeps equity, free margin, margin level and floating P/L moving with the live
+ * position stream between backend account snapshots.
+ *
+ * The backend streams per-position profit far more often than it publishes account
+ * metrics. Its position `profit` excludes swap, and the backend debits the entry
+ * commission from balance when the position opens. So the live floating P/L is the
+ * sum of each open position's profit + swap (never commission, which would count it
+ * twice), and equity = balance + credit + floating P/L. Balance,
+ * credit and margin stay exactly as the backend reports them. Metrics the backend
+ * did not supply stay unavailable, and nothing is derived while any open position
+ * is missing its backend profit.
+ */
+export const applyLivePositionProfit = (
   metrics: TradeAccountMetricResolution,
-  account: TradeAccountMetricInput | null | undefined,
+  positions: readonly TradeProfitInput[],
 ): TradeAccountMetricResolution => {
-  const envelopeStale = account?.metricsMarginUnavailable !== true && HELD_METRICS_STATUSES.has(account?.metricsStatus ?? '');
-  const marginUnavailable = account?.metricsMarginUnavailable === true;
-  const held = account?.heldMetrics;
-  const unavailableFields = account?.metricsUnavailableFields;
-  if (!envelopeStale && !marginUnavailable && !held && !unavailableFields) return metrics;
-
-  const display = { ...metrics, envelopeStale, staleFields: 0, unavailableFields };
-  for (const field of HELD_ACCOUNT_FIELDS) {
-    const carried = ((account?.metricsCarriedFields ?? 0) & HELD_FIELD_BIT[field]) !== 0;
-    const stale = envelopeStale
-      || (marginUnavailable && (field === 'margin' || field === 'freeMargin' || field === 'marginLevel'))
-      || (!carried && metrics[field] === null && held?.[field] !== undefined
-        && (field !== 'marginLevel' || metrics.margin !== 0));
-    if (stale) {
-      display[field] = held?.[field] ?? null;
-      display.staleFields |= HELD_FIELD_BIT[field];
-    } else if (carried && metrics[field] === null) {
-      display[field] = held?.[field] ?? null;
-    }
+  // The visible position snapshot can reach zero before the backend republishes
+  // account metrics after Close All. Do not retain that stale pre-close +/- P/L.
+  // Preserve an unavailable metric as unavailable instead of inventing a zero.
+  if (positions.length === 0) {
+    return metrics.floatingPnL === null
+      ? metrics
+      : { ...metrics, floatingPnL: 0, unrealizedPL: 0 };
   }
-  if (display.margin === 0) display.marginLevel = null;
-  display.equitySource = display.equity === null ? 'unavailable' : 'backend';
-  display.freeMarginSource = display.freeMargin === null ? 'unavailable' : 'backend';
-  display.marginLevelSource = display.marginLevel === null ? 'unavailable' : 'backend';
-  display.warnings = metrics.warnings.filter((warning) => !(
-    (warning === 'missing_backend_equity' && display.equity !== null)
-    || (warning === 'missing_backend_free_margin' && display.freeMargin !== null)
-    || (warning === 'missing_backend_margin_level' && display.marginLevel !== null)
-  ));
-  display.floatingPnL = display.unrealizedPL;
-  return display;
+
+  let positionsMargin: number | null = 0;
+  for (const position of positions) {
+    const positionMargin = readBackendPositionMargin(position);
+    if (positionMargin === null) {
+      positionsMargin = null;
+      break;
+    }
+    positionsMargin += positionMargin;
+  }
+  if (positionsMargin !== null && !Number.isFinite(positionsMargin)) {
+    positionsMargin = null;
+  }
+  // Position margin must not stand in for an account margin the backend could not value.
+  if (metrics.marginUnavailable) positionsMargin = null;
+
+  const margin = metrics.margin !== null && metrics.margin > 0
+    ? metrics.margin
+    : positionsMargin !== null && positionsMargin > 0
+      ? positionsMargin
+      : (metrics.margin ?? positionsMargin);
+
+  if (metrics.balance === null) {
+    return margin !== metrics.margin ? { ...metrics, margin } : metrics;
+  }
+
+  let floatingPnL = 0;
+  let allProfitsAvailable = true;
+  for (const position of positions) {
+    const profit = resolveTradeProfit(position).value;
+    if (profit === null) {
+      allProfitsAvailable = false;
+      break;
+    }
+    floatingPnL += profit + toFiniteNumber(position.swap ?? position.storage);
+  }
+  if (!allProfitsAvailable || !Number.isFinite(floatingPnL)) {
+    if (positionsMargin === null) return metrics;
+    const equity = metrics.equity;
+    const freeMargin = equity === null || margin === null ? metrics.freeMargin : equity - margin;
+    const marginLevel = equity === null || margin === null
+      ? metrics.marginLevel
+      : margin <= 0
+        ? (metrics.marginLevel !== null && metrics.marginLevel > 0 ? metrics.marginLevel : null)
+        : (equity / margin) * 100;
+    return {
+      ...metrics,
+      margin,
+      freeMargin,
+      marginLevel,
+      freeMarginSource: freeMargin === null ? 'unavailable' : 'backend',
+      marginLevelSource: marginLevel === null ? 'unavailable' : 'backend',
+      warnings: metrics.warnings.filter((warning) => (
+        (freeMargin === null || warning !== 'missing_backend_free_margin')
+        && (marginLevel === null || warning !== 'missing_backend_margin_level')
+      )),
+    };
+  }
+
+  const liveEquity = metrics.balance + (metrics.credit ?? 0) + floatingPnL;
+  const hasBackendPositionTotals = positionsMargin !== null;
+  const equity = metrics.equity === null && !hasBackendPositionTotals ? null : liveEquity;
+  const freeMargin = (metrics.freeMargin === null && !hasBackendPositionTotals) || margin === null
+    ? metrics.freeMargin
+    : liveEquity - margin;
+  const marginLevel = (metrics.marginLevel === null && !hasBackendPositionTotals) || margin === null
+    ? metrics.marginLevel
+    : margin <= 0
+      ? (metrics.marginLevel !== null && metrics.marginLevel > 0 ? metrics.marginLevel : null)
+      : (liveEquity / margin) * 100;
+  const livePnL = metrics.floatingPnL === null && !hasBackendPositionTotals ? null : floatingPnL;
+  const equitySource: TradeAccountMetricSource = equity === null ? 'unavailable' : 'backend';
+  const freeMarginSource: TradeAccountMetricSource = freeMargin === null ? 'unavailable' : 'backend';
+  const marginLevelSource: TradeAccountMetricSource = marginLevel === null ? 'unavailable' : 'backend';
+  const warnings = hasBackendPositionTotals
+    ? metrics.warnings.filter((warning) => (
+      (equity === null || warning !== 'missing_backend_equity')
+      && (freeMargin === null || warning !== 'missing_backend_free_margin')
+      && (marginLevel === null || warning !== 'missing_backend_margin_level')
+    ))
+    : metrics.warnings;
+  return {
+    ...metrics,
+    margin,
+    equity,
+    freeMargin,
+    marginLevel,
+    floatingPnL: livePnL,
+    unrealizedPL: livePnL,
+    equitySource,
+    freeMarginSource,
+    marginLevelSource,
+    warnings,
+  };
 };
 
-export const isAccountMetricUnavailable = (
-  metrics: TradeAccountMetricResolution, field: keyof HeldAccountMetrics,
-): boolean => ((metrics.unavailableFields ?? 0) & HELD_FIELD_BIT[field]) !== 0;
-
-export const isAccountMetricStale = (
-  metrics: TradeAccountMetricResolution, field: keyof HeldAccountMetrics,
-): boolean => ((metrics.staleFields ?? 0) & HELD_FIELD_BIT[field]) !== 0;
-
-const accountDisplayCache = new WeakMap<TradeAccountMetricInput, TradeAccountMetricResolution>();
-const emptyAccountDisplay = resolveTradeAccountMetrics(null);
-
-export function resolveAccountDisplay(account: TradeAccountMetricInput | null | undefined): TradeAccountMetricResolution {
-  if (!account) return emptyAccountDisplay;
-  const cached = accountDisplayCache.get(account);
-  if (cached) return cached;
-  const display = applyHeldAccountDisplay(resolveTradeAccountMetrics(account), account);
-  accountDisplayCache.set(account, display);
-  return display;
-}
-
-export function sameAccountDisplay(a: Account | null, b: Account | null): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  const left = resolveAccountDisplay(a);
-  const right = resolveAccountDisplay(b);
-  return a.metricsScope === b.metricsScope && a.currency === b.currency && a.currencyDigits === b.currencyDigits
-    && a.metricsStatus === b.metricsStatus && a.marketClosed === b.marketClosed
-    && Boolean(left.envelopeStale) === Boolean(right.envelopeStale) && (left.staleFields ?? 0) === (right.staleFields ?? 0)
-    && left.unavailableFields === right.unavailableFields && left.marginUnavailable === right.marginUnavailable && left.floatingPnL === right.floatingPnL
-    && HELD_ACCOUNT_FIELDS.every(field => left[field] === right[field]);
-}
-
+/**
+ * Local contract-size reconstruction. Not a display or trading substitute.
+ * Live profit in the terminal comes only from readBackendPositionProfit.
+ */
 export const calculateLivePositionProfit = (
   position: TradeProfitInput,
   options: { requireExplicitContractSize?: boolean } = {}

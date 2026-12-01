@@ -288,6 +288,49 @@ describe('ordersApi.placeMarketOrder binary-channel-only transport', () => {
     expect(mocks.restGetOrderCommand).not.toHaveBeenCalled();
   });
 
+  it('LP_QUOTE_STALE (503) is a definite refusal: 1 binary attempt, no retry, no REST, no fill, "LP price unavailable - order not sent"', async () => {
+    mocks.sendBinaryTcpOrder.mockRejectedValue(
+      new BinaryTcpOrderError('LP quote missing or stale', {
+        status: 503,
+        code: 'LP_QUOTE_STALE',
+        backendMessage: 'LP quote missing or stale',
+        retryable: true,
+      }),
+    );
+
+    await expect(api.orders.placeMarketOrder(inputOrder)).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).status).toBe(503);
+      expect((err as ApiError).code).toBe('LP_QUOTE_STALE');
+      expect((err as ApiError).message).toBe('LP price unavailable - order not sent');
+      return true;
+    });
+
+    expect(mocks.sendBinaryTcpOrder).toHaveBeenCalledTimes(1);
+    expect(mocks.restPlaceOrder).not.toHaveBeenCalled();
+    expect(mocks.restGetOrderCommand).not.toHaveBeenCalled();
+    expect(onNewTrade).not.toHaveBeenCalled();
+  });
+
+  it('a disconnect (BINARY_TRANSPORT_UNREACHABLE) is still retried 3 times and keeps the existing FAST_CHANNEL_UNAVAILABLE_MESSAGE', async () => {
+    mocks.sendBinaryTcpOrder.mockRejectedValue(
+      new BinaryTcpOrderError('Binary TCP transport failed', {
+        status: 503,
+        code: 'BINARY_TRANSPORT_UNREACHABLE',
+        retryable: true,
+      }),
+    );
+
+    await expect(api.orders.placeMarketOrder(inputOrder)).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).message).toBe(FAST_CHANNEL_UNAVAILABLE_MESSAGE);
+      return true;
+    });
+
+    expect(mocks.sendBinaryTcpOrder).toHaveBeenCalledTimes(3);
+    expect(mocks.restPlaceOrder).not.toHaveBeenCalled();
+  });
+
   it('never dispatches a provisional Trade row on slow rejection (>45ms) while still logging to Journal telemetry', async () => {
     vi.useFakeTimers();
     try {

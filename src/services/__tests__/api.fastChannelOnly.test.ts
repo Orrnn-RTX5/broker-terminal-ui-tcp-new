@@ -282,6 +282,93 @@ describe('Terminal UI fast-channel-only order routing (LANE M2)', () => {
     });
   });
 
+  describe('LP_QUOTE_STALE (503, definite LP refusal, order never sent) -> exactly 1 attempt, 0 REST calls', () => {
+    it.each([
+      ['closePosition', () => api.positions.closePosition(70001)],
+      ['closeBulk', () => api.positions.closeBulk(100001, 'ALL')],
+      ['closeBy', () => api.positions.closeBy(70001, 70002)],
+      ['placeMarketOrder', () => api.orders.placeMarketOrder({ login: 100001, symbol: 'XAUUSD', side: 'buy', volume: 0.1 })],
+      ['placePendingOrder', () => api.orders.placePendingOrder({ login: 100001, symbol: 'XAUUSD', side: 'buy', type: 'buy_limit', volume: 0.1, price: 2300 })],
+      ['cancelOrder', () => api.orders.cancelOrder(50001)],
+      ['modifyPendingOrder', () => api.orders.modifyPendingOrder(50001, { price: 2310 })],
+    ])('%s: LP_QUOTE_STALE is not retried and throws "LP price unavailable - order not sent", no REST fallback', async (_name, invoke) => {
+      mocks.sendBinaryTcpOrder.mockRejectedValue(
+        new BinaryTcpOrderError('LP quote missing or stale', {
+          status: 503,
+          code: 'LP_QUOTE_STALE',
+          retryable: true,
+        }),
+      );
+
+      await expect(invoke()).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(ApiError);
+        expect((err as ApiError).status).toBe(503);
+        expect((err as ApiError).code).toBe('LP_QUOTE_STALE');
+        expect((err as ApiError).message).toBe('LP price unavailable - order not sent');
+        return true;
+      });
+
+      expect(mocks.sendBinaryTcpOrder).toHaveBeenCalledTimes(1);
+      expectZeroRestCalls();
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
+
+    it('LP_QUOTE_STALE returned by a retry attempt stops the loop (2 attempts, not 3) and never calls REST', async () => {
+      mocks.sendBinaryTcpOrder
+        .mockRejectedValueOnce(
+          new BinaryTcpOrderError('Socket temporarily unreachable', {
+            status: 503,
+            code: 'BINARY_TRANSPORT_UNREACHABLE',
+            retryable: true,
+          }),
+        )
+        .mockRejectedValueOnce(
+          new BinaryTcpOrderError('LP quote missing or stale', {
+            status: 503,
+            code: 'LP_QUOTE_STALE',
+            retryable: true,
+          }),
+        );
+
+      await expect(
+        api.orders.placeMarketOrder({ login: 100001, symbol: 'XAUUSD', side: 'buy', volume: 0.1 }),
+      ).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(ApiError);
+        expect((err as ApiError).code).toBe('LP_QUOTE_STALE');
+        expect((err as ApiError).message).toBe('LP price unavailable - order not sent');
+        return true;
+      });
+
+      expect(mocks.sendBinaryTcpOrder).toHaveBeenCalledTimes(2);
+      expectZeroRestCalls();
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['disconnect (BINARY_TRANSPORT_UNREACHABLE, 503)', 'BINARY_TRANSPORT_UNREACHABLE', 503],
+      ['generic 5xx (SERVICE_UNAVAILABLE, 502)', 'SERVICE_UNAVAILABLE', 502],
+    ])('transport error %s is still retried 3 attempts and keeps FAST_CHANNEL_UNAVAILABLE_MESSAGE', async (_label, code, status) => {
+      mocks.sendBinaryTcpOrder.mockRejectedValue(
+        new BinaryTcpOrderError('Binary TCP transport failed', {
+          status,
+          code,
+          retryable: true,
+        }),
+      );
+
+      await expect(
+        api.orders.placeMarketOrder({ login: 100001, symbol: 'XAUUSD', side: 'buy', volume: 0.1 }),
+      ).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(ApiError);
+        expect((err as ApiError).message).toBe(FAST_CHANNEL_UNAVAILABLE_MESSAGE);
+        return true;
+      });
+
+      expect(mocks.sendBinaryTcpOrder).toHaveBeenCalledTimes(3);
+      expectZeroRestCalls();
+    });
+  });
+
   describe('HAS_EXTRAS (0x0400) routing for comment & magic on placeMarketOrder, placePendingOrder, modifyPendingOrder', () => {
     it('sends comment and magic on binary channel with HAS_EXTRAS (0x0400) for placeMarketOrder, placePendingOrder, and modifyPendingOrder', async () => {
       mocks.sendBinaryTcpOrder.mockImplementation(async (params) => buildSuccessResp({

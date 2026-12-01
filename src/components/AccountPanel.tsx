@@ -7,7 +7,7 @@ import { useUiTranslation } from '../hooks/useUiTranslation';
 import { Icon } from './ui/Icon';
 import React, { useState, useEffect, useId, useRef } from 'react';
 import { useAppStore } from '../store/useAppStore';
-import { isAccountMetricStale, resolveAccountDisplay } from './BottomDock.trade';
+import { accountMetricProvided } from '../services/accountMetrics';
 import { METRIC_UNAVAILABLE } from '../features/bottom-dock/trade/tradeTabModel';
 import { useOneClickTrading, useSettingsStore } from '../store/useSettingsStore';
 import { useOneClickDisclaimerStore } from '../store/useOneClickDisclaimerStore';
@@ -34,7 +34,7 @@ interface Transaction {
 export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
   const tr = useUiTranslation();
   const disclaimerOwnerId = useId();
-  const { account, accountDisplayOverride, accountId, savedAccounts } = useAppStore();
+  const { account, accountId, savedAccounts } = useAppStore();
   const oneClickTradingSetting = useOneClickTrading();
   const acceptedInSession = useOneClickDisclaimerStore((state) => state.acceptedInSession);
   const oneClickTrading = oneClickTradingSetting && acceptedInSession;
@@ -114,9 +114,6 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
   const handleViewAllHistory = () => {
     openBottomDockTab('History');
   };
-
-  const metrics = resolveAccountDisplay(accountDisplayOverride ?? account);
-  const marginLevelValue = metrics.marginLevel;
 
   return (
     <>
@@ -233,35 +230,30 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
             <div className="space-y-1">
               <BalanceRow
                 label={tr("Balance")}
-                value={metrics.balance}
-                stale={isAccountMetricStale(metrics, 'balance')}
+                value={account?.balance || 0}
                 currency={account?.currency || 'USD'}
               />
               <BalanceRow
                 label={tr("Equity")}
-                value={metrics.equity}
-                stale={isAccountMetricStale(metrics, 'equity')}
+                value={accountMetricProvided(account, 'equity')}
                 currency={account?.currency || 'USD'}
                 valueColor="text-emerald-400"
               />
               <BalanceRow
                 label={tr("Margin")}
-                value={metrics.margin}
-                stale={isAccountMetricStale(metrics, 'margin')}
+                value={accountMetricProvided(account, 'margin')}
                 currency={account?.currency || 'USD'}
               />
               <BalanceRow
                 label={tr("Free Margin")}
-                value={metrics.freeMargin}
-                stale={isAccountMetricStale(metrics, 'freeMargin')}
+                value={accountMetricProvided(account, 'freeMargin')}
                 currency={account?.currency || 'USD'}
               />
               <BalanceRow
                 label={tr("Margin Level")}
-                value={marginLevelValue}
-                stale={isAccountMetricStale(metrics, 'marginLevel')}
+                value={accountMetricProvided(account, 'marginLevel')}
                 suffix="%"
-                valueColor={getMarginLevelColor(marginLevelValue ?? 0)}
+                valueColor={getMarginLevelColor(accountMetricProvided(account, 'marginLevel') ?? 0)}
               />
             </div>
           </div>
@@ -428,7 +420,6 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
  * Balance Row Component
  */
 interface BalanceRowProps {
-  stale?: boolean;
   label: string;
   /** null when the backend did not value the figure: rendered as the unavailable placeholder. */
   value: number | null;
@@ -437,10 +428,9 @@ interface BalanceRowProps {
   valueColor?: string;
 }
 
-const BalanceRow: React.FC<BalanceRowProps> = ({ label, value, currency, suffix, stale, valueColor = '' }) => {
+const BalanceRow: React.FC<BalanceRowProps> = ({ label, value, currency, suffix, valueColor = '' }) => {
   const tr = useUiTranslation();
   const prevRef = useRef<number | null>(value);
-  const staleLabel = stale ? tr('Stale account metric') : undefined;
   const [flashClass, setFlashClass] = useState('');
 
   useEffect(() => {
@@ -474,11 +464,8 @@ const BalanceRow: React.FC<BalanceRowProps> = ({ label, value, currency, suffix,
         {tr(label)}
       </span>
       <span
-        className={`text-[14px] leading-[21px] font-semibold font-mono tabular-nums px-1 rounded-sm inline-block ${stale ? 'text-zinc-500 italic' : valueColor + ' ' + flashClass}`}
-        data-metrics-stale={stale ? 'true' : undefined}
-        title={staleLabel}
-        aria-description={staleLabel}
-        style={!stale && !valueColor ? { color: 'var(--text-primary, #e2e2e8)' } : undefined}
+        className={`text-[14px] leading-[21px] font-semibold font-mono tabular-nums px-1 rounded-sm inline-block ${valueColor} ${flashClass}`}
+        style={!valueColor ? { color: 'var(--text-primary, #e2e2e8)' } : undefined}
       >
         {value === null ? METRIC_UNAVAILABLE : (
           <>

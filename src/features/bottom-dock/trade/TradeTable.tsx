@@ -16,8 +16,8 @@ import {
 import type { ClosePositionAction } from '../../../contracts/tradeActions';
 import type { ToolboxTradePosition } from '../../../hooks/useToolboxTradeData';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
-import { selectAccountForDisplay, useAppStore, type Account } from '../../../store/useAppStore';
-import { createLiveAccountMetrics, useLiveAccountMetric, useLiveAccountMetricStale } from '../../../hooks/useLiveAccountMetrics';
+import { useAppStore, type Account } from '../../../store/useAppStore';
+import { useLiveAccountMetrics } from '../../../hooks/useLiveAccountMetrics';
 import { getLiveQuotesVersion, subscribeLiveQuotes } from '../../../services/liveQuotes';
 import {
   applyLiveQuoteToPosition,
@@ -25,7 +25,6 @@ import {
   type TradeOverrideEntry,
 } from '../../../services/livePositionMetrics';
 import {
-  isAccountMetricStale,
   resolveTradeProfit,
   toBackendFinancialNumber,
 } from '../../../components/BottomDock.trade';
@@ -44,6 +43,7 @@ import {
   type TradeColumnWidthKey,
   type TradeColumnWidths,
   type TradeFooterMetricDef,
+  type TradeFooterMetricKey,
   type TradeProfitMode,
   type TradeSortColumn,
   type TradeSortState,
@@ -51,7 +51,6 @@ import {
 
 type TradeTableProps = {
   account: Account | null;
-  storeBackedAccount?: boolean;
   columnWidths: TradeColumnWidths;
   /** Pending placement rows followed by the sorted open positions (raw, without live prices). */
   displayedLivePositions: ToolboxTradePosition[];
@@ -59,6 +58,7 @@ type TradeTableProps = {
   metricsPositions: readonly ToolboxTradePosition[];
   /** Optimistic SL/TP edits applied to rows at render time. */
   tradeOverrides?: Record<number, TradeOverrideEntry>;
+  metricsNow: number;
   totalSwap: number;
   totalCommission: number;
   openCount: number;
@@ -567,11 +567,11 @@ const TradeTableRow = memo(function TradeTableRow({
 
 export function TradeTable({
   account,
-  storeBackedAccount,
   columnWidths,
   displayedLivePositions,
   metricsPositions,
   tradeOverrides,
+  metricsNow,
   totalSwap,
   totalCommission,
   openCount,
@@ -874,8 +874,8 @@ export function TradeTable({
       <TradeTableFooter
         scrollRef={footerScrollRef}
         account={account}
-        storeBackedAccount={storeBackedAccount}
         metricsPositions={metricsPositions}
+        metricsNow={metricsNow}
         totalSwap={totalSwap}
         totalCommission={totalCommission}
         openCount={openCount}
@@ -1033,8 +1033,8 @@ const TradeTableBody = memo(function TradeTableBody({
 type TradeTableFooterProps = {
   scrollRef: RefObject<HTMLDivElement | null>;
   account: Account | null;
-  storeBackedAccount?: boolean;
   metricsPositions: readonly ToolboxTradePosition[];
+  metricsNow: number;
   totalSwap: number;
   totalCommission: number;
   openCount: number;
@@ -1050,156 +1050,13 @@ type TradeTableFooterProps = {
   tr: ReturnType<typeof useUiTranslation>;
 };
 
-// Live values subscribe below their metric wrappers. The wrappers follow account frames.
-type FooterMetricProps = {
-  metric: TradeFooterMetricDef;
-  value: number | null;
-  format?: (value: number) => string;
-  currency?: string;
-  stale?: boolean;
-  flashDirection?: boolean;
-  color?: string;
-  tr: TradeTableFooterProps['tr'];
-};
-
-function renderFooterMetricValue(
-  metric: TradeFooterMetricDef, value: number | null, tr: TradeTableFooterProps['tr'],
-  format?: FooterMetricProps['format'], currency?: string, stale?: boolean, flashDirection = false, color?: string,
-) {
-  const shown = value === null ? METRIC_UNAVAILABLE : (format?.(value) ?? String(value));
-  const status = stale ? tr('Stale account metric') : undefined;
-  const comment = tr(TRADE_FOOTER_METRIC_COMMENTS[metric.key]);
-  const title = currency && value !== null ? comment + ': ' + shown + ' ' + currency : comment + ': ' + shown;
-  return (
-    <span
-      className={'rtx-trade-footer-metric' + (stale ? ' italic' : '')}
-      data-metrics-stale={stale ? 'true' : undefined}
-      title={status ? title + ' · ' + status : title}
-      aria-description={status}
-    >
-      <span className="rtx-trade-metric-label text-zinc-500">{tr(metric.label)}</span>
-      {value === null ? <UnavailableTradeMetric /> : (
-        <TradeMetricValue value={value} formatFn={format} defaultColor={stale ? 'text-zinc-500' : color} flashDirection={flashDirection && !stale} />
-      )}
-    </span>
-  );
-}
-
-const FooterMetric = memo(function FooterMetric({
-  metric, value, format, currency, stale, flashDirection, color, tr,
-}: FooterMetricProps) {
-  return renderFooterMetricValue(metric, value, tr, format, currency, stale, flashDirection, color);
-});
-
-type LiveFooterMetricProps = Pick<FooterMetricProps, 'metric' | 'format' | 'tr'> & {
-  field: 'equity' | 'freeMargin' | 'marginLevel';
-  source: ReturnType<typeof createLiveAccountMetrics>;
-};
-
-function liveFooterTitle(value: number | null, format: FooterMetricProps['format'], comment: string, status?: string) {
-  const shown = value === null ? METRIC_UNAVAILABLE : (format?.(value) ?? String(value));
-  return comment + ': ' + shown + (status ? ' · ' + status : '');
-}
-
-const LiveFooterMetricValue = memo(function LiveFooterMetricValue({
-  field, source, format, comment, status, wrapperRef,
-}: Pick<LiveFooterMetricProps, 'field' | 'source' | 'format'> & {
-  comment: string;
-  status?: string;
-  wrapperRef: RefObject<HTMLSpanElement | null>;
-}) {
-  const value = useLiveAccountMetric(source, field);
-  useEffect(() => {
-    // Keep the value in the tooltip without rendering the wrapper on each quote.
-    if (wrapperRef.current) wrapperRef.current.title = liveFooterTitle(value, format, comment, status);
-  }, [value, format, comment, status, wrapperRef]);
-  return value === null ? <UnavailableTradeMetric /> : (
-    <TradeMetricValue value={value} formatFn={format} defaultColor={status ? 'text-zinc-500' : undefined} flashDirection={false} />
-  );
-});
-
-const LiveFooterMetric = memo(function LiveFooterMetric({ field, source, metric, format, tr }: LiveFooterMetricProps) {
-  const wrapperRef = useRef<HTMLSpanElement>(null);
-  const stale = useLiveAccountMetricStale(source, field);
-  const status = stale ? tr('Stale account metric') : undefined;
-  const comment = tr(TRADE_FOOTER_METRIC_COMMENTS[field]);
-  return (
-    <span ref={wrapperRef} className={'rtx-trade-footer-metric' + (stale ? ' italic' : '')}
-      data-metrics-stale={stale ? 'true' : undefined} aria-description={status}>
-      <span className="rtx-trade-metric-label text-zinc-500">{tr(metric.label)}</span>
-      <LiveFooterMetricValue field={field} source={source} format={format} comment={comment} status={status} wrapperRef={wrapperRef} />
-    </span>
-  );
-});
-
-const FooterFloatingProfit = memo(function FooterFloatingProfit({
-  source, formatMoney, currency, profitVisible, width, tr,
-}: Pick<TradeTableFooterProps, 'formatMoney' | 'tr'> & {
-  source: ReturnType<typeof createLiveAccountMetrics>;
-  currency: string;
-  profitVisible: boolean;
-  width: string;
-}) {
-  const value = useLiveAccountMetric(source, 'floatingPnL');
-  const stale = useLiveAccountMetricStale(source, 'floatingPnL');
-  const status = stale ? tr('Stale account metric') : undefined;
-  const color = stale ? 'text-zinc-500' : value !== null && value > 0
-    ? 'text-profit' : value !== null && value < 0 ? 'text-loss' : 'text-zinc-100';
-  const title = tr('Floating P/L: {{value0}} {{value1}}', {
-    value0: value === null ? METRIC_UNAVAILABLE : formatMoney(value), value1: currency,
-  });
-  return (
-    <span
-      className={'rtx-trade-footer-floating ' + (profitVisible ? 'rtx-trade-footer-floating--profit justify-center' : 'justify-end')
-        + ' inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-center font-normal leading-none ' + color}
-      style={profitVisible ? { width, flex: '0 0 ' + width } : undefined}
-      data-metrics-stale={stale ? 'true' : undefined}
-      title={status ? title + ' · ' + status : title}
-      aria-description={status}
-    >
-      {value === null ? <UnavailableTradeMetric /> : (
-        <TradeMetricValue value={value} formatFn={formatMoney} defaultColor={color} flashDirection={false} />
-      )}
-      <span className="rtx-trade-footer-currency">{currency}</span>
-    </span>
-  );
-});
-
-function TradeFooterCalculationBadge({ account, status, storeBacked }: {
-  account: Account | null | undefined;
-  status: string;
-  storeBacked?: boolean;
-}) {
-  const readVersion = (field: 'calculationVersion' | 'marginCalculationVersion') => {
-    const accepted = storeBacked ? selectAccountForDisplay(useAppStore.getState()) : null;
-    return accepted && accepted.metricsScope === account?.metricsScope ? accepted[field] : account?.[field];
-  };
-  const subscribe = storeBacked ? useAppStore.subscribe : noopSubscribe;
-  const calculation = useSyncExternalStore(subscribe, () => readVersion('calculationVersion'),
-    () => account?.calculationVersion);
-  const margin = useSyncExternalStore(subscribe, () => readVersion('marginCalculationVersion'),
-    () => account?.marginCalculationVersion);
-  if (!calculation && !margin) return null;
-  return (
-    <span
-      className="rtx-trade-footer-calc shrink-0 text-zinc-500"
-      title={`Calculation ${calculation || 'unknown'} · margin ${margin || 'unknown'} · ${status}`}
-      data-testid="trade-footer-calculation-badge"
-    >
-      {calculation || '—'}
-      {' · margin '}
-      {margin || '—'}
-      {' · '}
-      {status}
-    </span>
-  );
-}
-
-export const TradeTableFooter = memo(function TradeTableFooter({
+// The footer subscribes to live quotes itself, so a quote batch re-renders only this footer and the
+// visible rows, never the whole TradeTab. Totals are O(numSymbols) (see livePositionAggregates).
+const TradeTableFooter = memo(function TradeTableFooter({
   scrollRef,
   account,
-  storeBackedAccount,
   metricsPositions,
+  metricsNow,
   totalSwap,
   totalCommission,
   openCount,
@@ -1214,53 +1071,82 @@ export const TradeTableFooter = memo(function TradeTableFooter({
   toggleFooterMetricMenu,
   tr,
 }: TradeTableFooterProps) {
-  const source = useMemo(() => createLiveAccountMetrics(account, metricsPositions, storeBackedAccount),
-    [account, metricsPositions, storeBackedAccount]);
-  const display = source.display;
-  const currency = account?.currency || 'USD';
-  const status = account?.metricsStatus ?? (display.equity === null ? 'unavailable' : 'valid');
-  useEffect(() => {
-    if (!storeBackedAccount) return;
-    const syncMetadata = (next: Account | null) => {
-      if (!next || next.metricsScope !== account?.metricsScope || !scrollRef.current) return;
-      const data = scrollRef.current.dataset;
-      for (const [key, value] of [
-        ['metricsPublicationToken', next.publicationToken],
-        ['metricsCalculationVersion', next.calculationVersion],
-        ['metricsMarginCalculationVersion', next.marginCalculationVersion],
-        ['metricsConfigurationVersion', next.configurationVersion],
-      ]) {
-        if (value === undefined) delete data[key];
-        else data[key] = value;
-      }
-    };
-    syncMetadata(selectAccountForDisplay(useAppStore.getState()));
-    return useAppStore.subscribe((next, previous) => {
-      const displayed = selectAccountForDisplay(next);
-      if (displayed !== selectAccountForDisplay(previous)) syncMetadata(displayed);
-    });
-  }, [account?.metricsScope, scrollRef, storeBackedAccount]);
-  const renderFooterMetric = (metric: TradeFooterMetricDef) => {
-    const { key } = metric;
+  const res = useLiveAccountMetrics(account, metricsPositions, metricsNow);
+  const accountBalance = res.balance;
+  const accountCredit = res.credit;
+  const liveEquity = res.equity;
+  const margin = res.margin;
+  const liveFreeMargin = res.freeMargin;
+  const liveMarginLevel = res.marginLevel;
+  const totalLivePnL = res.floatingPnL;
+  const floatingProfitColor = totalLivePnL !== null && totalLivePnL > 0
+    ? 'text-profit'
+    : totalLivePnL !== null && totalLivePnL < 0 ? 'text-loss' : 'text-zinc-100';
+  const floatingProfitLabel = totalLivePnL === null ? METRIC_UNAVAILABLE : formatMoney(totalLivePnL);
+
+  const renderFooterMetricValue = (key: TradeFooterMetricKey) => {
     switch (key) {
       case 'positions':
-        return <FooterMetric key={key} metric={metric} value={openCount} flashDirection tr={tr} />;
-      case 'swap':
-      case 'commission': {
-        const value = key === 'swap' ? totalSwap : totalCommission;
-        return <FooterMetric key={key} metric={metric} value={value} format={formatMoney} color={value < 0 ? 'text-[#f87171]' : 'text-zinc-300'} flashDirection tr={tr} />;
-      }
+        return <TradeMetricValue value={openCount} />;
       case 'balance':
+        return accountBalance === null ? <UnavailableTradeMetric /> : <TradeMetricValue value={accountBalance} formatFn={formatMoney} />;
       case 'credit':
+        return accountCredit === null ? <UnavailableTradeMetric /> : <TradeMetricValue value={accountCredit} formatFn={formatMoney} />;
+      case 'equity':
+        return liveEquity === null
+          ? <UnavailableTradeMetric />
+          : <TradeMetricValue value={liveEquity} formatFn={formatMoney} flashDirection={false} />;
       case 'margin':
-        return <FooterMetric key={key} metric={metric} value={display[key]} format={formatMoney} currency={key === 'margin' ? undefined : currency} stale={isAccountMetricStale(display, key)} flashDirection tr={tr} />;
-      default: {
-        const format = key === 'marginLevel' ? formatMarginLevel : formatMoney;
-        return source.canProject
-          ? <LiveFooterMetric key={key} field={key} metric={metric} source={source} format={format} tr={tr} />
-          : <FooterMetric key={key} metric={metric} value={display[key]} format={format} stale={isAccountMetricStale(display, key)} tr={tr} />;
-      }
+        return margin === null ? <UnavailableTradeMetric /> : <TradeMetricValue value={margin} formatFn={formatMoney} />;
+      case 'freeMargin':
+        return liveFreeMargin === null
+          ? <UnavailableTradeMetric />
+          : <TradeMetricValue value={liveFreeMargin} formatFn={formatMoney} flashDirection={false} />;
+      case 'marginLevel':
+        return liveMarginLevel === null
+          ? <UnavailableTradeMetric />
+          : <TradeMetricValue value={liveMarginLevel} formatFn={formatMarginLevel} flashDirection={false} />;
+      case 'swap':
+        return <TradeMetricValue value={totalSwap} formatFn={formatMoney} defaultColor={totalSwap < 0 ? 'text-[#f87171]' : 'text-zinc-300'} />;
+      case 'commission':
+        return <TradeMetricValue value={totalCommission} formatFn={formatMoney} defaultColor={totalCommission < 0 ? 'text-[#f87171]' : 'text-zinc-300'} />;
+      default:
+        return null;
     }
+  };
+
+  const getFooterMetricComment = (key: TradeFooterMetricKey) => {
+    let value = '';
+    switch (key) {
+      case 'positions':
+        value = String(openCount);
+        break;
+      case 'balance':
+        value = accountBalance === null ? METRIC_UNAVAILABLE : `${formatMoney(accountBalance)} ${account?.currency || 'USD'}`;
+        break;
+      case 'credit':
+        value = accountCredit === null ? METRIC_UNAVAILABLE : `${formatMoney(accountCredit)} ${account?.currency || 'USD'}`;
+        break;
+      case 'equity':
+        value = liveEquity === null ? METRIC_UNAVAILABLE : formatMoney(liveEquity);
+        break;
+      case 'margin':
+        value = margin === null ? METRIC_UNAVAILABLE : formatMoney(margin);
+        break;
+      case 'freeMargin':
+        value = liveFreeMargin === null ? METRIC_UNAVAILABLE : formatMoney(liveFreeMargin);
+        break;
+      case 'marginLevel':
+        value = formatMarginLevel(liveMarginLevel);
+        break;
+      case 'swap':
+        value = formatMoney(totalSwap);
+        break;
+      case 'commission':
+        value = formatMoney(totalCommission);
+        break;
+    }
+    return `${tr(TRADE_FOOTER_METRIC_COMMENTS[key])}: ${value}`;
   };
 
   return (
@@ -1271,7 +1157,7 @@ export const TradeTableFooter = memo(function TradeTableFooter({
         data-metrics-calculation-version={account?.calculationVersion}
         data-metrics-margin-calculation-version={account?.marginCalculationVersion}
         data-metrics-configuration-version={account?.configurationVersion}
-        data-metrics-status={status}
+        data-metrics-status={account?.metricsStatus ?? (liveEquity === null ? 'unavailable' : 'valid')}
         onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -1295,19 +1181,45 @@ export const TradeTableFooter = memo(function TradeTableFooter({
             >
               <Icon name="plus-circle" size="xs" className="text-current shrink-0" />
             </button>
-            {visibleFooterMetrics.map(renderFooterMetric)}
+            {visibleFooterMetrics.map(metric => (
+              <span key={metric.key} className="rtx-trade-footer-metric" title={getFooterMetricComment(metric.key)}>
+                <span className="rtx-trade-metric-label text-zinc-500">{tr(metric.label)}</span>
+                {renderFooterMetricValue(metric.key)}
+              </span>
+            ))}
           </div>
           <div className="min-w-2 flex-1" />
-          <TradeFooterCalculationBadge account={account} status={status} storeBacked={storeBackedAccount} />
+          {Boolean(account?.calculationVersion || account?.marginCalculationVersion) && (
+            <span
+              className="rtx-trade-footer-calc shrink-0 text-zinc-500"
+              title={`Calculation ${account?.calculationVersion || 'unknown'} · margin ${account?.marginCalculationVersion || 'unknown'} · ${account?.metricsStatus || (liveEquity === null ? 'unavailable' : 'valid')}`}
+              data-testid="trade-footer-calculation-badge"
+            >
+              {account?.calculationVersion || '—'}
+              {' · margin '}
+              {account?.marginCalculationVersion || '—'}
+              {' · '}
+              {account?.metricsStatus || (liveEquity === null ? 'unavailable' : 'valid')}
+            </span>
+          )}
           {account?.marketClosed && <span className="shrink-0 text-zinc-500">Market closed</span>}
-          <FooterFloatingProfit
-            source={source}
-            currency={currency}
-            formatMoney={formatMoney}
-            profitVisible={isColumnVisible('profit')}
-            width={footerProfitColumnWidth}
-            tr={tr}
-          />
+          <span
+            className={`rtx-trade-footer-floating ${isColumnVisible('profit') ? 'rtx-trade-footer-floating--profit justify-center' : 'justify-end'} inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-center font-normal leading-none ${floatingProfitColor}`}
+            style={isColumnVisible('profit') ? { width: footerProfitColumnWidth, flex: `0 0 ${footerProfitColumnWidth}` } : undefined}
+            title={tr('Floating P/L: {{value0}} {{value1}}', { value0: floatingProfitLabel, value1: account?.currency || 'USD' })}
+          >
+            {totalLivePnL === null
+              ? <UnavailableTradeMetric />
+              : (
+                <TradeMetricValue
+                  value={totalLivePnL}
+                  formatFn={formatMoney}
+                  defaultColor={floatingProfitColor}
+                  flashDirection={false}
+                />
+              )}
+            <span className="rtx-trade-footer-currency">{account?.currency || 'USD'}</span>
+          </span>
           <span className="rtx-trade-footer-close-spacer shrink-0" style={{ width: footerCloseColumnWidth, flex: `0 0 ${footerCloseColumnWidth}` }} aria-hidden="true" />
         </div>
       </div>

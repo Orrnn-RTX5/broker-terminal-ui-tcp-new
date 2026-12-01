@@ -37,6 +37,7 @@ const createProps = (positions: ToolboxTradePosition[]): ComponentProps<typeof T
   columnWidths: DEFAULT_TRADE_COLUMN_WIDTHS,
   displayedLivePositions: positions,
   metricsPositions: positions.filter(position => !position.placementState),
+  metricsNow: 0,
   totalSwap: 0,
   totalCommission: 0,
   openCount: positions.length,
@@ -126,7 +127,6 @@ describe('Trade placement status presentation', () => {
     const props = createProps([
       { ...provisionalPosition('rejected'), placementErrorMessage: 'Order limit reached.' }, ...confirmed,
     ]);
-    props.account = { ...props.account, unrealizedPL: 8 };
     const view = render(<TradeTable {...props} />);
     expect(view.container.querySelectorAll('tbody tr.rtx-trade-row')).toHaveLength(8);
     expect(view.container.querySelector('.rtx-trade-placement-message')).toBeNull();
@@ -242,7 +242,7 @@ describe('Trade row updates', () => {
 
     view.rerender(<TradeTable
       {...props}
-      account={{ ...props.account, currency: 'EUR', unrealizedPL: 2, publicationToken: 'publication-two' }}
+      account={{ ...props.account, currency: 'EUR', publicationToken: 'publication-two' } as NonNullable<typeof props.account>}
     />);
 
     expect(formatTradeTime).not.toHaveBeenCalled();

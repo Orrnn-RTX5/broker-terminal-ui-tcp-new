@@ -252,7 +252,7 @@ const BROKER_METADATA_POLL_INTERVAL_MS = 15_000;
 let brokerMetadataRefreshTick = 0;
 let lastBrokerMetadataRefreshAt = 0;
 let lastObservedTcpStatusIdentity = '';
-let brokerMetadataPollTimer: number | null = null;
+let brokerMetadataPollTimer: ReturnType<typeof setInterval> | null = null;
 const brokerMetadataRefreshListeners = new Set<() => void>();
 let brokerMetadataListenersBound = false;
 

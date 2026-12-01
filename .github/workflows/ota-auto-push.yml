@@ -49,11 +49,11 @@ jobs:
             -base /tmp/rtx5-setup-base.exe \
             -out ../release-assets/RTX5-Terminal-Setup64.exe \
             -id RTX5-Terminal \
-            -title "RTX5 Terminal (64-Bit)" \
+            -title "RTX5 Trader Terminal (64-Bit)" \
             -version "$VER" \
             -folder "Trader Terminal" \
             -main-exe RTX5-Terminal64.exe \
-            -shortcut "RTX5 Terminal" \
+            -shortcut "RTX5 Trader Terminal" \
             -server-tcp "51.195.188.172:4443" \
             -superadmin-tcp "51.195.188.172:9100" \
             -files "/tmp/RTX5-Terminal64.exe,clientcore/rtx5_guard.dll,clientcore/authority-pub.json,assets/rtx5.ico"
@@ -115,12 +115,12 @@ jobs:
           Architecture: amd64
           Depends: libgtk-3-0, libwebkit2gtk-4.1-0
           Maintainer: RTX5 <support@rtx5.local>
-          Description: RTX5 Terminal (Encrypted Binary TCP)
+          Description: RTX5 Trader Terminal (Encrypted Binary TCP)
           EOF
           cat > /tmp/deb-pkg/usr/share/applications/rtx5-terminal.desktop <<EOF
           [Desktop Entry]
           Type=Application
-          Name=RTX5 Terminal
+          Name=RTX5 Trader Terminal
           Exec=/usr/local/bin/rtx5-terminal
           Terminal=false
           Categories=Office;Finance;
@@ -136,7 +136,7 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
           else
-            gh release create "$TAG" release-assets/* --title "$TAG" --notes "RTX5 Terminal $TAG (Encrypted Binary TCP)"
+            gh release create "$TAG" release-assets/* --title "$TAG" --notes "RTX5 Trader Terminal $TAG (Encrypted Binary TCP)"
           fi
 
   macos-release:
@@ -181,7 +181,7 @@ jobs:
           <dict>
             <key>CFBundleExecutable</key><string>rtx5-terminal</string>
             <key>CFBundleIdentifier</key><string>com.rtx5.terminal</string>
-            <key>CFBundleName</key><string>RTX5 Terminal</string>
+            <key>CFBundleName</key><string>RTX5 Trader Terminal</string>
             <key>CFBundleVersion</key><string>${VER}</string>
             <key>CFBundleShortVersionString</key><string>${VER}</string>
             <key>CFBundlePackageType</key><string>APPL</string>
@@ -190,7 +190,7 @@ jobs:
           </plist>
           EOF
             ln -s /Applications "$STAGE/Applications"
-            hdiutil create -volname "RTX5 Terminal ${VER}" -srcfolder "$STAGE" -ov -format UDZO "../release-assets/RTX5-Terminal-${VER}-${OUT_ARCH}.dmg"
+            hdiutil create -volname "RTX5 Trader Terminal ${VER}" -srcfolder "$STAGE" -ov -format UDZO "../release-assets/RTX5-Terminal-${VER}-${OUT_ARCH}.dmg"
           done
 
       - name: Upload macOS .dmg Assets to GitHub Release

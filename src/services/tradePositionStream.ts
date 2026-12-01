@@ -300,47 +300,6 @@ function mergePosition<T extends { id: number }>(
   return next as T;
 }
 
-// REST reads can supply instrument terms for a ticket already admitted by the
-// stream. Copy them only after the structural/version checks accept the read.
-function mergeRestPosition<T extends { id: number }>(
-  previous: T | undefined,
-  raw: PositionRecord,
-  normalize: (row: PositionRecord) => T | undefined,
-  unclockedSnapshotSource: boolean,
-): T | undefined {
-  let terms: PositionRecord | undefined;
-  let unavailableProfit = false;
-  let unavailablePrice = false;
-  const next = mergePosition(previous, raw, canonical => {
-    unavailableProfit = canonical.profit !== undefined && raw.has_backend_profit === false;
-    unavailablePrice = canonical.price_current !== undefined && raw.has_backend_current_price === false;
-    const normalized = normalize({
-      ...canonical,
-      contract_size: raw.contract_size ?? raw.contractSize,
-      profit_currency: raw.profit_currency ?? raw.currency_profit,
-      calc_mode: raw.calc_mode,
-      digits: raw.digits,
-      lot_divisor: raw.lot_divisor ?? raw.lotDivisor,
-      tick_size: raw.tick_size,
-      tick_value: raw.tick_value,
-    });
-    terms = normalized as PositionRecord | undefined;
-    return normalized;
-  }, unclockedSnapshotSource);
-  if (next && next !== previous && terms) {
-    const row = next as PositionRecord;
-    if (unavailableProfit) row.hasBackendProfit = false;
-    if (unavailablePrice) row.hasBackendCurrentPrice = false;
-    if (previous) {
-      for (const key of ['contract_size', 'contractSize', 'profit_currency', 'calc_mode',
-        'digits', 'lot_divisor', 'tick_size', 'tick_value', 'valuationTermsKey']) {
-        if (terms[key] !== undefined) row[key] = terms[key];
-      }
-    }
-  }
-  return next;
-}
-
 /** Merge broker deltas without turning omitted position fields into zeros. */
 export function applyPositionStreamUpdate<T extends { id: number }>(
   current: readonly T[],
@@ -387,7 +346,6 @@ export function applyPositionStreamUpdate<T extends { id: number }>(
       return false;
     });
   }
-  const merge = message.source === 'rest' ? mergeRestPosition : mergePosition;
   const previousById = new Map(current.map(position => [position.id, position]));
   const nextById = message.kind === 'snapshot' ? new Map<number, T>() : new Map(previousById);
   for (const row of message.rows) {
@@ -409,7 +367,7 @@ export function applyPositionStreamUpdate<T extends { id: number }>(
       }
       continue;
     }
-    const next = merge(previous, row, normalize, message.kind === 'snapshot' || message.source === 'rest');
+    const next = mergePosition(previous, row, normalize, message.kind === 'snapshot' || message.source === 'rest');
     if (next) nextById.set(ticket, next);
   }
   return Array.from(nextById.values());

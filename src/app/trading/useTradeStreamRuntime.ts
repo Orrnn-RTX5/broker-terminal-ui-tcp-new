@@ -24,7 +24,7 @@ import {
 } from '../../services/positionStream';
 import { invalidateTerminalHistory } from '../../services/terminalHistory';
 import { dispatchTradeOverlayCloseState } from '../../services/tradeOverlayHistory';
-import { markPositionsClosed, useAppStore, type Position } from '../../store/useAppStore';
+import { markPositionsClosed, useAppStore, type Account, type Position } from '../../store/useAppStore';
 import { useAlertStore } from '../../store/useAlertStore';
 import { useMarketDataStore, type CandleUpdate } from '../../store/useMarketDataStore';
 import { useNotificationStore } from '../../store/useNotificationStore';
@@ -306,50 +306,20 @@ export const useTradeStreamRuntime = ({
         ) {
           const acceptedLogin = getAcceptedChannelLogin(data.channel);
           if (!acceptedLogin) return;
-          const session = getCommittedBrokerAccountSessionScope();
-          if (isBackendAccountForLogin(data, acceptedLogin, session.brokerId)) {
-            const hasBackendAccount = Boolean(extractBackendAccountRecord(data));
+          if (
+            isBackendAccountForLogin(data, acceptedLogin, getCommittedBrokerAccountSessionScope().brokerId)
+            && extractBackendAccountRecord(data)
+          ) {
+            markTradeWsMessage();
             const accountData = extractAccountMetrics(data);
-            const invalidMetrics = !hasBackendAccount && (data.channel.startsWith('metrics.') || data.channel.startsWith('account.')) && (
-              accountData.stale === true || accountData.valid === false || accountData.available === false
-              || accountData.status === 'stale' || accountData.status === 'unavailable' || accountData.status === 'invalid'
-            );
-            if (hasBackendAccount || invalidMetrics) {
-              if (hasBackendAccount) markTradeWsMessage();
-              if (!isSessionActive() || getLiveTradingLogin() !== acceptedLogin) return;
-              const { account, accountDisplayOverride } = useAppStore.getState();
-              const options = {
-                partial: !accountData.publication_token,
-                partialDisplay: true,
-                login: acceptedLogin,
-                scope: getCommittedBrokerAccountSessionScopeKey(session),
-              };
-              if (hasBackendAccount) {
-                const next = normalizeAccountSummary(accountData, account, options);
-                const display = accountDisplayOverride
-                  ? normalizeAccountSummary(accountData, accountDisplayOverride, options) : undefined;
-                if (display && display !== accountDisplayOverride && next !== account
-                  && !options.partial && next.publicationToken === accountData.publication_token
-                  && display.publicationToken === next.publicationToken) {
-                  // A stamped publication accepted by both can share a snapshot again.
-                  useAppStore.getState().setAccount({
-                    ...next,
-                    heldMetrics: display.heldMetrics,
-                    metricsCarriedFields: display.metricsCarriedFields,
-                    metricsUnavailableFields: display.metricsUnavailableFields,
-                  }, null);
-                } else {
-                  useAppStore.getState().setAccount(next, display);
-                }
-              } else {
-                const previousDisplay = accountDisplayOverride ?? account;
-                // The envelope is already flattened. Keep a nested status from overriding this display marker.
-                const display = normalizeAccountSummary({
-                  ...accountData, data: undefined, account: undefined, stale: true,
-                }, previousDisplay, options);
-                if (display !== previousDisplay) useAppStore.setState({ accountDisplayOverride: display });
-              }
-            }
+            const previousAccount = useAppStore.getState().account as Account | null | undefined;
+            const next = normalizeAccountSummary(accountData, previousAccount, {
+              partial: !accountData.publication_token,
+              login: acceptedLogin,
+              scope: getCommittedBrokerAccountSessionScopeKey(getCommittedBrokerAccountSessionScope()),
+            });
+            if (!isSessionActive() || getLiveTradingLogin() !== acceptedLogin) return;
+            useAppStore.getState().setAccount(next);
           }
           if (data.channel.startsWith('metrics.') || !decodePositionStreamMessage(data)) {
             return;

@@ -1,4 +1,3 @@
-import { getLiveQuoteSequence } from './liveQuotes';
 import { readBackendCurrencyDigits } from '../utils/accountCurrency';
 import type { Account } from '../store/useAppStore';
 
@@ -15,28 +14,11 @@ const aliases = {
 } as const;
 
 export type AccountMetric = keyof typeof aliases;
-const ACCOUNT_METRICS = Object.keys(aliases) as AccountMetric[];
 const flags = {
   balance: 'hasBackendBalance', equity: 'hasBackendEquity', margin: 'hasBackendMargin',
   freeMargin: 'hasBackendFreeMargin', unrealizedPL: 'hasBackendFloatingPnL',
   marginLevel: 'hasBackendMarginLevel', credit: 'hasBackendCredit',
 } as const;
-
-/** The server's last valid figures for the fields a held envelope can carry (see normalizeAccountMetrics). */
-export interface HeldAccountMetrics {
-  balance?: number;
-  equity?: number;
-  margin?: number;
-  freeMargin?: number;
-  marginLevel?: number;
-  credit?: number;
-  unrealizedPL?: number;
-}
-
-export const HELD_ACCOUNT_FIELDS = ['balance', 'equity', 'margin', 'freeMargin', 'marginLevel', 'credit', 'unrealizedPL'] as const;
-export const HELD_FIELD_BIT: Readonly<Record<keyof HeldAccountMetrics, number>> = {
-  balance: 1, equity: 2, margin: 4, freeMargin: 8, marginLevel: 16, credit: 32, unrealizedPL: 64,
-};
 
 export function accountMetricNumber(value: unknown): number | null {
   if (value === null || value === undefined || typeof value === 'boolean') return null;
@@ -113,15 +95,12 @@ export function extractAccountMetrics(payload: unknown): Record<string, unknown>
 export function normalizeAccountMetrics(
   payload: unknown,
   previous?: Account | null,
-  options: { partial?: boolean; partialDisplay?: boolean; scope?: string; login?: number; now?: number; requestedAt?: number } = {},
+  options: { partial?: boolean; scope?: string; login?: number; now?: number; requestedAt?: number } = {},
 ): Account {
   const raw = extractAccountMetrics(payload);
   const now = options.now ?? Date.now();
   const scope = options.scope ?? previous?.metricsScope;
-  const current = previous?.metricsScope === scope ? previous : null;
-  const suppliedCurrency = typeof raw.currency === 'string' ? raw.currency.trim().toUpperCase() || undefined : undefined;
-  const currency = suppliedCurrency ?? current?.currency ?? 'USD';
-  const currencyConfirmed = suppliedCurrency !== undefined || current?.currencyConfirmed === true;
+  const current = previous?.metricsScope && previous.metricsScope !== scope ? null : previous;
   const incomingLogin = raw.login ?? raw.account_login;
   if (options.login && incomingLogin !== undefined && Number(incomingLogin) !== options.login) {
     return current ?? normalizeAccountMetrics({}, null, { ...options, login: undefined });
@@ -144,13 +123,11 @@ export function normalizeAccountMetrics(
     // The profile endpoint may finish after a newer metrics event. It can
     // supply account identity, but must not roll back any financial value.
     if (token === undefined) {
+      const currency = typeof raw.currency === 'string' && raw.currency.trim() ? raw.currency : current.currency;
       const currencyDigits = readBackendCurrencyDigits(raw) ?? current.currencyDigits;
       const leverageValue = accountMetricNumber(raw.leverage);
       const leverage = leverageValue !== null && leverageValue > 0 ? leverageValue : current.leverage;
-      if (currency !== current.currency || currencyConfirmed !== current.currencyConfirmed
-        || currencyDigits !== current.currencyDigits || leverage !== current.leverage) {
-        return { ...current, currency, currencyConfirmed, currencyDigits, leverage };
-      }
+      if (currency !== current.currency || currencyDigits !== current.currencyDigits || leverage !== current.leverage) return { ...current, currency, currencyDigits, leverage };
     }
     return current;
   }
@@ -158,8 +135,7 @@ export function normalizeAccountMetrics(
 
   const next: Account = {
     balance: 0, equity: 0, margin: 0, freeMargin: 0, unrealizedPL: 0, marginLevel: 0, credit: 0,
-    currency,
-    currencyConfirmed,
+    currency: String(raw.currency ?? current?.currency ?? 'USD'),
     currencyDigits: readBackendCurrencyDigits(raw) ?? current?.currencyDigits,
     leverage: accountMetricNumber(raw.leverage) ?? current?.leverage ?? 100,
     metricsScope: scope,
@@ -176,7 +152,6 @@ export function normalizeAccountMetrics(
     metricsSentAt: sentAt,
     // The held value's own client time: its request start, or its receipt time (frames).
     metricsClientAt: sentAt ?? now,
-    metricsQuoteSequence: getLiveQuoteSequence(),
   };
   const calculatedAt = accountMetricNumber(raw.calculated_at ?? raw.as_of);
   const calculationTimestamp = calculatedAt === null ? now : calculatedAt < 100_000_000_000 ? calculatedAt * 1000 : calculatedAt;
@@ -200,11 +175,7 @@ export function normalizeAccountMetrics(
     next.metricsStatus = 'unavailable';
     if (!invalid) next.metricsMarginUnavailable = true;
   }
-  const priorHeld = current?.heldMetrics;
-  let unavailableFields = current?.metricsUnavailableFields ?? 0;
-  let held = priorHeld;
-  let carriedFields = 0;
-  for (const field of ACCOUNT_METRICS) {
+  for (const field of Object.keys(aliases) as AccountMetric[]) {
     const keys = aliases[field];
     const key = keys.find((candidate) => Object.prototype.hasOwnProperty.call(raw, candidate));
     const value = key ? accountMetricNumber(raw[key]) : null;
@@ -213,29 +184,8 @@ export function normalizeAccountMetrics(
     next[field] = blocked ? 0 : value ?? (preserve ? current[field] ?? 0 : 0);
     next[flags[field]] = !invalid && !blocked && (value !== null || Boolean(preserve && current[flags[field]] !== false && Number.isFinite(current[field])));
     next.metricUpdatedAt![field] = blocked ? 0 : value !== null ? timestamp : preserve ? current.metricUpdatedAt?.[field] ?? 0 : 0;
-    if (!invalid && !blocked && key === undefined && priorHeld?.[field] !== undefined
-      && (options.partial || options.partialDisplay)
-      && ((current?.metricsCarriedFields ?? 0) & HELD_FIELD_BIT[field]
-        || (options.partialDisplay && current?.[flags[field]] === true))) {
-      carriedFields |= HELD_FIELD_BIT[field];
-    }
-    // A valid explicit null clears the display history for this field. Stale envelopes
-    // and margin-unavailable responses retain the last server figures for the affected fields.
-    if (!invalid && !blocked && key !== undefined) {
-      const figure = value !== null && (field !== 'margin' || value >= 0) ? value : undefined;
-      const bit = HELD_FIELD_BIT[field];
-      unavailableFields = figure === undefined ? unavailableFields | bit : unavailableFields & ~bit;
-      if (figure !== priorHeld?.[field]) {
-        if (!held || held === priorHeld) held = { ...priorHeld };
-        if (figure === undefined) delete held[field];
-        else held[field] = figure;
-      }
-    }
   }
   if (next.margin < 0) next.hasBackendMargin = false;
-  next.heldMetrics = held;
-  if (carriedFields !== 0) next.metricsCarriedFields = carriedFields;
-  if (unavailableFields !== 0) next.metricsUnavailableFields = unavailableFields;
   return next;
 }
 

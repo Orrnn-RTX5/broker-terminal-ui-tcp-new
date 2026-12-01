@@ -2141,9 +2141,3 @@ html:root [data-dock-floating-resize-handle='true'] {
 
 
 
-
-/* Held figures (stale or margin-unavailable envelope) are greyed in both skins. Opacity, not a colour, so the
-   light-skin !important colour rules above cannot override it. Scoped to the trade footer and the exposure tab. */
-:is(.rtx-trade-footer, .rtx-exposure-tab) [data-metrics-stale="true"] {
-  opacity: 0.55;
-}

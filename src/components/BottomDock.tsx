@@ -184,7 +184,7 @@ export function BottomDock({
     // Helpers
     // One money formatter for the balance bar and every P&L/profit cell. The
     // precision is the account currency's canonical scale from the backend.
-    const accountCurrencyDigits = resolveAccountCurrencyDigits(account);
+    const accountCurrencyDigits = resolveAccountCurrencyDigits(toolboxTrade.account ?? account);
     const formatMoney = useCallback((val: number | undefined | null) => (
         formatAccountAmount(val ?? 0, accountCurrencyDigits)
     ), [accountCurrencyDigits]);
@@ -363,8 +363,7 @@ export function BottomDock({
                     <TradeTab
                         positions={isTradeSurfaceLive ? toolboxTrade.positions ?? [] : HIDDEN_TAB_ROWS}
                         pendingPositions={isTradeSurfaceLive ? toolboxTrade.pendingPositions ?? [] : HIDDEN_TAB_ROWS}
-                        account={isTradeSurfaceLive ? account : null}
-                        storeBackedAccount={isTradeSurfaceLive}
+                        account={isTradeSurfaceLive ? toolboxTrade.account : null}
                         onClosePosition={handleTradeClosePosition}
                         onModifyPosition={onModifyPosition}
                         onCancelOrder={onCancelOrder}
@@ -383,12 +382,9 @@ export function BottomDock({
                 >
                     <RetainedLazyFeature active={activeTab === 'Exposure'}>
                         <MemoExposureTab
-                            active={isExposureSurfaceLive}
                             positions={isExposureSurfaceLive ? positions ?? [] : HIDDEN_TAB_ROWS}
-                            metricsPositions={isExposureSurfaceLive ? toolboxTrade.positions ?? HIDDEN_TAB_ROWS : HIDDEN_TAB_ROWS}
                             formatMoney={formatMoney}
                             account={isExposureSurfaceLive ? account : null}
-                            storeBackedAccount={isExposureSurfaceLive}
                         />
                     </RetainedLazyFeature>
                 </div>

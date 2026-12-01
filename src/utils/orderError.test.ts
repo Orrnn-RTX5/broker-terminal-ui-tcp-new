@@ -194,7 +194,6 @@ describe('formatOrderError', () => {
     try {
       useAppStore.setState({
         account: {
-          unrealizedPL: 0,
           balance: 0,
           equity: 0,
           margin: 0,

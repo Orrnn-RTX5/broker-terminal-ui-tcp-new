@@ -3,7 +3,6 @@
 import { useEffect, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useTradeStreamRuntime } from '../app/trading/useTradeStreamRuntime';
 import api from '../services/api';
 import { commitBrokerAccountSessionScope } from '../services/brokerSession';
 import { useAppStore, type Order, type Position } from '../store/useAppStore';
@@ -14,8 +13,6 @@ import { OneClickTrading } from './OneClickTrading';
 import { formatPendingOrderBadgeLabel, OrderPanelDialog } from './OrderPanelDialog';
 import { OneClickDisclaimerDialog } from './ui/OneClickDisclaimerDialog';
 import { tradeApi } from '../api/trade';
-import { TradeTab } from '../features/bottom-dock/trade/TradeTab';
-import { useBottomDockStoreBridge } from '../features/bottom-dock/useBottomDockStoreBridge';
 
 vi.mock('../hooks/useSymbolMarketStatus', () => ({
   useSymbolMarketStatus: () => ({
@@ -573,7 +570,7 @@ describe('OrderPanelDialog MT5 Desktop layout and behavior', () => {
     expect(stopLimitInput.value).toBe('4176.25');
   });
 
-  it('keeps the zero-balance notice during a held positive balance and free-margin display', async () => {
+  it('keeps the zero-balance notice when balance is 0 and free margin is unavailable', async () => {
     vi.useFakeTimers();
     try {
       useAppStore.setState({
@@ -583,12 +580,9 @@ describe('OrderPanelDialog MT5 Desktop layout and behavior', () => {
           margin: 0,
           freeMargin: 0,
           marginLevel: 0,
-          unrealizedPL: 0,
           leverage: 100,
           currency: 'USD',
           hasBackendFreeMargin: false,
-          // The display can hold positive funds while order validation reads the unvalued frame.
-          heldMetrics: { balance: 1000, freeMargin: 1000 },
           metricsMarginUnavailable: true,
           metricsStatus: 'unavailable',
         },
@@ -628,7 +622,6 @@ describe('OrderPanelDialog MT5 Desktop layout and behavior', () => {
       useAppStore.setState({
         accountId: '900001',
         account: {
-          unrealizedPL: 0,
           balance: 10,
           equity: 10,
           margin: 0,
@@ -671,7 +664,6 @@ describe('OrderPanelDialog MT5 Desktop layout and behavior', () => {
       // 1. Sufficient balance (5,000 USD free margin vs 208.69 USD required margin)
       useAppStore.setState({
         account: {
-          unrealizedPL: 0,
           balance: 5000,
           equity: 5000,
           margin: 0,
@@ -714,7 +706,6 @@ describe('OrderPanelDialog MT5 Desktop layout and behavior', () => {
       await act(async () => {
         useAppStore.setState({
           account: {
-            unrealizedPL: 0,
             balance: 0,
             equity: 0,
             margin: 0,
@@ -1232,76 +1223,6 @@ describe('OrderPanelDialog MT5 Desktop layout and behavior', () => {
       useSettingsStore.getState().resetToDefaults();
       localStorage.clear();
       sessionStorage.clear();
-    }
-  });
-
-  it.each([
-    { name: 'blocks a new order after a stamped balance-only publication', fields: { balance: 0 }, blocked: true },
-    { name: 'keeps a funded order dialog open and greys dock figures after a stamped status-only publication', fields: { status: 'stale' }, blocked: false },
-  ])('$name', async ({ fields, blocked }) => {
-    vi.useFakeTimers();
-    const quoteMargin = vi.spyOn(tradeApi.market, 'calculateMargin').mockResolvedValue({ required_margin: 200, currency: 'USD' } as never);
-    try {
-      localStorage.clear();
-      useAppStore.setState({ account: null, accountId: '123' });
-      let receive: ((packet: unknown) => void) | undefined;
-      const noop = () => {};
-      const markTradeWsMessage = vi.fn();
-      function OrderFromStream() {
-        const { account } = useBottomDockStoreBridge();
-        useTradeStreamRuntime({
-          isAuthenticated: true,
-          subscribe: (_channel, handler) => { receive = handler; return noop; },
-          isSessionActive: () => true,
-          getAcceptedChannelLogin: () => 123,
-          getLiveTradingLogin: () => 123,
-          incrementPositionsStreamVersion: noop,
-          hasServerClosedTicket: () => false,
-          markServerClosedTickets: noop,
-          markTradeWsMessage,
-          reconcileOptimisticClosedPositions: (rows) => rows,
-          refreshOrdersAndHistory: async () => {},
-          reloadMarketSymbols: noop,
-        });
-        return <>
-          <OrderPanelDialog isOpen onClose={noop} symbol="XAUUSD"
-            currentPrice={{ bid: 4173.23, ask: 4173.77 }} onSubmitOrder={noop}
-            instruments={[{ symbol: 'XAUUSD', digits: 2, contractSize: 100 }]} />
-          <TradeTab account={account} storeBackedAccount positions={[]} formatMoney={value => value?.toFixed(2) ?? '—'}
-            onClosePosition={noop} onModifyPosition={noop} loading={false} error={null} />
-        </>;
-      }
-      const { container } = render(<OrderFromStream />);
-      const deliver = (data: Record<string, unknown>) => act(() =>
-        receive!({ channel: 'metrics.123', data: { login: 123, ...data } }));
-      deliver({ balance: 1000, equity: 1000, used_margin: 0, free_margin: 1000, publication_token: '10000000000000000001' });
-      const funded = useAppStore.getState().account;
-      expect(funded).toMatchObject({ balance: 1000, freeMargin: 1000, hasBackendBalance: true, hasBackendFreeMargin: true });
-      const dock = within(container.querySelector<HTMLElement>('.rtx-trade-footer')!);
-      for (const label of ['Balance', 'Free margin']) {
-        expect(dock.getByText(label).parentElement).not.toHaveAttribute('data-metrics-stale');
-      }
-      deliver({ ...fields, publication_token: '10000000000000000002' });
-      await act(async () => { vi.advanceTimersByTime(20); });
-      const account = useAppStore.getState().account;
-      if (blocked) {
-        expect(account).toMatchObject({ balance: 0, freeMargin: 0, hasBackendFreeMargin: false });
-        expect(screen.getByTestId('order-insufficient-margin-notice')).toHaveTextContent('Insufficient account balance');
-      } else {
-        expect(account).toBe(funded);
-        expect(markTradeWsMessage).toHaveBeenCalledTimes(1);
-        expect(screen.getByRole('dialog', { name: /New Order/i })).toBeVisible();
-        expect(screen.queryByTestId('order-insufficient-margin-notice')).toBeNull();
-        for (const label of ['Balance', 'Free margin']) {
-          const metric = dock.getByText(label).parentElement;
-          expect(metric).toHaveTextContent('1000.00');
-          expect(metric).toHaveAttribute('data-metrics-stale', 'true');
-          expect(metric).toHaveAttribute('aria-description', 'Stale account metric');
-        }
-      }
-    } finally {
-      quoteMargin.mockRestore();
-      vi.useRealTimers();
     }
   });
 });

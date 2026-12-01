@@ -76,27 +76,6 @@ describe('liveQuotes', () => {
     unsubscribe();
   });
 
-  it('shares the watchdog across animation frames and bounds fallback after dispatch', () => {
-    const frames: FrameRequestCallback[] = [];
-    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
-    vi.stubGlobal('cancelAnimationFrame', () => {});
-    const listener = vi.fn();
-    const unsubscribe = subscribeLiveQuotes(listener);
-
-    setLiveQuote(quote('EURUSD', 1.08));
-    vi.advanceTimersByTime(16);
-    frames[0](performance.now());
-    expect(listener).toHaveBeenCalledTimes(1);
-
-    vi.advanceTimersByTime(32);
-    setLiveQuote(quote('EURUSD', 1.09));
-    vi.advanceTimersByTime(LIVE_QUOTES_WATCHDOG_MS - 33);
-    expect(listener).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(2);
-    expect(listener).toHaveBeenCalledTimes(2);
-    unsubscribe();
-  });
-
   it('prunes symbols that no open position holds', () => {
     setLiveQuote(quote('EURUSD', 1.08));
     setLiveQuote(quote('GBPUSD', 1.27));

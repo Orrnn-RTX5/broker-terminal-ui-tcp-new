@@ -29,7 +29,6 @@ describe('Trade backend financial rendering', () => {
       balance: 1000, credit: 0, equity: 1100, margin: 20, freeMargin: 1080, marginLevel: 5500,
       unrealizedPL: -81.4, hasBackendUnrealizedPL: true, currency: 'USD',
     };
-    useAppStore.setState({ account: trade.account as Account });
     trade.positions = [{
       id: 71, symbol: 'BTCUSD', side: 'BUY', volume: 0.01, openPrice: 80000,
       price_current: 81000, currentPrice: 81000, hasBackendCurrentPrice: true,
@@ -40,64 +39,83 @@ describe('Trade backend financial rendering', () => {
 
   afterEach(() => {
     cleanup();
-    useAppStore.setState({ account: null });
     localStorage.clear();
     vi.clearAllMocks();
   });
 
-  it('renders row profit independently and applies each server account total', () => {
+  it('renders backend row profit, keeps the account total on the live rows, then applies fresh backend updates', () => {
     const { container, rerender } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
     expect(screen.getByTitle('Profit: 7.00')).toHaveTextContent('7.00');
-    expect(container.querySelector('.rtx-trade-footer-floating')).toHaveTextContent('-81.40');
+    // Floating P/L follows the streamed rows (profit + swap), not the older -81.40 snapshot.
+    expect(container.querySelector('.rtx-trade-footer-floating')).toHaveTextContent('7.00');
 
     act(() => useAppStore.getState().setTicks({
       BTCUSD: { symbol: 'BTCUSD', bid: 90000, ask: 90001, spread: 1, timestamp: Date.now() },
     }));
     expect(screen.getByTitle('Profit: 7.00')).toHaveTextContent('7.00');
-    expect(container.querySelector('.rtx-trade-footer-floating')).toHaveTextContent('-81.40');
+    expect(container.querySelector('.rtx-trade-footer-floating')).toHaveTextContent('7.00');
 
     trade.positions = [{ ...trade.positions[0], profit: -12, unrealizedPnL: -12 }];
     trade.account = { ...trade.account, unrealizedPL: -90.5 };
-    act(() => useAppStore.setState({ account: trade.account as Account }));
     rerender(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
     expect(screen.getByTitle('Profit: -12.00')).toHaveTextContent('-12.00');
-    expect(container.querySelector('.rtx-trade-footer-floating')).toHaveTextContent('-90.50');
+    expect(container.querySelector('.rtx-trade-footer-floating')).toHaveTextContent('-12.00');
   });
 
   it('keeps the floating P/L color tied to its sign while the value changes', () => {
-    const { container } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
+    trade.positions = [{ ...trade.positions[0], profit: -2.3, unrealizedPnL: -2.3 }];
+    const { container, rerender } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
     const floatingAmount = () => container.querySelector(
       '.rtx-trade-footer-floating > span:not(.rtx-trade-footer-currency)',
     );
 
-    for (const [value, shown, color] of [
-      [-2.3, '-2.30', 'text-loss'], [-2.2, '-2.20', 'text-loss'],
-      [2.3, '2.30', 'text-profit'], [2.2, '2.20', 'text-profit'], [0, '0.00', 'text-zinc-100'],
-    ] as const) {
-      trade.account = { ...trade.account, unrealizedPL: value };
-      act(() => useAppStore.setState({ account: trade.account as Account }));
-      expect(floatingAmount()).toHaveTextContent(shown);
-      expect(floatingAmount()).toHaveClass(color);
-    }
+    expect(floatingAmount()).toHaveClass('text-loss');
+
+    trade.positions = [{ ...trade.positions[0], profit: -2.2, unrealizedPnL: -2.2 }];
+    rerender(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
+    expect(floatingAmount()).toHaveTextContent('-2.20');
+    expect(floatingAmount()).toHaveClass('text-loss');
+    expect(floatingAmount()).not.toHaveClass('text-profit');
+
+    trade.positions = [{ ...trade.positions[0], profit: 2.3, unrealizedPnL: 2.3 }];
+    rerender(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
+    expect(floatingAmount()).toHaveClass('text-profit');
+
+    trade.positions = [{ ...trade.positions[0], profit: 2.2, unrealizedPnL: 2.2 }];
+    rerender(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
+    expect(floatingAmount()).toHaveTextContent('2.20');
+    expect(floatingAmount()).toHaveClass('text-profit');
+    expect(floatingAmount()).not.toHaveClass('text-loss');
+
+    trade.positions = [{ ...trade.positions[0], profit: 0, unrealizedPnL: 0 }];
+    rerender(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
+    expect(floatingAmount()).toHaveTextContent('0.00');
+    expect(floatingAmount()).toHaveClass('text-zinc-100');
   });
 
-  it('updates equity, free margin and level on each server frame without direction flashes', () => {
-    render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
-    for (const [equity, freeMargin, marginLevel, expected] of [
-      [1007, 987, 5035, ['1 007.00', '987.00', '5035.00%']],
-      [1010, 990, 5050, ['1 010.00', '990.00', '5050.00%']],
-      [995, 975, 4975, ['995.00', '975.00', '4975.00%']],
-    ] as const) {
-      trade.account = { ...trade.account, equity, freeMargin, marginLevel };
-      act(() => useAppStore.setState({ account: trade.account as Account }));
+  it('updates equity, free margin and level from live profit without direction flashes', () => {
+    trade.account = {
+      ...trade.account, equity: 1007, freeMargin: 987, marginLevel: 5035, unrealizedPL: 7,
+    };
+    const { rerender } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
+    const expectMetrics = (values: string[]) => {
       ['Equity', 'Free margin', 'Level'].forEach((label, index) => {
         const amount = screen.getByText(label).parentElement?.lastElementChild;
-        expect(amount).toHaveTextContent(expected[index]);
+        expect(amount).toHaveTextContent(values[index]);
         expect(amount).toHaveClass('text-zinc-100');
         expect(amount).not.toHaveClass('text-profit');
         expect(amount).not.toHaveClass('text-loss');
       });
-    }
+    };
+    expectMetrics(['1 007.00', '987.00', '5035.00%']);
+
+    trade.positions = [{ ...trade.positions[0], profit: 10, unrealizedPnL: 10 }];
+    rerender(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
+    expectMetrics(['1 010.00', '990.00', '5050.00%']);
+
+    trade.positions = [{ ...trade.positions[0], profit: -5, unrealizedPnL: -5 }];
+    rerender(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
+    expectMetrics(['995.00', '975.00', '4975.00%']);
   });
 
   it('clears the selected trade row when clicking empty space or another panel', () => {
@@ -129,7 +147,6 @@ describe('Trade backend financial rendering', () => {
       ...trade.account, balance: 0, margin: 0, unrealizedPL: 0,
       hasBackendBalance: false, hasBackendMargin: false, hasBackendUnrealizedPL: false,
     };
-    act(() => useAppStore.setState({ account: trade.account as Account }));
     trade.positions = [{ ...trade.positions[0], profit: 0, unrealizedPnL: 0, hasBackendProfit: false }];
     const { container } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
     expect(container.querySelector('.rtx-trade-footer-floating')).not.toHaveTextContent('0.00');
@@ -138,25 +155,24 @@ describe('Trade backend financial rendering', () => {
     expect(container.querySelectorAll('.rtx-trade-footer-metrics [title="Not reported by the trading server"]')).toHaveLength(2);
   });
 
-  it('displays backend zero floating profit, and no margin level for a zero margin on an empty account', () => {
+  it('displays backend zero floating profit and margin level verbatim for an empty account', () => {
     trade.positions = [];
     trade.account = { ...trade.account, margin: 0, freeMargin: 1000, unrealizedPL: 0, marginLevel: 0 };
-    act(() => useAppStore.setState({ account: trade.account as Account }));
     const { container } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
     expect(container.querySelector('.rtx-trade-footer-floating')).toHaveTextContent('0.00');
-    // Margin 0 has no margin level: the footer shows the unavailable placeholder, never 0.00%.
-    expect(container.querySelector('.rtx-trade-footer-metrics')).toHaveTextContent('Level—');
+    expect(container.querySelector('.rtx-trade-footer-metrics')).toHaveTextContent('0.00%');
     expect(container.querySelector('.rtx-trade-footer-metrics')).not.toHaveTextContent('∞');
   });
 
-  it('keeps the server floating P/L until the account frame confirms the last close', () => {
+  it('clears stale floating P/L as soon as the last visible position closes', () => {
     trade.positions = [];
-    const { container } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
-    expect(container.querySelector('.rtx-trade-footer-floating')).toHaveTextContent('-81.40');
+    trade.account = { ...trade.account, unrealizedPL: -81.4 };
 
-    trade.account = { ...trade.account, unrealizedPL: 0 };
-    act(() => useAppStore.setState({ account: trade.account as Account }));
-    expect(container.querySelector('.rtx-trade-footer-floating')).toHaveTextContent('0.00');
+    const { container } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
+    const floatingProfit = container.querySelector('.rtx-trade-footer-floating');
+
+    expect(floatingProfit).toHaveTextContent('0.00');
+    expect(floatingProfit).not.toHaveTextContent('-81.40');
   });
 
   it('does not substitute a quote or entry price for a missing backend current price', () => {
@@ -171,7 +187,6 @@ describe('Trade backend financial rendering', () => {
 
   it('shows Credit: 500.00 between Balance and Equity when non-zero and hides it when credit is 0', () => {
     trade.account = { ...trade.account, balance: 1000, credit: 500, hasBackendCredit: true, equity: 1507 };
-    act(() => useAppStore.setState({ account: trade.account as Account }));
     const { container, rerender } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
 
     const getFooterLabels = () => Array.from(
@@ -190,7 +205,6 @@ describe('Trade backend financial rendering', () => {
     );
 
     trade.account = { ...trade.account, credit: 0, hasBackendCredit: true };
-    act(() => useAppStore.setState({ account: trade.account as Account }));
     rerender(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
     expect(getFooterLabels()).toEqual(['Balance', 'Equity', 'Margin', 'Free margin', 'Level']);
     expect(screen.queryByText('Credit')).not.toBeInTheDocument();
@@ -198,7 +212,6 @@ describe('Trade backend financial rendering', () => {
 
   it('shows — instead of 0 when credit is not supplied by the backend (hasBackendCredit: false)', () => {
     trade.account = { ...trade.account, credit: 0, hasBackendCredit: false };
-    act(() => useAppStore.setState({ account: trade.account as Account }));
     render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
 
     const creditMetric = screen.getByText('Credit').closest('.rtx-trade-footer-metric')!;
@@ -219,7 +232,6 @@ describe('Trade backend financial rendering', () => {
       commission: false,
     }));
     trade.account = { ...trade.account, credit: 500, hasBackendCredit: true };
-    act(() => useAppStore.setState({ account: trade.account as Account }));
     render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
 
     expect(screen.getByText('Credit').parentElement?.lastElementChild).toHaveTextContent('500.00');
@@ -227,7 +239,6 @@ describe('Trade backend financial rendering', () => {
 
   it('hides Credit when switched off in the footer right-click menu and keeps it hidden after reload', () => {
     trade.account = { ...trade.account, credit: 500, hasBackendCredit: true };
-    act(() => useAppStore.setState({ account: trade.account as Account }));
     const { container, unmount } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
 
     const getFooterLabels = (root: HTMLElement) => Array.from(

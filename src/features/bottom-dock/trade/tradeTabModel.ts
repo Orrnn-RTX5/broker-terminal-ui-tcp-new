@@ -189,9 +189,3 @@ export const normalizeTradeColumnWidths = (
   });
   return widths;
 };
-
-/**
- * The footer's Credit metric is hidden only when the credit is exactly zero (a zero credit account). A held zero
- * hides it while the envelope is stale. An unknown credit (null, shown as "—") stays visible.
- */
-export const isFooterCreditShown = (credit: number | null): boolean => credit !== 0;

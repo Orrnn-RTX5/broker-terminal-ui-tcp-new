@@ -59,19 +59,6 @@ export const normalizePositions = (payload: unknown): Position[] => {
       && backendMargin !== undefined
       && backendMargin >= 0;
     const contractSize = toNumber(raw.contractSize ?? raw.contract_size, 0) || undefined;
-    const profitCurrency = raw.profit_currency ?? raw.currency_profit;
-    const valuation = {
-      profit_currency: typeof profitCurrency === 'string' ? profitCurrency : undefined,
-      calc_mode: typeof raw.calc_mode === 'string' ? raw.calc_mode : undefined,
-      digits: readBackendNumber(raw.digits),
-      lot_divisor: readBackendNumber(raw.lot_divisor ?? raw.lotDivisor),
-      tick_size: readBackendNumber(raw.tick_size),
-      tick_value: readBackendNumber(raw.tick_value),
-    };
-    const valuationTermsKey = valuation.profit_currency !== undefined || valuation.calc_mode !== undefined
-      || valuation.tick_size !== undefined || valuation.tick_value !== undefined
-      ? JSON.stringify([valuation.profit_currency, valuation.calc_mode, valuation.tick_size, valuation.tick_value])
-      : undefined;
 
     return [{
       id: parsedId,
@@ -79,8 +66,6 @@ export const normalizePositions = (payload: unknown): Position[] => {
       symbol: String(raw.symbol ?? ''),
       side: rawSide === 'sell' || rawSide === 'short' || Number(raw.action) === 1 ? 'SELL' : 'BUY',
       volume,
-      ...valuation,
-      valuationTermsKey,
       openPrice,
       currentPrice,
       openTime,
@@ -89,10 +74,8 @@ export const normalizePositions = (payload: unknown): Position[] => {
       swap: toNumber(raw.swap, 0),
       commission: toNumber(raw.commission, 0),
       unrealizedPnL: profit,
-      hasBackendProfit: raw.hasBackendProfit !== false && raw.has_backend_profit !== false
-        && raw.pnl_available !== false && backendProfit !== undefined,
-      hasBackendCurrentPrice: raw.hasBackendCurrentPrice !== false && raw.has_backend_current_price !== false
-        && raw.pnl_available !== false && backendCurrentPrice !== undefined,
+      hasBackendProfit: raw.hasBackendProfit !== false && raw.pnl_available !== false && backendProfit !== undefined,
+      hasBackendCurrentPrice: raw.hasBackendCurrentPrice !== false && raw.pnl_available !== false && backendCurrentPrice !== undefined,
       state_version: asStringOrNumber(raw.state_version_text ?? raw.state_version),
       price_time_msc: asStringOrNumber(raw.price_time_msc),
       pnl_available: typeof raw.pnl_available === 'boolean' ? raw.pnl_available : undefined,

@@ -20,7 +20,7 @@ const makeNegTrade = (negEntry: string | number | undefined, dealTicket = 1502, 
         profit: 15,
         time: 1760000300,
       }),
-      entry: negEntry as string,
+      entry: negEntry,
       type: '',
     };
   }
