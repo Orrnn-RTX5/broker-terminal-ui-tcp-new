@@ -155,6 +155,7 @@ export interface SimulatedAccountMetrics {
 
 export interface ReplaySessionSummary {
   symbol: string;
+  timeframe?: Timeframe;
   currency: string;
   initialBalance: number;
   finalBalance: number;
@@ -164,6 +165,12 @@ export interface ReplaySessionSummary {
   losingTrades: number;
   winRatePercent: number;
   netPnL: number;
+  realizedPnL?: number;
+  floatingPnL?: number;
+  grossProfit?: number;
+  grossLoss?: number;
+  profitFactor?: number | null;
+  totalCommission?: number;
   maxDrawdown: number;
   maxDrawdownPercent: number;
   openPositionsAtExit: number;

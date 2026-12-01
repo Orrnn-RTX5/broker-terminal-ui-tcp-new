@@ -1,333 +1,466 @@
-import React, { useEffect, useId } from 'react';
-import { Activity, Award, ShieldAlert, TrendingDown, TrendingUp, X } from 'lucide-react';
+import React, { useId, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  AlertTriangle,
+  BarChart3,
+  Check,
+  CheckCircle2,
+  Copy,
+  TrendingDown,
+  TrendingUp,
+  X,
+} from 'lucide-react';
+import { useCopyFeedback } from '../../../hooks/useCopyFeedback';
+import { useDialogFocusScope } from '../../../hooks/useDialogFocusScope';
+import { useDraggableSheet } from '../../../hooks/useDraggableSheet';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
 import { formatAccountAmount, resolveAccountCurrencyDigits } from '../../../utils/accountCurrency';
 import type { ReplaySessionSummary } from '../types';
+import './replay-session-summary-modal.css';
 
 export interface ReplaySessionSummaryModalProps {
   summary: ReplaySessionSummary | null;
   onClose: () => void;
 }
 
-const formatSignedCurrency = (amount: number, currency: string, digits: number): string => {
+type DeltaSign = 'profit' | 'loss' | 'flat';
+
+const resolveDeltaSign = (delta: number): DeltaSign => {
+  if (!Number.isFinite(delta) || Math.abs(delta) < 0.000001) return 'flat';
+  return delta > 0 ? 'profit' : 'loss';
+};
+
+const formatSignedAmount = (amount: number, digits: number): string => {
   const safe = Number.isFinite(amount) ? amount : 0;
   const formatted = formatAccountAmount(Math.abs(safe), digits);
   const sign = safe > 0 ? '+' : safe < 0 ? '-' : '';
-  return `${sign}${formatted} ${currency}`;
+  return `${sign}${formatted}`;
 };
 
-const formatUnsignedCurrency = (amount: number, currency: string, digits: number): string => {
+const formatUnsignedAmount = (amount: number, digits: number): string => {
   const safe = Number.isFinite(amount) ? amount : 0;
-  return `${formatAccountAmount(safe, digits)} ${currency}`;
+  return formatAccountAmount(safe, digits);
 };
 
-export const ReplaySessionSummaryModal: React.FC<ReplaySessionSummaryModalProps> = ({
-  summary,
-  onClose,
-}) => {
+const formatProfitFactor = (profitFactor: number | null | undefined): string => {
+  if (profitFactor === null || profitFactor === undefined || Number.isNaN(profitFactor)) return '—';
+  if (!Number.isFinite(profitFactor)) return '∞';
+  return profitFactor.toFixed(2);
+};
+
+const ledgerValueClassFor = (sign: DeltaSign): string => {
+  if (sign === 'profit') return 'rtx-replay-summary__ledger-value rtx-replay-summary__ledger-value--profit';
+  if (sign === 'loss') return 'rtx-replay-summary__ledger-value rtx-replay-summary__ledger-value--loss';
+  return 'rtx-replay-summary__ledger-value';
+};
+
+const breakdownValueClassFor = (sign: DeltaSign, mutedWhenFlat = false): string => {
+  if (sign === 'profit') return 'rtx-replay-summary__breakdown-value rtx-replay-summary__breakdown-value--profit';
+  if (sign === 'loss') return 'rtx-replay-summary__breakdown-value rtx-replay-summary__breakdown-value--loss';
+  return mutedWhenFlat
+    ? 'rtx-replay-summary__breakdown-value rtx-replay-summary__breakdown-value--muted'
+    : 'rtx-replay-summary__breakdown-value';
+};
+
+const ReplaySessionSummarySheet: React.FC<{
+  summary: ReplaySessionSummary;
+  onClose: () => void;
+}> = ({ summary, onClose }) => {
   const tr = useUiTranslation();
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const { copied, copy } = useCopyFeedback(1600);
 
-  useEffect(() => {
-    if (!summary) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [summary, onClose]);
+  useDialogFocusScope({
+    isOpen: true,
+    dialogRef,
+    onClose,
+    initialFocusRef: closeButtonRef,
+  });
 
-  if (!summary) return null;
+  const { dragStyle, dragHandleProps } = useDraggableSheet({
+    isOpen: true,
+    elementRef: dialogRef,
+  });
 
   const currency = summary.currency || 'USD';
   const currencyDigits = resolveAccountCurrencyDigits({ currency });
-  const netPositive = summary.netPnL >= 0;
-  const pnlColor = netPositive ? 'var(--color-profit)' : 'var(--color-loss)';
-  const ddColor = summary.maxDrawdown > 0 ? 'var(--color-loss)' : 'var(--text-secondary)';
+  const safeNetPnL = Number.isFinite(summary.netPnL) ? summary.netPnL : 0;
+  const outcome = resolveDeltaSign(safeNetPnL);
+  const endingBalanceOutcome = resolveDeltaSign(summary.finalBalance - summary.initialBalance);
+  const equityOutcome = resolveDeltaSign(summary.finalEquity - summary.initialBalance);
+  const returnPercent = summary.initialBalance > 0
+    ? (safeNetPnL / summary.initialBalance) * 100
+    : null;
+  const clampedWinRate = Math.max(
+    0,
+    Math.min(100, Number.isFinite(summary.winRatePercent) ? summary.winRatePercent : 0),
+  );
+  const lossBarPercent = summary.totalTrades > 0
+    ? Math.max(0, Math.min(100 - clampedWinRate, (summary.losingTrades / summary.totalTrades) * 100))
+    : 0;
+  const hasDrawdown = Number.isFinite(summary.maxDrawdown) && summary.maxDrawdown > 0;
   const balanceChanged = Math.abs(summary.finalEquity - summary.finalBalance) > 0.005;
+  const hasOpenPositions = summary.openPositionsAtExit > 0;
 
-  return (
+  const realizedPnL = Number.isFinite(summary.realizedPnL)
+    ? (summary.realizedPnL as number)
+    : summary.finalBalance - summary.initialBalance;
+  const floatingPnL = Number.isFinite(summary.floatingPnL)
+    ? (summary.floatingPnL as number)
+    : summary.finalEquity - summary.finalBalance;
+  const totalCommission = Number.isFinite(summary.totalCommission)
+    ? Math.max(0, summary.totalCommission as number)
+    : 0;
+
+  const showFloatingInMiddle = hasOpenPositions || Math.abs(floatingPnL) >= 0.005 || totalCommission <= 0;
+  const profitFactorLabel = formatProfitFactor(summary.profitFactor);
+  const profitFactorSign: DeltaSign = summary.profitFactor !== null
+    && summary.profitFactor !== undefined
+    && Number.isFinite(summary.profitFactor)
+    ? (summary.profitFactor >= 1 ? 'profit' : 'loss')
+    : summary.profitFactor === Number.POSITIVE_INFINITY
+      ? 'profit'
+      : 'flat';
+
+  const pnlValueClass = outcome === 'profit'
+    ? 'rtx-replay-summary__pnl-value rtx-replay-summary__pnl-value--profit'
+    : outcome === 'loss'
+      ? 'rtx-replay-summary__pnl-value rtx-replay-summary__pnl-value--loss'
+      : 'rtx-replay-summary__pnl-value';
+
+  const returnTextClass = outcome === 'profit'
+    ? 'rtx-replay-summary__return-text rtx-replay-summary__return-text--profit'
+    : outcome === 'loss'
+      ? 'rtx-replay-summary__return-text rtx-replay-summary__return-text--loss'
+      : 'rtx-replay-summary__return-text';
+
+  const statusText = !hasOpenPositions
+    ? tr('All simulated positions were closed before the replay session ended.')
+    : summary.openPositionsAtExit === 1
+      ? tr('1 simulated open position remained at session exit and was marked at the final replay price.')
+      : tr('{{count}} simulated open positions remained at session exit and were marked at the final replay price.', {
+          count: summary.openPositionsAtExit,
+        });
+
+  const clipboardSummary = useMemo(() => {
+    const header = summary.timeframe
+      ? `${tr('Simulated Replay Results')} — ${summary.symbol} (${summary.timeframe})`
+      : `${tr('Simulated Replay Results')} — ${summary.symbol}`;
+    const returnStr = returnPercent !== null
+      ? ` (${returnPercent > 0 ? '+' : ''}${returnPercent.toFixed(2)}%)`
+      : '';
+    const lines = [
+      header,
+      `${tr('Net P&L')}: ${formatSignedAmount(safeNetPnL, currencyDigits)} ${currency}${returnStr}`,
+      `${tr('Starting Balance')}: ${formatUnsignedAmount(summary.initialBalance, currencyDigits)} ${currency}`,
+      `${tr('Ending Balance')}: ${formatUnsignedAmount(summary.finalBalance, currencyDigits)} ${currency}`,
+    ];
+    if (balanceChanged) {
+      lines.push(`${tr('Equity')}: ${formatUnsignedAmount(summary.finalEquity, currencyDigits)} ${currency}`);
+    }
+    lines.push(
+      `${tr('Total Trades')}: ${summary.totalTrades} (${summary.winningTrades}W / ${summary.losingTrades}L)`,
+      `${tr('Win Rate')}: ${clampedWinRate.toFixed(1)}%`,
+      `${tr('Max Drawdown')}: ${hasDrawdown ? '-' : ''}${formatUnsignedAmount(summary.maxDrawdown, currencyDigits)} ${currency} (${summary.maxDrawdownPercent.toFixed(2)}%)`,
+      `${tr('Realized')}: ${formatSignedAmount(realizedPnL, currencyDigits)} ${currency}`,
+    );
+    if (showFloatingInMiddle) {
+      lines.push(`${tr('Unrealized')}: ${formatSignedAmount(floatingPnL, currencyDigits)} ${currency}`);
+    } else {
+      lines.push(`${tr('Commission')}: -${formatUnsignedAmount(totalCommission, currencyDigits)} ${currency}`);
+    }
+    lines.push(`${tr('Profit Factor')}: ${profitFactorLabel}`);
+    return lines.join('\n');
+  }, [
+    balanceChanged,
+    clampedWinRate,
+    currency,
+    currencyDigits,
+    floatingPnL,
+    hasDrawdown,
+    profitFactorLabel,
+    realizedPnL,
+    returnPercent,
+    safeNetPnL,
+    showFloatingInMiddle,
+    summary.finalBalance,
+    summary.finalEquity,
+    summary.initialBalance,
+    summary.losingTrades,
+    summary.maxDrawdown,
+    summary.maxDrawdownPercent,
+    summary.symbol,
+    summary.timeframe,
+    summary.totalTrades,
+    summary.winningTrades,
+    totalCommission,
+    tr,
+  ]);
+
+  const dialog = (
     <div
-      data-testid="bar-replay-summary-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={titleId}
-      className="fixed inset-0 flex items-center justify-center p-4"
-      style={{
-        zIndex: 'var(--z-modal, 1050)',
-        backgroundColor: 'rgba(0, 0, 0, 0.56)',
-        backdropFilter: 'blur(2px)',
+      className="rtx-replay-summary-backdrop"
+      onClick={(event) => {
+        event.stopPropagation();
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
       }}
-      onClick={onClose}
       onPointerDown={(event) => event.stopPropagation()}
+      onMouseDown={(event) => event.stopPropagation()}
     >
       <div
-        className="w-full max-w-[540px] rounded-md overflow-hidden flex flex-col"
-        style={{
-          backgroundColor: 'var(--ctx-bg, var(--bg-secondary))',
-          border: '1px solid var(--ctx-border, var(--border-secondary))',
-          color: 'var(--ctx-text, var(--text-primary))',
-          boxShadow: 'var(--shadow-xl)',
-        }}
+        ref={dialogRef}
+        data-testid="bar-replay-summary-modal"
+        data-shortcut-scope="local"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        style={dragStyle}
+        className="rtx-action-sheet rtx-replay-summary-sheet"
         onClick={(event) => event.stopPropagation()}
       >
-        {/* Header */}
-        <div
-          className="flex items-center justify-between gap-3 px-4 py-3"
-          style={{
-            backgroundColor: 'var(--bg-tertiary)',
-            borderBottom: '1px solid var(--border-primary)',
-          }}
-        >
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            <Award
-              className="w-4 h-4 shrink-0"
-              style={{ color: 'var(--drawing-tool-accent)' }}
-              aria-hidden="true"
-            />
-            <h2
-              id={titleId}
-              className="text-sm font-semibold tracking-tight truncate"
-              style={{ color: 'var(--text-primary)' }}
-            >
+        {/* Header (Draggable) */}
+        <div className="rtx-replay-summary__header" {...dragHandleProps}>
+          <div className="rtx-replay-summary__title-group">
+            <span className="rtx-replay-summary__header-icon" aria-hidden="true">
+              <BarChart3 size={14} strokeWidth={1.9} />
+            </span>
+            <h2 id={titleId} className="rtx-replay-summary__title">
               {tr('Simulated Replay Results')}
             </h2>
-            <span
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider shrink-0"
-              style={{
-                backgroundColor: 'var(--color-warning-dim, rgba(201, 150, 58, 0.18))',
-                color: 'var(--color-warning, #c9963a)',
-                border: '1px solid var(--color-warning, #c9963a)',
-              }}
-            >
-              {tr('SIMULATED — NOT PERSISTED')}
-            </span>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={tr('Close')}
-            title={tr('Close')}
-            className="p-1 rounded transition-opacity hover:opacity-80 cursor-pointer shrink-0"
-            style={{
-              color: 'var(--text-secondary)',
-              backgroundColor: 'transparent',
-            }}
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="rtx-replay-summary__header-actions">
+            <span className="rtx-replay-summary__instrument">
+              <span className="rtx-replay-summary__instrument-symbol">{summary.symbol}</span>
+              {summary.timeframe && (
+                <span className="rtx-replay-summary__instrument-tf">· {summary.timeframe}</span>
+              )}
+            </span>
+            <span className="rtx-replay-summary__header-sep" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={tr('Close')}
+              title={tr('Close')}
+              className="rtx-replay-summary__close-icon"
+            >
+              <X size={14} strokeWidth={2} aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
-        {/* Body */}
-        <div className="p-4 flex flex-col gap-3">
-          {/* Symbol + Balance Progression Strip */}
-          <div
-            className="rounded px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
-            style={{
-              backgroundColor: 'var(--bg-primary)',
-              border: '1px solid var(--border-primary)',
-            }}
-          >
-            <div className="flex items-center gap-2">
-              <span
-                className="text-[11px] font-semibold uppercase tracking-wide"
-                style={{ color: 'var(--text-tertiary)' }}
-              >
-                {tr('Symbol')}
+        {/* Seamless Edge-to-Edge Body */}
+        <div className="rtx-replay-summary__body">
+          {/* Executive Headline Band: Net P&L + Account Statement Ledger */}
+          <div className="rtx-replay-summary__hero">
+            <div className="rtx-replay-summary__pnl-block">
+              <span className="rtx-replay-summary__overline">
+                {tr('Net P&L')}
               </span>
-              <span
-                className="text-xs font-bold font-mono px-1.5 py-0.5 rounded"
-                style={{
-                  backgroundColor: 'var(--bg-tertiary)',
-                  color: 'var(--text-primary)',
-                  border: '1px solid var(--border-primary)',
-                }}
-              >
-                {summary.symbol}
+              <span className={pnlValueClass}>
+                <span className="rtx-replay-summary__pnl-amount">
+                  {formatSignedAmount(safeNetPnL, currencyDigits)}
+                </span>
+                <span className="rtx-replay-summary__currency">{currency}</span>
               </span>
+              {returnPercent !== null && (
+                <span className={returnTextClass}>
+                  {outcome === 'profit' && <TrendingUp size={12} strokeWidth={2} aria-hidden="true" />}
+                  {outcome === 'loss' && <TrendingDown size={12} strokeWidth={2} aria-hidden="true" />}
+                  <span>{`${returnPercent > 0 ? '+' : ''}${returnPercent.toFixed(2)}%`}</span>
+                  <span className="rtx-replay-summary__return-label">{tr('return')}</span>
+                </span>
+              )}
             </div>
 
-            <div className="flex items-center gap-2 text-xs tabular-nums flex-wrap">
-              <span style={{ color: 'var(--text-secondary)' }}>
-                {tr('Starting → Ending Balance')}:
-              </span>
-              <span className="font-mono font-medium" style={{ color: 'var(--text-primary)' }}>
-                {formatUnsignedCurrency(summary.initialBalance, currency, currencyDigits)}
-              </span>
-              <span style={{ color: 'var(--text-tertiary)' }} aria-hidden="true">→</span>
-              <span className="font-mono font-bold" style={{ color: pnlColor }}>
-                {formatUnsignedCurrency(summary.finalBalance, currency, currencyDigits)}
-              </span>
-              {balanceChanged && (
-                <span
-                  className="text-[11px] font-mono"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  ({tr('Equity')}: {formatUnsignedCurrency(summary.finalEquity, currency, currencyDigits)})
+            <div className="rtx-replay-summary__ledger">
+              <div className="rtx-replay-summary__ledger-row">
+                <span className="rtx-replay-summary__ledger-label">
+                  {tr('Starting Balance')}
                 </span>
+                <span className="rtx-replay-summary__ledger-value">
+                  <span>{formatUnsignedAmount(summary.initialBalance, currencyDigits)}</span>
+                  <span className="rtx-replay-summary__currency rtx-replay-summary__currency--compact">{currency}</span>
+                </span>
+              </div>
+              <div className="rtx-replay-summary__ledger-row">
+                <span className="rtx-replay-summary__ledger-label">
+                  {tr('Ending Balance')}
+                </span>
+                <span className={ledgerValueClassFor(endingBalanceOutcome)}>
+                  <span>{formatUnsignedAmount(summary.finalBalance, currencyDigits)}</span>
+                  <span className="rtx-replay-summary__currency rtx-replay-summary__currency--compact">{currency}</span>
+                </span>
+              </div>
+              {balanceChanged && (
+                <div className="rtx-replay-summary__ledger-row">
+                  <span className="rtx-replay-summary__ledger-label">
+                    {tr('Equity')}
+                  </span>
+                  <span className={ledgerValueClassFor(equityOutcome)}>
+                    <span>{formatUnsignedAmount(summary.finalEquity, currencyDigits)}</span>
+                    <span className="rtx-replay-summary__currency rtx-replay-summary__currency--compact">{currency}</span>
+                  </span>
+                </div>
               )}
             </div>
           </div>
 
-          {/* 4 Primary Stat Cards */}
-          <div className="grid grid-cols-2 gap-2.5">
-            {/* Total Trades */}
-            <div
-              className="rounded p-3 flex flex-col gap-1"
-              style={{
-                backgroundColor: 'var(--bg-primary)',
-                border: '1px solid var(--border-primary)',
-              }}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {tr('Total Trades')}
-                </span>
-                <Activity className="w-3.5 h-3.5" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
-              </div>
-              <div className="text-lg font-bold font-mono tabular-nums" style={{ color: 'var(--text-primary)' }}>
+          {/* Seamless 3-Column Primary KPI Strip */}
+          <div className="rtx-replay-summary__metrics">
+            <div className="rtx-replay-summary__metric">
+              <span className="rtx-replay-summary__overline">
+                {tr('Total Trades')}
+              </span>
+              <div className="rtx-replay-summary__metric-value">
                 {summary.totalTrades}
               </div>
-              <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                {tr('{{wins}} wins · {{losses}} losses', {
-                  wins: summary.winningTrades,
-                  losses: summary.losingTrades,
-                })}
+              <div className="rtx-replay-summary__metric-sub">
+                <span className={summary.winningTrades > 0 ? 'rtx-replay-summary__count--profit' : undefined}>
+                  {summary.winningTrades}
+                </span>
+                {' '}
+                {summary.winningTrades === 1 ? tr('win') : tr('wins')}
+                {' · '}
+                <span className={summary.losingTrades > 0 ? 'rtx-replay-summary__count--loss' : undefined}>
+                  {summary.losingTrades}
+                </span>
+                {' '}
+                {summary.losingTrades === 1 ? tr('loss') : tr('losses')}
               </div>
             </div>
 
-            {/* Win Rate */}
-            <div
-              className="rounded p-3 flex flex-col gap-1"
-              style={{
-                backgroundColor: 'var(--bg-primary)',
-                border: '1px solid var(--border-primary)',
-              }}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {tr('Win Rate')}
-                </span>
-                <Award className="w-3.5 h-3.5" style={{ color: 'var(--drawing-tool-accent)' }} aria-hidden="true" />
+            <div className="rtx-replay-summary__metric">
+              <span className="rtx-replay-summary__overline">
+                {tr('Win Rate')}
+              </span>
+              <div className="rtx-replay-summary__metric-value">
+                {clampedWinRate.toFixed(1)}%
               </div>
-              <div className="text-lg font-bold font-mono tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                {summary.winRatePercent.toFixed(1)}%
-              </div>
-              <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                {summary.totalTrades > 0
-                  ? `${summary.winningTrades} / ${summary.totalTrades}`
-                  : tr('No closed trades')}
+              <div className="rtx-replay-summary__bar-group">
+                <div className="rtx-replay-summary__bar-track" aria-hidden="true">
+                  {summary.totalTrades > 0 && clampedWinRate > 0 && (
+                    <div
+                      className="rtx-replay-summary__bar-fill--win"
+                      style={{ width: `${clampedWinRate}%` }}
+                    />
+                  )}
+                  {summary.totalTrades > 0 && lossBarPercent > 0 && (
+                    <div
+                      className="rtx-replay-summary__bar-fill--loss"
+                      style={{ width: `${lossBarPercent}%` }}
+                    />
+                  )}
+                </div>
+                <div className="rtx-replay-summary__metric-sub rtx-replay-summary__metric-sub--mono">
+                  {summary.totalTrades > 0
+                    ? `${summary.winningTrades} / ${summary.totalTrades}`
+                    : tr('No closed trades')}
+                </div>
               </div>
             </div>
 
-            {/* Net P&L */}
-            <div
-              className="rounded p-3 flex flex-col gap-1"
-              style={{
-                backgroundColor: 'var(--bg-primary)',
-                border: '1px solid var(--border-primary)',
-              }}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {tr('Net P&L')}
-                </span>
-                {netPositive ? (
-                  <TrendingUp className="w-3.5 h-3.5" style={{ color: 'var(--color-profit)' }} aria-hidden="true" />
-                ) : (
-                  <TrendingDown className="w-3.5 h-3.5" style={{ color: 'var(--color-loss)' }} aria-hidden="true" />
-                )}
-              </div>
+            <div className="rtx-replay-summary__metric">
+              <span className="rtx-replay-summary__overline">
+                {tr('Max Drawdown')}
+              </span>
               <div
-                className="text-lg font-bold font-mono tabular-nums"
-                style={{ color: pnlColor }}
+                className={
+                  hasDrawdown
+                    ? 'rtx-replay-summary__metric-value rtx-replay-summary__metric-value--loss'
+                    : 'rtx-replay-summary__metric-value'
+                }
               >
-                {formatSignedCurrency(summary.netPnL, currency, currencyDigits)}
-              </div>
-              <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                {summary.initialBalance > 0
-                  ? `${netPositive ? '+' : ''}${((summary.netPnL / summary.initialBalance) * 100).toFixed(2)}% ${tr('return')}`
-                  : tr('Virtual funds')}
-              </div>
-            </div>
-
-            {/* Max Drawdown */}
-            <div
-              className="rounded p-3 flex flex-col gap-1"
-              style={{
-                backgroundColor: 'var(--bg-primary)',
-                border: '1px solid var(--border-primary)',
-              }}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {tr('Max Drawdown')}
+                <span>
+                  {hasDrawdown ? '-' : ''}
+                  {formatUnsignedAmount(summary.maxDrawdown, currencyDigits)}
                 </span>
-                <TrendingDown className="w-3.5 h-3.5" style={{ color: ddColor }} aria-hidden="true" />
+                <span className="rtx-replay-summary__currency rtx-replay-summary__currency--compact">{currency}</span>
               </div>
-              <div className="text-lg font-bold font-mono tabular-nums" style={{ color: ddColor }}>
-                {summary.maxDrawdown > 0 ? '-' : ''}
-                {formatUnsignedCurrency(summary.maxDrawdown, currency, currencyDigits)}
-              </div>
-              <div className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+              <div className="rtx-replay-summary__metric-sub rtx-replay-summary__metric-sub--mono">
                 {summary.maxDrawdownPercent.toFixed(2)}% {tr('of peak equity')}
               </div>
             </div>
           </div>
 
-          {/* Open Positions Note */}
-          <div
-            className="rounded px-3 py-2 flex items-start gap-2 text-xs"
-            style={{
-              backgroundColor: 'var(--bg-tertiary)',
-              border: '1px solid var(--border-primary)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <ShieldAlert
-              className="w-4 h-4 shrink-0 mt-0.5"
-              style={{ color: 'var(--color-warning, #c9963a)' }}
-              aria-hidden="true"
-            />
-            <div className="flex flex-col gap-0.5">
-              <span style={{ color: 'var(--text-primary)' }}>
-                {summary.openPositionsAtExit > 0
-                  ? tr('{{count}} simulated open position(s) were remaining at session exit and marked at the final replay price.', {
-                      count: summary.openPositionsAtExit,
-                    })
-                  : tr('All simulated positions were closed before the replay session ended.')}
-              </span>
-              <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-                {tr('Simulated replay results use virtual funds only and are never sent to your broker or persisted.')}
+          {/* Aligned 3-Column Secondary Statement Strip */}
+          <div className="rtx-replay-summary__breakdown">
+            <div className="rtx-replay-summary__breakdown-cell">
+              <span className="rtx-replay-summary__breakdown-label">{tr('Realized')}</span>
+              <span className={breakdownValueClassFor(resolveDeltaSign(realizedPnL))}>
+                {formatSignedAmount(realizedPnL, currencyDigits)}
               </span>
             </div>
+
+            {showFloatingInMiddle ? (
+              <div className="rtx-replay-summary__breakdown-cell">
+                <span className="rtx-replay-summary__breakdown-label">{tr('Unrealized')}</span>
+                <span className={breakdownValueClassFor(resolveDeltaSign(floatingPnL))}>
+                  {formatSignedAmount(floatingPnL, currencyDigits)}
+                </span>
+              </div>
+            ) : (
+              <div className="rtx-replay-summary__breakdown-cell">
+                <span className="rtx-replay-summary__breakdown-label">{tr('Commission')}</span>
+                <span className="rtx-replay-summary__breakdown-value">
+                  -{formatUnsignedAmount(totalCommission, currencyDigits)}
+                </span>
+              </div>
+            )}
+
+            <div className="rtx-replay-summary__breakdown-cell">
+              <span className="rtx-replay-summary__breakdown-label">{tr('Profit Factor')}</span>
+              <span className={breakdownValueClassFor(profitFactorSign, true)}>
+                {profitFactorLabel}
+              </span>
+            </div>
+          </div>
+
+          {/* Flat Inline Session Note */}
+          <div
+            className={
+              hasOpenPositions
+                ? 'rtx-replay-summary__status rtx-replay-summary__status--warning'
+                : 'rtx-replay-summary__status'
+            }
+          >
+            {hasOpenPositions ? (
+              <AlertTriangle size={14} strokeWidth={1.9} className="rtx-replay-summary__status-icon" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 size={14} strokeWidth={1.9} className="rtx-replay-summary__status-icon" aria-hidden="true" />
+            )}
+            <span>{statusText}</span>
           </div>
         </div>
 
         {/* Footer */}
-        <div
-          className="flex items-center justify-end gap-2 px-4 py-2.5"
-          style={{
-            backgroundColor: 'var(--bg-tertiary)',
-            borderTop: '1px solid var(--border-primary)',
-          }}
-        >
+        <div className="rtx-replay-summary__footer">
           <button
             type="button"
+            onClick={() => { void copy(clipboardSummary); }}
+            className={
+              copied
+                ? 'rtx-replay-summary__copy-btn rtx-replay-summary__copy-btn--copied'
+                : 'rtx-replay-summary__copy-btn'
+            }
+          >
+            {copied ? (
+              <Check size={13} strokeWidth={2.1} aria-hidden="true" />
+            ) : (
+              <Copy size={13} strokeWidth={1.9} aria-hidden="true" />
+            )}
+            <span>{copied ? tr('Copied') : tr('Copy Summary')}</span>
+          </button>
+          <button
+            ref={closeButtonRef}
+            type="button"
             onClick={onClose}
-            className="px-4 py-1.5 rounded text-xs font-semibold cursor-pointer transition-opacity hover:opacity-90"
-            style={{
-              backgroundColor: 'var(--drawing-tool-accent)',
-              color: '#ffffff',
-              border: '1px solid transparent',
-            }}
+            className="rtx-replay-summary__close-btn"
           >
             {tr('Close')}
           </button>
@@ -335,6 +468,19 @@ export const ReplaySessionSummaryModal: React.FC<ReplaySessionSummaryModalProps>
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(dialog, document.body);
+  }
+  return dialog;
+};
+
+export const ReplaySessionSummaryModal: React.FC<ReplaySessionSummaryModalProps> = ({
+  summary,
+  onClose,
+}) => {
+  if (!summary) return null;
+  return <ReplaySessionSummarySheet summary={summary} onClose={onClose} />;
 };
 
 export default ReplaySessionSummaryModal;
