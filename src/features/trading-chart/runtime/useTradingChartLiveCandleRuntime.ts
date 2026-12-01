@@ -65,7 +65,7 @@ import type { PeriodSeparator } from '../../../utils/periodSeparators';
 import { getRawQuoteSides } from '../../../utils/spreadMarkup';
 import { resolveFormingCandleLiveClose } from '../../../utils/liveCandleQuote';
 import type { SynchronizedMarketClockAnchor } from '../../../utils/synchronizedMarketClock';
-import { getTradingChartShiftRightOffset } from '../../../utils/chartTimeFormat';
+import { getChartDisplayOffsetSeconds, getTradingChartShiftRightOffset } from '../../../utils/chartTimeFormat';
 import {
   alignTimeframeBoundarySeconds,
   getTimeframePeriodSeconds,
@@ -344,6 +344,8 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
         symbol: activeSymbol,
         timeframe: activeTf,
         brokerOffsetSeconds: brokerTimeOffsetSecRef.current,
+        separatorOffsetSeconds: (time: number) => getChartDisplayOffsetSeconds(time, activeTf, brokerTimeOffsetSecRef.current),
+        periodSeparatorInterval: chartSettingsRef.current.periodSeparatorInterval,
       };
       const candlesForFormatting = upsertCandleIntoHistory(candlesRef.current, c).candles;
       if (!shouldRecomputeMarketGapSeparatorsForCandle(candlesForFormatting, c, marketGapOptions)) {

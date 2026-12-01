@@ -16,6 +16,7 @@ import { lastSymbolFeature } from '../../startup/terminalFeatures';
 import { useTerminalBarsStore } from '../../store/useTerminalBarsStore';
 import {
     defaultChartProperties,
+    getChartPropertiesForSymbol,
     useChartSettingsStore,
     type ChartProperties,
 } from '../../store/useChartSettingsStore';
@@ -477,12 +478,24 @@ const MainToolbar = ({
     const activeChartSymbol = (!isDesktopShell && symbol && symbol !== 'STALE')
         ? symbol
         : (activeChartTarget.symbol || symbol);
-    const tradeHistorySettings = useChartSettingsStore((state) => (
-        (activeChartSymbol ? state.symbolProperties[activeChartSymbol] : undefined)
-        || (activeChartTarget.symbol ? state.symbolProperties[activeChartTarget.symbol] : undefined)
-        || state.symbolProperties[symbol]
-        || state.globalProperties
-    ));
+    const tradeHistorySettings = useChartSettingsStore((state) => {
+        const candidates = [
+            activeChartSymbol,
+            activeChartTarget.symbol,
+            symbol,
+        ].filter((item): item is string => Boolean(item && item.trim() && item !== 'STALE'));
+        for (const candidate of candidates) {
+            const trimmed = candidate.trim();
+            const upper = trimmed.toUpperCase();
+            if (state.symbolProperties[trimmed]) return state.symbolProperties[trimmed];
+            if (state.symbolProperties[upper]) return state.symbolProperties[upper];
+            const matchedKey = Object.keys(state.symbolProperties).find(
+                (key) => key.trim().toUpperCase() === upper,
+            );
+            if (matchedKey) return state.symbolProperties[matchedKey];
+        }
+        return state.globalProperties;
+    });
     const chartShiftEnabled = Boolean(tradeHistorySettings.chartShift);
     const tradeHistoryLineEnabled = tradeHistorySettings.showTradeHistory !== false;
     const tradeHistoryArrowsEnabled = tradeHistorySettings.showTradeHistoryArrows !== false;
@@ -753,18 +766,48 @@ const MainToolbar = ({
         setAdvancedOptions((current) => ({ ...current, ...patch }));
     };
 
+    const resolveAllSyncedChartSymbols = (
+        store: ReturnType<typeof useChartSettingsStore.getState>,
+        targetSymbolFromCommand?: string,
+    ): string[] => {
+        const candidates = [
+            ...resolveChartTargetSymbols(targetSymbolFromCommand),
+            ...Object.keys(store.symbolProperties),
+        ];
+        return Array.from(
+            new Set(
+                candidates
+                    .map((item) => item.trim())
+                    .filter((item) => Boolean(item) && item !== 'STALE'),
+            ),
+        );
+    };
+
     const updateTradeHistorySetting = <K extends keyof ChartProperties>(key: K, value: ChartProperties[K]) => {
+        const target = getActiveChartCommandTarget(symbol, timeframe);
         const store = useChartSettingsStore.getState();
         store.updateGlobalProperty(key, value);
-        store.updateSymbolProperty(symbol, key, value);
+        for (const sym of resolveAllSyncedChartSymbols(store, target.symbol)) {
+            store.updateSymbolProperty(sym, key, value);
+        }
         window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay'));
     };
 
     const togglePeriodSeparators = () => {
-        const nextValue = !(tradeHistorySettings.showPeriodSeparators !== false);
+        const target = getActiveChartCommandTarget(symbol, timeframe);
         const store = useChartSettingsStore.getState();
+        const currentTargetSymbol = (!isDesktopShell && symbol && symbol !== 'STALE')
+            ? symbol
+            : (target.symbol || symbol);
+        const currentSettings = getChartPropertiesForSymbol(
+            store,
+            currentTargetSymbol && currentTargetSymbol !== 'STALE' ? currentTargetSymbol : target.symbol,
+        );
+        const nextValue = !(currentSettings.showPeriodSeparators !== false);
         store.updateGlobalProperty('showPeriodSeparators', nextValue);
-        store.updateSymbolProperty(symbol, 'showPeriodSeparators', nextValue);
+        for (const sym of resolveAllSyncedChartSymbols(store, target.symbol)) {
+            store.updateSymbolProperty(sym, 'showPeriodSeparators', nextValue);
+        }
         setShowHistoryOverlayMenu(false);
     };
 

@@ -492,7 +492,7 @@ export const normalizePosition = (raw: GatewayPosition): Position => {
   const digits = resolveSpecDigits(raw.digits);
   return {
     ...raw,
-    id: Number(raw.ticket ?? raw.position_id ?? input.id ?? 0),
+    id: Number((raw as { position_ticket?: unknown }).position_ticket ?? raw.position_id ?? raw.ticket ?? input.id ?? 0),
     state_version: raw.state_version_text ?? raw.state_version,
     protection_version: raw.protection_version,
     price_time_msc: raw.price_time_msc,

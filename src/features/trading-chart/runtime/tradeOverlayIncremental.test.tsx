@@ -3,6 +3,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../../store/useAppStore';
+import { defaultChartProperties, useChartSettingsStore } from '../../../store/useChartSettingsStore';
 import { TRADE_OVERLAY_CLOSE_STATE_EVENT } from '../../../services/tradeOverlayHistory';
 import { buildClosedTradeHistorySnapshots } from '../../../services/tradeOverlayHistory';
 import { TRADE_OVERLAY_REFRESH_EVENT } from '../../../services/tradeOverlayRefreshEvents';
@@ -370,6 +371,103 @@ describe('active trade overlay is reconciled incrementally per trade key', () =>
     firstBadges.forEach((badge) => expect(badge.isConnected).toBe(false));
     expect(options.activeOverlayNodesRef.current.length).toBeGreaterThan(0);
     view.unmount();
+  });
+
+  it('toggles active entry arrows and closed trade lines/arrows independently via chart settings', () => {
+    const initialChartSettings = useChartSettingsStore.getState();
+    try {
+      useChartSettingsStore.setState({
+        globalProperties: {
+          ...defaultChartProperties,
+          showTradeLevels: true,
+          showTradeHistory: true,
+          showTradeHistoryArrows: true,
+        },
+        symbolProperties: {},
+      });
+      useAppStore.setState({
+        positions: positions(1) as never,
+        trades: [{
+          id: 2001,
+          positionId: 2001,
+          symbol: SYMBOL,
+          type: 'closed',
+          status: 'closed',
+          side: 'BUY',
+          volume: 0.1,
+          openPrice: 1.1,
+          closePrice: 1.105,
+          openTime: OPEN_TIME_SEC - 120,
+          closeTime: OPEN_TIME_SEC - 60,
+          profit: 50,
+          historySource: 'deal',
+        }] as never,
+      });
+
+      const { host, options } = makeOptions();
+      options.candlesRef.current = [
+        { time: OPEN_TIME_SEC - 180, open: 1.09, high: 1.11, low: 1.08, close: 1.1 },
+        { time: OPEN_TIME_SEC - 120, open: 1.1, high: 1.11, low: 1.09, close: 1.102 },
+        { time: OPEN_TIME_SEC - 60, open: 1.102, high: 1.11, low: 1.1, close: 1.105 },
+        { time: OPEN_TIME_SEC, open: 1.105, high: 1.11, low: 1.1, close: 1.106 },
+      ];
+      options.chartRef.current = runtime.stubWith({
+        timeScale: () => runtime.stubWith({
+          subscribeVisibleLogicalRangeChange: vi.fn(),
+          unsubscribeVisibleLogicalRangeChange: vi.fn(),
+          getVisibleLogicalRange: () => ({ from: 0, to: 3 }),
+        }),
+      }) as never;
+
+      const view = renderHook(() => useTradingChartTradeOverlayRenderer(options));
+      flushFrames();
+
+      expect(host.querySelectorAll('.rtx-trade-marker--active')).toHaveLength(1);
+      expect(host.querySelectorAll('.rtx-trade-controls--entry')).toHaveLength(1);
+      expect(host.querySelectorAll('.rtx-trade-history-line')).toHaveLength(1);
+      expect(host.querySelectorAll('.rtx-trade-marker--history')).toHaveLength(2);
+
+      // Turning Entry / close line off removes history connector lines while keeping arrows.
+      act(() => {
+        useChartSettingsStore.getState().updateSymbolProperty(SYMBOL, 'showTradeHistory', false);
+      });
+      expect(host.querySelectorAll('.rtx-trade-history-line')).toHaveLength(0);
+      expect(host.querySelectorAll('.rtx-trade-marker--history')).toHaveLength(2);
+      expect(host.querySelectorAll('.rtx-trade-marker--active')).toHaveLength(1);
+
+      // Turning Entry / close arrows off removes both closed-history arrows and active entry arrows,
+      // while keeping active position trade levels and controls visible.
+      act(() => {
+        useChartSettingsStore.getState().updateSymbolProperty(SYMBOL, 'showTradeHistoryArrows', false);
+      });
+      expect(host.querySelectorAll('.rtx-trade-history-line')).toHaveLength(0);
+      expect(host.querySelectorAll('.rtx-trade-marker--history')).toHaveLength(0);
+      expect(host.querySelectorAll('.rtx-trade-marker--active')).toHaveLength(0);
+      expect(host.querySelectorAll('.rtx-trade-controls--entry')).toHaveLength(1);
+
+      // Turning Entry / close line back on without arrows renders only the connector line.
+      act(() => {
+        useChartSettingsStore.getState().updateSymbolProperty(SYMBOL, 'showTradeHistory', true);
+      });
+      expect(host.querySelectorAll('.rtx-trade-history-line')).toHaveLength(1);
+      expect(host.querySelectorAll('.rtx-trade-marker--history')).toHaveLength(0);
+      expect(host.querySelectorAll('.rtx-trade-marker--active')).toHaveLength(0);
+
+      // Turning Entry / close arrows back on restores both closed-history and active entry arrows.
+      act(() => {
+        useChartSettingsStore.getState().updateSymbolProperty(SYMBOL, 'showTradeHistoryArrows', true);
+      });
+      expect(host.querySelectorAll('.rtx-trade-history-line')).toHaveLength(1);
+      expect(host.querySelectorAll('.rtx-trade-marker--history')).toHaveLength(2);
+      expect(host.querySelectorAll('.rtx-trade-marker--active')).toHaveLength(1);
+
+      view.unmount();
+    } finally {
+      useChartSettingsStore.setState({
+        globalProperties: initialChartSettings.globalProperties,
+        symbolProperties: initialChartSettings.symbolProperties,
+      });
+    }
   });
 
   function makeMounted() {

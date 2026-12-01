@@ -35,6 +35,7 @@ const requestDockSurfaceTab = (tab: 'Trade' | 'Exposure') => {
 const originalLayout = useDockLayoutStore.getState().layout;
 afterEach(() => {
   cleanup();
+  sessionStorage.clear();
   useDockLayoutStore.getState().setLayout(originalLayout);
   const pending = getRequestedBottomDockTab();
   if (pending) acknowledgeBottomDockTab(pending);
@@ -145,5 +146,55 @@ describe('Toolbox utility commands', () => {
     act(() => openBottomDockTab('History'));
     expect(screen.getByText('History', { selector: '.rtx-dock-tab' })).toHaveClass('active-tab');
     expect(getRequestedBottomDockTab()).toBeNull();
+  });
+
+  it('switches between Flex, Grid, and Table views and executes commands in every view without unknown icons', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      render(<ToolboxTab />);
+      expect(screen.getByTestId('toolbox-view-grid')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Flex view' }));
+      expect(screen.getByTestId('toolbox-view-flex')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Flex view' })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByTitle('Pending Order'));
+      expect(runTerminalShortcutAction).toHaveBeenLastCalledWith('tools.new-order');
+      expect(screen.getByTitle('Pending Order')).toHaveAttribute('data-selected', 'true');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Table view' }));
+      expect(screen.getByTestId('toolbox-view-table')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Table view' })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByTitle('Cascade'));
+      expect(runTerminalShortcutAction).toHaveBeenLastCalledWith('window.cascade');
+      expect(screen.getByText(/Executed: Cascade/)).toBeInTheDocument();
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('filters commands via History-style category tabs and inline search with reset', () => {
+    render(<ToolboxTab />);
+    const tradingTab = screen.getByRole('tab', { name: 'Trading' });
+    fireEvent.click(tradingTab);
+    expect(tradingTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTitle('Pending Order')).toBeInTheDocument();
+    expect(screen.queryByTitle('Cascade')).not.toBeInTheDocument();
+
+    // Clicking active category toggles back to All (matching History period filters).
+    fireEvent.click(tradingTab);
+    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTitle('Cascade')).toBeInTheDocument();
+
+    const searchInput = screen.getByRole('textbox', { name: 'Filter toolbox commands' });
+    fireEvent.change(searchInput, { target: { value: 'Alt+B' } });
+    expect(screen.getByTitle('Depth of Market')).toBeInTheDocument();
+    expect(screen.queryByTitle('Cascade')).not.toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: 'no-such-command' } });
+    expect(screen.getByRole('status')).toHaveTextContent('No commands match the current filter');
+    fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }));
+    expect(screen.getByTitle('Cascade')).toBeInTheDocument();
   });
 });

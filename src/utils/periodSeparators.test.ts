@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { getPeriodSeparators, getPeriodSeparatorTimeframeSeconds, type PeriodSeparatorCandle } from './periodSeparators';
+import {
+  getDefaultPeriodSeparatorInterval,
+  getPeriodSeparators,
+  getPeriodSeparatorTimeframeSeconds,
+  isPeriodSeparatorIntervalValidForTimeframe,
+  resolveEffectivePeriodSeparatorInterval,
+  type PeriodSeparatorCandle,
+} from './periodSeparators';
 
 const utcSeconds = (year: number, month: number, day: number, hour = 0, minute = 0) =>
   Date.UTC(year, month - 1, day, hour, minute) / 1000;
@@ -167,6 +174,114 @@ describe('periodSeparators', () => {
     expect(getPeriodSeparators(candles, 'M1')).toEqual([]);
     expect(getPeriodSeparators(candles, 'M1', 2 * 60 * 60)).toEqual([
       { time: candles[1].time, index: 1, type: 'day' },
+    ]);
+  });
+
+  it('supports per-candle offset resolvers for displayed timezone alignment and avoids IST weekend double-lines', () => {
+    const istOffset = () => 5.5 * 60 * 60;
+    const m15Candles = [
+      candle(utcSeconds(2026, 11, 30, 18, 15)), // 30 Nov 23:45 IST
+      candle(utcSeconds(2026, 11, 30, 18, 30)), // 1 Dec 00:00 IST
+      candle(utcSeconds(2026, 12, 1, 0, 0)),    // 1 Dec 05:30 IST
+    ];
+    expect(getPeriodSeparators(m15Candles, 'M15', istOffset)).toEqual([
+      { time: m15Candles[1].time, index: 1, type: 'day' },
+    ]);
+
+    const h1WeekendCandles = [
+      candle(utcSeconds(2026, 11, 27, 21, 0)),  // Fri close (28 Nov 02:30 IST)
+      candle(utcSeconds(2026, 11, 29, 22, 0)),  // Sun reopen (30 Nov 03:30 IST)
+      candle(utcSeconds(2026, 11, 29, 23, 0)),  // 30 Nov 04:30 IST
+      candle(utcSeconds(2026, 11, 30, 0, 0)),   // 30 Nov 05:30 IST — same IST date, no duplicate line
+      candle(utcSeconds(2026, 11, 30, 6, 0)),   // 30 Nov 11:30 IST
+      candle(utcSeconds(2026, 11, 30, 12, 0)),  // 30 Nov 17:30 IST
+      candle(utcSeconds(2026, 11, 30, 18, 0)),  // 30 Nov 23:30 IST
+      candle(utcSeconds(2026, 11, 30, 19, 0)),  // 1 Dec 00:30 IST — next day
+    ];
+    expect(getPeriodSeparators(h1WeekendCandles, 'H1', istOffset)).toEqual([
+      { time: h1WeekendCandles[1].time, index: 1, type: 'session_gap' },
+      { time: h1WeekendCandles[7].time, index: 7, type: 'day' },
+    ]);
+
+    const h4WeekCandles = [
+      candle(utcSeconds(2026, 11, 27, 20, 0)),  // Fri close (Sat 01:30 IST)
+      candle(utcSeconds(2026, 11, 29, 20, 0)),  // Sun open (Mon 01:30 IST)
+      candle(utcSeconds(2026, 11, 30, 0, 0)),   // Mon 05:30 IST
+    ];
+    expect(getPeriodSeparators(h4WeekCandles, 'H4', istOffset)).toEqual([
+      { time: h4WeekCandles[1].time, index: 1, type: 'week' },
+    ]);
+  });
+
+  it('validates interval options per timeframe and steps up invalid selections cleanly', () => {
+    expect(getDefaultPeriodSeparatorInterval('M1')).toBe('day');
+    expect(getDefaultPeriodSeparatorInterval('H4')).toBe('week');
+    expect(getDefaultPeriodSeparatorInterval('D1')).toBe('month');
+    expect(getDefaultPeriodSeparatorInterval('W1')).toBe('year');
+    expect(getDefaultPeriodSeparatorInterval('MN')).toBe('year');
+
+    expect(isPeriodSeparatorIntervalValidForTimeframe('hour', 'M1')).toBe(true);
+    expect(isPeriodSeparatorIntervalValidForTimeframe('hour', 'M30')).toBe(true);
+    expect(isPeriodSeparatorIntervalValidForTimeframe('hour', 'H1')).toBe(false);
+    expect(isPeriodSeparatorIntervalValidForTimeframe('day', 'H4')).toBe(true);
+    expect(isPeriodSeparatorIntervalValidForTimeframe('day', 'D1')).toBe(false);
+    expect(isPeriodSeparatorIntervalValidForTimeframe('week', 'D1')).toBe(true);
+    expect(isPeriodSeparatorIntervalValidForTimeframe('week', 'W1')).toBe(false);
+    expect(isPeriodSeparatorIntervalValidForTimeframe('month', 'W1')).toBe(true);
+    expect(isPeriodSeparatorIntervalValidForTimeframe('month', 'MN')).toBe(false);
+    expect(isPeriodSeparatorIntervalValidForTimeframe('year', 'MN')).toBe(true);
+
+    expect(resolveEffectivePeriodSeparatorInterval('auto', 'H4')).toBe('week');
+    expect(resolveEffectivePeriodSeparatorInterval('hour', 'H1')).toBe('day');
+    expect(resolveEffectivePeriodSeparatorInterval('day', 'D1')).toBe('week');
+    expect(resolveEffectivePeriodSeparatorInterval('week', 'W1')).toBe('month');
+    expect(resolveEffectivePeriodSeparatorInterval('month', 'MN')).toBe('year');
+  });
+
+  it('supports explicit Every Hour, Every Day on H4, Every Week on H1/D1, and Every Month on W1', () => {
+    const m15Candles = [
+      candle(utcSeconds(2026, 6, 27, 10, 45)),
+      candle(utcSeconds(2026, 6, 27, 11, 0)),
+      candle(utcSeconds(2026, 6, 27, 11, 15)),
+    ];
+    expect(getPeriodSeparators(m15Candles, 'M15', 0, 'hour')).toEqual([
+      { time: m15Candles[1].time, index: 1, type: 'hour' },
+    ]);
+
+    const h4Candles = [
+      candle(utcSeconds(2026, 6, 27, 20, 0)),
+      candle(utcSeconds(2026, 6, 28, 0, 0)),
+    ];
+    expect(getPeriodSeparators(h4Candles, 'H4', 0, 'day')).toEqual([
+      { time: h4Candles[1].time, index: 1, type: 'day' },
+    ]);
+
+    const h1Candles = [
+      candle(utcSeconds(2026, 6, 26, 21, 0)),
+      candle(utcSeconds(2026, 6, 28, 22, 0)),
+      candle(utcSeconds(2026, 6, 29, 0, 0)),
+    ];
+    // Explicit 'week' on H1 omits weekend session_gap and emits only the Monday week boundary
+    expect(getPeriodSeparators(h1Candles, 'H1', 0, 'week')).toEqual([
+      { time: h1Candles[2].time, index: 2, type: 'week' },
+    ]);
+
+    // Selecting 'day' on D1 steps up cleanly to 'week'
+    const d1Candles = [
+      candle(utcSeconds(2026, 6, 28)), // Sunday
+      candle(utcSeconds(2026, 6, 29)), // Monday
+      candle(utcSeconds(2026, 6, 30)), // Tuesday
+    ];
+    expect(getPeriodSeparators(d1Candles, 'D1', 0, 'day')).toEqual([
+      { time: d1Candles[1].time, index: 1, type: 'week' },
+    ]);
+
+    const w1Candles = [
+      candle(utcSeconds(2026, 6, 29)),
+      candle(utcSeconds(2026, 7, 6)),
+    ];
+    expect(getPeriodSeparators(w1Candles, 'W1', 0, 'month')).toEqual([
+      { time: w1Candles[1].time, index: 1, type: 'month' },
     ]);
   });
 });

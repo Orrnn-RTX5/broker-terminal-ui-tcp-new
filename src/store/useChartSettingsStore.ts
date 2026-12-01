@@ -1,5 +1,11 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
+import {
+  isValidPeriodSeparatorInterval,
+  type PeriodSeparatorInterval,
+} from "../utils/periodSeparators";
+
+export type { PeriodSeparatorInterval };
 
 export type ChartTypeEnum = "Bar" | "Candlesticks" | "Line" | "Area";
 export type ChartGridLineStyle = "dashed" | "solid";
@@ -121,6 +127,7 @@ export interface ChartProperties {
   showAskPriceLine: boolean;
   showLastPriceLine: boolean;
   showPeriodSeparators: boolean;
+  periodSeparatorInterval: PeriodSeparatorInterval;
   showGrid: boolean;
   showBackgroundLogo: boolean;
   backgroundLogoMode?: ChartBackgroundLogoMode;
@@ -260,6 +267,7 @@ export const defaultChartProperties: ChartProperties = {
   showAskPriceLine: false,
   showLastPriceLine: false,
   showPeriodSeparators: true,
+  periodSeparatorInterval: "auto",
   showGrid: true,
   showBackgroundLogo: false,
   backgroundLogoMode: "none",
@@ -410,6 +418,9 @@ export const normalizeChartProperties = (properties?: PersistedChartProperties |
     colorScheme,
     showBackgroundLogo: normalizedShowBackgroundLogo,
     backgroundLogoMode: normalizedBackgroundLogoMode,
+    periodSeparatorInterval: isValidPeriodSeparatorInterval(properties?.periodSeparatorInterval)
+      ? properties.periodSeparatorInterval
+      : defaultChartProperties.periodSeparatorInterval,
     gridType: properties?.gridType === "square" || properties?.gridType === "scale" || properties?.gridType === "mt5"
       ? properties.gridType
       : defaultChartProperties.gridType,
@@ -1323,6 +1334,25 @@ const applyChartPropertyUpdate = <K extends keyof ChartProperties>(
   };
 };
 
+export const getChartPropertiesForSymbol = (
+  state: Pick<ChartSettingsState, "globalProperties" | "symbolProperties">,
+  symbol?: string | null,
+): ChartProperties => {
+  const trimmed = symbol?.trim();
+  if (!trimmed) return state.globalProperties;
+  if (state.symbolProperties[trimmed]) {
+    return state.symbolProperties[trimmed];
+  }
+  const upper = trimmed.toUpperCase();
+  if (state.symbolProperties[upper]) {
+    return state.symbolProperties[upper];
+  }
+  const matchedKey = Object.keys(state.symbolProperties).find(
+    (key) => key.trim().toUpperCase() === upper,
+  );
+  return (matchedKey ? state.symbolProperties[matchedKey] : undefined) || state.globalProperties;
+};
+
 export const selectChartPropertiesForQuote = (
   state: Pick<ChartSettingsState, "globalProperties" | "symbolProperties" | "activeColorSymbol"> & {
     syncQuoteColorsWithChart?: boolean;
@@ -1430,10 +1460,34 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
 
       updateSymbolProperty: (symbol, key, value) => {
         set((state) => {
-          const activeProps = state.activeColorSymbol
-            ? state.symbolProperties[state.activeColorSymbol]
+          const trimmed = symbol.trim();
+          const upper = trimmed.toUpperCase();
+          const matchedExistingKey = trimmed
+            ? (
+              state.symbolProperties[symbol]
+                ? symbol
+                : state.symbolProperties[trimmed]
+                  ? trimmed
+                  : state.symbolProperties[upper]
+                    ? upper
+                    : Object.keys(state.symbolProperties).find(
+                        (existingKey) => existingKey.trim().toUpperCase() === upper,
+                      )
+            )
             : undefined;
-          const baseProperties = state.symbolProperties[symbol] || (
+          const matchedActiveColorKey = state.activeColorSymbol
+            ? (
+              state.symbolProperties[state.activeColorSymbol]
+                ? state.activeColorSymbol
+                : Object.keys(state.symbolProperties).find(
+                    (existingKey) => existingKey.trim().toUpperCase() === state.activeColorSymbol!.trim().toUpperCase(),
+                  )
+            )
+            : undefined;
+          const activeProps = matchedActiveColorKey
+            ? state.symbolProperties[matchedActiveColorKey]
+            : undefined;
+          const baseProperties = (matchedExistingKey ? state.symbolProperties[matchedExistingKey] : undefined) || (
             activeProps
               ? {
                   ...state.globalProperties,
@@ -1442,12 +1496,18 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
                 }
               : state.globalProperties
           );
+          const nextSymbolProperties = { ...state.symbolProperties };
+          if (trimmed) {
+            for (const existingKey of Object.keys(nextSymbolProperties)) {
+              if (existingKey !== symbol && existingKey.trim().toUpperCase() === upper) {
+                delete nextSymbolProperties[existingKey];
+              }
+            }
+          }
+          nextSymbolProperties[symbol] = applyChartPropertyUpdate(baseProperties, key, value);
           return {
             ...(key === "colorScheme" || key === "colors" ? { activeColorSymbol: symbol } : {}),
-            symbolProperties: {
-              ...state.symbolProperties,
-              [symbol]: applyChartPropertyUpdate(baseProperties, key, value),
-            },
+            symbolProperties: nextSymbolProperties,
           };
         });
       },
@@ -1527,8 +1587,23 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
 
       resetSymbolToDefaults: (symbol) => {
         set((state) => {
+          const trimmed = symbol.trim();
+          const resetProperties: ChartProperties = {
+            ...defaultChartProperties,
+            colors: { ...defaultChartProperties.colors },
+          };
           const remainingSymbolProperties = { ...state.symbolProperties };
-          delete remainingSymbolProperties[symbol];
+          if (trimmed) {
+            const upper = trimmed.toUpperCase();
+            for (const key of Object.keys(remainingSymbolProperties)) {
+              if (key === symbol || key.trim().toUpperCase() === upper) {
+                delete remainingSymbolProperties[key];
+              }
+            }
+            remainingSymbolProperties[symbol] = resetProperties;
+          } else {
+            delete remainingSymbolProperties[symbol];
+          }
           return {
             activeColorSymbol: state.activeColorSymbol === symbol ? null : state.activeColorSymbol,
             syncQuoteColorsWithChart: false,

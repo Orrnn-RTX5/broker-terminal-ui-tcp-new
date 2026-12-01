@@ -8,6 +8,7 @@ import {
   getAccountLogin,
   getBrokerWsHost,
   getServerUrl,
+  isLocalDevNativeRelayOrigin,
   onSessionChange,
   persistBrokerSessionDiscovery,
 } from './brokerSession';
@@ -698,5 +699,15 @@ describe('broker websocket URL builder', () => {
 
     expect(localStorage.getItem('server_url')).toBe('http://new-broker.example');
     expect(localStorage.getItem('auth_token')).toBeNull();
+  });
+
+  it('recognizes only the configured loopback HTTP bridge origin as a local Vite dev native relay', () => {
+    expect(isLocalDevNativeRelayOrigin('http://127.0.0.1:18403', 'http://127.0.0.1:18403', true)).toBe(true);
+    expect(isLocalDevNativeRelayOrigin('http://localhost:18403', 'http://127.0.0.1:18403', true)).toBe(true);
+    expect(isLocalDevNativeRelayOrigin('http://127.0.0.1:18403', 'http://127.0.0.1:18403', false)).toBe(false);
+    expect(isLocalDevNativeRelayOrigin('http://127.0.0.1:18404', 'http://127.0.0.1:18403', true)).toBe(false);
+    expect(isLocalDevNativeRelayOrigin('https://127.0.0.1:18403', 'http://127.0.0.1:18403', true)).toBe(false);
+    expect(isLocalDevNativeRelayOrigin('https://evil.example', 'http://127.0.0.1:18403', true)).toBe(false);
+    expect(isLocalDevNativeRelayOrigin('http://127.0.0.1:18403/api', 'http://127.0.0.1:18403', true)).toBe(false);
   });
 });

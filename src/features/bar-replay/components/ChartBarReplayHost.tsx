@@ -6,6 +6,7 @@ import { isBarReplayEnabled, isReplayTradingEnabled } from '../flags';
 import { useReplayStore } from '../useReplayStore';
 import { ReplayBarSelectorOverlay } from './ReplayBarSelectorOverlay';
 import { ReplayDatePickerModal } from './ReplayDatePickerModal';
+import { ReplayQuickTradeOverlay } from './ReplayQuickTradeOverlay';
 import { ReplayResumeModal } from './ReplayResumeModal';
 import { ReplaySessionSummaryModal } from './ReplaySessionSummaryModal';
 import { ReplayStatusBadge } from './ReplayStatusBadge';
@@ -18,6 +19,12 @@ export interface ChartBarReplayHostProps {
   chartRef: RefObject<IChartApi | null>;
   seriesRef: RefObject<ISeriesApi<SeriesType> | null>;
   containerRef: RefObject<HTMLDivElement | null>;
+  chartBackground?: string;
+  showQuickTrading?: boolean;
+  priceDigits?: number;
+  minVolume?: number;
+  maxVolume?: number;
+  volumeStep?: number;
   getCandlesForSelection: () => readonly Candle[];
 }
 
@@ -27,6 +34,12 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
   chartRef,
   seriesRef,
   containerRef,
+  chartBackground,
+  showQuickTrading = true,
+  priceDigits,
+  minVolume,
+  maxVolume,
+  volumeStep,
   getCandlesForSelection,
 }) => {
   const activePanelId = useReplayStore((state) => state.activePanelId);
@@ -153,13 +166,24 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
           />
 
           {tradingEnabled && status !== 'selecting' && !resumePromptSession && (
-            <ReplayTradeOverlays
-              panelId={panelId}
-              chart={chartInstance}
-              series={seriesInstance}
-              containerRef={containerRef}
-              dataRevision={dataRevision}
-            />
+            <>
+              <ReplayQuickTradeOverlay
+                panelId={panelId}
+                visible={showQuickTrading}
+                priceDigits={priceDigits}
+                minVolume={minVolume}
+                maxVolume={maxVolume}
+                volumeStep={volumeStep}
+              />
+              <ReplayTradeOverlays
+                panelId={panelId}
+                chart={chartInstance}
+                series={seriesInstance}
+                containerRef={containerRef}
+                chartBackground={chartBackground}
+                dataRevision={dataRevision}
+              />
+            </>
           )}
         </>
       )}

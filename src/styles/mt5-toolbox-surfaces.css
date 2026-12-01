@@ -379,11 +379,22 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-
   background: transparent !important;
 }
 
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-bottom-dock__tabs .rtx-dock-tab-scroller {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-bottom-dock__tabs .rtx-dock-tab-scroller::-webkit-scrollbar {
+  display: none;
+  height: 0;
+}
+
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-bottom-dock__tabs .rtx-dock-tab {
   position: relative;
   height: 100% !important;
   min-height: 0 !important;
   max-height: 100% !important;
+  padding: 0 12px !important;
   line-height: 1 !important;
   margin: 0 !important;
   border: 0 !important;
@@ -745,24 +756,38 @@ html:root[data-rtx-theme-configured='true']:not(.rtx-skin-untitled-light):not(.t
   border-bottom: 0 !important;
 }
 
-/* Flush left & bottom edges with no floating underline on Positions, Today, Journal 2h, and Trade in Dark Theme (matching Symbols). */
+/* Flush left & bottom edges with uniform History-style subtab bars across all BottomDock tabs in Dark Theme. */
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(
+  .rtx-trade-view-bar,
   .rtx-trade-tab > .rtx-trade-view-bar,
   .rtx-history-tab .rtx-history-toolbar,
+  .rtx-toolbox-tab .rtx-toolbox-toolbar,
+  .rtx-news-tab .rtx-news-toolbar,
+  .rtx-company-tab .rtx-company-toolbar,
   .rtx-journal-tab .rtx-journal-toolbar:not(.rtx-journal-toolbar--expanded)
 ) {
+  height: 27px !important;
+  min-height: 27px !important;
   padding-top: 0 !important;
   padding-bottom: 0 !important;
   padding-left: 0 !important;
+  padding-right: 30px !important;
+  background: var(--rtx-toolbox-tabs) !important;
+  border-bottom: 1px solid var(--border-primary) !important;
   align-items: stretch !important;
 }
 
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-toolbar--expanded {
   padding-left: 0 !important;
+  padding-right: 30px !important;
+  background: var(--rtx-toolbox-tabs) !important;
+  border-bottom: 1px solid var(--border-primary) !important;
 }
 
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(
   .rtx-history-toolbar .rtx-history-toolbar__periods,
+  .rtx-toolbox-toolbar .rtx-toolbox-toolbar__categories,
+  .rtx-news-toolbar .rtx-news-toolbar__tabs,
   .rtx-journal-tab .rtx-journal-periods
 ) {
   height: 100% !important;
@@ -781,8 +806,12 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-
 }
 
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(
+  .rtx-trade-subtab-btn[aria-selected='true'],
   .rtx-trade-tab .rtx-trade-subtab-btn[aria-selected='true'],
   .rtx-history-toolbar .rtx-history-time-btn[aria-selected='true'],
+  .rtx-toolbox-toolbar .rtx-toolbox-cat-btn[aria-selected='true'],
+  .rtx-news-toolbar .rtx-news-subtab-btn[aria-selected='true'],
+  .rtx-company-toolbar .rtx-company-tab-label[aria-selected='true'],
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn[aria-selected='true'],
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn[aria-pressed='true']
 ) {
@@ -790,11 +819,15 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(
   border-top: 0 !important;
   border-bottom: 0 !important;
   border-radius: 0 !important;
+  background: var(--bg-secondary) !important;
+  color: #ffffff !important;
 }
 
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(
   .rtx-trade-tab .rtx-trade-subtab-btn:not([aria-selected='true']):not(:has(+ .rtx-trade-subtab-btn[aria-selected='true'])),
   .rtx-history-toolbar .rtx-history-time-btn:not([aria-selected='true']):not(:has(+ .rtx-history-time-btn[aria-selected='true'])),
+  .rtx-toolbox-toolbar .rtx-toolbox-cat-btn:not([aria-selected='true']):not(:has(+ .rtx-toolbox-cat-btn[aria-selected='true'])),
+  .rtx-news-toolbar .rtx-news-subtab-btn:not([aria-selected='true']):not(:has(+ .rtx-news-subtab-btn[aria-selected='true'])),
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn:not([aria-selected='true']):not([aria-pressed='true']):not(:has(+ .rtx-journal-time-btn:is([aria-selected='true'], [aria-pressed='true'])))
 )::after {
   content: '';
@@ -811,22 +844,39 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(
   .rtx-trade-tab .rtx-trade-subtab-btn:not([aria-selected='true']),
   .rtx-history-toolbar .rtx-history-time-btn:not([aria-selected='true']),
+  .rtx-toolbox-toolbar .rtx-toolbox-cat-btn:not([aria-selected='true']),
+  .rtx-news-toolbar .rtx-news-subtab-btn:not([aria-selected='true']),
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn:not([aria-selected='true']):not([aria-pressed='true'])
 ):hover {
+  background: rgba(255, 255, 255, 0.06) !important;
   border: 0 !important;
   border-color: transparent !important;
   box-shadow: none !important;
+  color: #ffffff !important;
 }
 
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-trade-subtab-btn:first-child,
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-trade-subtab-btn:first-child[aria-selected='true'],
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-trade-tab .rtx-trade-subtab-btn:first-child,
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-trade-tab .rtx-trade-subtab-btn:first-child[aria-selected='true'],
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-history-toolbar .rtx-history-time-btn:first-child,
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-history-toolbar .rtx-history-time-btn:first-child[aria-selected='true'],
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-toolbox-toolbar .rtx-toolbox-cat-btn:first-child,
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-toolbox-toolbar .rtx-toolbox-cat-btn:first-child[aria-selected='true'],
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-news-toolbar .rtx-news-subtab-btn:first-child,
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-news-toolbar .rtx-news-subtab-btn:first-child[aria-selected='true'],
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-company-toolbar .rtx-company-tab-label:first-child,
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn:first-child,
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn:first-child:is([aria-selected='true'], [aria-pressed='true']),
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-bottom-dock__tabs .rtx-dock-tab-scroller .rtx-dock-tab:first-child.active-tab,
 html:root[data-rtx-theme-configured='true']:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-bottom-dock__tabs .rtx-dock-tab-scroller .rtx-dock-tab:first-child.active-tab {
   border-left: 0 !important;
+  padding-left: 10px !important;
+}
+
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-bottom-dock__tabs .rtx-dock-tab-scroller .rtx-dock-tab:first-child.active-tab,
+html:root[data-rtx-theme-configured='true']:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-bottom-dock__tabs .rtx-dock-tab-scroller .rtx-dock-tab:first-child.active-tab {
+  padding-left: 12px !important;
 }
 
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) :is(
@@ -834,6 +884,8 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) :is(
   .rtx-bottom-dock .rtx-bottom-dock__tabs .rtx-dock-tab.rtx-bulk-close,
   .rtx-bottom-dock .rtx-trade-subtab-btn,
   .rtx-bottom-dock .rtx-history-time-btn,
+  .rtx-bottom-dock .rtx-toolbox-cat-btn,
+  .rtx-bottom-dock .rtx-news-subtab-btn,
   .rtx-bottom-dock .rtx-journal-time-btn,
   .rtx-market-watch__view-tabs button
 ):is(:focus, :focus-visible) {
@@ -1247,12 +1299,15 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
   color: var(--rtx-toolbox-text, #000000) !important;
 }
 
-/* MT5 desktop neutral #f0f0f0 sub-toolbars (Trade Positions/Pending, History periods, Journal filters). */
+/* MT5 desktop neutral #f0f0f0 sub-toolbars across all BottomDock sections (Trade, History, Toolbox, News, Company, Journal). */
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock :is(
   .rtx-trade-tab > div:first-child,
   .rtx-trade-view-bar,
   .rtx-history-tab .rtx-history-toolbar,
   .rtx-history-toolbar,
+  .rtx-toolbox-tab .rtx-toolbox-toolbar,
+  .rtx-news-tab .rtx-news-toolbar,
+  .rtx-company-tab .rtx-company-toolbar,
   .rtx-journal-tab .rtx-journal-toolbar,
   .rtx-journal-toolbar
 ) {
@@ -1270,24 +1325,27 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
   .rtx-trade-tab > div:first-child,
   .rtx-trade-view-bar,
   .rtx-history-tab .rtx-history-toolbar,
-  .rtx-history-toolbar
+  .rtx-history-toolbar,
+  .rtx-toolbox-tab .rtx-toolbox-toolbar,
+  .rtx-news-tab .rtx-news-toolbar,
+  .rtx-company-tab .rtx-company-toolbar
 ) {
   height: 25px !important;
   min-height: 25px !important;
-  padding: 0 28px 0 0 !important;
+  padding: 0 30px 0 0 !important;
   align-items: stretch !important;
 }
 
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-toolbar:not(.rtx-journal-toolbar--expanded) {
   height: 25px !important;
   min-height: 25px !important;
-  padding: 0 28px 0 0 !important;
+  padding: 0 30px 0 0 !important;
   align-items: stretch !important;
 }
 
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-toolbar--expanded {
   min-height: 26px !important;
-  padding: 2px 28px 2px 0 !important;
+  padding: 2px 30px 2px 0 !important;
   align-items: center !important;
 }
 
@@ -1298,6 +1356,9 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock :is(
   .rtx-trade-subtab-btn,
   .rtx-history-toolbar .rtx-history-time-btn,
+  .rtx-toolbox-toolbar .rtx-toolbox-cat-btn,
+  .rtx-news-toolbar .rtx-news-subtab-btn,
+  .rtx-company-toolbar .rtx-company-tab-label,
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn
 ) {
   position: relative;
@@ -1315,6 +1376,8 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock :is(
   .rtx-trade-subtab-btn:not([aria-selected='true']):not(:has(+ .rtx-trade-subtab-btn[aria-selected='true'])),
   .rtx-history-toolbar .rtx-history-time-btn:not([aria-selected='true']):not(:has(+ .rtx-history-time-btn[aria-selected='true'])),
+  .rtx-toolbox-toolbar .rtx-toolbox-cat-btn:not([aria-selected='true']):not(:has(+ .rtx-toolbox-cat-btn[aria-selected='true'])),
+  .rtx-news-toolbar .rtx-news-subtab-btn:not([aria-selected='true']):not(:has(+ .rtx-news-subtab-btn[aria-selected='true'])),
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn:not([aria-selected='true']):not([aria-pressed='true']):not(:has(+ .rtx-journal-time-btn:is([aria-selected='true'], [aria-pressed='true'])))
 )::after {
   content: '';
@@ -1331,6 +1394,8 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock :is(
   .rtx-trade-subtab-btn,
   .rtx-history-toolbar .rtx-history-time-btn,
+  .rtx-toolbox-toolbar .rtx-toolbox-cat-btn,
+  .rtx-news-toolbar .rtx-news-subtab-btn,
   .rtx-journal-tab .rtx-journal-time-btn
 ):hover:not([aria-selected='true']):not([aria-pressed='true']) {
   background: #e4e4e4 !important;
@@ -1344,6 +1409,9 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock :is(
   .rtx-trade-subtab-btn[aria-selected='true'],
   .rtx-history-toolbar .rtx-history-time-btn[aria-selected='true'],
+  .rtx-toolbox-toolbar .rtx-toolbox-cat-btn[aria-selected='true'],
+  .rtx-news-toolbar .rtx-news-subtab-btn[aria-selected='true'],
+  .rtx-company-toolbar .rtx-company-tab-label[aria-selected='true'],
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn[aria-selected='true'],
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn[aria-pressed='true']
 ) {
@@ -1358,14 +1426,22 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
 }
 
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock :is(
+  .rtx-trade-subtab-btn:first-child,
+  .rtx-trade-subtab-btn:first-child[aria-selected='true'],
   .rtx-trade-tab .rtx-trade-subtab-btn:first-child,
   .rtx-trade-tab .rtx-trade-subtab-btn:first-child[aria-selected='true'],
   .rtx-history-toolbar .rtx-history-time-btn:first-child,
   .rtx-history-toolbar .rtx-history-time-btn:first-child[aria-selected='true'],
+  .rtx-toolbox-toolbar .rtx-toolbox-cat-btn:first-child,
+  .rtx-toolbox-toolbar .rtx-toolbox-cat-btn:first-child[aria-selected='true'],
+  .rtx-news-toolbar .rtx-news-subtab-btn:first-child,
+  .rtx-news-toolbar .rtx-news-subtab-btn:first-child[aria-selected='true'],
+  .rtx-company-toolbar .rtx-company-tab-label:first-child,
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn:first-child,
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn:first-child:is([aria-selected='true'], [aria-pressed='true'])
 ) {
   border-left: 0 !important;
+  padding-left: 10px !important;
 }
 
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-auto[aria-pressed='true'] {
@@ -1379,6 +1455,8 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
 
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock :is(
   .rtx-history-toolbar .rtx-history-toolbar__periods,
+  .rtx-toolbox-toolbar .rtx-toolbox-toolbar__categories,
+  .rtx-news-toolbar .rtx-news-toolbar__tabs,
   .rtx-journal-tab .rtx-journal-periods
 ) {
   height: 100% !important;
@@ -1773,7 +1851,7 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
   color: var(--rtx-toolbox-text-muted, #6d6d6d) !important;
 }
 
-html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-toolbox-tab .rtx-toolbox-row {
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-toolbox-tab .rtx-toolbox-row:not([data-selected='true']) {
   border-bottom-color: var(--rtx-toolbox-border-grid, #d2d2d2) !important;
   color: var(--rtx-toolbox-text, #000000) !important;
 }
@@ -1782,20 +1860,20 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
   color: var(--rtx-toolbox-text-disabled, #9a9a9a) !important;
 }
 
-html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-toolbox-tab .rtx-toolbox-row:not(:disabled):hover,
-html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-toolbox-tab .rtx-toolbox-row:not(:disabled):hover :is(.rtx-toolbox-command-label, svg) {
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-toolbox-tab .rtx-toolbox-row:not(:disabled):not([data-selected='true']):hover,
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-toolbox-tab .rtx-toolbox-row:not(:disabled):not([data-selected='true']):hover :is(.rtx-toolbox-command-label, svg) {
   color: var(--rtx-toolbox-text, #000000) !important;
 }
 
-html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-toolbox-tab .rtx-toolbox-row:not(:disabled):hover {
-  background: var(--rtx-toolbox-row-hover, #e2ebf6) !important;
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-toolbox-tab .rtx-toolbox-row:not(:disabled):not([data-selected='true']):hover {
+  background: var(--rtx-toolbox-row-hover, #dfe9f5) !important;
 }
 
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-toolbox-tab .rtx-toolbox-row .font-mono {
   color: var(--rtx-toolbox-text-muted, #6d6d6d) !important;
 }
 
-html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-placeholder-tab > div {
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-placeholder-tab > div:not(.rtx-trade-view-bar) > div {
   background: #f5f5f5 !important;
   border-color: var(--rtx-toolbox-border-grid, #d2d2d2) !important;
   color: var(--rtx-toolbox-text, #000000) !important;
@@ -2105,6 +2183,8 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
   .rtx-bottom-dock .rtx-bottom-dock__tabs .rtx-dock-tab.rtx-bulk-close,
   .rtx-bottom-dock .rtx-trade-subtab-btn,
   .rtx-bottom-dock .rtx-history-time-btn,
+  .rtx-bottom-dock .rtx-toolbox-cat-btn,
+  .rtx-bottom-dock .rtx-news-subtab-btn,
   .rtx-bottom-dock .rtx-journal-time-btn,
   .rtx-market-watch__view-tabs button
 ):is(:focus, :focus-visible) {

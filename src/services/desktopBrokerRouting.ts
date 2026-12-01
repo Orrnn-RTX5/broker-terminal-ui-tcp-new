@@ -1,5 +1,6 @@
 import { reconcileDesktopTcpRoute, switchDesktopTcpBroker as requestDesktopTcpBrokerSwitch } from './brokerDiscovery';
 import { isWebTcpTerminal } from '../startup/webTerminalSso';
+import { isLocalViteDevServer } from '../config/localDevProxy';
 
 export type NativeRoute = Readonly<{ brokerId: string; tcpAddr: string; generation: string }>;
 let nativeRoute: NativeRoute = Object.freeze({ brokerId: '', tcpAddr: '', generation: '' });
@@ -89,11 +90,44 @@ export const captureBrokerLoginOperation = () => {
   };
 };
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
+const getLocalDevBridgeOrigin = (): string => {
+  if (!isLocalViteDevServer() || typeof window === 'undefined') return '';
+  type BridgeRuntime = { API_HOST?: string; API_URL?: string; BACKEND_URL?: string };
+  const runtime = window as Window & { __RTX5_RUNTIME_CONFIG__?: BridgeRuntime; __RTX_RUNTIME_CONFIG__?: BridgeRuntime };
+  const config = runtime.__RTX5_RUNTIME_CONFIG__ || runtime.__RTX_RUNTIME_CONFIG__;
+  const configuredApi = String(config?.API_HOST ?? config?.API_URL ?? config?.BACKEND_URL ?? '').trim();
+  if (!configuredApi) return '';
+  try {
+    const parsed = new URL(configuredApi);
+    return parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase()) ? parsed.origin : '';
+  } catch {
+    return '';
+  }
+};
+
+const matchesLocalDevBridgeTarget = (target: URL, bridgeOrigin: string): boolean => {
+  if (!bridgeOrigin) return false;
+  if (target.origin === bridgeOrigin) return true;
+  try {
+    const expected = new URL(bridgeOrigin);
+    return target.protocol === 'http:' && expected.protocol === 'http:'
+      && LOOPBACK_HOSTS.has(target.hostname.toLowerCase())
+      && LOOPBACK_HOSTS.has(expected.hostname.toLowerCase())
+      && (target.port || '80') === (expected.port || '80');
+  } catch {
+    return false;
+  }
+};
+
 const isNativeEndpoint = (endpoint: string): boolean => {
   if (typeof window === 'undefined') return false;
   try {
     const target = new URL(endpoint, window.location.origin);
-    return target.origin === window.location.origin && ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname);
+    if (!LOOPBACK_HOSTS.has(target.hostname.toLowerCase())) return false;
+    return target.origin === window.location.origin
+      || matchesLocalDevBridgeTarget(target, getLocalDevBridgeOrigin());
   } catch {
     return false;
   }
@@ -131,7 +165,15 @@ const nativePageOrigin = typeof window !== 'undefined'
 export const nativeCredentialEndpointMatchesPage = (endpoint: string): boolean => {
   if (!nativePageOrigin) return false;
   if (endpoint.startsWith('/')) return endpoint[1] !== '/' && endpoint[1] !== '\\' && !/[\r\n\t]/.test(endpoint);
-  return endpoint.startsWith(nativePageOrigin) && endpoint[nativePageOrigin.length] === '/';
+  if (endpoint.startsWith(nativePageOrigin) && endpoint[nativePageOrigin.length] === '/') return true;
+  const bridgeOrigin = getLocalDevBridgeOrigin();
+  if (!bridgeOrigin || /[\r\n\t]/.test(endpoint)) return false;
+  try {
+    const target = new URL(endpoint);
+    return matchesLocalDevBridgeTarget(target, bridgeOrigin) && target.pathname.startsWith('/');
+  } catch {
+    return false;
+  }
 };
 
 export const switchDesktopTcpBroker = async (

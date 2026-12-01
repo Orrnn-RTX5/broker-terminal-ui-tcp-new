@@ -26,6 +26,7 @@ import {
   normalizeBrokerInfoForTarget,
 } from '../config/backendTarget.js';
 import { isCleartextDowngradeAllowedHost } from '../config/urlSecurity';
+import { isLocalViteDevServer as isLocalViteDevServerEnv } from '../config/localDevProxy';
 import { readStoredActiveAccountLogin, WEB_TERMINAL_SSO_SESSION_KEY } from '../app/session/sessionIdentity';
 import { brokerDisplayName, isBrokerName } from './brokerDisplayName';
 import { normalizeBrokerThemeColor } from './brokerThemeColor';
@@ -80,7 +81,34 @@ const notifyRoutingChanged = (): void => {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('rtx5:broker-routing-changed'));
 };
 
-const readNativeCredentialTarget = (): { brokerId: string; tcpAddr: string } | null => {
+const isLoopbackRelayHostname = (hostname: string): boolean => {
+  const normalized = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1' || normalized.endsWith('.localhost');
+};
+
+export const isLocalDevNativeRelayOrigin = (
+  serverUrl: string,
+  configuredApiHost: string,
+  allowLocalViteDevBridge = isLocalViteDevServerEnv(),
+): boolean => {
+  if (!allowLocalViteDevBridge || !serverUrl || !configuredApiHost) return false;
+  try {
+    const candidate = new URL(serverUrl);
+    const configured = new URL(configuredApiHost);
+    return candidate.protocol === 'http:'
+      && configured.protocol === 'http:'
+      && isLoopbackRelayHostname(candidate.hostname)
+      && isLoopbackRelayHostname(configured.hostname)
+      && (candidate.port || '80') === (configured.port || '80')
+      && (candidate.pathname === '/' || candidate.pathname === '')
+      && !candidate.search
+      && !candidate.hash;
+  } catch {
+    return false;
+  }
+};
+
+const readNativeCredentialTarget = (): { brokerId: string; tcpAddr: string; configuredApiHost: string } | null => {
   if (typeof window === 'undefined') return null;
   const runtime = window as Window & {
     __RTX5_RUNTIME_CONFIG__?: Record<string, unknown>;
@@ -89,8 +117,17 @@ const readNativeCredentialTarget = (): { brokerId: string; tcpAddr: string } | n
   const config = runtime.__RTX5_RUNTIME_CONFIG__ || runtime.__RTX_RUNTIME_CONFIG__;
   const brokerId = String(config?.BROKER_ID ?? '');
   const tcpAddr = String(config?.TCP_SERVER_ADDR ?? '');
-  return tcpAddr ? { brokerId, tcpAddr } : null;
+  const configuredApiHost = String(config?.API_HOST ?? config?.API_URL ?? config?.BACKEND_URL ?? '').trim();
+  return tcpAddr ? { brokerId, tcpAddr, configuredApiHost } : null;
 };
+
+const matchesNativeCredentialOrigin = (
+  serverUrl: string,
+  native: { configuredApiHost: string },
+): boolean => (
+  serverUrl === window.location.origin
+  || isLocalDevNativeRelayOrigin(serverUrl, native.configuredApiHost)
+);
 
 const invalidateInteractiveLogin = (): void => {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('rtx5:login-owner-changed'));
@@ -857,7 +894,7 @@ export function persistBrokerSessionDiscovery(
   const backendUrl = pickPersistedMarketOrigin(backendCandidateUrl, hasToken, hasExplicitValidMarketUrl, currentMarketOrigin, sameBroker);
   const serverUrl = pickPersistedMarketOrigin(serverCandidateUrl, hasToken, hasExplicitValidMarketUrl, currentMarketOrigin, sameBroker);
   const native = hasToken && isDesktopBackendTarget() ? readNativeCredentialTarget() : null;
-  if (native && (native.brokerId !== brokerId || serverUrl !== window.location.origin)) {
+  if (native && (native.brokerId !== brokerId || !matchesNativeCredentialOrigin(serverUrl, native))) {
     throw new Error('The broker session does not match the acknowledged desktop route.');
   }
   const wsUrl = pickPersistedWsUrl(wsCandidateUrl, hasToken, hasExplicitValidMarketUrl, currentMarketOrigin, sameBroker);
@@ -985,7 +1022,7 @@ const computeCredentialsAreBoundToDeployment = (): boolean => {
     }
     const native = readNativeCredentialTarget();
     if (native) {
-      return brokerId === native.brokerId && server === window.location.origin
+      return brokerId === native.brokerId && matchesNativeCredentialOrigin(server, native)
         && getLocalStorageItem(NATIVE_CREDENTIAL_TARGET_KEY) === native.tcpAddr;
     }
     return true;

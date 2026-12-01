@@ -63,7 +63,7 @@ describe('MarketWatchGrid row memoization', () => {
       rows={SYMBOLS}
       setMarketWatchViewportRef={() => {}}
       setSortMode={() => {}}
-      sortMode="none"
+      sortMode={null}
       translate={(source) => source}
     />
   );

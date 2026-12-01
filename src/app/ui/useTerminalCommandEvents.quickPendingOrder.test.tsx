@@ -3,7 +3,8 @@
 import '@testing-library/jest-dom';
 import { useState, type Dispatch, type SetStateAction } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import type { OrderPanelSubmission } from '../trading/useOrderExecution';
 import type { ChartType, Timeframe } from '../../types/chart';
 import { useAppStore } from '../../store/useAppStore';
 import { useOneClickDisclaimerStore } from '../../store/useOneClickDisclaimerStore';
@@ -25,9 +26,15 @@ const setter = <T,>(): Dispatch<SetStateAction<T>> => vi.fn();
 const DIALOG_NAME = 'One Click Trading';
 const ACCEPT_LABEL = 'I Accept these Terms and Conditions';
 
+type OpenOrderPanelForSymbol = (
+  symbol: unknown,
+  price?: { bid: number; ask: number },
+  draft?: { orderType?: string; side?: string; price?: number },
+) => boolean;
+
 interface HarnessProps {
-  handleOrderPanelSubmit?: ReturnType<typeof vi.fn>;
-  openOrderPanelForSymbol?: ReturnType<typeof vi.fn>;
+  handleOrderPanelSubmit?: Mock<(order: OrderPanelSubmission) => Promise<void>>;
+  openOrderPanelForSymbol?: Mock<OpenOrderPanelForSymbol>;
   setSelectedSymbol?: Dispatch<SetStateAction<string>>;
   volume?: number;
   withChartControls?: boolean;
@@ -35,7 +42,7 @@ interface HarnessProps {
 
 const QuickPendingHarness = ({
   handleOrderPanelSubmit,
-  openOrderPanelForSymbol = vi.fn(() => true),
+  openOrderPanelForSymbol = vi.fn<OpenOrderPanelForSymbol>(() => true),
   setSelectedSymbol = setter<string>(),
   volume = 0.01,
   withChartControls = false,

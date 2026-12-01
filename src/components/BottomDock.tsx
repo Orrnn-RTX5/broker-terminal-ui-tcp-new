@@ -431,7 +431,7 @@ export function BottomDock({
                 onDoubleClick={(e) => {
                     const target = e.target as HTMLElement | null;
                     if (!target || target.closest('button, input, select, textarea, a, [role="button"], tbody')) return;
-                    if (!target.closest('.rtx-trade-tab > div:first-child, .rtx-history-toolbar, .rtx-journal-toolbar, .rtx-news-toolbar, .rtx-company-toolbar, .history-downloader__header, thead, [data-dock-inner-header="true"]')) return;
+                    if (!target.closest('.rtx-trade-tab > div:first-child, .rtx-history-toolbar, .rtx-toolbox-toolbar, .rtx-journal-toolbar, .rtx-news-toolbar, .rtx-company-toolbar, .history-downloader__header, thead, [data-dock-inner-header="true"]')) return;
                     e.preventDefault();
                     e.stopPropagation();
                     if (onFloat) onFloat();
@@ -677,31 +677,38 @@ function PlaceholderTab({ title }: { title: string }) {
     const tr = useUiTranslation();
     return (
         <div
-            className="rtx-placeholder-tab flex-1 h-full flex flex-col items-center justify-center select-none px-4"
+            className="rtx-placeholder-tab flex-1 h-full flex flex-col select-none overflow-hidden"
             style={{
                 background: 'var(--bg-secondary, #131316)',
                 color: 'var(--text-tertiary, #808088)',
             }}
         >
-            <div
-                className="flex flex-col items-center justify-center rounded-md px-6 py-4 text-center"
-                style={{
-                    background: 'var(--bg-tertiary, #191a1e)',
-                    border: '1px solid var(--border-primary, #28282e)',
-                }}
-            >
-                <Icon name="briefcase" size="lg" className="mb-2 opacity-35" />
-                <div
-                    className="text-[13px] leading-[19.5px] font-normal mb-0.5"
-                    style={{ color: 'var(--text-primary, #e2e2e8)' }}
-                >
+            <div className="rtx-trade-view-bar" data-dock-inner-header="true">
+                <span className="rtx-trade-subtab-btn" aria-selected="true" style={{ cursor: 'default' }}>
                     {tr(title)}
-                </div>
+                </span>
+            </div>
+            <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-4">
                 <div
-                    className="text-[12px] leading-[18px] font-normal"
-                    style={{ color: 'var(--text-tertiary, #808088)' }}
+                    className="flex flex-col items-center justify-center rounded-sm px-6 py-4 text-center"
+                    style={{
+                        background: 'var(--bg-tertiary, #191a1e)',
+                        border: '1px solid var(--border-primary, #28282e)',
+                    }}
                 >
-                    {tr("No active items to display")}
+                    <Icon name="briefcase" size="lg" className="mb-2 opacity-40" />
+                    <div
+                        className="text-[13px] leading-[19.5px] font-normal mb-0.5"
+                        style={{ color: 'var(--text-primary, #e2e2e8)' }}
+                    >
+                        {tr(title)}
+                    </div>
+                    <div
+                        className="text-[12px] leading-[18px] font-normal"
+                        style={{ color: 'var(--text-tertiary, #808088)' }}
+                    >
+                        {tr("No active items to display")}
+                    </div>
                 </div>
             </div>
         </div>

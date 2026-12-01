@@ -34,12 +34,11 @@ import type {
   SimulatedPendingOrder,
   SimulatedPendingOrderType,
   SimulatedPosition,
-  SimulatedSide,
 } from '../types';
 import { useReplayStore } from '../useReplayStore';
+import './replay-trading-tab.css';
 
 type ReplayInnerTab = 'positions' | 'pending' | 'closed';
-type OrderEntryType = 'MARKET' | SimulatedPendingOrderType;
 
 const APP_TIMEFRAME_TO_CHART_TIMEFRAME: Record<string, Timeframe> = {
   '1m': 'M1',
@@ -395,7 +394,6 @@ export const ReplayTradingTab: React.FC = () => {
   const openReplay = useReplayStore((s) => s.openReplay);
   const play = useReplayStore((s) => s.play);
   const pause = useReplayStore((s) => s.pause);
-  const simPlaceMarketOrder = useReplayStore((s) => s.simPlaceMarketOrder);
   const simPlacePendingOrder = useReplayStore((s) => s.simPlacePendingOrder);
   const simModifyPosition = useReplayStore((s) => s.simModifyPosition);
   const simClosePosition = useReplayStore((s) => s.simClosePosition);
@@ -433,9 +431,9 @@ export const ReplayTradingTab: React.FC = () => {
   // Inner tab state
   const [innerTab, setInnerTab] = useState<ReplayInnerTab>('positions');
 
-  // Quick order entry state keyed by symbol/volume constraints so switching symbol resets drafts cleanly.
+  // Quick pending order entry state keyed by symbol/volume constraints so switching symbol resets drafts cleanly.
   const snapshotKey = `${simSymbolSnapshot?.symbol ?? symbol ?? ''}|${volumeConstraints.min}|${volumeConstraints.step}|${volumeConstraints.max ?? ''}`;
-  const [orderType, setOrderType] = useState<OrderEntryType>('MARKET');
+  const [orderType, setOrderType] = useState<SimulatedPendingOrderType>('BUY_LIMIT');
   const [entryDrafts, setEntryDrafts] = useState<{
     key: string;
     volume: string;
@@ -517,9 +515,9 @@ export const ReplayTradingTab: React.FC = () => {
     setVolumeDraft(formatTradeVolume(next, volumeConstraints));
   }, [setVolumeDraft, volumeConstraints, volumeDraft]);
 
-  const handleOrderTypeChange = useCallback((nextType: OrderEntryType) => {
+  const handleOrderTypeChange = useCallback((nextType: SimulatedPendingOrderType) => {
     setOrderType(nextType);
-    if (nextType !== 'MARKET' && simQuote) {
+    if (simQuote) {
       const point = 10 ** -digits;
       const offset = Math.max(10, simQuote.spreadPoints || 10) * point;
       const suggested = nextType === 'BUY_LIMIT'
@@ -533,52 +531,7 @@ export const ReplayTradingTab: React.FC = () => {
     }
   }, [digits, setEntryPriceDraft, simQuote]);
 
-  const handleMarketOrder = useCallback((side: SimulatedSide) => {
-    if (!tradingAllowed) {
-      showFeedback('error', pausedTooltip);
-      return;
-    }
-    if (!volumeValid || parsedVolume === null) {
-      showFeedback('error', tr('Invalid volume (min {{min}})', { min: defaultVolumeText }));
-      return;
-    }
-    const slParsed = parseOptionalPositiveNumber(slDraft);
-    if (!slParsed.valid) {
-      showFeedback('error', tr('Stop Loss must be a positive price'));
-      return;
-    }
-    const tpParsed = parseOptionalPositiveNumber(tpDraft);
-    if (!tpParsed.valid) {
-      showFeedback('error', tr('Take Profit must be a positive price'));
-      return;
-    }
-    const result: unknown = simPlaceMarketOrder({
-      side,
-      volume: parsedVolume,
-      sl: slParsed.value,
-      tp: tpParsed.value,
-    });
-    const err = extractActionError(result);
-    if (err) {
-      showFeedback('error', tr(err));
-    } else {
-      setOrderFeedback(null);
-    }
-  }, [
-    defaultVolumeText,
-    parsedVolume,
-    pausedTooltip,
-    showFeedback,
-    simPlaceMarketOrder,
-    slDraft,
-    tpDraft,
-    tr,
-    tradingAllowed,
-    volumeValid,
-  ]);
-
   const handlePlacePendingOrder = useCallback(() => {
-    if (orderType === 'MARKET') return;
     if (!tradingAllowed) {
       showFeedback('error', pausedTooltip);
       return;
@@ -851,103 +804,64 @@ export const ReplayTradingTab: React.FC = () => {
           >
             {tr('Replay Trading')}
           </span>
-          <div className="ml-auto flex items-center gap-2 pr-7 pt-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+          <div className="ml-auto flex items-center gap-2 pr-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
             <span>{tr('Virtual Funds Only')}</span>
           </div>
         </div>
 
-        {/* Clean horizontal launch panel */}
-        <div className="flex-1 min-h-0 flex items-center justify-center px-5 py-3 overflow-auto">
-          <div
-            className="w-full max-w-[660px] flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 rounded-md px-5 py-3.5"
-            style={{
-              backgroundColor: 'var(--bg-primary)',
-              border: '1px solid var(--border-primary)',
-            }}
-          >
-            <div className="flex items-center gap-3.5 min-w-0 flex-1">
-              <div
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md"
-                style={{
-                  backgroundColor: 'color-mix(in srgb, var(--drawing-tool-accent) 14%, var(--bg-tertiary))',
-                  border: '1px solid color-mix(in srgb, var(--drawing-tool-accent) 30%, transparent)',
-                  color: 'var(--drawing-tool-accent)',
-                }}
-              >
-                <Rewind className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+        {/* Professional institutional launch sheet */}
+        <div className="rtx-replay-launch">
+          <div className="rtx-replay-launch__sheet">
+            <div className="rtx-replay-launch__header">
+              <div className="rtx-replay-launch__identity">
+                <div className="rtx-replay-launch__icon">
+                  <Rewind className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
+                </div>
+
+                <div className="rtx-replay-launch__copy">
+                  <div className="rtx-replay-launch__title-row">
+                    <span className="rtx-replay-launch__title">
+                      {tr('Bar Replay Trading')}
+                    </span>
+                  </div>
+
+                  <p className="rtx-replay-launch__desc">
+                    {tr('Replay historical candles and practice orders with virtual funds. Live broker trading stays locked.')}
+                  </p>
+                </div>
               </div>
 
-              <div className="min-w-0 text-left">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className="text-[13px] font-semibold leading-tight"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    {tr('Bar Replay Trading')}
-                  </span>
-                  <span
-                    data-testid="replay-sim-banner"
-                    title={tr('SIMULATED REPLAY TRADING — Virtual Funds Only')}
-                    className="inline-flex items-center px-1.5 py-[1px] rounded-sm text-[10px] font-semibold uppercase tracking-wider"
-                    style={{
-                      backgroundColor: 'color-mix(in srgb, var(--drawing-tool-accent) 14%, transparent)',
-                      color: 'var(--drawing-tool-accent)',
-                    }}
-                  >
-                    {tr('SIMULATED')}
-                  </span>
-                </div>
-
-                <p
-                  className="mt-1 text-[11.5px] leading-snug"
-                  style={{ color: 'var(--text-secondary)' }}
+              <div className="rtx-replay-launch__action">
+                <button
+                  type="button"
+                  data-testid="replay-tab-start-btn"
+                  onClick={handleStartReplay}
+                  className="rtx-replay-launch__cta"
                 >
-                  {tr('Replay historical candles and practice orders with virtual funds. Live broker trading stays locked.')}
-                </p>
-
-                <div
-                  className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  <span className="inline-flex items-center gap-1">
-                    <span style={{ color: 'var(--text-tertiary)' }}>{tr('Starting Balance')}:</span>
-                    <strong className="font-mono font-medium" style={{ color: 'var(--text-primary)' }}>
-                      {formatMoney(simOverrides.initialBalance, currency, currencyDigits)}
-                    </strong>
+                  <Rewind className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{tr('Start Bar Replay')}</span>
+                </button>
+                {orderFeedback && (
+                  <span
+                    role="alert"
+                    data-testid="replay-order-feedback"
+                    className="rtx-replay-launch__feedback"
+                  >
+                    {orderFeedback.message}
                   </span>
-                  <span aria-hidden="true" style={{ color: 'var(--border-secondary)' }}>·</span>
-                  <span>{tr('Inherited symbol specs')}</span>
-                  <span aria-hidden="true" style={{ color: 'var(--border-secondary)' }}>·</span>
-                  <span>{tr('Zero live risk')}</span>
-                </div>
+                )}
               </div>
             </div>
 
-            <div className="shrink-0 flex flex-col items-end gap-1">
-              <button
-                type="button"
-                data-testid="replay-tab-start-btn"
-                onClick={handleStartReplay}
-                className="inline-flex h-8 items-center gap-1.5 rounded px-3.5 text-[12px] font-semibold whitespace-nowrap cursor-pointer transition-opacity hover:opacity-90 active:opacity-80"
-                style={{
-                  backgroundColor: 'var(--drawing-tool-accent)',
-                  color: '#ffffff',
-                  border: '1px solid transparent',
-                }}
-              >
-                <Rewind className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{tr('Start Bar Replay')}</span>
-              </button>
-              {orderFeedback && (
-                <span
-                  role="alert"
-                  data-testid="replay-order-feedback"
-                  className="text-[11px]"
-                  style={{ color: 'var(--color-loss)' }}
-                >
-                  {orderFeedback.message}
-                </span>
-              )}
+            <div className="rtx-replay-launch__footer">
+              <span className="rtx-replay-launch__spec">
+                <span className="rtx-replay-launch__spec-label">{tr('Starting Balance')}:</span>
+                <strong className="rtx-replay-launch__spec-value">
+                  {formatMoney(simOverrides.initialBalance, currency, currencyDigits)}
+                </strong>
+              </span>
+              <span className="rtx-replay-launch__spec">{tr('Inherited symbol specs')}</span>
+              <span className="rtx-replay-launch__spec">{tr('Zero live risk')}</span>
             </div>
           </div>
         </div>
@@ -962,18 +876,6 @@ export const ReplayTradingTab: React.FC = () => {
     && simQuote.bid > 0
     && simQuote.ask > 0,
   );
-  const marketDisabledReason = !tradingAllowed
-    ? pausedTooltip
-    : !hasQuote
-      ? tr('Waiting for simulated replay quote')
-      : !volumeValid
-        ? tr('Invalid volume (min {{min}})', { min: defaultVolumeText })
-        : null;
-  const pendingDisabledReason = !tradingAllowed
-    ? pausedTooltip
-    : !volumeValid
-      ? tr('Invalid volume (min {{min}})', { min: defaultVolumeText })
-      : null;
 
   const inheritedLeverage = simSymbolSnapshot?.leverage ?? 100;
   const inheritedSpread = simSymbolSnapshot?.spreadPoints ?? 10;
@@ -1063,21 +965,8 @@ export const ReplayTradingTab: React.FC = () => {
           );
         })}
 
-        {/* Compact inline SIM status + instrument + quick Play/Pause */}
+        {/* Compact inline instrument + quick Play/Pause */}
         <div className="ml-2.5 flex items-center gap-2 min-w-0 pt-0.5">
-          <span
-            data-testid="replay-sim-banner"
-            title={tr('SIMULATED REPLAY TRADING — Virtual Funds Only')}
-            className="inline-flex h-[18px] items-center rounded-sm px-1.5 text-[10px] font-semibold uppercase tracking-wider shrink-0"
-            style={{
-              backgroundColor: 'color-mix(in srgb, var(--color-warning, #c9963a) 16%, transparent)',
-              color: 'var(--color-warning, #c9963a)',
-              border: '1px solid color-mix(in srgb, var(--color-warning, #c9963a) 35%, transparent)',
-            }}
-          >
-            {tr('SIMULATED')}
-          </span>
-
           {activeSymbol && (
             <span
               className="text-[11px] font-mono font-medium truncate"
@@ -1093,11 +982,9 @@ export const ReplayTradingTab: React.FC = () => {
               data-testid="replay-tab-play-btn"
               onClick={() => (isPlaying ? pause() : play())}
               title={isPlaying ? tr('Pause') : tr('Resume replay playback')}
-              className="inline-flex h-[18px] items-center gap-1 rounded-sm px-1.5 text-[10.5px] font-medium shrink-0 cursor-pointer transition-opacity hover:opacity-85"
+              className="inline-flex h-[18px] items-center gap-1 px-1 text-[10.5px] font-medium shrink-0 cursor-pointer transition-opacity hover:opacity-85"
               style={{
-                backgroundColor: isPlaying
-                  ? 'color-mix(in srgb, var(--color-profit) 16%, transparent)'
-                  : 'color-mix(in srgb, var(--drawing-tool-accent) 16%, transparent)',
+                backgroundColor: 'transparent',
                 color: isPlaying ? 'var(--color-profit)' : 'var(--drawing-tool-accent)',
                 border: '1px solid transparent',
               }}
@@ -1119,8 +1006,8 @@ export const ReplayTradingTab: React.FC = () => {
           )}
         </div>
 
-        {/* Right utility actions — pr-7 cleanly clears BottomDock top-right close button */}
-        <div className="ml-auto flex items-center gap-1 pr-7 pt-0.5 shrink-0">
+        {/* Right utility actions — toolbar padding cleanly clears BottomDock top-right close button */}
+        <div className="ml-auto flex items-center gap-1 pr-1 shrink-0">
           <button
             type="button"
             data-testid="replay-settings-toggle-btn"
@@ -1218,11 +1105,10 @@ export const ReplayTradingTab: React.FC = () => {
           <select
             data-testid="replay-order-type-select"
             value={orderType}
-            onChange={(event) => handleOrderTypeChange(event.currentTarget.value as OrderEntryType)}
+            onChange={(event) => handleOrderTypeChange(event.currentTarget.value as SimulatedPendingOrderType)}
             className="h-6 px-1.5 rounded-[3px] text-[11.5px] outline-none cursor-pointer"
             style={inputStyle}
           >
-            <option value="MARKET">{tr('Market')}</option>
             <option value="BUY_LIMIT">{tr('Buy Limit')}</option>
             <option value="SELL_LIMIT">{tr('Sell Limit')}</option>
             <option value="BUY_STOP">{tr('Buy Stop')}</option>
@@ -1284,23 +1170,27 @@ export const ReplayTradingTab: React.FC = () => {
         </div>
 
         {/* Pending Price Input */}
-        {orderType !== 'MARKET' && (
-          <label className="flex items-center gap-1">
-            <span className="text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
-              {tr('Price')}
-            </span>
-            <input
-              data-testid="replay-entry-price-input"
-              type="text"
-              inputMode="decimal"
-              value={entryPriceDraft}
-              onChange={(event) => setEntryPriceDraft(event.currentTarget.value)}
-              placeholder={hasQuote && simQuote ? simQuote.bid.toFixed(digits) : '0.00000'}
-              className="h-6 w-22 px-1.5 rounded-[3px] font-mono text-[11.5px] tabular-nums outline-none"
-              style={inputStyle}
-            />
-          </label>
-        )}
+        <label className="flex items-center gap-1">
+          <span className="text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>
+            {tr('Price')}
+          </span>
+          <input
+            data-testid="replay-entry-price-input"
+            type="text"
+            inputMode="decimal"
+            value={entryPriceDraft}
+            onChange={(event) => setEntryPriceDraft(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                handlePlacePendingOrder();
+              }
+            }}
+            placeholder={hasQuote && simQuote ? simQuote.bid.toFixed(digits) : '0.00000'}
+            className="h-6 w-22 px-1.5 rounded-[3px] font-mono text-[11.5px] tabular-nums outline-none"
+            style={inputStyle}
+          />
+        </label>
 
         {/* Optional SL */}
         <label className="flex items-center gap-1">
@@ -1313,6 +1203,12 @@ export const ReplayTradingTab: React.FC = () => {
             inputMode="decimal"
             value={slDraft}
             onChange={(event) => setSlDraft(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                handlePlacePendingOrder();
+              }
+            }}
             placeholder="—"
             className="h-6 w-20 px-1.5 rounded-[3px] font-mono text-[11.5px] tabular-nums outline-none"
             style={inputStyle}
@@ -1330,80 +1226,17 @@ export const ReplayTradingTab: React.FC = () => {
             inputMode="decimal"
             value={tpDraft}
             onChange={(event) => setTpDraft(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                handlePlacePendingOrder();
+              }
+            }}
             placeholder="—"
             className="h-6 w-20 px-1.5 rounded-[3px] font-mono text-[11.5px] tabular-nums outline-none"
             style={inputStyle}
           />
         </label>
-
-        <span
-          aria-hidden="true"
-          className="h-4 w-px shrink-0"
-          style={{ backgroundColor: 'var(--border-primary)' }}
-        />
-
-        {/* Submit Actions */}
-        {orderType === 'MARKET' ? (
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="replay-entry-sell-btn"
-              disabled={marketDisabledReason !== null}
-              aria-label={tr('Place simulated SELL market order')}
-              title={marketDisabledReason ?? tr('Place simulated SELL market order')}
-              onClick={() => handleMarketOrder('SELL')}
-              className="inline-flex h-6 items-center gap-1.5 rounded-[3px] px-2.5 text-[11.5px] font-semibold font-mono tabular-nums transition-opacity hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-              style={{
-                backgroundColor: marketDisabledReason === null
-                  ? 'var(--color-loss)'
-                  : 'color-mix(in srgb, var(--color-loss) 16%, transparent)',
-                color: marketDisabledReason === null ? '#ffffff' : 'var(--text-secondary)',
-                border: '1px solid transparent',
-              }}
-            >
-              <span>{tr('SELL')}</span>
-              <span>{hasQuote && simQuote ? formatPrice(simQuote.bid, digits) : '—'}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="replay-entry-buy-btn"
-              disabled={marketDisabledReason !== null}
-              aria-label={tr('Place simulated BUY market order')}
-              title={marketDisabledReason ?? tr('Place simulated BUY market order')}
-              onClick={() => handleMarketOrder('BUY')}
-              className="inline-flex h-6 items-center gap-1.5 rounded-[3px] px-2.5 text-[11.5px] font-semibold font-mono tabular-nums transition-opacity hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-              style={{
-                backgroundColor: marketDisabledReason === null
-                  ? 'var(--color-profit)'
-                  : 'color-mix(in srgb, var(--color-profit) 16%, transparent)',
-                color: marketDisabledReason === null ? '#ffffff' : 'var(--text-secondary)',
-                border: '1px solid transparent',
-              }}
-            >
-              <span>{tr('BUY')}</span>
-              <span>{hasQuote && simQuote ? formatPrice(simQuote.ask, digits) : '—'}</span>
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            data-testid="replay-entry-place-pending-btn"
-            disabled={pendingDisabledReason !== null}
-            aria-label={tr('Place simulated pending order')}
-            title={pendingDisabledReason ?? tr('Place simulated pending order')}
-            onClick={handlePlacePendingOrder}
-            className="inline-flex h-6 items-center rounded-[3px] px-2.5 text-[11.5px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-            style={{
-              backgroundColor: pendingDisabledReason === null
-                ? 'var(--drawing-tool-accent)'
-                : 'var(--bg-tertiary)',
-              color: pendingDisabledReason === null ? '#ffffff' : 'var(--text-secondary)',
-              border: '1px solid transparent',
-            }}
-          >
-            {tr('Place Order')}
-          </button>
-        )}
 
         {/* Inline order error / info message or paused trading hint */}
         {orderFeedback ? (

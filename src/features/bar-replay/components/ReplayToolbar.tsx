@@ -41,69 +41,6 @@ const PILL_BTN_BASE =
 const MENU_ITEM_BASE =
   'flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[var(--bg-tertiary)] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--drawing-tool-accent)]';
 
-interface ToolbarTooltipProps {
-  label: string;
-  keys?: readonly string[];
-  suppressed?: boolean;
-  children: React.ReactNode;
-}
-
-const ToolbarTooltip: React.FC<ToolbarTooltipProps> = ({
-  label,
-  keys,
-  suppressed = false,
-  children,
-}) => (
-  <span className="group/replay-tip relative inline-flex items-center">
-    {children}
-    {!suppressed && (
-      <span
-        role="tooltip"
-        aria-hidden="true"
-        className="pointer-events-none absolute bottom-full left-1/2 z-[40] mb-2 flex -translate-x-1/2 translate-y-0.5 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium whitespace-nowrap opacity-0 shadow-md transition-all duration-150 group-hover/replay-tip:translate-y-0 group-hover/replay-tip:opacity-100 group-focus-within/replay-tip:translate-y-0 group-focus-within/replay-tip:opacity-100"
-        style={{
-          backgroundColor: 'var(--ctx-bg, var(--bg-elevated))',
-          borderColor: 'var(--ctx-border, var(--border-secondary))',
-          color: 'var(--ctx-text, var(--text-primary))',
-        }}
-      >
-        <span>{label}</span>
-        {keys && keys.length > 0 && (
-          <>
-            <span
-              aria-hidden="true"
-              className="h-3 w-px"
-              style={{ backgroundColor: 'var(--border-secondary)' }}
-            />
-            <span className="inline-flex items-center gap-1">
-              {keys.map((keycap, idx) => (
-                <React.Fragment key={`${keycap}-${idx}`}>
-                  {idx > 0 && (
-                    <span className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
-                      +
-                    </span>
-                  )}
-                  <kbd
-                    className="inline-flex min-w-[18px] items-center justify-center rounded border px-1 py-0.25 text-[10px] font-semibold leading-tight"
-                    style={{
-                      backgroundColor: 'var(--bg-tertiary)',
-                      borderColor: 'var(--border-secondary)',
-                      color: 'var(--text-primary)',
-                      fontFamily: 'var(--font-sans)',
-                    }}
-                  >
-                    {keycap}
-                  </kbd>
-                </React.Fragment>
-              ))}
-            </span>
-          </>
-        )}
-      </span>
-    )}
-  </span>
-);
-
 /**
  * Clean, minimal TradingView-style docked bottom Replay strip styled in RTX5 theme.
  */
@@ -188,7 +125,6 @@ export const ReplayToolbar: React.FC<ReplayToolbarProps> = ({
   const isBuffering = status === 'buffering';
   const isPlaying = status === 'playing';
   const playbackDisabled = isSelecting || isBuffering;
-  const tooltipsSuppressed = openMenu !== null;
 
   const currentIntervalLabel = formatUpdateIntervalLabel(
     autoSelectInterval ? 'auto' : updateInterval,
@@ -363,100 +299,86 @@ export const ReplayToolbar: React.FC<ReplayToolbarProps> = ({
         />
 
         {/* Play / Pause toggle */}
-        <ToolbarTooltip
-          label={isPlaying ? tr('Pause') : tr('Play')}
-          keys={['Shift', '↓']}
-          suppressed={tooltipsSuppressed}
+        <button
+          type="button"
+          data-testid="bar-replay-play-pause"
+          aria-label={isPlaying ? tr('Pause') : tr('Play')}
+          aria-pressed={isPlaying}
+          aria-busy={isBuffering || undefined}
+          title={tr('Play / Pause (Shift+↓)')}
+          disabled={playbackDisabled}
+          onClick={() => {
+            if (!playbackDisabled) {
+              setOpenMenu(null);
+              togglePlayPause();
+            }
+          }}
+          className={[
+            ICON_BTN_BASE,
+            playbackDisabled
+              ? 'cursor-not-allowed opacity-40'
+              : 'cursor-pointer hover:bg-[var(--bg-tertiary)]',
+          ].join(' ')}
+          style={{
+            backgroundColor: isPlaying
+              ? 'color-mix(in srgb, var(--drawing-tool-accent) 16%, transparent)'
+              : 'transparent',
+            color: isPlaying ? 'var(--drawing-tool-accent)' : 'var(--text-primary)',
+          }}
         >
-          <button
-            type="button"
-            data-testid="bar-replay-play-pause"
-            aria-label={isPlaying ? tr('Pause') : tr('Play')}
-            aria-pressed={isPlaying}
-            aria-busy={isBuffering || undefined}
-            title={tr('Play / Pause (Shift+↓)')}
-            disabled={playbackDisabled}
-            onClick={() => {
-              if (!playbackDisabled) {
-                setOpenMenu(null);
-                togglePlayPause();
-              }
-            }}
-            className={[
-              ICON_BTN_BASE,
-              playbackDisabled
-                ? 'cursor-not-allowed opacity-40'
-                : 'cursor-pointer hover:bg-[var(--bg-tertiary)]',
-            ].join(' ')}
-            style={{
-              backgroundColor: isPlaying
-                ? 'color-mix(in srgb, var(--drawing-tool-accent) 16%, transparent)'
-                : 'transparent',
-              color: isPlaying ? 'var(--drawing-tool-accent)' : 'var(--text-primary)',
-            }}
-          >
-            {isBuffering ? (
-              <Loader2 size={15} strokeWidth={2} className="animate-spin" aria-hidden="true" />
-            ) : isPlaying ? (
-              <Pause size={15} strokeWidth={2} fill="currentColor" aria-hidden="true" />
-            ) : (
-              <Play size={15} strokeWidth={1.9} aria-hidden="true" />
-            )}
-          </button>
-        </ToolbarTooltip>
+          {isBuffering ? (
+            <Loader2 size={15} strokeWidth={2} className="animate-spin" aria-hidden="true" />
+          ) : isPlaying ? (
+            <Pause size={15} strokeWidth={2} fill="currentColor" aria-hidden="true" />
+          ) : (
+            <Play size={15} strokeWidth={1.9} aria-hidden="true" />
+          )}
+        </button>
 
         {/* Forward one step */}
-        <ToolbarTooltip
-          label={tr('Forward')}
-          keys={['Shift', '→']}
-          suppressed={tooltipsSuppressed}
+        <button
+          type="button"
+          data-testid="bar-replay-forward"
+          aria-label={tr('Forward')}
+          title={tr('Forward (Shift+→)')}
+          disabled={playbackDisabled}
+          onClick={() => {
+            if (!playbackDisabled) {
+              setOpenMenu(null);
+              void stepForward();
+            }
+          }}
+          className={[
+            ICON_BTN_BASE,
+            playbackDisabled
+              ? 'cursor-not-allowed opacity-40'
+              : 'cursor-pointer hover:bg-[var(--bg-tertiary)]',
+          ].join(' ')}
+          style={{ color: 'var(--text-primary)' }}
         >
-          <button
-            type="button"
-            data-testid="bar-replay-forward"
-            aria-label={tr('Forward')}
-            title={tr('Forward (Shift+→)')}
-            disabled={playbackDisabled}
-            onClick={() => {
-              if (!playbackDisabled) {
-                setOpenMenu(null);
-                void stepForward();
-              }
-            }}
-            className={[
-              ICON_BTN_BASE,
-              playbackDisabled
-                ? 'cursor-not-allowed opacity-40'
-                : 'cursor-pointer hover:bg-[var(--bg-tertiary)]',
-            ].join(' ')}
-            style={{ color: 'var(--text-primary)' }}
-          >
-            <StepForward size={15} strokeWidth={1.9} aria-hidden="true" />
-          </button>
-        </ToolbarTooltip>
+          <StepForward size={15} strokeWidth={1.9} aria-hidden="true" />
+        </button>
 
         {/* Speed pill */}
         <div className="relative flex items-center">
-          <ToolbarTooltip label={tr('Playback speed')} suppressed={tooltipsSuppressed}>
-            <button
-              type="button"
-              data-testid="bar-replay-speed-trigger"
-              aria-label={tr('Playback speed')}
-              aria-haspopup="menu"
-              aria-expanded={openMenu === 'speed'}
-              title={tr('Playback speed')}
-              onClick={() => setOpenMenu((prev) => (prev === 'speed' ? null : 'speed'))}
-              className={`${PILL_BTN_BASE} cursor-pointer hover:bg-[var(--bg-tertiary)]`}
-              style={{
-                color: openMenu === 'speed' ? 'var(--drawing-tool-accent)' : 'var(--text-primary)',
-                backgroundColor: openMenu === 'speed'
-                  ? 'color-mix(in srgb, var(--drawing-tool-accent) 14%, transparent)'
-                  : 'transparent',
-              }}
-            >
-              <span>{`${speed}x`}</span>
-            </button>
-          </ToolbarTooltip>
+          <button
+            type="button"
+            data-testid="bar-replay-speed-trigger"
+            aria-label={tr('Playback speed')}
+            aria-haspopup="menu"
+            aria-expanded={openMenu === 'speed'}
+            title={tr('Playback speed')}
+            onClick={() => setOpenMenu((prev) => (prev === 'speed' ? null : 'speed'))}
+            className={`${PILL_BTN_BASE} cursor-pointer hover:bg-[var(--bg-tertiary)]`}
+            style={{
+              color: openMenu === 'speed' ? 'var(--drawing-tool-accent)' : 'var(--text-primary)',
+              backgroundColor: openMenu === 'speed'
+                ? 'color-mix(in srgb, var(--drawing-tool-accent) 14%, transparent)'
+                : 'transparent',
+            }}
+          >
+            <span>{`${speed}x`}</span>
+          </button>
 
           {openMenu === 'speed' && (
             <div
@@ -514,26 +436,24 @@ export const ReplayToolbar: React.FC<ReplayToolbarProps> = ({
 
         {/* Update interval pill */}
         <div className="relative flex items-center">
-          <ToolbarTooltip label={tr('Update interval')} suppressed={tooltipsSuppressed}>
-            <button
-              type="button"
-              data-testid="bar-replay-interval-trigger"
-              aria-label={tr('Update interval')}
-              aria-haspopup="menu"
-              aria-expanded={openMenu === 'interval'}
-              title={tr('Update interval')}
-              onClick={() => setOpenMenu((prev) => (prev === 'interval' ? null : 'interval'))}
-              className={`${PILL_BTN_BASE} cursor-pointer hover:bg-[var(--bg-tertiary)]`}
-              style={{
-                color: openMenu === 'interval' ? 'var(--drawing-tool-accent)' : 'var(--text-primary)',
-                backgroundColor: openMenu === 'interval'
-                  ? 'color-mix(in srgb, var(--drawing-tool-accent) 14%, transparent)'
-                  : 'transparent',
-              }}
-            >
-              <span>{currentIntervalLabel}</span>
-            </button>
-          </ToolbarTooltip>
+          <button
+            type="button"
+            data-testid="bar-replay-interval-trigger"
+            aria-label={tr('Update interval')}
+            aria-haspopup="menu"
+            aria-expanded={openMenu === 'interval'}
+            title={tr('Update interval')}
+            onClick={() => setOpenMenu((prev) => (prev === 'interval' ? null : 'interval'))}
+            className={`${PILL_BTN_BASE} cursor-pointer hover:bg-[var(--bg-tertiary)]`}
+            style={{
+              color: openMenu === 'interval' ? 'var(--drawing-tool-accent)' : 'var(--text-primary)',
+              backgroundColor: openMenu === 'interval'
+                ? 'color-mix(in srgb, var(--drawing-tool-accent) 14%, transparent)'
+                : 'transparent',
+            }}
+          >
+            <span>{currentIntervalLabel}</span>
+          </button>
 
           {openMenu === 'interval' && (
             <div
@@ -640,42 +560,38 @@ export const ReplayToolbar: React.FC<ReplayToolbarProps> = ({
         />
 
         {/* Jump to real-time chart */}
-        <ToolbarTooltip label={tr('Jump to real-time chart')} suppressed={tooltipsSuppressed}>
-          <button
-            type="button"
-            data-testid="bar-replay-jump-realtime"
-            aria-label={tr('Jump to real-time chart')}
-            title={tr('Jump to real-time chart')}
-            onClick={() => {
-              setOpenMenu(null);
-              jumpToRealtime();
-            }}
-            className={`${ICON_BTN_BASE} cursor-pointer hover:bg-[var(--bg-tertiary)]`}
-            style={{ color: 'var(--text-primary)' }}
-          >
-            <SkipForward size={15} strokeWidth={1.9} aria-hidden="true" />
-          </button>
-        </ToolbarTooltip>
+        <button
+          type="button"
+          data-testid="bar-replay-jump-realtime"
+          aria-label={tr('Jump to real-time chart')}
+          title={tr('Jump to real-time chart')}
+          onClick={() => {
+            setOpenMenu(null);
+            jumpToRealtime();
+          }}
+          className={`${ICON_BTN_BASE} cursor-pointer hover:bg-[var(--bg-tertiary)]`}
+          style={{ color: 'var(--text-primary)' }}
+        >
+          <SkipForward size={15} strokeWidth={1.9} aria-hidden="true" />
+        </button>
       </div>
 
       {/* Far-right Close (Exit Replay) button — matching TradingView's clean layout */}
       <div className="absolute right-2.5 flex items-center">
-        <ToolbarTooltip label={tr('Exit Bar Replay')} suppressed={tooltipsSuppressed}>
-          <button
-            type="button"
-            data-testid="bar-replay-close"
-            aria-label={tr('Exit Bar Replay')}
-            title={tr('Exit Bar Replay')}
-            onClick={() => {
-              setOpenMenu(null);
-              exitReplay({ saveSession: true, showSummary: true });
-            }}
-            className={`${ICON_BTN_BASE} cursor-pointer hover:bg-[var(--bg-tertiary)]`}
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <X size={15} strokeWidth={1.9} aria-hidden="true" />
-          </button>
-        </ToolbarTooltip>
+        <button
+          type="button"
+          data-testid="bar-replay-close"
+          aria-label={tr('Exit Bar Replay')}
+          title={tr('Exit Bar Replay')}
+          onClick={() => {
+            setOpenMenu(null);
+            exitReplay({ saveSession: true, showSummary: true });
+          }}
+          className={`${ICON_BTN_BASE} cursor-pointer hover:bg-[var(--bg-tertiary)]`}
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          <X size={15} strokeWidth={1.9} aria-hidden="true" />
+        </button>
       </div>
     </div>
   );

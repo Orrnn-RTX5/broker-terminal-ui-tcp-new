@@ -6,12 +6,14 @@ import { getPositionsAuthoritativeSeq, isConfirmedClosedBySnapshot, isPositionMa
 import {
   clampChartOpacityPercent,
   defaultChartProperties,
+  getChartPropertiesForSymbol,
   useChartSettingsStore,
 } from '../../../store/useChartSettingsStore';
 import { getChartObjectState, useChartObjectStateStore } from '../../../store/useChartObjectStateStore';
 import { getTradeHistoryExecutionSide } from '../../../utils/chartTradeHistoryPresentation';
 import { getSharedChartTrade } from '../../../utils/tradeShareLink';
 import { getTradeHistoryTimeRange, isTradeHistoryInTimeRange } from '../../../utils/tradeHistoryViewport';
+import { getTimeframeSeconds, type Timeframe as AggTimeframe } from '../../../services/candleAggregationService';
 import {
   buildClosedTradeHistorySnapshots,
   filterActiveTradeKeysForHistory,
@@ -297,6 +299,15 @@ export const useTradingChartTradeOverlayRenderer = ({
     type ActiveOverlayItem = { key: string; build: () => void };
     const activeEntries: HistoryOverlayEntries = new Map();
     const activeUpdaters = new Map<string, Array<(positionsByTicket?: ReadonlyMap<number, TradePositionRecord>) => void>>();
+    // Tracks the raw broker/provisional open timestamp that produced each frozen candle entryTime,
+    // so an authoritative broker openTime arriving after an optimistic click-time fill re-maps cleanly.
+    const frozenEntryRawTimes = new Map<string, number>();
+    const getLoadedLastCandleTime = (): number | null => {
+      const historicalLast = candlesRef.current[candlesRef.current.length - 1]?.time ?? 0;
+      const liveTime = currentCandleRef.current?.time ?? 0;
+      const maxTime = Math.max(historicalLast, liveTime);
+      return maxTime > 0 ? maxTime : null;
+    };
     const dropActiveUpdaters = (key: string) => {
       const stale = activeUpdaters.get(key);
       if (!stale) return;
@@ -375,8 +386,7 @@ export const useTradingChartTradeOverlayRenderer = ({
       pruneCloseSuppressedTradeKeys(now);
       const closeSuppressedTradeKeys = new Set(closeSuppressedTradeKeysRef.current.keys());
 
-      const chartProperties = useChartSettingsStore.getState().symbolProperties[symbol]
-        || useChartSettingsStore.getState().globalProperties;
+      const chartProperties = getChartPropertiesForSymbol(useChartSettingsStore.getState(), symbol);
       const showTradeLevels = chartProperties.showTradeLevels !== false
         && !getChartObjectState(
           useChartObjectStateStore.getState().byContext,
@@ -403,7 +413,12 @@ export const useTradingChartTradeOverlayRenderer = ({
         return positionSymbol === normalizedChartSymbol;
       };
       const getPositionId = (position: TradePositionRecord): number | string | null => {
-        const rawId = position?.id ?? position?.ticket ?? position?.positionId ?? position?.position_id;
+        const rawId = position?.position_ticket
+          ?? position?.positionTicket
+          ?? position?.position_id
+          ?? position?.positionId
+          ?? position?.id
+          ?? position?.ticket;
         const id = String(rawId ?? '').trim();
         return id ? id : null;
       };
@@ -435,13 +450,24 @@ export const useTradingChartTradeOverlayRenderer = ({
         position?.priceCurrent,
         position?.price,
       );
+      // Authoritative broker open timestamp takes precedence; click-time admission
+      // metadata (chartEntryTime) is only a fallback until broker time exists.
       const getPositionOpenTime = (position: TradePositionRecord): number | null => normalizeUnixSeconds(
-        position?.chartEntryTime
+        position?.opened_at
+        ?? position?.openedAt
         ?? position?.openTime
-        ?? position?.time_create
+        ?? position?.open_time
         ?? position?.time_open
+        ?? position?.timeOpen
+        ?? position?.time_create_msc
+        ?? position?.time_create_ms
+        ?? position?.time_create
+        ?? position?.timeCreate
+        ?? position?.time_msc
         ?? position?.time_ms
-        ?? position?.time,
+        ?? position?.time
+        ?? position?.chartEntryTime
+        ?? position?.chart_entry_time,
       );
       const rawActiveTradeKeys = new Set(
         appPositions
@@ -533,23 +559,49 @@ export const useTradingChartTradeOverlayRenderer = ({
         }
 
         const activeTf = prevTimeframeRef.current || timeframe;
+        const timeframeSeconds = getTimeframeSeconds(activeTf as AggTimeframe);
         const scopedEntryTimeKey = getFrozenEntryTimeKey(key, activeTf);
+        const hasExplicitOpenTime = position.rawOpenTime != null && position.rawOpenTime > 0;
         const storedEntryTime = frozenEntryTimesRef.current.get(scopedEntryTimeKey);
-        const validStoredEntryTime = storedEntryTime != null && canResolveOverlayTime(storedEntryTime)
+        const storedRawTime = frozenEntryRawTimes.get(scopedEntryTimeKey);
+        const rawOpenTimeChanged = hasExplicitOpenTime
+          && storedRawTime !== undefined
+          && storedRawTime !== position.rawOpenTime;
+        const validStoredEntryTime = !rawOpenTimeChanged
+          && storedEntryTime != null
+          && canResolveOverlayTime(storedEntryTime)
           ? storedEntryTime
           : null;
-        const rawEntryTime = position.rawOpenTime ?? normalizeUnixSeconds(Date.now());
+        const rawEntryTime = hasExplicitOpenTime
+          ? position.rawOpenTime
+          : (validStoredEntryTime ?? liveTrailTime ?? normalizeUnixSeconds(Date.now()));
         const mappedEntryTime = resolveStableTradeEntryTime(
           validStoredEntryTime,
           rawEntryTime,
           mapTradeTimestampToChartTime,
-          liveTrailTime,
+          hasExplicitOpenTime ? null : liveTrailTime,
         );
-        const entryTime = canResolveOverlayTime(mappedEntryTime)
+        // Never overwrite an authoritative off-window open timestamp (such as a
+        // position opened days before the loaded M1 range) with the live candle.
+        const entryTime = hasExplicitOpenTime
           ? mappedEntryTime
-          : (liveTrailTime ?? mappedEntryTime);
-        if (validStoredEntryTime == null && entryTime > 0 && canResolveOverlayTime(entryTime)) {
-          frozenEntryTimesRef.current.set(scopedEntryTimeKey, entryTime);
+          : (canResolveOverlayTime(mappedEntryTime) ? mappedEntryTime : (liveTrailTime ?? mappedEntryTime));
+        const lastLoadedCandleTime = getLoadedLastCandleTime();
+        const awaitingNewerCandle = hasExplicitOpenTime
+          && lastLoadedCandleTime != null
+          && Number.isFinite(timeframeSeconds)
+          && timeframeSeconds > 0
+          && position.rawOpenTime! >= lastLoadedCandleTime + timeframeSeconds;
+        if (entryTime > 0 && canResolveOverlayTime(entryTime) && !awaitingNewerCandle) {
+          if (validStoredEntryTime == null || rawOpenTimeChanged) {
+            frozenEntryTimesRef.current.set(scopedEntryTimeKey, entryTime);
+            if (hasExplicitOpenTime && position.rawOpenTime != null) {
+              frozenEntryRawTimes.set(scopedEntryTimeKey, position.rawOpenTime);
+            }
+          }
+        } else if (hasExplicitOpenTime) {
+          frozenEntryTimesRef.current.delete(scopedEntryTimeKey);
+          frozenEntryRawTimes.delete(scopedEntryTimeKey);
         }
 
         const storedEntryPrice = frozenEntryPricesRef.current.get(key);
@@ -598,25 +650,48 @@ export const useTradingChartTradeOverlayRenderer = ({
         const orderSide: TradeSide = String(rawOrder?.side ?? rawOrderType).toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
         const key = `order:${orderId}`;
         const activeTf = prevTimeframeRef.current || timeframe;
+        const timeframeSeconds = getTimeframeSeconds(activeTf as AggTimeframe);
         const scopedEntryTimeKey = getFrozenEntryTimeKey(key, activeTf);
+        const explicitOrderTime = normalizeUnixSeconds(rawOrder?.time_setup ?? rawOrder?.time_create ?? rawOrder?.created_at);
+        const hasExplicitOrderTime = explicitOrderTime != null && explicitOrderTime > 0;
         const storedEntryTime = frozenEntryTimesRef.current.get(scopedEntryTimeKey);
-        const validStoredEntryTime = storedEntryTime != null && canResolveOverlayTime(storedEntryTime)
+        const storedRawTime = frozenEntryRawTimes.get(scopedEntryTimeKey);
+        const rawOrderTimeChanged = hasExplicitOrderTime
+          && storedRawTime !== undefined
+          && storedRawTime !== explicitOrderTime;
+        const validStoredEntryTime = !rawOrderTimeChanged
+          && storedEntryTime != null
+          && canResolveOverlayTime(storedEntryTime)
           ? storedEntryTime
           : null;
-        const rawOrderTime = normalizeUnixSeconds(rawOrder?.time_setup ?? rawOrder?.time_create ?? rawOrder?.created_at)
-          ?? validStoredEntryTime
-          ?? normalizeUnixSeconds(Date.now());
+        const rawOrderTime = hasExplicitOrderTime
+          ? explicitOrderTime
+          : (validStoredEntryTime ?? liveTrailTime ?? normalizeUnixSeconds(Date.now()));
         const mappedOrderTime = resolveStableTradeEntryTime(
           validStoredEntryTime,
           rawOrderTime,
           mapTradeTimestampToChartTime,
-          liveTrailTime,
+          hasExplicitOrderTime ? null : liveTrailTime,
         );
-        const entryTime = canResolveOverlayTime(mappedOrderTime)
+        const entryTime = hasExplicitOrderTime
           ? mappedOrderTime
-          : (liveTrailTime ?? mappedOrderTime);
-        if (validStoredEntryTime == null && entryTime > 0 && canResolveOverlayTime(entryTime)) {
-          frozenEntryTimesRef.current.set(scopedEntryTimeKey, entryTime);
+          : (canResolveOverlayTime(mappedOrderTime) ? mappedOrderTime : (liveTrailTime ?? mappedOrderTime));
+        const lastLoadedCandleTime = getLoadedLastCandleTime();
+        const awaitingNewerCandle = hasExplicitOrderTime
+          && lastLoadedCandleTime != null
+          && Number.isFinite(timeframeSeconds)
+          && timeframeSeconds > 0
+          && explicitOrderTime >= lastLoadedCandleTime + timeframeSeconds;
+        if (entryTime > 0 && canResolveOverlayTime(entryTime) && !awaitingNewerCandle) {
+          if (validStoredEntryTime == null || rawOrderTimeChanged) {
+            frozenEntryTimesRef.current.set(scopedEntryTimeKey, entryTime);
+            if (hasExplicitOrderTime) {
+              frozenEntryRawTimes.set(scopedEntryTimeKey, explicitOrderTime);
+            }
+          }
+        } else if (hasExplicitOrderTime) {
+          frozenEntryTimesRef.current.delete(scopedEntryTimeKey);
+          frozenEntryRawTimes.delete(scopedEntryTimeKey);
         }
         nextActiveSnapshots.set(key, {
           key,
@@ -828,6 +903,7 @@ export const useTradingChartTradeOverlayRenderer = ({
         timeframe,
         TRADE_HISTORY_PRESENTATION_VERSION,
         showTradeLevels ? 'levels:on' : 'levels:off',
+        showTradeHistoryArrows ? 'arrows:on' : 'arrows:off',
         sharedTradeSignature,
         activeSignature,
       ].join('\n');
@@ -929,6 +1005,7 @@ export const useTradingChartTradeOverlayRenderer = ({
               themeKey, trade.key, trade.side, trade.volume, trade.kind ?? '', trade.orderType ?? '',
               trade.entryPrice, trade.entryTime, trade.limitPrice ?? '', trade.stateVersion ?? '',
               levels.sl, levels.tp, isLiveActiveTrade ? 1 : 0, isVisuallyRetainedTrade ? 1 : 0,
+              showTradeHistoryArrows ? 1 : 0,
               entryGroupHash.get(trade.entryPrice) ?? '', slOffset, tpOffset,
             ].join(':');
             desiredActive.push({
@@ -941,25 +1018,23 @@ export const useTradingChartTradeOverlayRenderer = ({
                   const entryPriceLabel = formatTradeLevelBadgePrice(trade.entryPrice);
                   const markerTitle = `${trade.side} ${trade.volume} ${ticketLabel} @ ${entryPriceLabel}`.trim();
                   const activeMarkerTimeKey = getActiveMarkerTimeKey(trade.key);
-                  let stableActiveMarkerTime = stableActiveMarkerTimesRef.current.get(activeMarkerTimeKey) ?? null;
-                  if (
-                    !(stableActiveMarkerTime != null && stableActiveMarkerTime > 0 && canResolveOverlayTime(stableActiveMarkerTime))
-                    && trade.currentTime > 0
-                  ) {
-                    stableActiveMarkerTime = trade.currentTime;
-                    if (canResolveOverlayTime(stableActiveMarkerTime)) {
-                      stableActiveMarkerTimesRef.current.set(activeMarkerTimeKey, stableActiveMarkerTime);
-                    }
+                  // Track only the real resolved entry candle time; never substitute
+                  // trade.currentTime (live candle) for an off-window entry arrow.
+                  if (trade.entryTime > 0 && canResolveOverlayTime(trade.entryTime)) {
+                    stableActiveMarkerTimesRef.current.set(activeMarkerTimeKey, trade.entryTime);
+                  } else {
+                    stableActiveMarkerTimesRef.current.delete(activeMarkerTimeKey);
                   }
-                  createTradeMarker(
-                    trade.side,
-                    trade.entryPrice,
-                    trade.entryTime,
-                    markerTitle,
-                    'active',
-                    1,
-                    () => stableActiveMarkerTimesRef.current.get(activeMarkerTimeKey) ?? stableActiveMarkerTime,
-                  );
+                  if (showTradeHistoryArrows) {
+                    createTradeMarker(
+                      trade.side,
+                      trade.entryPrice,
+                      trade.entryTime,
+                      markerTitle,
+                      'active',
+                      1,
+                    );
+                  }
 
                   // Keep the control bars rendered while a position momentarily
                   // drops out of the store (REST refresh / WS reconnect gaps). A
@@ -1021,7 +1096,7 @@ export const useTradingChartTradeOverlayRenderer = ({
               key: '2|shared',
               contentKey: [
                 themeKey, sharedTrade.ticket, sharedTrade.side, sharedTrade.volume, sharedTrade.entryPrice,
-                sharedTrade.entryTime, sharedTrade.sl, sharedTrade.tp, entryOffset, sharedSlOffset, sharedTpOffset,
+                sharedTrade.entryTime, sharedTrade.sl, sharedTrade.tp, showTradeHistoryArrows ? 1 : 0, entryOffset, sharedSlOffset, sharedTpOffset,
               ].join(':'),
               item: {
                 key: '2|shared',
@@ -1036,7 +1111,7 @@ export const useTradingChartTradeOverlayRenderer = ({
                     lineColor: sharedColor,
                   });
                   addTradeAxisPriceLine(`shared:${sharedTrade.ticket}:entry`, sharedTrade.entryPrice, sharedColor);
-                  if (sharedTrade.entryTime > 0) {
+                  if (showTradeHistoryArrows && sharedTrade.entryTime > 0) {
                     createTradeMarker(sharedTrade.side, sharedTrade.entryPrice, sharedTrade.entryTime, sharedLabel, 'active', 0.9);
                   }
                   if (sharedTrade.sl > 0) {

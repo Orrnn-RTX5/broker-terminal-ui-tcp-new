@@ -32,7 +32,7 @@ export const normalizePositions = (payload: unknown): Position[] => {
 
   return source.flatMap((raw: RawRecord): Position[] => {
     const parsedId = Number.parseInt(String(
-      raw.ticket ?? raw.position_id ?? raw.position_ticket ?? raw.id ?? '',
+      raw.position_ticket ?? raw.position_id ?? raw.ticket ?? raw.id ?? '',
     ), 10);
     if (!Number.isFinite(parsedId) || parsedId <= 0) return [];
 
@@ -170,8 +170,17 @@ export const buildTradeOverlayCloseSnapshots = (positions: readonly Position[]):
   return positions.flatMap((position): TradeOverlayCloseSnapshotPayload[] => {
     const side = String(position.side ?? '').trim().toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
     const tick = resolveTickFromLookup(ticks, tickLookup, position.symbol);
-    const entryPrice = Number(position.chartEntryPrice || position.openPrice || 0);
-    const entryTime = position.chartEntryTime || position.openTime;
+    const entryPrice = pickPositivePrice(
+      position.price_open,
+      position.open_price,
+      position.openPrice,
+      position.chartEntryPrice,
+    );
+    const entryTime = position.openTime
+      || position.time_create
+      || position.open_time
+      || position.time
+      || position.chartEntryTime;
     const liveQuotePrice = getLivePositionPrice(position);
     const exitPrice = (liveQuotePrice !== null && liveQuotePrice > 0 ? liveQuotePrice : null)
       ?? getTradeExitPriceFromQuote(tick, side)
@@ -212,10 +221,12 @@ export const getPositionEventTicket = (message: unknown): number | null => {
   const payload = (readPositionStreamEvent(message).position ?? {}) as RawRecord;
   const envelope = (message ?? {}) as RawRecord;
   const ticket = Number.parseInt(String(
-    payload?.ticket
+    payload?.position_ticket
       ?? payload?.position_id
-      ?? payload?.position_ticket
+      ?? payload?.ticket
       ?? payload?.id
+      ?? envelope.position_ticket
+      ?? envelope.position_id
       ?? envelope.ticket
       ?? '',
   ), 10);

@@ -494,7 +494,8 @@ describe('P01 round 7: Go RAM engine float parity sweep (220,000 cases)', () => 
       const target = pickBasePriceTarget(rng, digits);
       const baseInt = BigInt(Math.round(target * Number(pow10Big(digits))));
       const dBid = nonTieLastDigits[randInt(rng, 0, nonTieLastDigits.length - 1)];
-      const dAsk = nonTieLastDigits[randInt(rng, 0, nonTieLastDigits.length - 1)];
+      // Consume the former dAsk draw here to preserve the seeded PRNG sequence.
+      randInt(rng, 0, nonTieLastDigits.length - 1);
 
       let rawBidUnits = baseInt * 10n + BigInt(dBid);
       if (rawBidUnits < minUnits) rawBidUnits = minUnits + BigInt(dBid);
@@ -502,7 +503,7 @@ describe('P01 round 7: Go RAM engine float parity sweep (220,000 cases)', () => 
       const spreadExtra = BigInt(randInt(rng, 1, 200));
       let rawAskUnits = rawBidUnits + spreadExtra;
       if (rawAskUnits % 10n === 0n || rawAskUnits % 10n === 5n) {
-        rawAskUnits += BigInt(dAsk === 5 ? 1 : 2);
+        rawAskUnits += 2n;
       }
 
       const rawBid = scaledIntToNumber(rawBidUnits, extraScale);

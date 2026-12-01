@@ -13,7 +13,7 @@ import { captureFullPage } from '../../../services/screenshotService';
 import { commandBus } from '../../../services/commandBus';
 import type { IndicatorManager } from '../../../services/indicatorManager';
 import { localAlgoRunner } from '../../orrnn-editor/localAlgoRunner';
-import { useChartSettingsStore, type ChartProperties } from '../../../store/useChartSettingsStore';
+import { getChartPropertiesForSymbol, useChartSettingsStore, type ChartProperties } from '../../../store/useChartSettingsStore';
 import { toggleChartBackgroundLogoInStore } from '../../../utils/brokerWatermark';
 import type { ChartTemplate } from '../../../store/useTemplateStore';
 import type { AddChartIndicatorRequest } from '../model/indicatorRequest';
@@ -64,26 +64,21 @@ export function useTradingChartContextMenuState(
     x: 0,
     y: 0,
   });
-  const [ctxAutoScroll, setCtxAutoScroll] = useState(() => {
-    const state = useChartSettingsStore.getState();
-    return state.symbolProperties[symbol]?.chartAutoScroll ?? state.globalProperties.chartAutoScroll;
-  });
-  const [ctxChartShift, setCtxChartShift] = useState(() => {
-    const state = useChartSettingsStore.getState();
-    return state.symbolProperties[symbol]?.chartShift ?? state.globalProperties.chartShift;
-  });
-  const [ctxShowTradeLevels, setCtxShowTradeLevels] = useState(() => {
-    const state = useChartSettingsStore.getState();
-    return state.symbolProperties[symbol]?.showTradeLevels ?? state.globalProperties.showTradeLevels;
-  });
-  const [ctxShowTradeHistory, setCtxShowTradeHistory] = useState(() => {
-    const state = useChartSettingsStore.getState();
-    return state.symbolProperties[symbol]?.showTradeHistoryArrows ?? state.globalProperties.showTradeHistoryArrows;
-  });
-  const [ctxShowTradeHistoryLine, setCtxShowTradeHistoryLine] = useState(() => {
-    const state = useChartSettingsStore.getState();
-    return state.symbolProperties[symbol]?.showTradeHistory ?? state.globalProperties.showTradeHistory;
-  });
+  const [ctxAutoScroll, setCtxAutoScroll] = useState(() => (
+    getChartPropertiesForSymbol(useChartSettingsStore.getState(), symbol).chartAutoScroll
+  ));
+  const [ctxChartShift, setCtxChartShift] = useState(() => (
+    getChartPropertiesForSymbol(useChartSettingsStore.getState(), symbol).chartShift
+  ));
+  const [ctxShowTradeLevels, setCtxShowTradeLevels] = useState(() => (
+    getChartPropertiesForSymbol(useChartSettingsStore.getState(), symbol).showTradeLevels
+  ));
+  const [ctxShowTradeHistory, setCtxShowTradeHistory] = useState(() => (
+    getChartPropertiesForSymbol(useChartSettingsStore.getState(), symbol).showTradeHistoryArrows
+  ));
+  const [ctxShowTradeHistoryLine, setCtxShowTradeHistoryLine] = useState(() => (
+    getChartPropertiesForSymbol(useChartSettingsStore.getState(), symbol).showTradeHistory
+  ));
   const [localChartType, setLocalChartType] = useState<ChartType>(chartType);
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
   const [templateDialogMode, setTemplateDialogMode] = useState<'save' | 'load'>('save');
@@ -310,43 +305,38 @@ export function useTradingChartContextMenuController({
   }, [setBackgroundImageDialogOpen]);
 
   const handleCtxToggleAutoScroll = useCallback(() => {
-    setCtxAutoScroll(previous => {
-      const next = !previous;
-      useChartSettingsStore.getState().updateSymbolProperty(symbol, 'chartAutoScroll', next);
-      commandBus.dispatch({
-        type: 'SET_AUTO_SCROLL',
-        payload: { enabled: next, targetContextId: activeChartSourceId },
-      });
-      return next;
+    const store = useChartSettingsStore.getState();
+    const next = !getChartPropertiesForSymbol(store, symbol).chartAutoScroll;
+    store.updateSymbolProperty(symbol, 'chartAutoScroll', next);
+    setCtxAutoScroll(next);
+    commandBus.dispatch({
+      type: 'SET_AUTO_SCROLL',
+      payload: { enabled: next, targetContextId: activeChartSourceId },
     });
   }, [activeChartSourceId, setCtxAutoScroll, symbol]);
 
   const handleCtxToggleTradeLevels = useCallback(() => {
-    setCtxShowTradeLevels(previous => {
-      const next = !previous;
-      useChartSettingsStore.getState().updateSymbolProperty(symbol, 'showTradeLevels', next);
-      window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay'));
-      return next;
-    });
+    const store = useChartSettingsStore.getState();
+    const next = !(getChartPropertiesForSymbol(store, symbol).showTradeLevels !== false);
+    store.updateSymbolProperty(symbol, 'showTradeLevels', next);
+    setCtxShowTradeLevels(next);
+    window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay'));
   }, [setCtxShowTradeLevels, symbol]);
 
   const handleCtxToggleTradeHistory = useCallback(() => {
-    setCtxShowTradeHistory(previous => {
-      const next = !previous;
-      const store = useChartSettingsStore.getState();
-      store.updateSymbolProperty(symbol, 'showTradeHistoryArrows', next);
-      window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay'));
-      return next;
-    });
+    const store = useChartSettingsStore.getState();
+    const next = !(getChartPropertiesForSymbol(store, symbol).showTradeHistoryArrows !== false);
+    store.updateSymbolProperty(symbol, 'showTradeHistoryArrows', next);
+    setCtxShowTradeHistory(next);
+    window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay'));
   }, [setCtxShowTradeHistory, symbol]);
 
   const handleCtxToggleTradeHistoryLine = useCallback(() => {
-    setCtxShowTradeHistoryLine(previous => {
-      const next = !previous;
-      useChartSettingsStore.getState().updateSymbolProperty(symbol, 'showTradeHistory', next);
-      window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay'));
-      return next;
-    });
+    const store = useChartSettingsStore.getState();
+    const next = !(getChartPropertiesForSymbol(store, symbol).showTradeHistory !== false);
+    store.updateSymbolProperty(symbol, 'showTradeHistory', next);
+    setCtxShowTradeHistoryLine(next);
+    window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay'));
   }, [setCtxShowTradeHistoryLine, symbol]);
 
   const handleCtxZoomIn = useCallback(() => {

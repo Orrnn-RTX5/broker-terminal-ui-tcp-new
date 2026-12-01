@@ -18,6 +18,7 @@ import { hasPersistedSavedAccount } from '../services/savedAccountBookmarks';
 import { loadSavedLogin, readSavedLoginRevision, runAtSavedLoginRevision, subscribeToSavedLoginRevision, supportsSavedLogins } from '../services/savedLogins';
 import { desktopCredentialRouteHeaders, desktopLoginRouteHeaders, desktopPipelineSuspended, getDesktopTcpRoute, hasWebTcpCredentialRoute, invalidateBrokerLoginOperations, nativeCredentialEndpointMatchesPage, webTcpCredentialRouteHeaders } from '../services/desktopBrokerRouting';
 import { assertBrokerRequestAllowed } from './brokerRequestGuard';
+import { classifyPasswordApiError } from '../utils/passwordValidation';
 
 type DynamicBrokerTarget = {
   backend_url?: string;
@@ -215,14 +216,54 @@ const readAuthError = async (response: Response, signal?: AbortSignal): Promise<
 const registrationCodes = new Set(['DEMO_NETTING_NOT_CONFIGURED', 'DEMO_NETTING_UNAVAILABLE',
   'ACCOUNT_MODE_GROUP_MISMATCH', 'ACCOUNT_MODE_UNSUPPORTED']);
 
-const credentialOperation = (endpoint: string): 'registration' | 'password' | undefined => {
+type CredentialOperation = 'registration' | 'master-password' | 'investor-password';
+
+const credentialOperation = (endpoint: string): CredentialOperation | undefined => {
   if (endpoint.endsWith('/auth/register') || endpoint.endsWith('/public/demo-account')) return 'registration';
-  if (endpoint.endsWith('/auth/change-password') || endpoint.endsWith('/investor-password')) return 'password';
+  if (endpoint.endsWith('/auth/change-password')) return 'master-password';
+  if (endpoint.endsWith('/investor-password')) return 'investor-password';
   return undefined;
 };
 
-const readCredentialOperationError = async (response: Response, operation: 'registration' | 'password', signal?: AbortSignal) => {
-  if (operation === 'password') return new ApiError(response.status, 'Unable to change the password.');
+const readPasswordErrorPayload = async (
+  response: Response,
+  signal?: AbortSignal,
+): Promise<{ body: Record<string, unknown> | null; text: string }> => {
+  if (typeof response.text === 'function') {
+    const raw = await awaitWithAbort(response.text(), signal).catch(() => '');
+    throwIfAborted(signal);
+    const trimmed = raw.trim();
+    if (!trimmed) return { body: null, text: '' };
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { body: parsed as Record<string, unknown>, text: '' };
+      }
+      return { body: null, text: typeof parsed === 'string' ? parsed : '' };
+    } catch {
+      return { body: null, text: trimmed };
+    }
+  }
+  const body = await readResponseJson<Record<string, unknown> | null>(response, signal).catch(() => null);
+  throwIfAborted(signal);
+  return { body: body && typeof body === 'object' && !Array.isArray(body) ? body : null, text: '' };
+};
+
+const readCredentialOperationError = async (response: Response, operation: CredentialOperation, signal?: AbortSignal) => {
+  if (operation === 'master-password' || operation === 'investor-password') {
+    const { body, text } = await readPasswordErrorPayload(response, signal);
+    const issue = classifyPasswordApiError(
+      response.status,
+      operation === 'master-password' ? 'master' : 'investor',
+      body,
+      text,
+    );
+    return new ApiError(
+      response.status,
+      issue.message,
+      issue.field ? { code: issue.code, field: issue.field } : { code: issue.code },
+    );
+  }
   const body = await readResponseJson<Record<string, unknown> | null>(response, signal).catch(() => null);
   throwIfAborted(signal);
   const code = [body?.code, body?.error, body?.error_code].find(value => typeof value === 'string' && registrationCodes.has(value));
@@ -1119,7 +1160,7 @@ const executeRequest = async <T>(
       throw new ApiError(0, requestTimeoutMessage(timeoutMs));
     }
     throw new ApiError(0, operation === 'registration' ? 'Unable to create the demo account. Please try again.'
-      : operation === 'password' ? 'Unable to change the password.'
+      : operation === 'master-password' || operation === 'investor-password' ? 'Unable to change the password.'
       : isAuthEndpoint ? 'Authentication request failed.'
       : error instanceof Error ? error.message : 'Network error');
   } finally {

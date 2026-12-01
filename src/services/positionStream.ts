@@ -185,7 +185,7 @@ export function normalizePosition(raw: unknown): NormalizedPositionRecord {
 export const getPositionId = (raw: unknown): number => {
   const rec = asRecord(raw);
   return rec
-    ? toFinite(rec.position_id ?? rec.ticket ?? rec.id ?? rec.position_ticket ?? rec.closed_ticket, 0)
+    ? toFinite(rec.position_ticket ?? rec.position_id ?? rec.ticket ?? rec.id ?? rec.closed_ticket, 0)
     : 0;
 };
 
@@ -323,6 +323,7 @@ export const mergePositionRecord = <T extends object = NormalizedPositionRecord>
     price_current: currentPrice,
     openTime,
     time_create: openTime,
+    ...(openTime ? { open_time: openTime, time: openTime } : {}),
     chartEntryTime: hasOwnValue(rec, ['chartEntryTime'])
       ? normalized.chartEntryTime
       : (prev.chartEntryTime || openTime || normalized.chartEntryTime),

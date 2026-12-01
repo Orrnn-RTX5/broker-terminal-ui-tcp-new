@@ -83,6 +83,8 @@ export interface EntryTradeControlOptions {
 
 export type TradePositionRecord = Position & {
   ticket?: string | number;
+  positionTicket?: string | number;
+  position_ticket?: string | number;
   positionId?: string | number;
   position_id?: string | number;
   instrument?: string;
@@ -94,8 +96,16 @@ export type TradePositionRecord = Position & {
   priceOpen?: number;
   priceCurrent?: number;
   price?: number;
+  opened_at?: string | number;
+  openedAt?: string | number;
+  timeOpen?: string | number;
   time_open?: string | number;
+  timeCreate?: string | number;
+  time_create_ms?: string | number;
+  time_create_msc?: string | number;
+  time_msc?: string | number;
   time_ms?: string | number;
+  chart_entry_time?: string | number;
   price_sl?: number;
   stopLoss?: number;
   stop_loss?: number;

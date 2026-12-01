@@ -1,7 +1,12 @@
 import type { Plugin, ProxyOptions } from 'vite'
 import { defineConfig, loadEnv } from 'vite'
 import { validateWebBrokerEnvironment } from './viteWebEnv.ts'
-import { createWebRuntimeConfig, webRuntimeConfigPlugin } from './viteWebRuntimeConfig.ts'
+import {
+  createWebRuntimeConfig,
+  renderBrokerRuntimeValidator,
+  renderWebRuntimeConfig,
+  webRuntimeConfigPlugin,
+} from './viteWebRuntimeConfig.ts'
 import { terminalPreloadPlugin } from './viteTerminalPreload.ts'
 import { validateBrokerRuntimeConfig } from './src/config/brokerRuntimeConfig.ts'
 import { extractBrokerDiscoveryList, isDirectoryBrokerSelectable } from './src/services/brokerDiscovery.ts'
@@ -427,20 +432,194 @@ const isRetriablePreResponseProxyError = (
   return code === 'ECONNRESET' || code === 'EPIPE' || code === 'ETIMEDOUT' || /socket hang up/i.test(message)
 }
 
+type ForwardRequestOptions = {
+  onResponseBody?: (body: Buffer) => void
+  stripRequestHeaders?: readonly string[]
+  setRequestHeaders?: Readonly<Record<string, string>>
+  stripResponseHeaders?: readonly string[]
+}
+
+export type LocalDesktopDevBridgeState = {
+  backendOrigin: string
+  generation: number
+}
+
+export type LocalDevBridgeProxyPlan =
+  | { kind: 'pass' }
+  | { kind: 'reject'; status: number; code: string }
+  | {
+    kind: 'forward'
+    stripRequestHeaders: string[]
+    setRequestHeaders: Record<string, string>
+    stripResponseHeaders: string[]
+  }
+
+const parseLoopbackHttpTarget = (value: string): URL | null => {
+  if (!value) return null
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'http:') return null
+    if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+export const createLocalDesktopDevBridgeState = (
+  backendTarget: string,
+): LocalDesktopDevBridgeState | null => {
+  const parsed = parseLoopbackHttpTarget(backendTarget)
+  if (!parsed) return null
+  return { backendOrigin: parsed.origin, generation: 1 }
+}
+
+const readSingleHeaderValue = (
+  headers: IncomingHttpHeaders,
+  name: string,
+): string | null => {
+  const raw = headers[name.toLowerCase()]
+  if (raw === undefined) return ''
+  if (Array.isArray(raw)) {
+    if (raw.length === 0) return ''
+    if (raw.length > 1) return null
+    return String(raw[0] ?? '').trim()
+  }
+  return String(raw).trim()
+}
+
+const LOCAL_BRIDGE_LOGIN_PATHS = new Set([
+  '/api/v2/auth/login',
+  '/api/login',
+  '/auth/login',
+])
+
+const LOCAL_BRIDGE_REGISTRATION_PATHS = new Set([
+  '/api/v2/auth/register',
+  '/api/v1/public/demo-account',
+])
+
+/**
+ * Brings the local Vite dev bridge (web-terminal-server on loopback) to routing
+ * parity with desktop-clients/clientcore during `vite` dev:
+ *  - Validates X-RTX5-Route-Generation when present.
+ *  - Routes unauthenticated login/registration requests carrying explicit
+ *    X-RTX5-Expected-Broker + X-RTX5-Expected-TCP headers without the browser's
+ *    previous-broker session cookie and with X-Broker-ID so the bridge dials
+ *    the selected broker in isolation without switching the active session.
+ *  - Strips unpaired X-RTX5-Expected-TCP on same-session relogin requests after
+ *    validating the route generation so web-terminal-server accepts them.
+ */
+const isSameLoopbackHttpOrigin = (left: string, right: string): boolean => {
+  if (left === right) return true
+  const a = parseLoopbackHttpTarget(left)
+  const b = parseLoopbackHttpTarget(right)
+  if (!a || !b) return false
+  const portA = a.port || '80'
+  const portB = b.port || '80'
+  return portA === portB
+}
+
+export const resolveLocalDevBridgeProxyPlan = (
+  input: {
+    method: string | undefined
+    pathname: string
+    targetOrigin: string
+    headers: IncomingHttpHeaders
+  },
+  bridgeState: LocalDesktopDevBridgeState | null | undefined,
+): LocalDevBridgeProxyPlan => {
+  if (!bridgeState || !isSameLoopbackHttpOrigin(input.targetOrigin, bridgeState.backendOrigin)) {
+    return { kind: 'pass' }
+  }
+
+  const routeGen = readSingleHeaderValue(input.headers, 'x-rtx5-route-generation')
+  if (routeGen === null || (routeGen !== '' && routeGen !== String(bridgeState.generation))) {
+    return { kind: 'reject', status: 403, code: 'BROKER_MISMATCH' }
+  }
+
+  const method = String(input.method || 'GET').toUpperCase()
+  const hasAuth = Boolean(input.headers.authorization)
+  const isLoginPath = method === 'POST' && LOCAL_BRIDGE_LOGIN_PATHS.has(input.pathname)
+  const isRegistrationPath = method === 'POST' && LOCAL_BRIDGE_REGISTRATION_PATHS.has(input.pathname)
+  const expectedBroker = readSingleHeaderValue(input.headers, 'x-rtx5-expected-broker')
+  const expectedTcp = readSingleHeaderValue(input.headers, 'x-rtx5-expected-tcp')
+
+  if ((isLoginPath || isRegistrationPath) && !hasAuth && expectedBroker && expectedTcp) {
+    return {
+      kind: 'forward',
+      stripRequestHeaders: ['cookie', 'x-rtx5-session', 'x-rtx5-route-generation'],
+      setRequestHeaders: { 'x-broker-id': expectedBroker },
+      stripResponseHeaders: ['set-cookie'],
+    }
+  }
+
+  if (isLoginPath && !hasAuth && !expectedBroker && expectedTcp) {
+    return {
+      kind: 'forward',
+      stripRequestHeaders: ['x-rtx5-route-generation', 'x-rtx5-expected-tcp'],
+      setRequestHeaders: {},
+      stripResponseHeaders: [],
+    }
+  }
+
+  if (method === 'GET' && input.pathname === '/health') {
+    if (!hasAuth && expectedBroker && expectedTcp) {
+      return {
+        kind: 'forward',
+        stripRequestHeaders: ['cookie', 'x-rtx5-session', 'x-rtx5-route-generation'],
+        setRequestHeaders: { 'x-broker-id': expectedBroker },
+        stripResponseHeaders: ['set-cookie'],
+      }
+    }
+    return {
+      kind: 'forward',
+      stripRequestHeaders: ['x-rtx5-route-generation'],
+      setRequestHeaders: {},
+      stripResponseHeaders: ['set-cookie'],
+    }
+  }
+
+  return {
+    kind: 'forward',
+    stripRequestHeaders: ['x-rtx5-route-generation'],
+    setRequestHeaders: {},
+    stripResponseHeaders: [],
+  }
+}
+
 const forwardRequest = (
   req: IncomingMessage,
   res: ServerResponse,
   target: URL,
   resolvedAddresses: readonly ResolvedProxyAddress[],
-  onResponseBody?: (body: Buffer) => void
+  options?: ForwardRequestOptions
 ): void => {
   const transport = target.protocol === 'https:' ? https : http
   const agent = target.protocol === 'https:' ? brokerHttpsProxyAgent : brokerHttpProxyAgent
-  const headers = copyProxyHeaders(req.headers)
+  const onResponseBody = options?.onResponseBody
+  const strippedRequestHeaders = new Set(PROXY_STRIPPED_REQUEST_HEADERS)
+  for (const name of options?.stripRequestHeaders ?? []) {
+    strippedRequestHeaders.add(name.toLowerCase())
+  }
+  const headers = copyProxyHeaders(req.headers, strippedRequestHeaders)
   if (onResponseBody) {
     for (const key of Object.keys(headers)) {
       if (['accept-encoding', 'authorization', 'cookie', 'x-api-key'].includes(key.toLowerCase())) delete headers[key]
     }
+  }
+  if (options?.setRequestHeaders) {
+    for (const [name, value] of Object.entries(options.setRequestHeaders)) {
+      const lower = name.toLowerCase()
+      for (const existing of Object.keys(headers)) {
+        if (existing.toLowerCase() === lower) delete headers[existing]
+      }
+      headers[name] = value
+    }
+  }
+  const strippedResponseHeaders = new Set(PROXY_STRIPPED_RESPONSE_HEADERS)
+  for (const name of options?.stripResponseHeaders ?? []) {
+    strippedResponseHeaders.add(name.toLowerCase())
   }
 
   const requestChunks: Buffer[] = []
@@ -509,7 +688,7 @@ const forwardRequest = (
           clearConnectTimer()
           releaseHandshake()
 
-          const responseHeaders = copyProxyHeaders(proxyRes.headers, PROXY_STRIPPED_RESPONSE_HEADERS)
+          const responseHeaders = copyProxyHeaders(proxyRes.headers, strippedResponseHeaders)
           res.writeHead(proxyRes.statusCode || 502, proxyRes.statusMessage, responseHeaders)
 
           if (!onResponseBody) {
@@ -825,10 +1004,22 @@ const dynamicBrokerWsProxyPlugin = (prefix: string, access: BrokerProxyAccess): 
   },
 })
 
+const sendProxyJsonError = (res: ServerResponse, statusCode: number, payload: Record<string, unknown>): void => {
+  if (res.headersSent) {
+    res.end()
+    return
+  }
+
+  res.statusCode = statusCode
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  res.end(JSON.stringify(payload))
+}
+
 const attachDynamicBrokerMiddleware = (
   middlewares: { use: (handler: (req: IncomingMessage, res: ServerResponse, next: () => void) => void) => unknown },
   prefixes: string[],
   access: BrokerProxyAccess,
+  localBridgeState: LocalDesktopDevBridgeState | null = null,
 ): void => {
   middlewares.use((req, res, next) => {
     const requestUrl = req.url || ''
@@ -841,6 +1032,15 @@ const attachDynamicBrokerMiddleware = (
     const target = parseDynamicProxyTarget(requestUrl, prefix)
     if (!target) {
       sendProxyError(res, 400, 'Invalid broker proxy target')
+      return
+    }
+
+    const bridgePlan = resolveLocalDevBridgeProxyPlan(
+      { method: req.method, pathname: target.pathname, targetOrigin: target.origin, headers: req.headers },
+      localBridgeState,
+    )
+    if (bridgePlan.kind === 'reject') {
+      sendProxyJsonError(res, bridgePlan.status, { code: bridgePlan.code })
       return
     }
 
@@ -858,7 +1058,14 @@ const attachDynamicBrokerMiddleware = (
         res,
         target,
         validation.resolvedAddresses,
-        isBrokerDiscoveryResponse(prefix, target) ? (body) => learnBrokerOrigins(body, access) : undefined
+        {
+          onResponseBody: isBrokerDiscoveryResponse(prefix, target) ? (body) => learnBrokerOrigins(body, access) : undefined,
+          ...(bridgePlan.kind === 'forward' ? {
+            stripRequestHeaders: bridgePlan.stripRequestHeaders,
+            setRequestHeaders: bridgePlan.setRequestHeaders,
+            stripResponseHeaders: bridgePlan.stripResponseHeaders,
+          } : {}),
+        },
       )
     })().catch((error) => {
       req.resume()
@@ -867,10 +1074,14 @@ const attachDynamicBrokerMiddleware = (
   })
 }
 
-const dynamicBrokerProxyPlugin = (prefixes: string[], access: BrokerProxyAccess): Plugin => ({
+const dynamicBrokerProxyPlugin = (
+  prefixes: string[],
+  access: BrokerProxyAccess,
+  localBridgeState: LocalDesktopDevBridgeState | null = null,
+): Plugin => ({
   name: 'rtx5-dynamic-broker-proxy',
   configureServer(server) {
-    attachDynamicBrokerMiddleware(server.middlewares, prefixes, access)
+    attachDynamicBrokerMiddleware(server.middlewares, prefixes, access, localBridgeState)
   },
   configurePreviewServer(server) {
     attachDynamicBrokerMiddleware(server.middlewares, prefixes, access)
@@ -1038,6 +1249,229 @@ const localBinaryTcpBridgeDevPlugin = (
   }
 }
 
+const fetchLocalBridgeEndpoint = (
+  backendTarget: string,
+  endpointPath: string,
+  options: {
+    method: 'GET' | 'POST'
+    headers?: IncomingHttpHeaders
+    body?: Buffer
+    timeoutMs?: number
+  },
+): Promise<{ statusCode: number; headers: IncomingHttpHeaders; body: Buffer }> => {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const target = new URL(endpointPath, backendTarget)
+    const forwardHeaders = copyProxyHeaders(options.headers ?? {}, new Set([
+      ...PROXY_STRIPPED_REQUEST_HEADERS,
+      'accept-encoding',
+      'content-length',
+      'x-rtx5-route-generation',
+    ]))
+    if (options.body && options.body.length > 0) {
+      forwardHeaders['content-length'] = String(options.body.length)
+    }
+
+    const proxyReq = http.request(
+      {
+        hostname: target.hostname,
+        port: target.port,
+        path: `${target.pathname}${target.search}`,
+        method: options.method,
+        headers: forwardHeaders,
+        timeout: options.timeoutMs ?? 5_000,
+      },
+      (proxyRes) => {
+        const chunks: Buffer[] = []
+        proxyRes.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)))
+        proxyRes.on('end', () => {
+          resolvePromise({
+            statusCode: proxyRes.statusCode || 502,
+            headers: proxyRes.headers,
+            body: Buffer.concat(chunks),
+          })
+        })
+      },
+    )
+
+    proxyReq.on('timeout', () => {
+      proxyReq.destroy(new Error('LOCAL_BRIDGE_TIMEOUT'))
+    })
+    proxyReq.on('error', rejectPromise)
+    if (options.body && options.body.length > 0) {
+      proxyReq.write(options.body)
+    }
+    proxyReq.end()
+  })
+}
+
+const readIncomingBody = (req: IncomingMessage, maxBytes = 64 * 1024): Promise<Buffer> => {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const chunks: Buffer[] = []
+    let total = 0
+    req.on('data', (chunk: Buffer) => {
+      const buf = Buffer.from(chunk)
+      total += buf.length
+      if (total > maxBytes) {
+        rejectPromise(new Error('Request body too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(buf)
+    })
+    req.on('end', () => resolvePromise(Buffer.concat(chunks)))
+    req.on('error', rejectPromise)
+  })
+}
+
+const parseJsonObject = (body: Buffer): Record<string, unknown> | null => {
+  try {
+    const parsed: unknown = JSON.parse(body.toString('utf8'))
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null
+  } catch {
+    return null
+  }
+}
+
+export const localBinaryTcpDevRoutingPlugin = (
+  env: Record<string, string>,
+  backendTarget: string,
+  bridgeState: LocalDesktopDevBridgeState | null,
+  includeValidator = false,
+): Plugin => {
+  if (!bridgeState || !backendTarget) {
+    return { name: 'rtx5-local-binary-tcp-dev-routing' }
+  }
+
+  const validatorSource = includeValidator ? renderBrokerRuntimeValidator() : ''
+  const fallbackTcpAddr = String(env.BROKER_TCP_ADDR || env.VITE_BROKER_TCP_ADDR || '').trim()
+
+  return {
+    name: 'rtx5-local-binary-tcp-dev-routing',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = String(req.url || '').split(/[?#]/, 1)[0]
+        const method = String(req.method || 'GET').toUpperCase()
+
+        if (includeValidator && pathname === '/runtime-config-validator.js' && (method === 'GET' || method === 'HEAD')) {
+          res.statusCode = 200
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8')
+          res.setHeader('Cache-Control', 'no-store, max-age=0')
+          res.end(method === 'HEAD' ? undefined : validatorSource)
+          return
+        }
+
+        if (pathname === '/runtime-config.js' && (method === 'GET' || method === 'HEAD')) {
+          void (async () => {
+            let liveBrokerId = ''
+            let liveBrokerName = ''
+            let liveTcpAddr = ''
+            let setCookieHeader: string | string[] | undefined
+
+            try {
+              const upstream = await fetchLocalBridgeEndpoint(backendTarget, '/api/tcp-client/status', {
+                method: 'GET',
+                headers: req.headers,
+                timeoutMs: 800,
+              })
+              setCookieHeader = upstream.headers['set-cookie']
+              if (upstream.statusCode === 200) {
+                const status = parseJsonObject(upstream.body)
+                if (typeof status?.broker_id === 'string') liveBrokerId = status.broker_id.trim()
+                if (typeof status?.broker_name === 'string') liveBrokerName = status.broker_name.trim()
+                if (typeof status?.target_tcp === 'string') liveTcpAddr = status.target_tcp.trim()
+              }
+            } catch {
+              // Bridge may still be starting up; fall back to configured env values.
+            }
+
+            const baseConfig = createWebRuntimeConfig(env)
+            const brokerId = liveBrokerId || baseConfig.BROKER_ID
+            const brokerName = liveBrokerName || baseConfig.BROKER_NAME || baseConfig.DEFAULT_MT5_SERVER
+            const tcpAddr = liveTcpAddr || fallbackTcpAddr
+            const runtimeConfig = {
+              ...baseConfig,
+              ...(brokerId ? { BROKER_ID: brokerId, VITE_BROKER_ID: brokerId, FEED_BROKER_ID: brokerId } : {}),
+              ...(brokerName ? { BROKER_NAME: brokerName, DEFAULT_MT5_SERVER: brokerName } : {}),
+              ...(tcpAddr ? { TCP_SERVER_ADDR: tcpAddr } : {}),
+              TCP_ROUTE_GENERATION: String(bridgeState.generation),
+            }
+            const script = `${renderWebRuntimeConfig(runtimeConfig, false)}if (window.__RTX_RUNTIME_CONFIG__) window.__RTX5_RUNTIME_CONFIG__ = window.__RTX_RUNTIME_CONFIG__;\n`
+
+            res.statusCode = 200
+            res.setHeader('Content-Type', 'application/javascript; charset=utf-8')
+            res.setHeader('Cache-Control', 'no-store, max-age=0')
+            if (setCookieHeader) res.setHeader('Set-Cookie', setCookieHeader)
+            res.end(method === 'HEAD' ? undefined : script)
+          })().catch(() => next())
+          return
+        }
+
+        if (pathname === '/api/tcp-client/status' && method === 'GET') {
+          void (async () => {
+            const upstream = await fetchLocalBridgeEndpoint(backendTarget, req.url || '/api/tcp-client/status', {
+              method: 'GET',
+              headers: req.headers,
+            })
+            const responseHeaders = copyProxyHeaders(upstream.headers, PROXY_STRIPPED_RESPONSE_HEADERS)
+            let body = upstream.body
+            if (upstream.statusCode === 200) {
+              const parsed = parseJsonObject(upstream.body)
+              if (parsed) {
+                parsed.route_generation = String(bridgeState.generation)
+                body = Buffer.from(JSON.stringify(parsed), 'utf8')
+                delete responseHeaders['content-length']
+                responseHeaders['content-type'] = 'application/json; charset=utf-8'
+              }
+            }
+            res.writeHead(upstream.statusCode, responseHeaders)
+            res.end(body)
+          })().catch((error) => {
+            sendProxyError(res, 502, `Local TCP bridge status failed: ${getErrorMessage(error)}`)
+          })
+          return
+        }
+
+        if (pathname === '/api/tcp-client/switch-broker' && method === 'POST') {
+          const routeGen = readSingleHeaderValue(req.headers, 'x-rtx5-route-generation')
+          if (routeGen === null || (routeGen !== '' && routeGen !== String(bridgeState.generation))) {
+            sendProxyJsonError(res, 403, { code: 'BROKER_MISMATCH' })
+            return
+          }
+          void (async () => {
+            const requestBody = await readIncomingBody(req)
+            const upstream = await fetchLocalBridgeEndpoint(backendTarget, '/api/tcp-client/switch-broker', {
+              method: 'POST',
+              headers: req.headers,
+              body: requestBody,
+            })
+            const responseHeaders = copyProxyHeaders(upstream.headers, PROXY_STRIPPED_RESPONSE_HEADERS)
+            let body = upstream.body
+            if (upstream.statusCode === 200) {
+              const parsed = parseJsonObject(upstream.body)
+              if (parsed) {
+                bridgeState.generation += 1
+                parsed.route_generation = String(bridgeState.generation)
+                body = Buffer.from(JSON.stringify(parsed), 'utf8')
+                delete responseHeaders['content-length']
+                responseHeaders['content-type'] = 'application/json; charset=utf-8'
+              }
+            }
+            res.writeHead(upstream.statusCode, responseHeaders)
+            res.end(body)
+          })().catch((error) => {
+            sendProxyError(res, 502, `Local TCP bridge switch failed: ${getErrorMessage(error)}`)
+          })
+          return
+        }
+
+        next()
+      })
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, process.cwd(), '');
@@ -1046,6 +1480,7 @@ export default defineConfig(({ mode, command }) => {
   const brokerProxyAccess = createBrokerProxyAccess(env);
   const runtimeBackendTarget = String(env.BACKEND_TARGET || env.VITE_BACKEND_TARGET || mode || '').trim().toLowerCase();
   const isDesktopServe = command === 'serve' && mode !== 'test' && !process.env.VITEST && runtimeBackendTarget === 'desktop';
+  const localBridgeState = isDesktopServe ? createLocalDesktopDevBridgeState(backendTarget) : null;
 
   const appVersion = String(JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')).version ?? '')
 
@@ -1144,9 +1579,10 @@ export default defineConfig(({ mode, command }) => {
     },
     plugins: [
       rtx5BuildInfo(),
+      localBinaryTcpDevRoutingPlugin(env, backendTarget, localBridgeState, mode !== 'web'),
       ...(mode === 'web' ? [webRuntimeConfigPlugin(env), terminalPreloadPlugin()] : []),
       retiredServiceWorkerDevPlugin(),
-      dynamicBrokerProxyPlugin(['/__broker_api', '/__broker_discovery'], brokerProxyAccess),
+      dynamicBrokerProxyPlugin(['/__broker_api', '/__broker_discovery'], brokerProxyAccess, localBridgeState),
       dynamicBrokerWsProxyPlugin('/__broker_feed_ws', brokerProxyAccess),
       desktopTcpToolbarDevPlugin(isDesktopServe && Boolean(backendTarget)),
       localBinaryTcpBridgeDevPlugin(

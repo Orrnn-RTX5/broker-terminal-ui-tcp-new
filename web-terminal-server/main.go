@@ -1219,6 +1219,9 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		saTarget := c.superAdminTCP
 		c.mu.RUnlock()
 		bid, bnm, target := c.linkIdentity(link)
+		if canonID := c.canonicalBrokerIDForLink(link); canonID != "" && strings.EqualFold(canonID, bid) {
+			bid = canonID
+		}
 		var rttMs, avgRttMs float64
 		if link != nil {
 			rttMs, avgRttMs = link.rtt()
@@ -1387,6 +1390,9 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		activeID, activeName, activeTCP := c.linkIdentity(switched)
+		if canonID := c.canonicalBrokerIDForLink(switched); canonID != "" && (strings.EqualFold(canonID, activeID) || strings.EqualFold(canonID, bid)) {
+			activeID = canonID
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":          true,
 			"broker_id":   activeID,

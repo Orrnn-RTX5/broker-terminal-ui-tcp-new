@@ -6,6 +6,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../store/useAppStore';
 import { MarketWatchGrid } from './MarketWatchGrid';
+import { DEFAULT_MARKET_WATCH_OPTIONS } from '../../utils/marketWatchView';
 
 describe('MarketWatchGrid Bid and Ask right alignment', () => {
   const originalResizeObserver = globalThis.ResizeObserver;
@@ -43,19 +44,10 @@ describe('MarketWatchGrid Bid and Ask right alignment', () => {
         lastPrices={new Map()}
         liveQuoteSymbolSet={new Set(['EURUSD'])}
         marketWatchOptions={{
+          ...DEFAULT_MARKET_WATCH_OPTIONS,
           showGrid: true,
           autoArrange: true,
           showMilliseconds: false,
-          columns: {
-            spread: false,
-            highLow: false,
-            time: false,
-            last: false,
-            volume: false,
-            dailyChange: true,
-            dailyChangePrice: false,
-            source: false,
-          },
         }}
         marketWatchRowRefCallbacks={new Map()}
         marketWatchSelectionSymbol="EURUSD"
@@ -66,7 +58,7 @@ describe('MarketWatchGrid Bid and Ask right alignment', () => {
         rows={['EURUSD']}
         setMarketWatchViewportRef={vi.fn()}
         setSortMode={vi.fn()}
-        sortMode="default"
+        sortMode={null}
         translate={(value) => value}
       />,
     );

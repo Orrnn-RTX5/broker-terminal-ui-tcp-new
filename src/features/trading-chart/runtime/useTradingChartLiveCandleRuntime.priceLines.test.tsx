@@ -126,29 +126,35 @@ afterEach(() => {
 });
 
 describe('validated quote price-line painting', () => {
+  const localBoundaryEpochSec = (year: number, month: number, day: number, stepSeconds: number): [number, number] => {
+    const localMidnightSec = Math.floor(new Date(year, month - 1, day, 0, 0, 0, 0).getTime() / 1000);
+    const alignedNext = Math.ceil(localMidnightSec / stepSeconds) * stepSeconds;
+    return [alignedNext - stepSeconds, alignedNext];
+  };
+
   it.each([
-    ['M1', '2026-10-06T23:59:00Z', '2026-10-07T00:00:00Z', 0],
-    ['M5', '2026-10-06T23:55:00Z', '2026-10-07T00:00:00Z', 0],
-    ['M15', '2026-10-06T23:45:00Z', '2026-10-07T00:00:00Z', 0],
-    ['M30', '2026-10-06T23:30:00Z', '2026-10-07T00:00:00Z', 0],
-    ['H1', '2026-10-06T23:00:00Z', '2026-10-07T00:00:00Z', 0],
-    ['H4', '2026-10-04T20:00:00Z', '2026-10-05T00:00:00Z', 0],
-    ['D1', '2026-10-31T00:00:00Z', '2026-11-01T00:00:00Z', 0],
-    ['W1', '2026-12-28T00:00:00Z', '2027-01-04T00:00:00Z', 0],
-    ['MN', '2026-12-01T00:00:00Z', '2027-01-01T00:00:00Z', 0],
-    ['M1', '2026-10-06T21:59:00Z', '2026-10-06T22:00:00Z', 7200],
-  ] as const)('rebuilds separators once when a live %s quote opens a new period', (timeframe, previous, next, offset) => {
+    ['M1', ...localBoundaryEpochSec(2026, 10, 7, 60), 0],
+    ['M5', ...localBoundaryEpochSec(2026, 10, 7, 5 * 60), 0],
+    ['M15', ...localBoundaryEpochSec(2026, 10, 7, 15 * 60), 0],
+    ['M30', ...localBoundaryEpochSec(2026, 10, 7, 30 * 60), 0],
+    ['H1', ...localBoundaryEpochSec(2026, 10, 7, 60 * 60), 0],
+    ['H4', ...localBoundaryEpochSec(2026, 10, 5, 4 * 60 * 60), 0],
+    ['D1', Date.parse('2026-10-31T00:00:00Z') / 1000, Date.parse('2026-11-01T00:00:00Z') / 1000, 0],
+    ['W1', Date.parse('2026-12-28T00:00:00Z') / 1000, Date.parse('2027-01-04T00:00:00Z') / 1000, 0],
+    ['MN', Date.parse('2026-12-01T00:00:00Z') / 1000, Date.parse('2027-01-01T00:00:00Z') / 1000, 0],
+    ['D1', Date.parse('2026-10-30T22:00:00Z') / 1000, Date.parse('2026-10-31T22:00:00Z') / 1000, 7200],
+  ] as const)('rebuilds separators once when a live %s quote opens a new period', (timeframe, previousSec, nextSec, offset) => {
     const options = createOptions();
     options.timeframe = timeframe;
     options.prevTimeframeRef.current = timeframe;
     options.prevSymbolRef = ref('BTCUSD');
     options.brokerTimeOffsetSecRef.current = offset;
-    options.currentCandleRef.current!.time = Date.parse(previous) / 1000;
+    options.currentCandleRef.current!.time = previousSec;
     options.chartRef = ref({} as NonNullable<Options['chartRef']['current']>);
     options.autoScrollEnabledRef = ref(false);
     options.requestChartDataRender = vi.fn();
     const view = renderHook(() => useTradingChartLiveCandleRuntime(options));
-    const timestamp = Date.parse(next) / 1000;
+    const timestamp = nextSec;
     pollQuote(quote({ timestamp }));
     expect(options.currentCandleRef.current?.time).toBe(timestamp);
     expect(options.seriesRef.current!.update).toHaveBeenCalled();

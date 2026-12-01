@@ -409,6 +409,77 @@ describe('toolbar selection synchronization', () => {
     expect(resetButton).toBeDisabled();
   });
 
+  it('syncs trade history and period separator toggles to the active chart target and existing per-symbol overrides', () => {
+    Object.defineProperty(window, 'electron', { configurable: true, writable: true, value: { window: {} } });
+    clearActiveChartSources();
+    const activeContainer = document.createElement('div');
+    document.body.appendChild(activeContainer);
+    chartElements.push(activeContainer);
+    registerActiveChartSource({
+      id: 'trading-chart:chart-b',
+      getContainer: () => activeContainer,
+      getSymbol: () => 'XAUUSD',
+      getTimeframe: () => 'M1',
+    });
+    activateActiveChartSource('trading-chart:chart-b');
+
+    useChartSettingsStore.setState({
+      globalProperties: {
+        ...originalChartSettings.globalProperties,
+        showTradeHistory: true,
+        showTradeHistoryArrows: true,
+        showPeriodSeparators: true,
+      },
+      symbolProperties: {
+        XAUUSD: {
+          ...originalChartSettings.globalProperties,
+          showTradeHistory: true,
+          showTradeHistoryArrows: true,
+          showPeriodSeparators: true,
+        },
+        EURUSD: {
+          ...originalChartSettings.globalProperties,
+          showTradeHistory: true,
+          showTradeHistoryArrows: true,
+          showPeriodSeparators: true,
+        },
+      },
+    });
+
+    render(<TopToolbar {...toolbarProps()} symbol="BTCUSD" />);
+    openTradeHistoryDialog();
+
+    const lineSwitch = screen.getByRole('switch', { name: 'Entry / close line' });
+    const arrowsSwitch = screen.getByRole('switch', { name: 'Entry / close arrows' });
+    const resetButton = screen.getByRole('button', { name: 'Reset to Defaults' });
+
+    fireEvent.click(lineSwitch);
+    expect(lineSwitch).not.toBeChecked();
+    expect(resetButton).toBeEnabled();
+    expect(useChartSettingsStore.getState().symbolProperties.XAUUSD.showTradeHistory).toBe(false);
+    expect(useChartSettingsStore.getState().symbolProperties.EURUSD.showTradeHistory).toBe(false);
+    expect(useChartSettingsStore.getState().symbolProperties.BTCUSD.showTradeHistory).toBe(false);
+
+    fireEvent.click(arrowsSwitch);
+    expect(arrowsSwitch).not.toBeChecked();
+    expect(useChartSettingsStore.getState().symbolProperties.XAUUSD.showTradeHistoryArrows).toBe(false);
+    expect(useChartSettingsStore.getState().symbolProperties.EURUSD.showTradeHistoryArrows).toBe(false);
+
+    fireEvent.click(resetButton);
+    expect(lineSwitch).toBeChecked();
+    expect(arrowsSwitch).toBeChecked();
+    expect(resetButton).toBeDisabled();
+    expect(useChartSettingsStore.getState().symbolProperties.XAUUSD.showTradeHistory).toBe(true);
+    expect(useChartSettingsStore.getState().symbolProperties.XAUUSD.showTradeHistoryArrows).toBe(true);
+    expect(useChartSettingsStore.getState().symbolProperties.EURUSD.showTradeHistory).toBe(true);
+    expect(useChartSettingsStore.getState().symbolProperties.EURUSD.showTradeHistoryArrows).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide Period Separators' }));
+    expect(screen.getByRole('button', { name: 'Show Period Separators' })).toHaveAttribute('aria-pressed', 'false');
+    expect(useChartSettingsStore.getState().symbolProperties.XAUUSD.showPeriodSeparators).toBe(false);
+    expect(useChartSettingsStore.getState().symbolProperties.EURUSD.showPeriodSeparators).toBe(false);
+  });
+
   it('closes the trade history dialog on Escape and restores focus to its trigger', () => {
     setTradeHistorySettings(true, true);
     render(<TopToolbar {...toolbarProps()} />);

@@ -32,7 +32,7 @@ const renderGrid = (fullRowSymbolSet: ReadonlySet<string> | null, selected = '')
       rows={SYMBOLS}
       setMarketWatchViewportRef={() => {}}
       setSortMode={() => {}}
-      sortMode="none"
+      sortMode={null}
       translate={(source) => source}
     />,
   );

@@ -16,16 +16,19 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -33,13 +36,13 @@ import (
 )
 
 const (
-	maxDrawingBodyBytes      = 4 * 1024 * 1024 // 4 MiB per drawing mutation
-	drawingWSPingInterval    = 30 * time.Second
-	drawingWSPongWait        = 65 * time.Second
-	drawingWSWriteWait       = 10 * time.Second
-	drawingWSAuthWait        = 5 * time.Second
-	drawingWSSendQueueCap    = 256
-	drawingTokenCacheMaxTTL  = 10 * time.Minute
+	maxDrawingBodyBytes     = 4 * 1024 * 1024 // 4 MiB per drawing mutation
+	drawingWSPingInterval   = 30 * time.Second
+	drawingWSPongWait       = 65 * time.Second
+	drawingWSWriteWait      = 10 * time.Second
+	drawingWSAuthWait       = 5 * time.Second
+	drawingWSSendQueueCap   = 256
+	drawingTokenCacheMaxTTL = 10 * time.Minute
 )
 
 var drawingSafeSegmentRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
@@ -90,6 +93,10 @@ type drawingWSSub struct {
 	sendCh     chan []byte
 	done       chan struct{}
 	closeOnce  sync.Once
+	// awaitingSnapshot gates delivery. serveDrawingSyncWS sets it before registering the subscriber and
+	// enqueueSnapshot clears it when the first snapshot is queued. Mutation frames are skipped until then,
+	// so a subscriber never receives a delta before the base it applies to.
+	awaitingSnapshot atomic.Bool
 }
 
 func newDrawingWSSub(accountKey, clientID string) *drawingWSSub {
@@ -154,7 +161,27 @@ type verifiedTokenEntry struct {
 
 type drawingTokenVerifier func(ctx context.Context, link *brokerLink, token string, claims drawingTokenClaims) error
 
+// errDrawingAccountUnavailable fails one request when the account file could not be read for a reason
+// other than its content. Nothing is cached and the file is left alone, so the next request
+// retries the load from disk.
+var errDrawingAccountUnavailable = errors.New("drawing account temporarily unavailable")
+
+var errDrawingRevisionExhausted = errors.New("drawing revision exhausted")
+
+func nextDrawingRevision(revision int64) (int64, error) {
+	if revision == math.MaxInt64 {
+		return 0, errDrawingRevisionExhausted
+	}
+	return revision + 1, nil
+}
+
 type accountPersistState struct {
+	// mutationMu serializes revision commits for one account.
+	mutationMu sync.Mutex
+	// broadcastMu orders revision publication, persistence enqueue, broadcasts, and snapshot enqueue.
+	// Callers prime the account cache first and never acquire this lock while holding h.mu.
+	broadcastMu sync.Mutex
+
 	mu           sync.Mutex
 	notifyCh     chan struct{}
 	writing      bool
@@ -166,6 +193,14 @@ type accountPersistState struct {
 	failedRev    int64
 	lastErr      error
 	pending      *AccountDrawingsDocument
+}
+
+// accountLoadCall is a shared in-flight disk load for one account (per-account singleflight).
+// waiters counts callers parked on done and is guarded by drawingSyncHub.mu.
+type accountLoadCall struct {
+	done    chan struct{}
+	waiters int
+	err     error // set under drawingSyncHub.mu before done closes; parked callers share it
 }
 
 func (s *accountPersistState) signalLocked() {
@@ -187,7 +222,21 @@ type drawingSyncHub struct {
 
 	mu       sync.RWMutex
 	accounts map[string]*AccountDrawingsDocument
-	subs     map[string]map[*drawingWSSub]struct{}
+	loading  map[string]*accountLoadCall // guarded by mu
+	subs     map[string][]*drawingWSSub  // immutable slices, published under mu
+
+	// readFileFn reads an account file. nil means os.ReadFile; tests use it to hold a load open.
+	readFileFn func(string) ([]byte, error)
+	// openQuarantineFn reserves a quarantine path. nil means os.OpenFile.
+	openQuarantineFn func(string, int, os.FileMode) (*os.File, error)
+	// renameQuarantineFn moves an unusable account file aside. nil means os.Rename; tests use it to fail the move.
+	renameQuarantineFn func(string, string) error
+	// loadCond is signalled under mu each time a caller parks on an in-flight account load. See loadCondLocked.
+	loadCond *sync.Cond
+	// beforeSnapshotRecheck lets tests inject a mutation after an optimistic snapshot is encoded.
+	beforeSnapshotRecheck func()
+	// beforeMutationRecheck lets tests force a competing commit after optimistic preparation.
+	beforeMutationRecheck func()
 
 	persistMu        sync.Mutex
 	persistState     map[string]*accountPersistState
@@ -199,6 +248,15 @@ type drawingSyncHub struct {
 	verifiedTokens map[[32]byte]verifiedTokenEntry
 
 	verifyTokenFn drawingTokenVerifier
+
+	// readLogMu guards readLog, which throttles the read-failure log lines (reportAccountReadFailure).
+	readLogMu sync.Mutex
+	readLog   map[string]*accountReadLogState
+	// readLogPruned is the time of the last prune; readLogPruneRuns counts prunes (tests read it).
+	readLogPruned    time.Time
+	readLogPruneRuns int
+	// now is the throttle clock. nil means time.Now; tests inject one.
+	now func() time.Time
 }
 
 func (h *drawingSyncHub) effectiveWSWriteWait() time.Duration {
@@ -212,7 +270,8 @@ func newDrawingSyncHub(storageDir string) *drawingSyncHub {
 	return &drawingSyncHub{
 		storageDir:     strings.TrimSpace(storageDir),
 		accounts:       make(map[string]*AccountDrawingsDocument),
-		subs:           make(map[string]map[*drawingWSSub]struct{}),
+		loading:        make(map[string]*accountLoadCall),
+		subs:           make(map[string][]*drawingWSSub),
 		persistState:   make(map[string]*accountPersistState),
 		verifiedTokens: make(map[[32]byte]verifiedTokenEntry),
 	}
@@ -279,12 +338,79 @@ func (h *drawingSyncHub) accountFilePath(brokerID string, accountLogin int64) st
 	return full
 }
 
-func (h *drawingSyncHub) getOrLoadLocked(brokerID string, accountLogin int64) *AccountDrawingsDocument {
-	key := normalizeDrawingAccountKey(brokerID, accountLogin)
-	if doc, ok := h.accounts[key]; ok && doc != nil {
-		return doc
+// lockAccountDoc locks h.mu and returns the cached document for the account, loading it on a cache
+// miss. The disk read, JSON decode and any move-aside run with h.mu released. Mutators and snapshots
+// prime the cache (primeAccountDoc) before they take broadcastMu, so a miss never does disk I/O under
+// it. Concurrent misses for one account share a single load, and other accounts are never blocked by
+// it. The returned pointer is stable for the life of the hub. On success the caller must call
+// h.mu.Unlock(). On errDrawingAccountUnavailable h.mu is already released, nothing is cached, and the
+// next call loads from disk again.
+func (h *drawingSyncHub) lockAccountDoc(key, brokerID string, accountLogin int64) (*AccountDrawingsDocument, error) {
+	h.mu.Lock()
+	for {
+		if doc := h.accounts[key]; doc != nil {
+			return doc, nil
+		}
+		if call := h.loading[key]; call != nil {
+			call.waiters++
+			h.loadCondLocked().Broadcast()
+			h.mu.Unlock()
+			<-call.done
+			h.mu.Lock()
+			if call.err != nil {
+				h.mu.Unlock()
+				return nil, call.err
+			}
+			continue
+		}
+		if h.loading == nil {
+			h.loading = make(map[string]*accountLoadCall)
+		}
+		call := &accountLoadCall{done: make(chan struct{})}
+		h.loading[key] = call
+		h.mu.Unlock()
+
+		h.runAccountLoad(key, brokerID, accountLogin, call)
+		h.mu.Lock()
+		if call.err != nil {
+			h.mu.Unlock()
+			return nil, call.err
+		}
 	}
-	doc := &AccountDrawingsDocument{
+}
+
+// loadCondLocked returns the condition variable signalled when a caller parks on an in-flight load.
+// It is created on first use. The caller holds h.mu.
+func (h *drawingSyncHub) loadCondLocked() *sync.Cond {
+	if h.loadCond == nil {
+		h.loadCond = sync.NewCond(&h.mu)
+	}
+	return h.loadCond
+}
+
+// runAccountLoad performs the disk load for one account with h.mu released. The deferred cleanup always
+// removes h.loading[key] and closes call.done, even when the load panics, so waiters can never wedge. A
+// finished load is cached under h.mu before the waiters wake. A load that fails transiently caches
+// nothing and hands its error to the callers parked on it. A panicking load caches nothing, and the
+// next caller starts a fresh load.
+func (h *drawingSyncHub) runAccountLoad(key, brokerID string, accountLogin int64, call *accountLoadCall) {
+	var loaded *AccountDrawingsDocument
+	var loadErr error
+	defer func() {
+		h.mu.Lock()
+		if loaded != nil && h.accounts[key] == nil {
+			h.accounts[key] = loaded
+		}
+		call.err = loadErr
+		delete(h.loading, key)
+		h.mu.Unlock()
+		close(call.done)
+	}()
+	loaded, loadErr = h.loadAccountFromDisk(key, brokerID, accountLogin)
+}
+
+func newAccountDrawingsDocument(brokerID string, accountLogin int64) *AccountDrawingsDocument {
+	return &AccountDrawingsDocument{
 		BrokerID:       strings.ToLower(strings.TrimSpace(brokerID)),
 		AccountLogin:   accountLogin,
 		Revision:       0,
@@ -292,28 +418,294 @@ func (h *drawingSyncHub) getOrLoadLocked(brokerID string, accountLogin int64) *A
 		DrawingsHidden: make(map[string]bool),
 		UpdatedAt:      time.Now().UTC().Format(time.RFC3339Nano),
 	}
-	if fp := h.accountFilePath(brokerID, accountLogin); fp != "" {
-		if raw, err := os.ReadFile(fp); err == nil && len(raw) > 0 {
-			var loaded AccountDrawingsDocument
-			if json.Unmarshal(raw, &loaded) == nil {
-				if loaded.Drawings == nil {
-					loaded.Drawings = make(map[string]*SyncedDrawing)
-				}
-				if loaded.DrawingsHidden == nil {
-					loaded.DrawingsHidden = make(map[string]bool)
-				}
-				loaded.BrokerID = doc.BrokerID
-				loaded.AccountLogin = accountLogin
-				if loaded.Revision < 0 {
-					loaded.Revision = 0
-				}
-				doc = &loaded
-				h.seedPersistStateFromLoaded(brokerID, accountLogin, doc.Revision)
+}
+
+func (h *drawingSyncHub) readAccountFile(fp string) ([]byte, error) {
+	if h.readFileFn != nil {
+		return h.readFileFn(fp)
+	}
+	return os.ReadFile(fp)
+}
+
+// loadAccountFromDisk runs without h.mu. A missing file is a normal empty document. An empty file, or a
+// file whose content does not decode, is moved aside before an empty document is returned, so the next
+// snapshot can never overwrite the user's saved drawings. Any other read error is retried with backoff.
+// If it persists, the file stays exactly where it is, nothing is cached, and this load fails
+// with errDrawingAccountUnavailable. The next request loads from disk again.
+func (h *drawingSyncHub) loadAccountFromDisk(key, brokerID string, accountLogin int64) (*AccountDrawingsDocument, error) {
+	doc := newAccountDrawingsDocument(brokerID, accountLogin)
+	fp := h.accountFilePath(brokerID, accountLogin)
+	if fp == "" {
+		return doc, nil
+	}
+	raw, err := h.readAccountFileRetry(fp)
+	if err == nil && len(raw) == 0 {
+		err = errEmptyAccountFile
+	}
+	if err == nil {
+		var loaded *AccountDrawingsDocument
+		err = json.Unmarshal(raw, &loaded)
+		if err == nil && loaded == nil {
+			err = errNullAccountFile
+		}
+		if err == nil {
+			if loaded.Drawings == nil {
+				loaded.Drawings = make(map[string]*SyncedDrawing)
 			}
+			if loaded.DrawingsHidden == nil {
+				loaded.DrawingsHidden = make(map[string]bool)
+			}
+			loaded.BrokerID = doc.BrokerID
+			loaded.AccountLogin = accountLogin
+			if loaded.Revision < 0 {
+				loaded.Revision = 0
+			}
+			h.seedPersistStateFromLoaded(brokerID, accountLogin, loaded.Revision)
+			h.noteAccountReadOK(key, brokerID)
+			return loaded, nil
 		}
 	}
-	h.accounts[key] = doc
-	return doc
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		h.noteAccountReadOK(key, brokerID)
+		return doc, nil
+	case isAccountFileDecodeErr(err):
+		if !h.quarantineAccountFile(key, brokerID, fp, err) {
+			// The file is still corrupt and in place. Nothing is cached, so the next request
+			// re-detects it and retries the move-aside.
+			return nil, errDrawingAccountUnavailable
+		}
+		h.noteAccountReadOK(key, brokerID)
+		return doc, nil
+	default:
+		h.reportAccountReadFailure(key, brokerID, err)
+		return nil, errDrawingAccountUnavailable
+	}
+}
+
+var (
+	errEmptyAccountFile = errors.New("account file is empty")
+	errNullAccountFile  = errors.New("account file is null")
+)
+
+// drawingPersistBackoffs spaces retries of transient file errors: the snapshot rename, the account read
+// and the quarantine reservation and move.
+var drawingPersistBackoffs = []time.Duration{
+	2 * time.Millisecond,
+	5 * time.Millisecond,
+	10 * time.Millisecond,
+	20 * time.Millisecond,
+	35 * time.Millisecond,
+	50 * time.Millisecond,
+	75 * time.Millisecond,
+	100 * time.Millisecond,
+}
+
+// readAccountFileRetry reads an account file. Transient errors (the ones isRetryablePersistErr recognises)
+// are retried with the persist backoff. A missing file is returned at once.
+func (h *drawingSyncHub) readAccountFileRetry(fp string) ([]byte, error) {
+	for attempt := 0; ; attempt++ {
+		raw, err := h.readAccountFile(fp)
+		if err == nil || attempt == len(drawingPersistBackoffs) || !isRetryablePersistErr(err) {
+			return raw, err
+		}
+		time.Sleep(drawingPersistBackoffs[attempt])
+	}
+}
+
+// isAccountFileDecodeErr reports whether a load error means the file content itself is unusable. Only
+// these errors may move a file aside. Read errors never do.
+func isAccountFileDecodeErr(err error) bool {
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	return errors.Is(err, errEmptyAccountFile) || errors.Is(err, errNullAccountFile) || errors.As(err, &syntaxErr) || errors.As(err, &typeErr)
+}
+
+// renameAccountFileWithRetry moves a file aside, retrying transient errors with the persist backoff.
+func (h *drawingSyncHub) renameAccountFileWithRetry(from, to string) error {
+	rename := h.renameQuarantineFn
+	if rename == nil {
+		rename = os.Rename
+	}
+	for attempt := 0; ; attempt++ {
+		err := rename(from, to)
+		if err == nil || attempt == len(drawingPersistBackoffs) || !isRetryablePersistErr(err) {
+			return err
+		}
+		time.Sleep(drawingPersistBackoffs[attempt])
+	}
+}
+
+// reserveQuarantineFile retries transient opens of the same candidate. An occupied
+// candidate is returned immediately so the caller can choose the next suffix.
+func (h *drawingSyncHub) reserveQuarantineFile(path string) (*os.File, error) {
+	open := h.openQuarantineFn
+	if open == nil {
+		open = os.OpenFile
+	}
+	for attempt := 0; ; attempt++ {
+		reservation, err := open(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err == nil || errors.Is(err, os.ErrExist) || attempt == len(drawingPersistBackoffs) || !isRetryablePersistErr(err) {
+			return reservation, err
+		}
+		time.Sleep(drawingPersistBackoffs[attempt])
+	}
+}
+
+// moveAccountFileAside reserves a same-directory destination exclusively so a retained
+// quarantine cannot be replaced, even when another load picks the same timestamp.
+func (h *drawingSyncHub) moveAccountFileAside(fp, candidate string) (string, string, error) {
+	for n := 0; ; n++ {
+		side := candidate
+		if n != 0 {
+			side += "-" + strconv.Itoa(n)
+		}
+		reservation, err := h.reserveQuarantineFile(side)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", "reserve quarantine", err
+		}
+		if err := reservation.Close(); err != nil {
+			_ = os.Remove(side)
+			return "", "close quarantine reservation", err
+		}
+		if err := h.renameAccountFileWithRetry(fp, side); err != nil {
+			_ = os.Remove(side)
+			return "", "rename quarantine", err
+		}
+		return side, "", nil
+	}
+}
+
+// quarantineAccountFile moves an unusable account file aside and reports whether it did. A failed move leaves
+// the file in place and caches nothing: the caller fails the request, and the next request retries. Logs name
+// the broker segment and a category only, never the login or the file name.
+func (h *drawingSyncHub) quarantineAccountFile(key, brokerID, fp string, cause error) bool {
+	seg := safeStorageSegment(brokerID)
+	reason := describeAccountFileErr(cause)
+	candidate := fp + ".corrupt-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	_, operation, err := h.moveAccountFileAside(fp, candidate)
+	if err != nil {
+		if failures, due := h.accountFailureDue(key + "#quarantine"); due {
+			log.Printf("drawings account unavailable: broker %s (corrupt file: %s, could not be moved aside (%s: %s); %d failed loads so far); left in place, not cached, the next request retries", seg, reason, operation, describeAccountFileErr(err), failures)
+		}
+		return false
+	}
+	log.Printf("[drawing-sync] account of broker %s unusable (%s); moved aside and started an empty drawing document", seg, reason)
+	return true
+}
+
+// accountReadLogInterval is the minimum gap between two read-failure log lines for one account.
+const accountReadLogInterval = time.Minute
+
+// accountReadLogRetention is how long an account's throttle state is kept after its last failed read.
+const accountReadLogRetention = 10 * time.Minute
+
+// accountReadLogState tracks the read failures of one account since its last successful read.
+type accountReadLogState struct {
+	failures   int
+	lastSeen   time.Time
+	lastLogged time.Time
+}
+
+// pruneReadLogLocked drops throttle state for accounts not seen for accountReadLogRetention. It runs at most
+// once per accountReadLogInterval and only when a new account enters readLog, so the map stays bounded
+// without a timer. The caller holds readLogMu.
+func (h *drawingSyncHub) pruneReadLogLocked(now time.Time) {
+	if !h.readLogPruned.IsZero() && now.Sub(h.readLogPruned) < accountReadLogInterval {
+		return
+	}
+	h.readLogPruned = now
+	h.readLogPruneRuns++
+	for k, st := range h.readLog {
+		if now.Sub(st.lastSeen) > accountReadLogRetention {
+			delete(h.readLog, k)
+		}
+	}
+}
+
+func (h *drawingSyncHub) clockNow() time.Time {
+	if h.now != nil {
+		return h.now()
+	}
+	return time.Now()
+}
+
+// reportAccountReadFailure logs a read that failed while the file stayed untouched. Nothing is cached or
+// blocked, so the next request retries the load. At most one line per account is written per
+// accountReadLogInterval. The line names the broker segment only, never the login or the file name.
+func (h *drawingSyncHub) reportAccountReadFailure(key, brokerID string, cause error) {
+	failures, due := h.accountFailureDue(key)
+	if !due {
+		return
+	}
+	log.Printf("drawings account unavailable: broker %s (read: %s, %d failed reads so far); left in place, not cached, the next request retries", safeStorageSegment(brokerID), describeAccountFileErr(cause), failures)
+}
+
+// accountFailureDue counts one failed account load for the log throttle and reports whether a line is due: at
+// most one line per account per accountReadLogInterval. It returns the failures since the last successful load.
+// Read failures and quarantine failures keep separate state per account (the quarantine key carries a
+// "#quarantine" suffix), so an earlier read failure cannot hide a refusal to move the file aside.
+func (h *drawingSyncHub) accountFailureDue(key string) (int, bool) {
+	now := h.clockNow()
+	h.readLogMu.Lock()
+	defer h.readLogMu.Unlock()
+	if h.readLog == nil {
+		h.readLog = make(map[string]*accountReadLogState)
+	}
+	st := h.readLog[key]
+	if st == nil {
+		h.pruneReadLogLocked(now)
+		st = &accountReadLogState{}
+		h.readLog[key] = st
+	}
+	st.failures++
+	st.lastSeen = now
+	if !st.lastLogged.IsZero() && now.Sub(st.lastLogged) < accountReadLogInterval {
+		return st.failures, false
+	}
+	st.lastLogged = now
+	return st.failures, true
+}
+
+// noteAccountReadOK writes one recovery line when an account whose reads had failed loads again, then
+// forgets those failures. Accounts that never failed cost one map lookup.
+func (h *drawingSyncHub) noteAccountReadOK(key, brokerID string) {
+	h.readLogMu.Lock()
+	st := h.readLog[key]
+	if st == nil {
+		h.readLogMu.Unlock()
+		return
+	}
+	delete(h.readLog, key)
+	h.readLogMu.Unlock()
+	log.Printf("[drawing-sync] account file of broker %s readable again after %d failed reads", safeStorageSegment(brokerID), st.failures)
+}
+
+// describeAccountFileErr keeps log lines free of full paths and JSON payload text.
+func describeAccountFileErr(err error) string {
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	switch {
+	case errors.Is(err, errEmptyAccountFile):
+		return "empty document"
+	case errors.Is(err, errNullAccountFile):
+		return "null document"
+	case errors.As(err, &syntaxErr), errors.As(err, &typeErr):
+		return "invalid JSON"
+	case errors.Is(err, os.ErrPermission):
+		return "permission denied"
+	case errors.Is(err, os.ErrNotExist):
+		return "file missing"
+	case errors.Is(err, os.ErrExist):
+		return "file exists"
+	case isRetryablePersistErr(err):
+		return "transient file error"
+	default:
+		return "unclassified error"
+	}
 }
 
 func (h *drawingSyncHub) seedPersistStateFromLoaded(brokerID string, accountLogin int64, rev int64) {
@@ -334,7 +726,9 @@ func (h *drawingSyncHub) seedPersistStateFromLoaded(brokerID string, accountLogi
 	st.mu.Unlock()
 }
 
-func cloneAccountDocumentLocked(doc *AccountDrawingsDocument) AccountDrawingsDocument {
+// cloneAccountDocument copies the maps of a published revision for a writer. Drawing entries and
+// their properties are immutable and can be shared with snapshots and the persistence worker.
+func cloneAccountDocument(doc *AccountDrawingsDocument) AccountDrawingsDocument {
 	copyDoc := AccountDrawingsDocument{
 		BrokerID:       doc.BrokerID,
 		AccountLogin:   doc.AccountLogin,
@@ -347,11 +741,7 @@ func cloneAccountDocumentLocked(doc *AccountDrawingsDocument) AccountDrawingsDoc
 		if d == nil {
 			continue
 		}
-		cp := *d
-		if len(d.Properties) > 0 {
-			cp.Properties = append(json.RawMessage(nil), d.Properties...)
-		}
-		copyDoc.Drawings[id] = &cp
+		copyDoc.Drawings[id] = d
 	}
 	for k, v := range doc.DrawingsHidden {
 		copyDoc.DrawingsHidden[k] = v
@@ -390,24 +780,29 @@ func (h *drawingSyncHub) getOrCreatePersistState(key string) *accountPersistStat
 
 // enqueuePersist schedules an account snapshot for ordered single-writer persistence off
 // the request/WebSocket path. Older revisions are discarded so they can never overwrite newer ones.
-func (h *drawingSyncHub) enqueuePersist(doc AccountDrawingsDocument) {
-	if h.accountFilePath(doc.BrokerID, doc.AccountLogin) == "" {
-		return
-	}
+func (h *drawingSyncHub) enqueuePersist(doc AccountDrawingsDocument) error {
 	key := normalizeDrawingAccountKey(doc.BrokerID, doc.AccountLogin)
-	st := h.getOrCreatePersistState(key)
+	return h.enqueueAccountPersist(h.getOrCreatePersistState(key), doc)
+}
+
+func (h *drawingSyncHub) enqueueAccountPersist(st *accountPersistState, doc AccountDrawingsDocument) error {
+	hasPath := h.accountFilePath(doc.BrokerID, doc.AccountLogin) != ""
 
 	st.mu.Lock()
+	if !hasPath {
+		st.mu.Unlock()
+		return nil
+	}
 	if st.hasSeen {
 		if doc.Revision < st.highestSeen {
 			st.mu.Unlock()
-			return
+			return nil
 		}
 		if doc.Revision == st.highestSeen {
 			// Permit an explicit retry only when this latest revision failed and no write is active or queued.
 			if !st.hasFailed || st.failedRev != doc.Revision || st.writing || st.pending != nil {
 				st.mu.Unlock()
-				return
+				return nil
 			}
 			st.lastErr = nil
 			st.failedRev = 0
@@ -426,11 +821,12 @@ func (h *drawingSyncHub) enqueuePersist(doc AccountDrawingsDocument) {
 	st.mu.Unlock()
 
 	if startWorker {
-		go h.runAccountPersistLoop(key, st)
+		go h.runAccountPersistLoop(st)
 	}
+	return nil
 }
 
-func (h *drawingSyncHub) runAccountPersistLoop(key string, st *accountPersistState) {
+func (h *drawingSyncHub) runAccountPersistLoop(st *accountPersistState) {
 	for {
 		st.mu.Lock()
 		next := st.pending
@@ -448,11 +844,16 @@ func (h *drawingSyncHub) runAccountPersistLoop(key string, st *accountPersistSta
 			writeHook(*next)
 		}
 
-		err := h.writeDocumentSnapshotToDisk(*next)
+		operation, err := h.writeDocumentSnapshotToDisk(*next)
+		if err != nil {
+			seg := safeStorageSegment(next.BrokerID)
+			category := describeAccountFileErr(err)
+			log.Printf("[drawing-sync] account of broker %s: %s failed (%s)", seg, operation, category)
+			err = fmt.Errorf("%s: %w", operation, err)
+		}
 
 		st.mu.Lock()
 		if err != nil {
-			log.Printf("[drawing-sync] persist snapshot failed (account=%s rev=%d): %v", key, next.Revision, err)
 			// Retain failure metadata for the newest snapshot unless a newer revision has already arrived.
 			if st.pending == nil {
 				st.lastErr = err
@@ -490,6 +891,7 @@ func isRetryablePersistErr(err error) bool {
 			return true
 		}
 		const (
+			winErrTooManyOpenFiles syscall.Errno = 4
 			winErrAccessDenied     syscall.Errno = 5
 			winErrSharingViolation syscall.Errno = 32
 			winErrLockViolation    syscall.Errno = 33
@@ -497,32 +899,33 @@ func isRetryablePersistErr(err error) bool {
 		var errno syscall.Errno
 		if errors.As(err, &errno) {
 			switch errno {
-			case winErrAccessDenied, winErrSharingViolation, winErrLockViolation:
+			case winErrTooManyOpenFiles, winErrAccessDenied, winErrSharingViolation, winErrLockViolation:
 				return true
 			}
 		}
 		return false
 	}
-	return errors.Is(err, syscall.EINTR) || errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EBUSY)
+	return errors.Is(err, syscall.EINTR) || errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EBUSY) ||
+		errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE)
 }
 
-func (h *drawingSyncHub) writeDocumentSnapshotToDisk(doc AccountDrawingsDocument) error {
+func (h *drawingSyncHub) writeDocumentSnapshotToDisk(doc AccountDrawingsDocument) (string, error) {
 	fp := h.accountFilePath(doc.BrokerID, doc.AccountLogin)
 	if fp == "" {
-		return nil
+		return "", nil
 	}
 	data, err := json.Marshal(&doc)
 	if err != nil {
-		return fmt.Errorf("marshal drawing snapshot: %w", err)
+		return "encode snapshot", err
 	}
 	dir := filepath.Dir(fp)
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("create drawing dir %s: %w", dir, err)
+		return "mkdir", err
 	}
 
 	tmpFile, err := os.CreateTemp(dir, filepath.Base(fp)+".tmp.*")
 	if err != nil {
-		return fmt.Errorf("create temp drawing snapshot: %w", err)
+		return "create temp snapshot", err
 	}
 	tmpPath := tmpFile.Name()
 	cleanupTmp := true
@@ -534,27 +937,18 @@ func (h *drawingSyncHub) writeDocumentSnapshotToDisk(doc AccountDrawingsDocument
 
 	if _, err := tmpFile.Write(data); err != nil {
 		_ = tmpFile.Close()
-		return fmt.Errorf("write temp drawing snapshot: %w", err)
+		return "write temp snapshot", err
 	}
 	if err := tmpFile.Sync(); err != nil {
 		_ = tmpFile.Close()
-		return fmt.Errorf("sync temp drawing snapshot: %w", err)
+		return "sync temp snapshot", err
 	}
 	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp drawing snapshot: %w", err)
+		return "close temp snapshot", err
 	}
 
 	_, renameFn := h.getPersistHooks()
-	backoffs := []time.Duration{
-		2 * time.Millisecond,
-		5 * time.Millisecond,
-		10 * time.Millisecond,
-		20 * time.Millisecond,
-		35 * time.Millisecond,
-		50 * time.Millisecond,
-		75 * time.Millisecond,
-		100 * time.Millisecond,
-	}
+	backoffs := drawingPersistBackoffs
 	var renameErr error
 	for attempt := 0; attempt <= len(backoffs); attempt++ {
 		if renameFn != nil {
@@ -564,14 +958,14 @@ func (h *drawingSyncHub) writeDocumentSnapshotToDisk(doc AccountDrawingsDocument
 		}
 		if renameErr == nil {
 			cleanupTmp = false
-			return nil
+			return "", nil
 		}
 		if attempt == len(backoffs) || !isRetryablePersistErr(renameErr) {
 			break
 		}
 		time.Sleep(backoffs[attempt])
 	}
-	return fmt.Errorf("rename drawing snapshot to %s: %w", fp, renameErr)
+	return "rename snapshot", renameErr
 }
 
 func (h *drawingSyncHub) waitForPersisted(ctx context.Context, brokerID string, accountLogin int64) error {
@@ -630,19 +1024,41 @@ func (h *drawingSyncHub) waitForPersistState(ctx context.Context, brokerID strin
 }
 
 func (h *drawingSyncHub) persistDocumentSnapshot(doc AccountDrawingsDocument) error {
-	if h.accountFilePath(doc.BrokerID, doc.AccountLogin) == "" {
-		return nil
+	if err := h.enqueuePersist(doc); err != nil {
+		return err
 	}
-	h.enqueuePersist(doc)
 	return h.waitForPersistedRevision(context.Background(), doc.BrokerID, doc.AccountLogin, doc.Revision)
 }
 
-func (h *drawingSyncHub) persistAndBroadcast(snap AccountDrawingsDocument, accountKey string, event any) {
-	if accountKey == "" {
-		accountKey = normalizeDrawingAccountKey(snap.BrokerID, snap.AccountLogin)
+// persistAndBroadcast publishes a prepared revision and delivers its already-encoded frame in order.
+// The caller holds mutationMu, keeping the previous revision current until this commit.
+func (h *drawingSyncHub) persistAndBroadcast(st *accountPersistState, doc *AccountDrawingsDocument, snap AccountDrawingsDocument, key, accountKey string, payload []byte) error {
+	st.broadcastMu.Lock()
+	defer st.broadcastMu.Unlock()
+
+	if err := h.enqueueAccountPersist(st, snap); err != nil {
+		return err
 	}
-	h.enqueuePersist(snap)
-	h.broadcast(accountKey, event)
+	if accountKey == "" {
+		accountKey = key
+	}
+	h.mu.Lock()
+	*doc = snap
+	targets := h.subs[accountKey]
+	h.mu.Unlock()
+	if payload != nil {
+		deliverDrawingFrame(targets, payload)
+	}
+	return nil
+}
+
+func deliverDrawingFrame(targets []*drawingWSSub, payload []byte) {
+	for _, sub := range targets {
+		if sub.awaitingSnapshot.Load() {
+			continue
+		}
+		sub.enqueueDropOldest(payload)
+	}
 }
 
 func sortedDrawingsSlice(drawings map[string]*SyncedDrawing, symbol, timeframe string) []*SyncedDrawing {
@@ -665,13 +1081,18 @@ func sortedDrawingsSlice(drawings map[string]*SyncedDrawing, symbol, timeframe s
 		}
 		out = append(out, &cp)
 	}
+	sortDrawingsByCreated(out)
+	return out
+}
+
+// sortDrawingsByCreated orders drawings by creation time, then ID, so snapshots are stable.
+func sortDrawingsByCreated(out []*SyncedDrawing) {
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].CreatedAt != out[j].CreatedAt {
 			return out[i].CreatedAt < out[j].CreatedAt
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out
 }
 
 func resolveHiddenForScope(hiddenMap map[string]bool, symbol, timeframe string) bool {
@@ -704,32 +1125,134 @@ func copyHiddenMap(src map[string]bool) map[string]bool {
 	return out
 }
 
-func (h *drawingSyncHub) snapshotFor(brokerID string, accountLogin int64, symbol, timeframe string) (int64, []*SyncedDrawing, bool, map[string]bool) {
-	h.mu.Lock()
-	doc := h.getOrLoadLocked(brokerID, accountLogin)
-	rev := doc.Revision
-	list := sortedDrawingsSlice(doc.Drawings, symbol, timeframe)
-	hidden := resolveHiddenForScope(doc.DrawingsHidden, symbol, timeframe)
-	hiddenMap := copyHiddenMap(doc.DrawingsHidden)
+func (h *drawingSyncHub) snapshotFor(brokerID string, accountLogin int64, symbol, timeframe string) (int64, []*SyncedDrawing, bool, map[string]bool, error) {
+	docRef, err := h.lockAccountDoc(normalizeDrawingAccountKey(brokerID, accountLogin), brokerID, accountLogin)
+	if err != nil {
+		return 0, nil, false, nil, err
+	}
+	doc := *docRef
 	h.mu.Unlock()
-	return rev, list, hidden, hiddenMap
+	return doc.Revision, sortedDrawingsSlice(doc.Drawings, symbol, timeframe),
+		resolveHiddenForScope(doc.DrawingsHidden, symbol, timeframe), copyHiddenMap(doc.DrawingsHidden), nil
+}
+
+// primeAccountDoc loads the account into the cache if it is not there yet, with no broadcastMu held by
+// the caller, and returns the account's persist state. Callers take broadcastMu only after this, so a
+// cache miss never does disk I/O under it. A cached account stays cached, so the lockAccountDoc taken
+// later under broadcastMu is an O(1) map hit. A failed transient load returns errDrawingAccountUnavailable.
+func (h *drawingSyncHub) primeAccountDoc(key, brokerID string, accountLogin int64) (*accountPersistState, error) {
+	if _, err := h.lockAccountDoc(key, brokerID, accountLogin); err != nil {
+		return nil, err
+	}
+	h.mu.Unlock()
+	return h.getOrCreatePersistState(key), nil
+}
+
+// cachedRevision returns the current revision of a primed account.
+func (h *drawingSyncHub) cachedRevision(key string) int64 {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if doc := h.accounts[key]; doc != nil {
+		return doc.Revision
+	}
+	return 0
+}
+
+// enqueueSnapshot queues a full drawing_snapshot in revision order with the account's broadcasts. The
+// subscriber's delivery gate (awaitingSnapshot) opens in the same broadcastMu section that queues the
+// snapshot, so deltas and snapshot cannot interleave. Up to three optimistic attempts encode outside the
+// lock, then verify the revision before enqueue. The last attempt encodes under broadcastMu so continuous
+// writers cannot starve the snapshot. A non-nil error means nothing was queued for this subscriber.
+func (h *drawingSyncHub) enqueueSnapshot(sub *drawingWSSub, brokerID string, accountLogin int64) error {
+	key := normalizeDrawingAccountKey(brokerID, accountLogin)
+	st, err := h.primeAccountDoc(key, brokerID, accountLogin)
+	if err != nil {
+		return err
+	}
+	const maxAttempts = 4
+	for attempt := 1; ; attempt++ {
+		lastAttempt := attempt >= maxAttempts
+		st.broadcastMu.Lock()
+		docRef, err := h.lockAccountDoc(key, brokerID, accountLogin)
+		if err != nil {
+			st.broadcastMu.Unlock()
+			return err
+		}
+		doc := *docRef
+		h.mu.Unlock()
+		if !lastAttempt {
+			st.broadcastMu.Unlock()
+		}
+
+		payload, err := encodeDrawingSnapshot(doc, brokerID, accountLogin)
+		if lastAttempt {
+			if err == nil {
+				sub.awaitingSnapshot.Store(false)
+				sub.enqueue(payload)
+			}
+			st.broadcastMu.Unlock()
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if h.beforeSnapshotRecheck != nil {
+			h.beforeSnapshotRecheck()
+		}
+
+		st.broadcastMu.Lock()
+		if h.cachedRevision(key) == doc.Revision {
+			sub.awaitingSnapshot.Store(false)
+			sub.enqueue(payload)
+			st.broadcastMu.Unlock()
+			return nil
+		}
+		st.broadcastMu.Unlock()
+	}
+}
+
+func encodeDrawingSnapshot(doc AccountDrawingsDocument, brokerID string, accountLogin int64) ([]byte, error) {
+	list := make([]*SyncedDrawing, 0, len(doc.Drawings))
+	for _, drawing := range doc.Drawings {
+		if drawing != nil {
+			list = append(list, drawing)
+		}
+	}
+	sortDrawingsByCreated(list)
+	return json.Marshal(map[string]any{
+		"type":         "drawing_snapshot",
+		"brokerId":     brokerID,
+		"accountLogin": accountLogin,
+		"revision":     doc.Revision,
+		"drawings":     list,
+		"hiddenMap":    doc.DrawingsHidden,
+	})
 }
 
 func (h *drawingSyncHub) registerSub(sub *drawingWSSub) {
 	h.mu.Lock()
-	if h.subs[sub.accountKey] == nil {
-		h.subs[sub.accountKey] = make(map[*drawingWSSub]struct{})
+	defer h.mu.Unlock()
+	current := h.subs[sub.accountKey]
+	if slices.Contains(current, sub) {
+		return
 	}
-	h.subs[sub.accountKey][sub] = struct{}{}
-	h.mu.Unlock()
+	next := make([]*drawingWSSub, len(current)+1)
+	copy(next, current)
+	next[len(current)] = sub
+	h.subs[sub.accountKey] = next
 }
 
 func (h *drawingSyncHub) unregisterSub(sub *drawingWSSub) {
 	h.mu.Lock()
-	if set := h.subs[sub.accountKey]; set != nil {
-		delete(set, sub)
-		if len(set) == 0 {
+	current := h.subs[sub.accountKey]
+	if i := slices.Index(current, sub); i >= 0 {
+		if len(current) == 1 {
 			delete(h.subs, sub.accountKey)
+		} else {
+			next := make([]*drawingWSSub, len(current)-1)
+			copy(next, current[:i])
+			copy(next[i:], current[i+1:])
+			h.subs[sub.accountKey] = next
 		}
 	}
 	h.mu.Unlock()
@@ -741,28 +1264,6 @@ func (h *drawingSyncHub) subscriberCount(accountKey string) int {
 	n := len(h.subs[accountKey])
 	h.mu.RUnlock()
 	return n
-}
-
-func (h *drawingSyncHub) broadcast(accountKey string, event any) {
-	payload, err := json.Marshal(event)
-	if err != nil {
-		return
-	}
-	h.mu.RLock()
-	set := h.subs[accountKey]
-	if len(set) == 0 {
-		h.mu.RUnlock()
-		return
-	}
-	targets := make([]*drawingWSSub, 0, len(set))
-	for sub := range set {
-		targets = append(targets, sub)
-	}
-	h.mu.RUnlock()
-
-	for _, sub := range targets {
-		sub.enqueueDropOldest(payload)
-	}
 }
 
 func extractClientDrawingID(props json.RawMessage) string {
@@ -784,6 +1285,115 @@ func generateDrawingServerID() string {
 		return fmt.Sprintf("drw-%d", time.Now().UnixNano())
 	}
 	return "drw-" + hex.EncodeToString(b[:])
+}
+
+// drawingMutationFrame reserves the final field for the server revision. Keeping
+// that field last gives publication a fixed append point outside any client data.
+type drawingMutationFrame struct {
+	Type            string          `json:"type"`
+	BrokerID        string          `json:"brokerId"`
+	AccountLogin    int64           `json:"accountLogin"`
+	OriginClientID  string          `json:"originClientId"`
+	Drawing         *SyncedDrawing  `json:"drawing,omitempty"`
+	DrawingID       *string         `json:"drawingId,omitempty"`
+	ClientDrawingID *string         `json:"clientDrawingId,omitempty"`
+	Symbol          *string         `json:"symbol,omitempty"`
+	Timeframe       *string         `json:"timeframe,omitempty"`
+	AccountWide     bool            `json:"accountWide,omitempty"`
+	DrawingsHidden  *bool           `json:"drawingsHidden,omitempty"`
+	HiddenMap       map[string]bool `json:"hiddenMap,omitempty"`
+	Revision        int64           `json:"revision"`
+}
+
+func (frame drawingMutationFrame) encode(auth drawingAuthContext) ([]byte, error) {
+	frame.BrokerID = auth.BrokerID
+	frame.AccountLogin = auth.AccountLogin
+	frame.OriginClientID = auth.ClientID
+	// The longest int64 reserves enough capacity to finalize in place.
+	frame.Revision = -1 << 63
+	payload, err := json.Marshal(frame)
+	if err != nil {
+		return nil, err
+	}
+	return payload[:len(payload)-len("-9223372036854775808}")], nil
+}
+
+// lockCurrentRevision locks mutationMu only if the immutable document used to
+// prepare the mutation is still current. All writers publish under mutationMu.
+func (st *accountPersistState) lockCurrentRevision(doc *AccountDrawingsDocument, previous int64) bool {
+	st.mutationMu.Lock()
+	if doc.Revision == previous {
+		return true
+	}
+	st.mutationMu.Unlock()
+	return false
+}
+
+// drawingMutationBase captures the primed account's stable publication target and immutable value.
+func (h *drawingSyncHub) drawingMutationBase(key string) (*AccountDrawingsDocument, AccountDrawingsDocument) {
+	h.mu.RLock()
+	doc := h.accounts[key]
+	prior := *doc
+	h.mu.RUnlock()
+	return doc, prior
+}
+
+// A nil payload with no error means preparation found no change to publish.
+type prepareDrawingMutation func(prior AccountDrawingsDocument, revision int64) (AccountDrawingsDocument, []byte, error)
+
+// mutateDrawing tries preparation outside the account lock. If competing writers invalidate
+// all three attempts, it prepares once under mutationMu from the latest document.
+func (h *drawingSyncHub) mutateDrawing(auth drawingAuthContext, prepare prepareDrawingMutation) (int64, error) {
+	key := normalizeDrawingAccountKey(auth.BrokerID, auth.AccountLogin)
+	st, err := h.primeAccountDoc(key, auth.BrokerID, auth.AccountLogin)
+	if err != nil {
+		return 0, err
+	}
+
+	const optimisticAttempts = 3
+	for attempt := 0; attempt < optimisticAttempts; attempt++ {
+		doc, prior := h.drawingMutationBase(key)
+		revision, err := nextDrawingRevision(prior.Revision)
+		if err != nil {
+			return 0, err
+		}
+		snap, payload, err := prepare(prior, revision)
+		if err != nil {
+			return 0, err
+		}
+		if payload == nil {
+			return prior.Revision, nil
+		}
+		if h.beforeMutationRecheck != nil {
+			h.beforeMutationRecheck()
+		}
+		if st.lockCurrentRevision(doc, prior.Revision) {
+			defer st.mutationMu.Unlock()
+			return snap.Revision, h.commitDrawingMutation(st, doc, snap, key, auth.AccountKey, payload)
+		}
+	}
+
+	st.mutationMu.Lock()
+	defer st.mutationMu.Unlock()
+	doc, prior := h.drawingMutationBase(key)
+	revision, err := nextDrawingRevision(prior.Revision)
+	if err != nil {
+		return 0, err
+	}
+	snap, payload, err := prepare(prior, revision)
+	if err != nil {
+		return 0, err
+	}
+	if payload == nil {
+		return prior.Revision, nil
+	}
+	return snap.Revision, h.commitDrawingMutation(st, doc, snap, key, auth.AccountKey, payload)
+}
+
+// commitDrawingMutation finalizes the pre-encoded frame while the caller holds mutationMu.
+func (h *drawingSyncHub) commitDrawingMutation(st *accountPersistState, doc *AccountDrawingsDocument, snap AccountDrawingsDocument, key, accountKey string, payload []byte) error {
+	payload = append(strconv.AppendInt(payload, snap.Revision, 10), '}')
+	return h.persistAndBroadcast(st, doc, snap, key, accountKey, payload)
 }
 
 func (h *drawingSyncHub) upsertDrawing(
@@ -814,167 +1424,161 @@ func (h *drawingSyncHub) upsertDrawing(
 		properties = json.RawMessage(`{}`)
 	}
 
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	h.mu.Lock()
-	doc := h.getOrLoadLocked(auth.BrokerID, auth.AccountLogin)
-	createdAt := now
-	if existing, ok := doc.Drawings[id]; ok && existing != nil && existing.CreatedAt != "" {
-		createdAt = existing.CreatedAt
-		if tf == "" {
-			tf = existing.Timeframe
-		}
-	}
-	saved := &SyncedDrawing{
-		ID:         id,
-		Type:       dtype,
-		Symbol:     sym,
-		Timeframe:  tf,
-		UserID:     strconv.FormatInt(auth.AccountLogin, 10),
-		Properties: append(json.RawMessage(nil), properties...),
-		CreatedAt:  createdAt,
-		UpdatedAt:  now,
-	}
-	doc.Drawings[id] = saved
-	doc.Revision++
-	doc.UpdatedAt = now
-	rev := doc.Revision
-	snap := cloneAccountDocumentLocked(doc)
-	savedCopy := *saved
-	savedCopy.Properties = append(json.RawMessage(nil), saved.Properties...)
-	h.mu.Unlock()
-
-	h.persistAndBroadcast(snap, auth.AccountKey, map[string]any{
-		"type":           "drawing_upsert",
-		"brokerId":       auth.BrokerID,
-		"accountLogin":   auth.AccountLogin,
-		"revision":       rev,
-		"originClientId": auth.ClientID,
-		"drawing":        &savedCopy,
-	})
-	return &savedCopy, rev, nil
-}
-
-func (h *drawingSyncHub) deleteDrawing(auth drawingAuthContext, targetID string) (bool, int64) {
-	id := strings.TrimSpace(targetID)
-	if id == "" {
-		return false, 0
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	h.mu.Lock()
-	doc := h.getOrLoadLocked(auth.BrokerID, auth.AccountLogin)
-	removed, found := doc.Drawings[id]
-	removedKey := id
-	if !found {
-		for k, candidate := range doc.Drawings {
-			if candidate != nil && extractClientDrawingID(candidate.Properties) == id {
-				removed = candidate
-				removedKey = k
-				found = true
-				break
+	var saved *SyncedDrawing
+	revision, err := h.mutateDrawing(auth, func(prior AccountDrawingsDocument, revision int64) (AccountDrawingsDocument, []byte, error) {
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		createdAt, savedTimeframe := now, tf
+		if existing := prior.Drawings[id]; existing != nil && existing.CreatedAt != "" {
+			createdAt = existing.CreatedAt
+			if savedTimeframe == "" {
+				savedTimeframe = existing.Timeframe
 			}
 		}
-	}
-	if !found {
-		rev := doc.Revision
-		h.mu.Unlock()
-		return false, rev
-	}
-	delete(doc.Drawings, removedKey)
-	doc.Revision++
-	doc.UpdatedAt = now
-	rev := doc.Revision
-	snap := cloneAccountDocumentLocked(doc)
-	h.mu.Unlock()
-
-	clientDrawingID := extractClientDrawingID(removed.Properties)
-	if clientDrawingID == "" {
-		clientDrawingID = removed.ID
-	}
-	h.persistAndBroadcast(snap, auth.AccountKey, map[string]any{
-		"type":            "drawing_delete",
-		"brokerId":        auth.BrokerID,
-		"accountLogin":    auth.AccountLogin,
-		"revision":        rev,
-		"originClientId":  auth.ClientID,
-		"drawingId":       removed.ID,
-		"clientDrawingId": clientDrawingID,
-		"symbol":          removed.Symbol,
-		"timeframe":       removed.Timeframe,
+		saved = &SyncedDrawing{
+			ID:         id,
+			Type:       dtype,
+			Symbol:     sym,
+			Timeframe:  savedTimeframe,
+			UserID:     strconv.FormatInt(auth.AccountLogin, 10),
+			Properties: append(json.RawMessage(nil), properties...),
+			CreatedAt:  createdAt,
+			UpdatedAt:  now,
+		}
+		payload, err := (drawingMutationFrame{Type: "drawing_upsert", Drawing: saved}).encode(auth)
+		if err != nil {
+			return AccountDrawingsDocument{}, nil, err
+		}
+		snap := cloneAccountDocument(&prior)
+		snap.Drawings[id] = saved
+		snap.Revision = revision
+		snap.UpdatedAt = now
+		return snap, payload, nil
 	})
-	return true, rev
+	if err != nil {
+		return nil, 0, err
+	}
+	savedCopy := *saved
+	savedCopy.Properties = append(json.RawMessage(nil), saved.Properties...)
+	return &savedCopy, revision, nil
 }
 
-func (h *drawingSyncHub) clearDrawings(auth drawingAuthContext, symbol, timeframe string) (int, int64) {
+func (h *drawingSyncHub) deleteDrawing(auth drawingAuthContext, targetID string) (bool, int64, error) {
+	id := strings.TrimSpace(targetID)
+	if id == "" {
+		return false, 0, nil
+	}
+	deleted := false
+	revision, err := h.mutateDrawing(auth, func(prior AccountDrawingsDocument, revision int64) (AccountDrawingsDocument, []byte, error) {
+		deleted = false
+		removed, found := prior.Drawings[id]
+		removedKey := id
+		if !found {
+			for k, candidate := range prior.Drawings {
+				if candidate != nil && extractClientDrawingID(candidate.Properties) == id {
+					removed, removedKey = candidate, k
+					break
+				}
+			}
+		}
+		if removed == nil {
+			return AccountDrawingsDocument{}, nil, nil
+		}
+
+		clientDrawingID := extractClientDrawingID(removed.Properties)
+		if clientDrawingID == "" {
+			clientDrawingID = removed.ID
+		}
+		payload, err := (drawingMutationFrame{
+			Type:            "drawing_delete",
+			DrawingID:       &removed.ID,
+			ClientDrawingID: &clientDrawingID,
+			Symbol:          &removed.Symbol,
+			Timeframe:       &removed.Timeframe,
+		}).encode(auth)
+		if err != nil {
+			return AccountDrawingsDocument{}, nil, err
+		}
+		snap := cloneAccountDocument(&prior)
+		delete(snap.Drawings, removedKey)
+		snap.Revision = revision
+		snap.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		deleted = true
+		return snap, payload, nil
+	})
+	if err != nil {
+		return false, 0, err
+	}
+	return deleted, revision, nil
+}
+
+func (h *drawingSyncHub) clearDrawings(auth drawingAuthContext, symbol, timeframe string) (int, int64, error) {
 	sym := normalizeDrawingSymbol(symbol)
 	tf := normalizeDrawingTimeframe(timeframe)
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	h.mu.Lock()
-	doc := h.getOrLoadLocked(auth.BrokerID, auth.AccountLogin)
+	key := normalizeDrawingAccountKey(auth.BrokerID, auth.AccountLogin)
+	st, err := h.primeAccountDoc(key, auth.BrokerID, auth.AccountLogin)
+	if err != nil {
+		return 0, 0, err
+	}
+	payload, err := (drawingMutationFrame{Type: "drawings_clear", Symbol: &sym, Timeframe: &tf}).encode(auth)
+	if err != nil {
+		return 0, 0, err
+	}
+	st.mutationMu.Lock()
+	defer st.mutationMu.Unlock()
+	doc, prior := h.drawingMutationBase(key)
+	revision, err := nextDrawingRevision(prior.Revision)
+	if err != nil {
+		return 0, 0, err
+	}
+	snap := cloneAccountDocument(&prior)
 	deleted := 0
-	for id, candidate := range doc.Drawings {
-		if candidate == nil {
-			delete(doc.Drawings, id)
-			continue
-		}
+	for id, candidate := range snap.Drawings {
 		if sym != "" && !strings.EqualFold(candidate.Symbol, sym) {
 			continue
 		}
 		if tf != "" && candidate.Timeframe != "" && !strings.EqualFold(candidate.Timeframe, tf) {
 			continue
 		}
-		delete(doc.Drawings, id)
+		delete(snap.Drawings, id)
 		deleted++
 	}
-	doc.Revision++
-	doc.UpdatedAt = now
-	rev := doc.Revision
-	snap := cloneAccountDocumentLocked(doc)
-	h.mu.Unlock()
-
-	h.persistAndBroadcast(snap, auth.AccountKey, map[string]any{
-		"type":           "drawings_clear",
-		"brokerId":       auth.BrokerID,
-		"accountLogin":   auth.AccountLogin,
-		"revision":       rev,
-		"originClientId": auth.ClientID,
-		"symbol":         sym,
-		"timeframe":      tf,
-	})
-	return deleted, rev
+	snap.Revision = revision
+	snap.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if err := h.commitDrawingMutation(st, doc, snap, key, auth.AccountKey, payload); err != nil {
+		return 0, 0, err
+	}
+	return deleted, snap.Revision, nil
 }
 
-func (h *drawingSyncHub) setVisibility(auth drawingAuthContext, symbol, timeframe string, hidden bool) (int64, map[string]bool) {
+func (h *drawingSyncHub) setVisibility(auth drawingAuthContext, symbol, timeframe string, hidden bool) (int64, map[string]bool, error) {
 	sym := normalizeDrawingSymbol(symbol)
 	tf := normalizeDrawingTimeframe(timeframe)
 	visKey := normalizeVisibilityKey(sym, tf)
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	h.mu.Lock()
-	doc := h.getOrLoadLocked(auth.BrokerID, auth.AccountLogin)
-	if doc.DrawingsHidden == nil {
-		doc.DrawingsHidden = make(map[string]bool)
-	}
-	doc.DrawingsHidden[visKey] = hidden
-	doc.DrawingsHidden["*"] = hidden
-	doc.Revision++
-	doc.UpdatedAt = now
-	rev := doc.Revision
-	hiddenMap := copyHiddenMap(doc.DrawingsHidden)
-	snap := cloneAccountDocumentLocked(doc)
-	h.mu.Unlock()
-
-	h.persistAndBroadcast(snap, auth.AccountKey, map[string]any{
-		"type":           "drawing_visibility",
-		"brokerId":       auth.BrokerID,
-		"accountLogin":   auth.AccountLogin,
-		"revision":       rev,
-		"originClientId": auth.ClientID,
-		"symbol":         sym,
-		"timeframe":      tf,
-		"accountWide":    true,
-		"drawingsHidden": hidden,
-		"hiddenMap":      hiddenMap,
+	var hiddenMap map[string]bool
+	revision, err := h.mutateDrawing(auth, func(prior AccountDrawingsDocument, revision int64) (AccountDrawingsDocument, []byte, error) {
+		snap := cloneAccountDocument(&prior)
+		snap.DrawingsHidden[visKey] = hidden
+		snap.DrawingsHidden["*"] = hidden
+		snap.Revision = revision
+		snap.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		payload, err := (drawingMutationFrame{
+			Type:           "drawing_visibility",
+			Symbol:         &sym,
+			Timeframe:      &tf,
+			AccountWide:    true,
+			DrawingsHidden: &hidden,
+			HiddenMap:      snap.DrawingsHidden,
+		}).encode(auth)
+		if err != nil {
+			return AccountDrawingsDocument{}, nil, err
+		}
+		hiddenMap = snap.DrawingsHidden
+		return snap, payload, nil
 	})
-	return rev, hiddenMap
+	if err != nil {
+		return 0, nil, err
+	}
+	return revision, copyHiddenMap(hiddenMap), nil
 }
 
 func parseDrawingJWTClaims(token string) (drawingTokenClaims, error) {
@@ -1204,6 +1808,44 @@ func (c *WebTerminalServer) resolveDrawingAuth(r *http.Request, link *brokerLink
 	}, http.StatusOK, nil
 }
 
+const (
+	drawingAccountUnavailableCode    = "drawing_account_unavailable"
+	drawingAccountUnavailableMessage = "drawing account is temporarily unavailable, retry"
+)
+
+// drawingAccountUnavailableFrame tells one WebSocket subscriber that its snapshot could not be loaded.
+// It is sent for that request only; nothing is cached.
+var drawingAccountUnavailableFrame = encodeDrawingAccountUnavailableFrame()
+
+// encodeDrawingAccountUnavailableFrame builds the frame from the constants above. Field order matches the
+// wire format the UI reads.
+func encodeDrawingAccountUnavailableFrame() []byte {
+	payload, err := json.Marshal(struct {
+		Type      string `json:"type"`
+		Error     string `json:"error"`
+		Code      string `json:"code"`
+		Retryable bool   `json:"retryable"`
+	}{"error", drawingAccountUnavailableMessage, drawingAccountUnavailableCode, true})
+	if err != nil {
+		panic(err)
+	}
+	return payload
+}
+
+// writeDrawingError reports transient load failures with stable HTTP statuses and codes.
+func writeDrawingError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errDrawingAccountUnavailable) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"success":   false,
+			"error":     drawingAccountUnavailableMessage,
+			"code":      drawingAccountUnavailableCode,
+			"retryable": true,
+		})
+		return
+	}
+	writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": err.Error()})
+}
+
 func (c *WebTerminalServer) serveDrawingSyncHTTP(w http.ResponseWriter, r *http.Request, normPath string) {
 	link := c.linkForRequest(r)
 	auth, status, err := c.resolveDrawingAuth(r, link, "")
@@ -1222,15 +1864,20 @@ func (c *WebTerminalServer) serveDrawingSyncHTTP(w http.ResponseWriter, r *http.
 		case http.MethodGet:
 			sym := r.URL.Query().Get("symbol")
 			tf := r.URL.Query().Get("timeframe")
-			rev, _, hidden, hiddenMap := hub.snapshotFor(auth.BrokerID, auth.AccountLogin, sym, tf)
-			writeJSON(w, http.StatusOK, map[string]any{
+			rev, _, hidden, hiddenMap, err := hub.snapshotFor(auth.BrokerID, auth.AccountLogin, sym, tf)
+			if err != nil {
+				writeDrawingError(w, err)
+				return
+			}
+			body := map[string]any{
 				"success":        true,
 				"brokerId":       auth.BrokerID,
 				"accountLogin":   auth.AccountLogin,
 				"revision":       rev,
 				"drawingsHidden": hidden,
 				"hiddenMap":      hiddenMap,
-			})
+			}
+			writeJSON(w, http.StatusOK, body)
 			return
 		case http.MethodPut, http.MethodPost:
 			r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
@@ -1243,7 +1890,11 @@ func (c *WebTerminalServer) serveDrawingSyncHTTP(w http.ResponseWriter, r *http.
 				writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "invalid visibility payload"})
 				return
 			}
-			rev, hiddenMap := hub.setVisibility(auth, req.Symbol, req.Timeframe, req.DrawingsHidden)
+			rev, hiddenMap, verr := hub.setVisibility(auth, req.Symbol, req.Timeframe, req.DrawingsHidden)
+			if verr != nil {
+				writeDrawingError(w, verr)
+				return
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"success":        true,
 				"brokerId":       auth.BrokerID,
@@ -1267,8 +1918,12 @@ func (c *WebTerminalServer) serveDrawingSyncHTTP(w http.ResponseWriter, r *http.
 		case http.MethodGet:
 			sym := r.URL.Query().Get("symbol")
 			tf := r.URL.Query().Get("timeframe")
-			rev, list, hidden, hiddenMap := hub.snapshotFor(auth.BrokerID, auth.AccountLogin, sym, tf)
-			writeJSON(w, http.StatusOK, map[string]any{
+			rev, list, hidden, hiddenMap, err := hub.snapshotFor(auth.BrokerID, auth.AccountLogin, sym, tf)
+			if err != nil {
+				writeDrawingError(w, err)
+				return
+			}
+			body := map[string]any{
 				"success":        true,
 				"brokerId":       auth.BrokerID,
 				"accountLogin":   auth.AccountLogin,
@@ -1276,7 +1931,8 @@ func (c *WebTerminalServer) serveDrawingSyncHTTP(w http.ResponseWriter, r *http.
 				"drawings":       list,
 				"drawingsHidden": hidden,
 				"hiddenMap":      hiddenMap,
-			})
+			}
+			writeJSON(w, http.StatusOK, body)
 			return
 		case http.MethodPost:
 			r.Body = http.MaxBytesReader(w, r.Body, maxDrawingBodyBytes)
@@ -1293,7 +1949,7 @@ func (c *WebTerminalServer) serveDrawingSyncHTTP(w http.ResponseWriter, r *http.
 			}
 			saved, rev, uerr := hub.upsertDrawing(auth, req.ID, req.Type, req.Symbol, req.Timeframe, req.Properties)
 			if uerr != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": uerr.Error()})
+				writeDrawingError(w, uerr)
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -1307,7 +1963,11 @@ func (c *WebTerminalServer) serveDrawingSyncHTTP(w http.ResponseWriter, r *http.
 		case http.MethodDelete:
 			sym := r.URL.Query().Get("symbol")
 			tf := r.URL.Query().Get("timeframe")
-			deleted, rev := hub.clearDrawings(auth, sym, tf)
+			deleted, rev, cerr := hub.clearDrawings(auth, sym, tf)
+			if cerr != nil {
+				writeDrawingError(w, cerr)
+				return
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"success":      true,
 				"deletedCount": deleted,
@@ -1340,7 +2000,7 @@ func (c *WebTerminalServer) serveDrawingSyncHTTP(w http.ResponseWriter, r *http.
 		}
 		saved, rev, uerr := hub.upsertDrawing(auth, rawID, req.Type, req.Symbol, req.Timeframe, req.Properties)
 		if uerr != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": uerr.Error()})
+			writeDrawingError(w, uerr)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -1352,7 +2012,11 @@ func (c *WebTerminalServer) serveDrawingSyncHTTP(w http.ResponseWriter, r *http.
 		})
 		return
 	case http.MethodDelete:
-		deleted, rev := hub.deleteDrawing(auth, rawID)
+		deleted, rev, derr := hub.deleteDrawing(auth, rawID)
+		if derr != nil {
+			writeDrawingError(w, derr)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success":  true,
 			"deleted":  deleted,
@@ -1415,27 +2079,22 @@ func (c *WebTerminalServer) serveDrawingSyncWS(w http.ResponseWriter, r *http.Re
 
 	hub := c.ensureDrawingHub()
 	sub := newDrawingWSSub(auth.AccountKey, auth.ClientID)
+	// Gate deliveries before registering: the subscriber is registered before its snapshot so no broadcast
+	// is missed between the two, and the gate keeps those broadcasts back until the snapshot is queued.
+	sub.awaitingSnapshot.Store(true)
 	hub.registerSub(sub)
 	defer hub.unregisterSub(sub)
 
-	sendSnapshot := func() {
-		rev, list, _, hiddenMap := hub.snapshotFor(auth.BrokerID, auth.AccountLogin, "", "")
-		payload, merr := json.Marshal(map[string]any{
-			"type":         "drawing_snapshot",
-			"brokerId":     auth.BrokerID,
-			"accountLogin": auth.AccountLogin,
-			"revision":     rev,
-			"drawings":     list,
-			"hiddenMap":    hiddenMap,
-		})
-		if merr != nil {
-			return
-		}
-		sub.enqueue(payload)
+	// Enqueue immediate full snapshot so newly joined devices hydrate instantaneously. If the account cannot
+	// be loaded, this socket has no base and must not receive deltas: send the error best-effort, then close
+	// with "try again later". The UI reconnects with backoff.
+	if err := hub.enqueueSnapshot(sub, auth.BrokerID, auth.AccountLogin); err != nil {
+		closeDeadline := time.Now().Add(hub.effectiveWSWriteWait())
+		_ = conn.SetWriteDeadline(closeDeadline)
+		_ = conn.WriteMessage(websocket.TextMessage, drawingAccountUnavailableFrame)
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, ""), closeDeadline)
+		return
 	}
-
-	// Enqueue immediate full snapshot so newly joined devices hydrate instantaneously.
-	sendSnapshot()
 
 	writeWait := hub.effectiveWSWriteWait()
 
@@ -1509,7 +2168,9 @@ func (c *WebTerminalServer) serveDrawingSyncWS(w http.ResponseWriter, r *http.Re
 				sub.enqueue(pongBytes)
 			}
 		case "sync", "snapshot":
-			sendSnapshot()
+			if err := hub.enqueueSnapshot(sub, auth.BrokerID, auth.AccountLogin); err != nil {
+				sub.enqueue(drawingAccountUnavailableFrame)
+			}
 		}
 	}
 

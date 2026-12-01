@@ -390,27 +390,9 @@
           document.head.appendChild(connectHint);
         });
       } catch (_) { /* Connection warmup must never delay the terminal. */ }
-      if (!initialTerminal && !ssoPending) {
-        // Desktop selection has not been verified yet: preload only shared
-        // artwork, never images inferred from stored broker names or hostnames.
-        var desktopHeroPath = './login/trading-desk-hero.webp';
-        var mobileHeroPath = './login/trading-desk-hero-mobile.webp';
-        var heroPreload = document.createElement('link');
-        heroPreload.rel = 'preload';
-        heroPreload.as = 'image';
-        heroPreload.href = desktopHeroPath;
-        heroPreload.media = '(min-width: 761px)';
-        heroPreload.setAttribute('fetchpriority', 'high');
-        document.head.appendChild(heroPreload);
-
-        var mobileHeroPreload = document.createElement('link');
-        mobileHeroPreload.rel = 'preload';
-        mobileHeroPreload.as = 'image';
-        mobileHeroPreload.href = mobileHeroPath;
-        mobileHeroPreload.media = '(max-width: 760px)';
-        mobileHeroPreload.setAttribute('fetchpriority', 'high');
-        document.head.appendChild(mobileHeroPreload);
-      }
+      // AppShell opens the guest terminal workspace directly in both web and
+      // desktop modes (WelcomeTerminal is only shown for explicit SSO handoff),
+      // so do not preload unused login hero artwork on initial page load.
       performance.mark('rtx-instant-shell-selected');
     })();
   </script>

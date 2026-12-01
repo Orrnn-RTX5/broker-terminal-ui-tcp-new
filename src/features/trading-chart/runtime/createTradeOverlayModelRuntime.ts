@@ -85,17 +85,53 @@ export const createTradeOverlayModelRuntime = ({
       });
     };
 
+    const parseMt5UtcSeconds = (value: string): number | null => {
+      const match = value.trim().match(/^(\d{4})\.(\d{1,2})\.(\d{1,2})(?:[ T](\d{1,2})(?::(\d{1,2})(?::(\d{1,2}))?)?)?$/);
+      if (!match) return null;
+
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      const day = Number(match[3]);
+      const hour = Number(match[4] ?? 0);
+      const minute = Number(match[5] ?? 0);
+      const second = Number(match[6] ?? 0);
+
+      if (
+        !Number.isInteger(year)
+        || !Number.isInteger(month)
+        || !Number.isInteger(day)
+        || month < 1
+        || month > 12
+        || day < 1
+        || day > 31
+        || hour < 0
+        || hour > 23
+        || minute < 0
+        || minute > 59
+        || second < 0
+        || second > 59
+      ) {
+        return null;
+      }
+
+      const timestampMs = Date.UTC(year, month - 1, day, hour, minute, second);
+      return Number.isNaN(timestampMs) ? null : Math.floor(timestampMs / 1000);
+    };
+
     const normalizeUnixSeconds = (value: unknown): number | null => {
       if (value == null || value === '') return null;
       if (typeof value === 'number' && Number.isFinite(value)) {
         return value > 1_000_000_000_000 ? Math.floor(value / 1000) : Math.floor(value);
       }
       if (typeof value === 'string') {
-        const numeric = Number(value);
-        if (Number.isFinite(numeric) && value.trim() !== '') {
+        const trimmed = value.trim();
+        const numeric = Number(trimmed);
+        if (Number.isFinite(numeric) && trimmed !== '') {
           return numeric > 1_000_000_000_000 ? Math.floor(numeric / 1000) : Math.floor(numeric);
         }
-        const parsed = new Date(value).getTime();
+        const mt5Seconds = parseMt5UtcSeconds(trimmed);
+        if (mt5Seconds != null) return mt5Seconds;
+        const parsed = new Date(trimmed).getTime();
         return Number.isNaN(parsed) ? null : Math.floor(parsed / 1000);
       }
       return null;
@@ -133,6 +169,20 @@ export const createTradeOverlayModelRuntime = ({
       return null;
     };
 
+    const getLoadedCandleBounds = (): { firstCandleTime: number | null; lastCandleTime: number | null } => {
+      const candles = candlesRef.current;
+      const liveTime = currentCandleRef.current?.time ?? null;
+      const firstHistorical = candles[0]?.time ?? null;
+      const lastHistorical = candles[candles.length - 1]?.time ?? null;
+      const firstCandleTime = firstHistorical != null && liveTime != null
+        ? Math.min(firstHistorical, liveTime)
+        : (firstHistorical ?? liveTime);
+      const lastCandleTime = lastHistorical != null && liveTime != null
+        ? Math.max(lastHistorical, liveTime)
+        : (lastHistorical ?? liveTime);
+      return { firstCandleTime, lastCandleTime };
+    };
+
     const mapTradeTimestampToChartTime = (rawTimestamp: unknown): number | null => {
       const normalizedTimestamp = normalizeUnixSeconds(rawTimestamp);
       if (normalizedTimestamp == null) return null;
@@ -141,52 +191,64 @@ export const createTradeOverlayModelRuntime = ({
       const timeframeSeconds = getTimeframeSeconds(activeTf as AggTimeframe);
       if (!Number.isFinite(timeframeSeconds) || timeframeSeconds <= 0) return normalizedTimestamp;
 
-      if (candlesRef.current.length === 0 && !currentCandleRef.current) {
-        return alignTimeframeBoundarySeconds(normalizedTimestamp, activeTf as AggTimeframe, timeframeSeconds);
+      const alignedPrimary = alignTimeframeBoundarySeconds(
+        normalizedTimestamp,
+        activeTf as AggTimeframe,
+        timeframeSeconds,
+        brokerTimeOffsetSec,
+      );
+
+      const { firstCandleTime, lastCandleTime } = getLoadedCandleBounds();
+      if (firstCandleTime == null || lastCandleTime == null) {
+        return alignedPrimary;
       }
 
-      const candidates = new Set<number>();
-      const addCandidate = (value: number | null) => {
-        if (value == null || !Number.isFinite(value)) return;
-        candidates.add(alignTimeframeBoundarySeconds(value, activeTf as AggTimeframe, timeframeSeconds));
-      };
+      // 1. Exact candle match on the canonical UTC / broker-boundary basis.
+      const exactMatch = getNearestCandleByTime(alignedPrimary, 0);
+      if (exactMatch) return exactMatch.time;
 
-      addCandidate(normalizedTimestamp);
+      // 2. If the broker sent a broker-local shifted timestamp (ahead/behind UTC by
+      // brokerTimeOffsetSec), check the de-shifted timestamp ONLY when the primary
+      // timestamp falls outside the loaded window in that offset direction.
       if (brokerTimeOffsetSec !== 0) {
-        addCandidate(normalizedTimestamp - brokerTimeOffsetSec);
-        addCandidate(normalizedTimestamp + brokerTimeOffsetSec);
-      }
-
-      let bestTime: number | null = null;
-      let bestDistance = Number.POSITIVE_INFINITY;
-
-      for (const candidate of candidates) {
-        const nearest = getNearestCandleByTime(candidate, timeframeSeconds);
-        if (!nearest) continue;
-        const distance = Math.abs(nearest.time - candidate);
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          bestTime = nearest.time;
-        }
-      }
-
-      if (bestTime != null) return bestTime;
-
-      const firstCandleTime = candlesRef.current[0]?.time ?? currentCandleRef.current?.time ?? null;
-      if (firstCandleTime != null) {
-        for (const candidate of candidates) {
-          if (candidate < firstCandleTime) continue;
-          const nearest = getNearestCandleByTime(candidate);
-          if (!nearest) continue;
-          const distance = Math.abs(nearest.time - candidate);
-          if (distance < bestDistance) {
-            bestDistance = distance;
-            bestTime = nearest.time;
+        const outsideInOffsetDirection = brokerTimeOffsetSec > 0
+          ? alignedPrimary > lastCandleTime
+          : alignedPrimary < firstCandleTime;
+        if (outsideInOffsetDirection) {
+          const shiftedCandidate = alignTimeframeBoundarySeconds(
+            normalizedTimestamp - brokerTimeOffsetSec,
+            activeTf as AggTimeframe,
+            timeframeSeconds,
+            brokerTimeOffsetSec,
+          );
+          const exactShifted = getNearestCandleByTime(shiftedCandidate, 0);
+          if (exactShifted) return exactShifted.time;
+          if (shiftedCandidate >= firstCandleTime && shiftedCandidate <= lastCandleTime) {
+            const interiorShifted = getNearestCandleByTime(shiftedCandidate);
+            if (interiorShifted) return interiorShifted.time;
           }
         }
       }
 
-      return bestTime ?? alignTimeframeBoundarySeconds(normalizedTimestamp, activeTf as AggTimeframe, timeframeSeconds);
+      // 3. Strictly inside the loaded candle window (interior missing-tick gap):
+      // snap to the nearest loaded bar inside the window.
+      if (alignedPrimary >= firstCandleTime && alignedPrimary <= lastCandleTime) {
+        const nearestInterior = getNearestCandleByTime(alignedPrimary);
+        if (nearestInterior) return nearestInterior.time;
+      }
+
+      // 4. Right at the forming-candle rollover edge (<= 1 timeframe bar ahead of
+      // the newest loaded candle before the new bar's first tick arrives): align
+      // provisionally to the newest bar; the renderer leaves this unfrozen so it
+      // moves onto the exact bar as soon as that bar opens.
+      if (alignedPrimary > lastCandleTime && alignedPrimary <= lastCandleTime + timeframeSeconds) {
+        return lastCandleTime;
+      }
+
+      // 5. Outside the loaded candle window (for example a position opened days
+      // before the loaded M1 range): preserve the true aligned timestamp rather
+      // than snapping it onto an unrelated candle.
+      return alignedPrimary;
     };
 
     const getEntryColor = (side: TradeSide) => side === 'BUY' ? TRADE_BUY_COLOR : TRADE_SELL_COLOR;
@@ -235,14 +297,18 @@ export const createTradeOverlayModelRuntime = ({
 
       const activeTf = prevTimeframeRef.current || timeframe;
       const timeframeSeconds = getTimeframeSeconds(activeTf as AggTimeframe);
-      const firstCandleTime = candlesRef.current[0]?.time ?? currentCandleRef.current?.time ?? null;
-      const maxDistance = firstCandleTime != null && numericTime >= firstCandleTime
-        ? undefined
-        : (Number.isFinite(timeframeSeconds) && timeframeSeconds > 0 ? timeframeSeconds : undefined);
-      return Boolean(getNearestCandleByTime(numericTime, maxDistance));
+      const { firstCandleTime, lastCandleTime } = getLoadedCandleBounds();
+      if (firstCandleTime == null || lastCandleTime == null) return false;
+      if (numericTime < firstCandleTime) return false;
+      if (numericTime > lastCandleTime) {
+        if (!Number.isFinite(timeframeSeconds) || timeframeSeconds <= 0) return false;
+        if (numericTime >= lastCandleTime + timeframeSeconds) return false;
+        return Boolean(getNearestCandleByTime(numericTime, timeframeSeconds - 1));
+      }
+      return Boolean(getNearestCandleByTime(numericTime));
     };
     const resolveClosedEntryTime = (trade: ActiveTradeSnapshot): number => {
-      if (canResolveOverlayTime(trade.entryTime)) return trade.entryTime;
+      if (trade.entryTime > 0) return trade.entryTime;
 
       const storedMarkerTime = getStoredActiveMarkerTime(trade.key);
       if (storedMarkerTime != null && canResolveOverlayTime(storedMarkerTime)) {
@@ -266,11 +332,14 @@ export const createTradeOverlayModelRuntime = ({
       const normalizedTime = normalizeUnixSeconds(rawTime);
       if (normalizedTime != null && canResolveOverlayTime(normalizedTime)) return normalizedTime;
 
+      if (mappedTime != null && mappedTime > 0) return mappedTime;
+      if (normalizedTime != null && normalizedTime > 0) return normalizedTime;
+
       if (fallbackTime != null && Number.isFinite(fallbackTime) && fallbackTime > 0) {
         return fallbackTime;
       }
 
-      return mappedTime ?? normalizedTime ?? 0;
+      return 0;
     };
     const buildImmediateClosedTrade = (
       trade: ActiveTradeSnapshot,
@@ -307,8 +376,7 @@ export const createTradeOverlayModelRuntime = ({
         ? existingTrade.entryTime
         : null;
       const entryFallbackTime = existingEntryTime
-        ?? (capturedTrade ? resolveClosedEntryTime(capturedTrade) : null)
-        ?? getLiveTrailTime();
+        ?? (capturedTrade ? resolveClosedEntryTime(capturedTrade) : null);
       const entryTime = existingEntryTime
         ?? resolveCloseSnapshotOverlayTime(snapshot.entryTime, entryFallbackTime);
       const existingExitTime = existingTrade?.exitTime != null && canResolveOverlayTime(existingTrade.exitTime)
@@ -333,9 +401,8 @@ export const createTradeOverlayModelRuntime = ({
       });
     };
     const mapStoredClosedTradeToChart = (trade: ClosedTradeSnapshot): ClosedTradeSnapshot | null => {
-      const liveTrailTime = getLiveTrailTime();
-      const entryFallback = canResolveOverlayTime(trade.entryTime) ? trade.entryTime : liveTrailTime ?? trade.entryTime;
-      const exitFallback = canResolveOverlayTime(trade.exitTime) ? trade.exitTime : liveTrailTime ?? trade.exitTime;
+      const entryFallback = trade.entryTime > 0 ? trade.entryTime : getLiveTrailTime() ?? trade.entryTime;
+      const exitFallback = trade.exitTime > 0 ? trade.exitTime : getLiveTrailTime() ?? trade.exitTime;
       return buildOptimisticClosedTradeSnapshot({
         key: trade.key,
         symbol: trade.symbol,

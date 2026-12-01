@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { normalizePositions } from './positionRuntime';
+import { useAppStore } from '../../store/useAppStore';
+import { buildTradeOverlayCloseSnapshots, normalizePositions } from './positionRuntime';
 
 describe('normalizePositions', () => {
   it('normalizes broker aliases without inventing a ticket', () => {
@@ -91,5 +92,60 @@ describe('normalizePositions', () => {
     expect(position.used_margin).toBe(39.01);
     expect(position.margin_available).toBe(true);
     expect(position.hasBackendMargin).toBe(true);
+  });
+
+  it('prioritizes position_ticket/position_id over order ticket when normalizing fill records', () => {
+    const [position] = normalizePositions([{
+      ticket: 90001,
+      order_ticket: 90001,
+      position_ticket: 26018427,
+      symbol: 'ETHUSD',
+      side: 'sell',
+      volume: 0.01,
+      price_open: 1650.76,
+      time_create: '2026-11-28T07:25:26.000Z',
+      chartEntryTime: '2026-11-30T17:07:05.000Z',
+    }]);
+
+    expect(position.id).toBe(26018427);
+    expect(position.openPrice).toBe(1650.76);
+    expect(position.openTime).toBe('2026-11-28T07:25:26.000Z');
+    expect(position.chartEntryTime).toBe('2026-11-30T17:07:05.000Z');
+  });
+
+  it('builds close snapshots from authoritative broker openPrice/openTime rather than pre-fill click metadata', () => {
+    const prevTicks = useAppStore.getState().ticks;
+    useAppStore.setState({
+      ticks: {
+        ETHUSD: { symbol: 'ETHUSD', bid: 1641.02, ask: 1643.02, timestamp: Date.now() },
+      } as never,
+    });
+    try {
+      const [position] = normalizePositions([{
+        position_ticket: 26018427,
+        symbol: 'ETHUSD',
+        side: 'sell',
+        volume: 0.01,
+        price_open: 1650.76,
+        price_current: 1643.02,
+        profit: 0.08,
+        time_create: '2026-11-28T07:25:26.000Z',
+        chartEntryPrice: 1649.5,
+        chartEntryTime: '2026-11-30T17:07:05.000Z',
+      }]);
+
+      const snapshots = buildTradeOverlayCloseSnapshots([position]);
+      expect(snapshots).toHaveLength(1);
+      expect(snapshots[0]).toMatchObject({
+        ticketId: 26018427,
+        symbol: 'ETHUSD',
+        side: 'SELL',
+        entryPrice: 1650.76,
+        entryTime: '2026-11-28T07:25:26.000Z',
+        exitPrice: 1643.02,
+      });
+    } finally {
+      useAppStore.setState({ ticks: prevTicks });
+    }
   });
 });

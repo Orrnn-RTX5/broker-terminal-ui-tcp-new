@@ -33,7 +33,7 @@ describe('AccountPanel margin values', () => {
     }, null, { now, login: 1001 });
     useAppStore.setState({ accountId: '1001', account });
 
-    render(<AccountPanel onClose={() => undefined} />);
+    render(<AccountPanel onClose={() => undefined} wsConnection={null} />);
     await waitFor(() => expect(gateway.getAccount).toHaveBeenCalled());
 
     expect(rowFor('Margin')).toContain('\u2014');
@@ -53,7 +53,7 @@ describe('AccountPanel margin values', () => {
     }, null, { now, login: 1001 });
     useAppStore.setState({ accountId: '1001', account });
 
-    render(<AccountPanel onClose={() => undefined} />);
+    render(<AccountPanel onClose={() => undefined} wsConnection={null} />);
     await waitFor(() => expect(gateway.getAccount).toHaveBeenCalled());
 
     expect(rowFor('Margin')).toContain('110.00');

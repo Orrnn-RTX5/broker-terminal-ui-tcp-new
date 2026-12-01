@@ -449,6 +449,32 @@ export const useTradingChartTradeRuntime = ({
       clipLayer.style.bottom = `${Math.max(0, chartHeight - plotHeight)}px`;
     }
     const snapCssPixel = (value: number): number => Math.round(value);
+    const getLoadedCandleBounds = (): { firstCandleTime: number | null; lastCandleTime: number | null } => {
+      const candles = candlesRef.current;
+      const liveTime = currentCandleRef.current?.time ?? null;
+      const firstHistorical = candles[0]?.time ?? null;
+      const lastHistorical = candles[candles.length - 1]?.time ?? null;
+      const firstCandleTime = firstHistorical != null && liveTime != null
+        ? Math.min(firstHistorical, liveTime)
+        : (firstHistorical ?? liveTime);
+      const lastCandleTime = lastHistorical != null && liveTime != null
+        ? Math.max(lastHistorical, liveTime)
+        : (lastHistorical ?? liveTime);
+      return { firstCandleTime, lastCandleTime };
+    };
+    const resolveNearestLoadedCandleInBounds = (numericTime: number): Candle | null => {
+      const activeTf = prevTimeframeRef.current || timeframe;
+      const timeframeSeconds = getTimeframeSeconds(activeTf as AggTimeframe);
+      const { firstCandleTime, lastCandleTime } = getLoadedCandleBounds();
+      if (firstCandleTime == null || lastCandleTime == null) return null;
+      if (numericTime < firstCandleTime) return null;
+      if (numericTime > lastCandleTime) {
+        if (!Number.isFinite(timeframeSeconds) || timeframeSeconds <= 0) return null;
+        if (numericTime >= lastCandleTime + timeframeSeconds) return null;
+        return getNearestCandleByTime(numericTime, timeframeSeconds - 1);
+      }
+      return getNearestCandleByTime(numericTime);
+    };
     const resolveTimeCoordinate = (time: unknown): number | null => {
       const numericTime = Number(time);
       if (!Number.isFinite(numericTime) || numericTime <= 0) return null;
@@ -456,13 +482,7 @@ export const useTradingChartTradeRuntime = ({
       const directCoordinate = chart.timeScale().timeToCoordinate(numericTime as Time);
       if (directCoordinate != null) return directCoordinate;
 
-      const activeTf = prevTimeframeRef.current || timeframe;
-      const timeframeSeconds = getTimeframeSeconds(activeTf as AggTimeframe);
-      const firstCandleTime = candlesRef.current[0]?.time ?? currentCandleRef.current?.time ?? null;
-      const maxDistance = firstCandleTime != null && numericTime >= firstCandleTime
-        ? undefined
-        : (Number.isFinite(timeframeSeconds) && timeframeSeconds > 0 ? timeframeSeconds : undefined);
-      const nearest = getNearestCandleByTime(numericTime, maxDistance);
+      const nearest = resolveNearestLoadedCandleInBounds(numericTime);
       if (!nearest?.time) return null;
 
       return chart.timeScale().timeToCoordinate(nearest.time as Time);
@@ -489,13 +509,7 @@ export const useTradingChartTradeRuntime = ({
         }
       }
       if (!tradeMarkerCandles.has(markerTime)) {
-        const activeTf = prevTimeframeRef.current || timeframe;
-        const timeframeSeconds = getTimeframeSeconds(activeTf as AggTimeframe);
-        const firstCandleTime = candlesRef.current[0]?.time ?? currentCandleRef.current?.time ?? null;
-        const maxDistance = firstCandleTime != null && markerTime >= firstCandleTime
-          ? undefined
-          : (Number.isFinite(timeframeSeconds) && timeframeSeconds > 0 ? timeframeSeconds : undefined);
-        const fallbackTime = getNearestCandleByTime(markerTime, maxDistance)?.time;
+        const fallbackTime = resolveNearestLoadedCandleInBounds(markerTime)?.time;
         if (fallbackTime != null) {
           markerTime = fallbackTime;
         }
@@ -826,8 +840,18 @@ export const useTradingChartTradeRuntime = ({
           const anchoredPrice = node.kind === 'marker' ? resolveTradeMarkerAnchorPrice(node) : node.price;
           const y = series.priceToCoordinate(anchoredPrice);
           if (x == null || y == null) {
-            // Keep last placement through transient coordinate gaps.
-            if (!el.style.top) el.style.display = 'none';
+            // Keep last placement only during transient coordinate gaps (when the
+            // scale cannot project loaded candles yet). If loaded candles project
+            // normally and this marker's timestamp is outside the candle window,
+            // hide it so an off-window arrow never lingers at a stale coordinate.
+            const refCandleTime = currentCandleRef.current?.time
+              ?? candlesRef.current[candlesRef.current.length - 1]?.time
+              ?? null;
+            const hasLiveTimeScale = refCandleTime != null
+              && chart.timeScale().timeToCoordinate(refCandleTime as Time) != null;
+            if (!el.style.top || (x == null && hasLiveTimeScale)) {
+              put(el, node, 'display', 'none');
+            }
             continue;
           }
           if (layoutCache) {

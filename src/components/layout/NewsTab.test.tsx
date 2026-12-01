@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fetchMock = vi.hoisted(() => vi.fn());
@@ -200,5 +200,36 @@ describe('NewsTab', () => {
         expect(screen.getAllByRole('row')[2]).toHaveAttribute('aria-selected', 'true');
         expect(screen.getAllByRole('row')[1]).toHaveAttribute('aria-selected', 'false');
         expect(screen.getByTestId('news-article-body')).toBeInTheDocument();
+    });
+
+    it('filters by History-style All / Unread / Important subtabs and toggles back to All', async () => {
+        fetchMock.mockResolvedValue([
+            mk({ id: 1, title: 'ReadNormal', priority: 0, publishedAt: 3000 }),
+            mk({ id: 2, title: 'UnreadImportant', priority: 2, publishedAt: 2000 }),
+            mk({ id: 3, title: 'UnreadNormal', priority: 0, publishedAt: 1000 }),
+        ]);
+        render(<NewsTab />);
+        await flush();
+
+        // Mark first item read
+        fireEvent.click(screen.getByText('ReadNormal'));
+        const table = screen.getByRole('table');
+        const unreadTab = screen.getByRole('tab', { name: 'Unread' });
+        fireEvent.click(unreadTab);
+        expect(unreadTab).toHaveAttribute('aria-selected', 'true');
+        expect(within(table).queryByText('ReadNormal')).toBeNull();
+        expect(within(table).getByText('UnreadImportant')).toBeInTheDocument();
+        expect(within(table).getByText('UnreadNormal')).toBeInTheDocument();
+
+        const importantTab = screen.getByRole('tab', { name: 'Important' });
+        fireEvent.click(importantTab);
+        expect(importantTab).toHaveAttribute('aria-selected', 'true');
+        expect(within(table).getByText('UnreadImportant')).toBeInTheDocument();
+        expect(within(table).queryByText('UnreadNormal')).toBeNull();
+
+        // Clicking active subtab toggles back to All (matching History)
+        fireEvent.click(importantTab);
+        expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
+        expect(within(table).getByText('ReadNormal')).toBeInTheDocument();
     });
 });

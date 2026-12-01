@@ -889,7 +889,7 @@ const mapFilledOrderToPosition = (
 ): endpoints.Position => {
   const fill = response.data as Record<string, unknown>;
   const ticket = toFiniteNumber(
-    fill.position_ticket ?? fill.ticket ?? fill.order_ticket,
+    fill.position_ticket ?? fill.position_id ?? fill.ticket ?? fill.order_ticket ?? fill.id,
     0,
   );
   const volume = toFiniteNumber(fill.volume ?? fill.quantity, fallback.volume);
@@ -1016,7 +1016,7 @@ type NormalizedGatewayOrder = LooseRecord & {
 type ExportRow = Record<string, unknown>;
 
 const normalizeGatewayPositionForApp = (raw: LooseRecord, index = 0): NormalizedGatewayPosition => {
-  const ticket = toFiniteNumber(raw?.ticket ?? raw?.id, index + 1);
+  const ticket = toFiniteNumber(raw?.position_ticket ?? raw?.position_id ?? raw?.ticket ?? raw?.id, index + 1);
   const openPrice = toFiniteNumber(raw?.price_open ?? raw?.open_price ?? raw?.openPrice ?? raw?.price, 0);
   const backendCurrentPrice = readBackendNumber(raw?.price_current ?? raw?.current_price ?? raw?.currentPrice);
   const backendProfit = readBackendNumber(raw?.profit ?? raw?.unrealized_pl ?? raw?.unrealized_pnl ?? raw?.unrealizedPnL);
