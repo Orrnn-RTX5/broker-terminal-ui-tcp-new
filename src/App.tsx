@@ -114,7 +114,7 @@ import {
   getStoredTokenExpiryMs,
   hasTokenExpiryElapsed,
 } from './app/session/authSessionStorage';
-import { parsePositiveLogin as parsePositiveInt } from './app/session/sessionIdentity';
+import { parsePositiveLogin as parsePositiveInt, readStoredActiveAccountLogin } from './app/session/sessionIdentity';
 import { useAppSessionLifecycle } from './app/session/useAppSessionLifecycle';
 import {
   type OptimisticCloseReconcileOptions,
@@ -279,7 +279,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
   const [isAutoAuthenticating, setIsAutoAuthenticating] = useState(() => {
     if (isAuthenticated) return false;
     const state = useAppStore.getState();
-    const targetLogin = state.accountId
+    const targetLogin = readStoredActiveAccountLogin() || state.accountId
       || localStorage.getItem('rtx_saved_username')
       || localStorage.getItem('rtx_last_login');
     const token = localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token');
@@ -925,7 +925,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     setRestoredLayoutAccountId(accountId);
   }, [isAuthenticated, accountId]);
 
-  // Broker config warmup â€” operating values come from the broker's own
+  // Broker config warmup — operating values come from the broker's own
   // /api/v2/broker/config document (white-label: no per-broker literals in
   // code). The shared warmup primes that document on startup through the
   // neutral-fallback normalization; each consumer holds its own normalized
@@ -1216,8 +1216,8 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
   // once up front and then run this sequentially per ticket; each call sends
   // its own Idempotency-Key (see tradingApi.cancelOrder) and throws on
   // failure so the caller can surface the error instead of swallowing it.
-  // Rows are only replaced from the backend refresh below â€” never removed
-  // optimistically â€” so they stay until the backend confirms the cancel.
+  // Rows are only replaced from the backend refresh below — never removed
+  // optimistically — so they stay until the backend confirms the cancel.
   const cancelPendingOrderWithoutConfirm = async (orderId: string) => {
     const intentAtMs = captureTradeOrderIntent();
     const loginId = getLiveTradingLogin();
@@ -1270,7 +1270,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
   // sequentially WITHOUT per-item confirms. Failures are surfaced in the
   // feedback toast and rethrown (never swallowed); rows are refreshed from
   // the backend afterwards so they reflect backend truth. Partial failures
-  // continue through every ticket and report done X/Y Â· failed Z (SUI-T5).
+  // continue through every ticket and report done X/Y · failed Z (SUI-T5).
   const handleCancelPendingBulkOrders = async (orderIds: Array<string | number>) => {
     const tickets = orderIds.map((ticket) => String(ticket)).filter((ticket) => ticket.length > 0);
     if (tickets.length === 0) return;
@@ -1314,7 +1314,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
       .find((candidate) => candidate.id === id)
       ?? positions.find((candidate) => candidate.id === id);
     // Intentional no-op (SUI-T6): an already-gone or ineligible row has
-    // nothing to send â€” no toast, since there was no failure to report.
+    // nothing to send — no toast, since there was no failure to report.
     if (!position || !getAllowedSymbol(position.symbol)) return;
 
     try {
@@ -1408,7 +1408,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
       // row menu, DOM) funnels through this handler, so the shared
       // BulkCloseConfirmDialog runs here before any order is sent.
       // Dismissal, dialog cancellation, or a broker/account session change
-      // aborts with zero side effects â€” no orders, no store mutations.
+      // aborts with zero side effects — no orders, no store mutations.
       const bulkPreviewPositions = localCandidates.map((position) => ({
         id: position.id,
         symbol: position.symbol,
@@ -1635,7 +1635,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
 
 
   // NOTE: positions are now written directly to useAppStore in the polling above.
-  // No sync useEffect needed â€” removed to prevent double-write cascade.
+  // No sync useEffect needed — removed to prevent double-write cascade.
 
 
   // PERFORMANCE FIX: Removed tick buffer for immediate updates (MT5 parity - <5ms latency)

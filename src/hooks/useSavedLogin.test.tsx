@@ -177,6 +177,48 @@ it('ignores a vault result belonging to a different non-empty login', async () =
   expect(result.current.password).toBe('');
 });
 
+it('keeps an SSO operation current through autofill and cancels it when the broker scope changes', async () => {
+  const response = pending();
+  vi.mocked(loadSavedLogin).mockReturnValueOnce(response.promise);
+  const { result, rerender } = renderHook(({ broker }) => useSavedLogin(true, '', broker), { initialProps: { broker: scope } });
+  await waitFor(() => expect(loadSavedLogin).toHaveBeenCalledOnce());
+  const guard = result.current.captureCredentialGuard(false);
+
+  try {
+    await act(async () => response.resolve({ login: '54321', password: 'fixture-password' }));
+    expect(result.current.login).toBe('54321');
+    expect(guard.signal.aborted).toBe(false);
+    expect(guard.isCurrent()).toBe(true);
+
+    rerender({ broker: { ...scope, serverUrl: 'https://other.test' } });
+    expect(guard.signal.aborted).toBe(true);
+    expect(guard.isCurrent()).toBe(false);
+  } finally {
+    guard.dispose();
+  }
+});
+
+it('skips vault prefill when restoreSavedCredentials is false and restores once enabled', async () => {
+  vi.mocked(loadSavedLogin).mockResolvedValue({ login: '12345', password: 'fixture-password' });
+  const { result, rerender } = renderHook(
+    ({ initialLogin, restoreSavedCredentials }) => useSavedLogin(true, initialLogin, scope, { restoreSavedCredentials }),
+    { initialProps: { initialLogin: '', restoreSavedCredentials: false } },
+  );
+
+  await waitFor(() => expect(result.current.restoring).toBe(false));
+  expect(loadSavedLogin).not.toHaveBeenCalled();
+  expect(result.current.login).toBe('');
+  expect(result.current.password).toBe('');
+  const guard = result.current.captureCredentialGuard(false);
+  expect(guard.isCurrent()).toBe(true);
+  guard.dispose();
+
+  rerender({ initialLogin: '12345', restoreSavedCredentials: true });
+  await waitFor(() => expect(result.current.password).toBe('fixture-password'));
+  expect(result.current.login).toBe('12345');
+  expect(loadSavedLogin).toHaveBeenCalledOnce();
+});
+
 it.each([true, false])('clears autofill on a vault event and aborts only when the operation uses the saved password (%s)', async (usesPassword) => {
   vi.mocked(loadSavedLogin).mockResolvedValue({ login: '12345', password: 'fixture-password' });
   const { result } = renderHook(() => useSavedLogin(true, '12345', scope));

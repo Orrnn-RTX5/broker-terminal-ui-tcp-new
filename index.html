@@ -11,12 +11,16 @@
     (function takeWebTerminalSsoFragment() {
       var match = /(?:^#|&)token=([^&]*)/.exec(window.location.hash || '');
       if (!match) return;
+      var cleanPath = window.location.pathname + window.location.search;
+      try {
+        window.history.replaceState(window.history.state, '', cleanPath);
+      } catch (error) {
+        try { window.location.replace(window.location.origin + cleanPath); } catch (navigationError) { /* Discard the link. */ }
+        return;
+      }
       var value = match[1];
       try { value = decodeURIComponent(value); } catch (error) { value = ''; }
       window.__RTX_WEB_TERMINAL_SSO_TOKEN__ = value;
-      try {
-        window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
-      } catch (error) { /* Keep going: the value is already parked. */ }
     })();
   </script>
   <link rel="icon" type="image/png" href="/favicon.png" />
@@ -304,6 +308,10 @@
           && /^(localhost|127\.0\.0\.1|\[?::1\]?)$|\.localhost$/i.test(window.location.hostname || '')
           && /^(desktop|electron|direct)$/.test(runtimeTarget))
       );
+      var ssoPending = '__RTX_WEB_TERMINAL_SSO_TOKEN__' in window
+        && ((!desktopRuntime && !window.rtx5Electron)
+          || (window.rtx5Electron && window.rtx5Electron.platform === 'web-tcp'));
+      if (ssoPending) root.setAttribute('data-rtx-sso-pending', '');
       var initialTerminal = sessionCandidate || !desktopRuntime;
       root.setAttribute('data-rtx-initial-view', initialTerminal ? 'terminal' : 'login');
 
@@ -382,7 +390,7 @@
           document.head.appendChild(connectHint);
         });
       } catch (_) { /* Connection warmup must never delay the terminal. */ }
-      if (!initialTerminal) {
+      if (!initialTerminal && !ssoPending) {
         // Desktop selection has not been verified yet: preload only shared
         // artwork, never images inferred from stored broker names or hostnames.
         var desktopHeroPath = './login/trading-desk-hero.webp';
@@ -418,7 +426,7 @@
     .rtx-terminal-loading__icon-wing { fill: #e2e8f0; }
     .rtx-terminal-loading__icon-five { fill: #7cc623; }
     .rtx-terminal-loading[role="status"] .rtx-terminal-loading__brand,
-    .rtx-terminal-loading[role="status"] .rtx-terminal-loading__status { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+    .rtx-terminal-loading[role="status"]:not([data-terminal-loading-message-visible]) .rtx-terminal-loading__status { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
     .rtx-terminal-loading__brand { font-size: 15px; font-weight: 500; letter-spacing: 0.02em; line-height: 20px; color: #cbd5e1; }
     .rtx-terminal-loading__status { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
     .rtx-terminal-loading__message { max-width: 320px; font-size: 12px; font-weight: 400; line-height: 16px; color: #64748b; }
@@ -491,18 +499,24 @@
           <path class="rtx-terminal-loading__icon-five" d="M355 367L432.5 367L425 388.5L374.5 388.5L374.5 397L410 397C429 397 438.5 408 438.5 428.5C438.5 449.5 428 460.5 409 460.5L382 460.5C364.5 460.5 355 449 355 432L374.5 432C374.5 437.5 378.5 439.5 385 439.5L408 439.5C416 439.5 419.5 435.5 419.5 428.5C419.5 421.5 416 418 408 418L355 418L355 367Z" />
         </svg>
         <div class="rtx-terminal-loading__brand" data-rtx-boot-brand-slot>RTX 5</div>
+        <div class="rtx-terminal-loading__status">
+          <div class="rtx-terminal-loading__message" data-rtx-boot-message-slot>Loading terminal…</div>
+        </div>
         <script>
           (function applyBootBrand() {
             try {
-              var brand = document.documentElement.getAttribute('data-rtx-boot-brand');
+              var root = document.documentElement;
+              var brand = root.getAttribute('data-rtx-boot-brand');
               var slot = document.querySelector('[data-rtx-boot-brand-slot]');
               if (brand && slot) slot.textContent = brand;
-            } catch (_) { /* The brand label must never delay the terminal. */ }
+              if (root.hasAttribute('data-rtx-sso-pending')) {
+                var message = document.querySelector('[data-rtx-boot-message-slot]');
+                message.textContent = 'Signing you in...';
+                message.closest('.rtx-terminal-loading').setAttribute('data-terminal-loading-message-visible', 'true');
+              }
+            } catch (_) { /* Boot presentation must never delay the terminal. */ }
           })();
         </script>
-        <div class="rtx-terminal-loading__status">
-          <div class="rtx-terminal-loading__message">Loading terminal…</div>
-        </div>
       </div>
     </div>
   </div>

@@ -9,6 +9,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -87,7 +88,10 @@ type WebTerminalServer struct {
 	superAdminTCP        string
 	cachedBrokers        []DiscoveredBroker
 	cachedBrokersAt      time.Time
+	superAdminAuthority  string // configured endpoint for credential-bearing requests
+	superAdminBootstrap  *rtx5tcp.MuxSession
 	superAdminMux        *rtx5tcp.MuxSession
+	superAdminMuxExpiry  time.Time
 	saDialMu             sync.Mutex
 	saFeed               superAdminFeed // Super Admin market hub + admin-token check (superadmin_feed.go)
 	dirRefreshMu         sync.Mutex
@@ -403,18 +407,19 @@ func main() {
 	}
 
 	srv := &WebTerminalServer{
-		listenAddr:        *listenFlag,
-		defaultPort:       tcpAddr.Port,
-		exePath:           exePath,
-		exeDir:            exeDir,
-		masterPubHex:      loadAuthorityMasterPubHex(exeDir),
-		distRoot:          subFS,
-		externalDist:      extDist,
-		localUIOnly:       strings.EqualFold(strings.TrimSpace(os.Getenv("RTX5_WEB_UI_SOURCE")), "local"),
-		localBrokerID:     localBrokerID,
-		superAdminTCP:     strings.TrimSpace(*saFlag),
-		directGatewayPush: true,
-		sessionTokens:     make(map[string]string),
+		listenAddr:          *listenFlag,
+		defaultPort:         tcpAddr.Port,
+		exePath:             exePath,
+		exeDir:              exeDir,
+		masterPubHex:        loadAuthorityMasterPubHex(exeDir),
+		distRoot:            subFS,
+		externalDist:        extDist,
+		localUIOnly:         strings.EqualFold(strings.TrimSpace(os.Getenv("RTX5_WEB_UI_SOURCE")), "local"),
+		localBrokerID:       localBrokerID,
+		superAdminTCP:       strings.TrimSpace(*saFlag),
+		superAdminAuthority: strings.TrimSpace(*saFlag),
+		directGatewayPush:   true,
+		sessionTokens:       make(map[string]string),
 	}
 	if localBrokerID != "" {
 		srv.localTarget = initialTarget
@@ -698,111 +703,10 @@ func (c *WebTerminalServer) superAdminCandidates() []string {
 	return c.superAdminCandidatesForLink(nil)
 }
 
-// getOrDialSuperAdminSession returns the live :9100 session, dialling it when needed. needFeed demands the session
-// that feeds the Super Admin market hub (superadmin_feed.go): a live session made by another dial path without the
-// control handler (broker logo fetch) is replaced once. ctx bounds the lock wait and every dial; a context that
-// can never be cancelled keeps the plain blocking behaviour.
-func (c *WebTerminalServer) getOrDialSuperAdminSession(ctx context.Context, needFeed bool) (*rtx5tcp.MuxSession, error) {
-	return c.getOrDialSuperAdminSessionFor(ctx, nil, needFeed)
-}
-
-// getOrDialSuperAdminSessionFor is getOrDialSuperAdminSession with the candidate order of link's broker (nil = none).
-func (c *WebTerminalServer) getOrDialSuperAdminSessionFor(ctx context.Context, link *brokerLink, needFeed bool) (*rtx5tcp.MuxSession, error) {
-	usable := func() *rtx5tcp.MuxSession {
-		c.mu.RLock()
-		sess := c.superAdminMux
-		c.mu.RUnlock()
-		if sess == nil {
-			return nil
-		}
-		select {
-		case <-sess.Done():
-			return nil
-		default:
-		}
-		if needFeed && !c.saFeed.isFeedSession(sess) {
-			return nil
-		}
-		return sess
-	}
-	if sess := usable(); sess != nil {
-		return sess, nil
-	}
-	if ctx.Done() == nil {
-		c.saDialMu.Lock()
-	} else {
-		for !c.saDialMu.TryLock() {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(10 * time.Millisecond):
-			}
-		}
-	}
-	defer c.saDialMu.Unlock()
-	if sess := usable(); sess != nil {
-		return sess, nil
-	}
-
-	candidates := c.superAdminCandidatesForLink(link)
-	var lastErr error
-	for _, cand := range candidates {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		timeout := 5 * time.Second
-		if strings.HasPrefix(cand, "127.0.0.1:") || strings.HasPrefix(cand, "localhost:") {
-			timeout = 1500 * time.Millisecond
-		}
-		if dl, ok := ctx.Deadline(); ok {
-			rem := time.Until(dl)
-			if rem <= 0 {
-				return nil, context.DeadlineExceeded
-			}
-			if rem < timeout {
-				timeout = rem
-			}
-		}
-		tc, err := rtx5tcp.DialTunnel(cand, rtx5tcp.RoleSuperAdminClient, timeout)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		// The :9100 hub pushes 0x21/0x24 market frames: feed them into the Super Admin market hub. The cache is
-		// cleared and a new epoch starts first, so a redial never replays stale prices; tabs of the previous
-		// session were already closed when it ended (superadmin_feed.go).
-		newSess := rtx5tcp.NewMuxSession(tc, false, nil, c.superAdminControlFrame)
-		c.saFeed.beginSession(c.superAdminHub(), newSess)
-		c.mu.Lock()
-		old := c.superAdminMux
-		c.superAdminMux = newSess
-		c.superAdminTCP = cand
-		c.mu.Unlock()
-		if old != nil {
-			_ = old.Close() // a live session without the feed handler (logo dial path) is retired
-		}
-
-		go func(s *rtx5tcp.MuxSession) {
-			_ = s.ServeLoop()
-			c.saFeed.endSession(s)
-			c.mu.Lock()
-			if c.superAdminMux == s {
-				c.superAdminMux = nil
-			}
-			c.mu.Unlock()
-		}(newSess)
-		return newSess, nil
-	}
-	if lastErr != nil {
-		return nil, lastErr
-	}
-	return nil, fmt.Errorf("superadmin :9100 binary TCP hub unreachable")
-}
-
 func (c *WebTerminalServer) getOrDialSessionForApp(link *brokerLink, appKind string) (*rtx5tcp.MuxSession, error) {
 	switch appKind {
 	case "superadmin":
-		return c.getOrDialSuperAdminSession(context.Background(), false)
+		return c.getOrDialSuperAdminBootstrap(context.Background(), nil)
 
 	case "manager":
 		if link == nil {
@@ -1320,7 +1224,12 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			rttMs, avgRttMs = link.rtt()
 		}
 
-		sess, _ := c.getOrDialSessionForApp(link, appKind)
+		var sess *rtx5tcp.MuxSession
+		if appKind == "superadmin" {
+			sess = c.activeSuperAdminFeed()
+		} else {
+			sess, _ = c.getOrDialSessionForApp(link, appKind)
+		}
 		if appKind == "superadmin" {
 			if saTarget != "" {
 				target = saTarget
@@ -1575,6 +1484,18 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	c.serveEmbeddedSPA(w, r)
 }
 
+func envBoolDefault(key string, fallback bool) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	switch v {
+	case "true", "1", "yes", "on":
+		return true
+	case "false", "0", "no", "off":
+		return false
+	default:
+		return fallback
+	}
+}
+
 func (c *WebTerminalServer) serveBrokerRuntimeConfigJS(w http.ResponseWriter, r *http.Request) {
 	httpOrigin, wsOrigin, _, _ := c.requestOrigin(r)
 	bid, bnm, target := c.linkIdentity(c.linkForRequest(r))
@@ -1613,6 +1534,8 @@ func (c *WebTerminalServer) serveBrokerRuntimeConfigJS(w http.ResponseWriter, r 
 		"DISPLAY_SERVER":            displayServer,
 		"PUBLIC_MARKET_API":         "gateway-v2",
 		"USE_DEV_PROXY":             "false",
+		"ENABLE_BAR_REPLAY":         envBoolDefault("ENABLE_BAR_REPLAY", true),
+		"ENABLE_REPLAY_TRADING":     envBoolDefault("ENABLE_REPLAY_TRADING", true),
 	}
 	b, _ := json.Marshal(cfgMap)
 
@@ -1740,7 +1663,13 @@ func (c *WebTerminalServer) proxyOverBinaryTCPForApp(w http.ResponseWriter, r *h
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "The broker connection changed. Please sign in again."})
 		return
 	}
-	sess, err := c.getOrDialSessionForApp(link, appKind)
+	var sess *rtx5tcp.MuxSession
+	var err error
+	if appKind == "superadmin" {
+		sess, err = c.superAdminRPCSession(r, targetService, rewrittenPath)
+	} else {
+		sess, err = c.getOrDialSessionForApp(link, appKind)
+	}
 	if err != nil || sess == nil {
 		if r.URL.Path == "/health" || r.URL.Path == "/readiness" {
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -1758,10 +1687,17 @@ func (c *WebTerminalServer) proxyOverBinaryTCPForApp(w http.ResponseWriter, r *h
 			targetLabel = c.superAdminTCP
 			c.mu.RUnlock()
 		}
+		if errors.Is(err, errSuperAdminCredential) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Super Admin authentication required"})
+			return
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{
 			"error": fmt.Sprintf("Encrypted Binary TCP Server (%s) unreachable: %v", targetLabel, err),
 		})
 		return
+	}
+	if appKind == "superadmin" && isSuperAdminLogin(r.Method, targetService, rewrittenPath) {
+		defer sess.Close()
 	}
 	clone := r.Clone(r.Context())
 	if appKind == "terminal" {

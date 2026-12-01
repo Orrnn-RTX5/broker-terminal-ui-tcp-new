@@ -256,6 +256,11 @@ func (c *DesktopClient) getOrDialSuperAdminSession() (*rtx5tcp.MuxSession, error
 			lastErr = err
 			continue
 		}
+		if err := tc.WriteSuperAdminBootstrap(); err != nil {
+			_ = tc.Close()
+			lastErr = err
+			continue
+		}
 		newSess := rtx5tcp.NewMuxSession(tc, false, nil, nil)
 		c.mu.Lock()
 		c.superAdminMux = newSess

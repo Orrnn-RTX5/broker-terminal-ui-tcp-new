@@ -6,6 +6,8 @@ import { forgetSavedLogin, hasLegacySavedLogin, loadSavedLogin, prepareSavedLogi
 export interface UseSavedLoginOptions {
   /** When false, an empty login stays blank instead of restoring the last-used saved account. */
   restoreEmptyLogin?: boolean;
+  /** When false, saved credentials are not restored or prefilled (e.g. during an SSO handoff). */
+  restoreSavedCredentials?: boolean;
   isScopeCurrent?: () => boolean;
 }
 
@@ -16,6 +18,7 @@ export function useSavedLogin(
   options: UseSavedLoginOptions = {},
 ) {
   const restoreEmptyLogin = options.restoreEmptyLogin !== false;
+  const restoreSavedCredentials = options.restoreSavedCredentials !== false;
   const [login, updateLogin] = useState(initialLogin);
   const [credential, updatePassword] = useState<{ value: string; owner: string; revision?: string; enteredManually?: boolean } | null>(null);
   const [savePassword, updateSavePassword] = useState(false);
@@ -26,7 +29,7 @@ export function useSavedLogin(
   const available = supportsSavedLogins();
   const edits = useRef(0);
   const restoreGeneration = useRef(0);
-  const pendingOperation = useRef<{ controller: AbortController; usesAutofill: boolean } | null>(null);
+  const pendingOperation = useRef<{ controller: AbortController; usesPassword: boolean; usesAutofill: boolean } | null>(null);
   const cancelCredentialOperation = useCallback(() => pendingOperation.current?.controller.abort(), []);
   const invalidateVaultForm = useCallback(() => {
     if (pendingOperation.current?.usesAutofill) pendingOperation.current.controller.abort();
@@ -54,8 +57,14 @@ export function useSavedLogin(
   }, [options.isScopeCurrent]);
   useLayoutEffect(() => {
     renderedOwner.current = owner;
-    return cancelCredentialOperation;
-  }, [cancelCredentialOperation, owner]);
+    return () => {
+      const pending = pendingOperation.current;
+      if (pending?.usesPassword) pending.controller.abort();
+    };
+  }, [owner]);
+  // A vault restore can change the username during SSO. The broker scope and
+  // form lifetime still apply to both kinds of sign-in.
+  useLayoutEffect(() => cancelCredentialOperation, [cancelCredentialOperation, initialInputs]);
 
   const previousInputs = useRef(initialInputs);
   useLayoutEffect(() => {
@@ -86,7 +95,7 @@ export function useSavedLogin(
   useEffect(() => {
     let cancelled = false;
     const account = login.trim();
-    if (!open || !scopeKey || (!account && (!available || !restoreEmptyLogin || userEditedLogin.current))) {
+    if (!open || !restoreSavedCredentials || !scopeKey || (!account && (!available || !restoreEmptyLogin || userEditedLogin.current))) {
       setRestoring(false);
       return;
     }
@@ -125,7 +134,7 @@ export function useSavedLogin(
       if (isRestoreCurrent()) setStorageError('Unable to restore the saved password. Enter it again.');
     }).finally(() => { if (!cancelled) setRestoring(false); });
     return () => { cancelled = true; };
-  }, [open, scopeKey, login, available, restoreEmptyLogin, initialLogin, owner]);
+  }, [open, restoreSavedCredentials, scopeKey, login, available, restoreEmptyLogin, initialLogin, owner]);
 
   const setLogin = useCallback((value: string) => {
     cancelCredentialOperation();
@@ -194,10 +203,11 @@ export function useSavedLogin(
     cancelCredentialOperation();
     const form = new AbortController();
     const revisionAtCapture = usesPassword ? passwordRevision : undefined;
-    pendingOperation.current = { controller: form, usesAutofill: revisionAtCapture !== undefined };
+    pendingOperation.current = { controller: form, usesPassword, usesAutofill: revisionAtCapture !== undefined };
     const operation = captureBrokerLoginOperation();
     const version = edits.current;
-    const isFormCurrent = () => !form.signal.aborted && open && renderedOwner.current === owner && edits.current === version;
+    const isFormCurrent = () => !form.signal.aborted && open && edits.current === version
+      && (!usesPassword || renderedOwner.current === owner);
     const isCurrent = () => isFormCurrent() && operation.isCurrent();
     return {
       isFormCurrent,

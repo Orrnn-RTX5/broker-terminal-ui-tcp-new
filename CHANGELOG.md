@@ -1,5 +1,17 @@
 # Changelog - Broker-Terminal-UI-TCP
 
+## [1.2.25] - 2026-11-30 (VERSION file; terminal UI)
+### Fixed
+- Web suite `superadmin_feed` sends the SA admin auth opener and terminal desktop public logo lookup sends the bootstrap opener; OTA packager hashes, zips, and reads artifacts before dialing the SA hub.
+
+## [1.2.24] - 2026-11-30 (VERSION file; terminal UI)
+### Fixed
+- Web Terminal SSO: one-click login from a broker portal now signs in and opens the account (web-tcp runtime).
+
+## [1.2.23] - 2026-11-30 (VERSION file; terminal UI)
+### Fixed
+- **Bar Replay enabled by default in hosted web & desktop builds:** updated `isBarReplayEnabled()` and `isReplayTradingEnabled()` in `src/features/bar-replay/flags.ts`, `createWebRuntimeConfig()` in `viteWebRuntimeConfig.ts`, and `/runtime-config.js` generators in `web-terminal-server/main.go` and `desktop-clients/clientcore/client.go` to default `ENABLE_BAR_REPLAY` and `ENABLE_REPLAY_TRADING` to `true` (still honoring explicit `false`/`0`/`off` overrides). Fixes the Bar Replay button and BottomDock Replay Trading tab being hidden on hosted web terminals such as `webterminal.orrnn.com`.
+
 ## [1.2.22] - 2026-11-30 (VERSION file; terminal UI)
 ### Added
 - **Bar Replay (Phase 1 — Historical Playback & Chart Isolation):**

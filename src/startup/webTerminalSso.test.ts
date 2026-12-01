@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  WEB_TERMINAL_SSO_BROKER_WAIT_MS,
   WEB_TERMINAL_SSO_FAILURE_MESSAGES,
   WEB_TERMINAL_SSO_HANDOFF_KEY,
   WEB_TERMINAL_SSO_NO_BROKER_MESSAGE,
@@ -57,13 +58,13 @@ const inlineScript = indexHtml.slice(
   indexHtml.indexOf('</script>', scriptMarker),
 );
 
-const runInlineScript = (hash: string, replaceState = vi.fn()) => {
+const runInlineScript = (hash: string, replaceState = vi.fn(), replace = vi.fn()) => {
   const fakeWindow: Bag = {
-    location: { hash, pathname: '/terminal/', search: '?lang=en' },
+    location: { hash, origin: 'https://terminal.example.test', pathname: '/terminal/', search: '?lang=en', replace },
     history: { state: { keep: true }, replaceState },
   };
   new Function('window', inlineScript)(fakeWindow);
-  return { fakeWindow, replaceState };
+  return { fakeWindow, replaceState, replace };
 };
 
 afterEach(() => {
@@ -127,6 +128,14 @@ describe('resolveWebTerminalSsoStart', () => {
   it('reports no-broker once the lookup settles without a broker, so the token is kept', () => {
     expect(resolveWebTerminalSsoStart({ hasBroker: false, brokerDirectorySettled: true })).toBe('no-broker');
   });
+
+  it('requires online health and bounds discovery waits to about 15 seconds when health is required', () => {
+    expect(WEB_TERMINAL_SSO_BROKER_WAIT_MS).toBe(15_000);
+    expect(resolveWebTerminalSsoStart({ hasBroker: true, brokerDirectorySettled: true, requireHealthCheck: true, healthStatus: null })).toBe('wait');
+    expect(resolveWebTerminalSsoStart({ hasBroker: true, brokerDirectorySettled: true, requireHealthCheck: true, healthStatus: 'checking' })).toBe('wait');
+    expect(resolveWebTerminalSsoStart({ hasBroker: true, brokerDirectorySettled: true, requireHealthCheck: true, healthStatus: 'offline' })).toBe('no-broker');
+    expect(resolveWebTerminalSsoStart({ hasBroker: true, brokerDirectorySettled: true, requireHealthCheck: true, healthStatus: 'online' })).toBe('start');
+  });
 });
 
 describe('WEB_TERMINAL_SSO_NO_BROKER_MESSAGE', () => {
@@ -184,12 +193,22 @@ describe('inline strip in index.html', () => {
     expect(replaceState).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the token parked when the history API refuses the rewrite', () => {
+  it('discards the token and replaces the URL when the history API refuses the rewrite', () => {
     const replaceState = vi.fn(() => {
       throw new Error('SecurityError');
     });
-    const { fakeWindow } = runInlineScript(`#token=${TOKEN}`, replaceState);
-    expect(fakeWindow[KEY]).toBe(TOKEN);
+    const { fakeWindow, replace } = runInlineScript(`#token=${TOKEN}`, replaceState);
+    expect(fakeWindow).not.toHaveProperty(KEY);
+    expect(replace).toHaveBeenCalledExactlyOnceWith('https://terminal.example.test/terminal/?lang=en');
+  });
+
+  it('discards the token even when both URL rewrites fail', () => {
+    const blocked = vi.fn(() => {
+      throw new Error('SecurityError');
+    });
+    const { fakeWindow } = runInlineScript(`#token=${TOKEN}`, blocked, blocked);
+    expect(fakeWindow).not.toHaveProperty(KEY);
+    expect(blocked).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -70,10 +70,19 @@
     });
   }
 
+  function adminHeaders() {
+    try {
+      var token = window.localStorage.getItem('rtx5_admin_token');
+      return token ? { Authorization: 'Bearer ' + token } : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
   async function apiPost(path, body) {
     var r = await fetch(path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: Object.assign({ 'Content-Type': 'application/json' }, adminHeaders()),
       body: JSON.stringify(body || {})
     });
     return r.json().catch(function () { return {}; });
@@ -149,7 +158,7 @@
         }
       }).catch(function () {});
 
-      var r = await fetch('/api/tcp-security/overview');
+      var r = await fetch('/api/tcp-security/overview', { headers: adminHeaders() });
       if (!r.ok) {
         var pill = document.getElementById('rtx5-sec-pill');
         if (pill) {

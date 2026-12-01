@@ -1,3 +1,4 @@
+import { WEB_TERMINAL_SSO_SESSION_KEY } from '../app/session/sessionIdentity';
 /**
  * Global Application State Management using Zustand
  * Centralized state for trading application
@@ -426,6 +427,7 @@ interface AppState {
     refreshToken?: string,
     expiresAt?: number,
     savedAccount?: SavedAccount,
+    source?: 'web-terminal-sso',
   ) => void;
   setAuthTokens: (authToken: string, refreshToken?: string, expiresAt?: number) => void;
   setIsRefreshing: (isRefreshing: boolean) => void;
@@ -984,7 +986,7 @@ export const useAppStore: AppStore = create<AppState>()(
         ...initialState,
         savedAccounts: readSavedAccounts() ?? [],
 
-        setAuthenticated: (isAuth, accountId, authToken, refreshToken, expiresAt, savedAccount) => {
+        setAuthenticated: (isAuth, accountId, authToken, refreshToken, expiresAt, savedAccount, source) => {
           // Bind the bookmark and the published session to the same accepted
           // broker identity. Display names may differ from opaque broker IDs.
           const nextSessionScope = createCommittedBrokerAccountSessionScope({
@@ -1002,6 +1004,14 @@ export const useAppStore: AppStore = create<AppState>()(
           if (isAuth && accountId) {
             // Log successful login to system journal
             useSystemJournalStore.getState().addLog('System', formatJournalLoginMessage(accountId));
+          }
+
+          if (isAuth && accountId && authToken && typeof window !== 'undefined') {
+            if (source === 'web-terminal-sso' && nextSessionScope.brokerId) {
+              localStorage.setItem(WEB_TERMINAL_SSO_SESSION_KEY, JSON.stringify([nextSessionScope.brokerId, accountId]));
+            } else {
+              localStorage.removeItem(WEB_TERMINAL_SSO_SESSION_KEY);
+            }
           }
 
           let sessionChangeReason: 'login' | 'account_change' | 'token_rotation' | null = null;
@@ -1113,6 +1123,7 @@ export const useAppStore: AppStore = create<AppState>()(
             sessionStorage.removeItem('refresh_token');
             sessionStorage.removeItem('token_expires_at');
             localStorage.removeItem('account_login');
+            localStorage.removeItem(WEB_TERMINAL_SSO_SESSION_KEY);
             sessionStorage.removeItem('account_login');
           }
           clearLiveQuotes();
@@ -1135,6 +1146,7 @@ export const useAppStore: AppStore = create<AppState>()(
             sessionStorage.removeItem('refresh_token');
             sessionStorage.removeItem('token_expires_at');
             localStorage.removeItem('account_login');
+            localStorage.removeItem(WEB_TERMINAL_SSO_SESSION_KEY);
             sessionStorage.removeItem('account_login');
             localStorage.removeItem('rtx_user');
             // Logout clears tokens only. The remembered login (rtx_saved_username, rtx_last_login)

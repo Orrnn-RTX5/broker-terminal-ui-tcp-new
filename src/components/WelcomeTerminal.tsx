@@ -1,4 +1,4 @@
-import { assertWebTcpLoginRoute, desktopLoginRouteHeaders, desktopPipelineSuspended, retryDesktopRouteStatus, switchDesktopTcpBroker } from '../services/desktopBrokerRouting';
+import { assertWebTcpLoginRoute, desktopLoginRouteHeaders, desktopPipelineSuspended, getDesktopTcpRoute, retryDesktopRouteStatus, switchDesktopTcpBroker } from '../services/desktopBrokerRouting';
 import { useUiTranslation } from '../hooks/useUiTranslation';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useDesktopStartupReady } from '../startup/useDesktopStartupReady';
@@ -44,8 +44,11 @@ import {
 } from '../services/brokerPresentation';
 import { resolveLoginHeroAsset, type LoginHeroAsset } from './welcomeHeroAssets';
 import { openAccountFeature } from '../startup/terminalFeatures';
+import { TerminalLoadFallback } from '../startup/TerminalLoadFallback';
 import {
-    WEB_TERMINAL_SSO_NO_BROKER_MESSAGE,
+    WEB_TERMINAL_SSO_BROKER_WAIT_MS,
+    WEB_TERMINAL_SSO_FAILURE_MESSAGES,
+    WEB_TERMINAL_SSO_PENDING_MESSAGE,
     hasPendingWebTerminalSso,
     isWebTcpTerminal,
     isWebTerminalSsoEnabled,
@@ -595,6 +598,11 @@ export function WelcomeTerminal({
     const [rememberMe, setRememberMe] = useState(() => Boolean(localStorage.getItem('rtx_saved_username')));
 
     const isDesktopBrokerSelection = isDesktopBackendTarget();
+    const [ssoState, setSsoState] = useState<'pending' | 'failed' | 'idle'>(() => (
+        hasPendingWebTerminalSso() && isWebTerminalSsoEnabled(isDesktopBrokerSelection) ? 'pending' : 'idle'
+    ));
+    const ssoStateRef = useRef(ssoState);
+    useEffect(() => { ssoStateRef.current = ssoState; }, [ssoState]);
     // The desktop app opens on this login screen, so a new user needs a way to
     // create a demo account here. It reuses the File > Open an Account dialog.
     const [openAccountOpen, setOpenAccountOpen] = useState(false);
@@ -622,16 +630,17 @@ export function WelcomeTerminal({
         setBrokerList(rows);
     }, []);
     const [selectedBroker, setSelectedBroker] = useState<BrokerServerItem | null>(startupBroker);
-    const autofillRoute = selectedBroker ? captureBrokerPasswordRoute(
-        selectedBroker.broker_id,
-        isDesktopBrokerSelection ? selectedBroker.server_url! : resolveBrokerExtApiUrl(selectedBroker),
-        selectedBroker.tcp_addr,
+    const credentialBroker = ssoState === 'pending' ? configuredRuntimeBroker || selectedBroker : selectedBroker;
+    const autofillRoute = credentialBroker ? captureBrokerPasswordRoute(
+        credentialBroker.broker_id,
+        isDesktopBrokerSelection ? credentialBroker.server_url! : resolveBrokerExtApiUrl(credentialBroker),
+        credentialBroker.tcp_addr,
     ) : null;
     const { login: username, password, setLogin: setUsername, setPassword, savePassword, setSavePassword, available: passwordSavingAvailable, restoring, storageError, needsPasswordReentry, preparePasswordPersistence, captureCredentialGuard } = useSavedLogin(
         true,
-        initialUsername,
+        ssoState === 'idle' ? initialUsername : '',
         autofillRoute?.scope ?? null,
-        { isScopeCurrent: autofillRoute?.isScopeCurrent },
+        { isScopeCurrent: autofillRoute?.isScopeCurrent, restoreSavedCredentials: ssoState === 'idle' },
     );
     const { copied: passwordCopied, copy: copyPassword, reset: resetPasswordCopy } = useCopyFeedback();
     useEffect(() => {
@@ -846,7 +855,7 @@ export function WelcomeTerminal({
             server_url: serverUrl,
             ...(isDesktopBrokerSelection ? { backend_url: serverUrl, market_api_url: serverUrl } : {}),
         };
-        if (isDesktopBrokerSelection && selectedBrokerRef.current?.server_url && (selectedBrokerRef.current?.broker_id !== broker.broker_id || selectedBrokerRef.current?.server_url !== serverUrl)) {
+        if (ssoStateRef.current !== 'pending' && isDesktopBrokerSelection && selectedBrokerRef.current?.server_url && (selectedBrokerRef.current?.broker_id !== broker.broker_id || selectedBrokerRef.current?.server_url !== serverUrl)) {
             setPassword('');
         }
         selectedBrokerRef.current = nextBroker;
@@ -903,6 +912,12 @@ export function WelcomeTerminal({
                 setBrokerListStatus('ready');
 
                 const tcpStatus = (window as unknown as { __RTX5_TCP_STATUS__?: { broker_id?: string; target_tcp?: string } }).__RTX5_TCP_STATUS__;
+                const ssoRouteId = ssoStateRef.current === 'pending' && !configuredRuntimeBroker && isWebTcpTerminal()
+                    ? getDesktopTcpRoute().brokerId
+                    : '';
+                const ssoDiscoveryBroker = ssoRouteId
+                    ? data.find(item => item.broker_id === ssoRouteId && isDirectoryBrokerSelectable(item))
+                    : undefined;
                 const activeTcpBroker = isDesktopBrokerSelection && tcpStatus
                     ? data.find(item => isDirectoryBrokerSelectable(item) && (
                         (tcpStatus.broker_id && item.broker_id === tcpStatus.broker_id)
@@ -913,7 +928,7 @@ export function WelcomeTerminal({
                     ? data.find(item => item.broker_id === userSelectedBrokerRef.current?.broker_id && isDirectoryBrokerSelectable(item))
                     : undefined;
                 const savedBrokerId = localStorage.getItem('broker_id') || localStorage.getItem('rtx_broker_id');
-                const selectedDiscoveryBroker = userSelected || activeTcpBroker || pickDiscoveryBroker(data, {
+                const selectedDiscoveryBroker = userSelected || ssoDiscoveryBroker || activeTcpBroker || pickDiscoveryBroker(data, {
                     isDesktopBrokerSelection,
                     savedBrokerId,
                     lastAuthenticatedBrokerId: localStorage.getItem(LAST_AUTHENTICATED_BROKER_ID_KEY),
@@ -975,34 +990,34 @@ export function WelcomeTerminal({
         return () => document.removeEventListener('mousedown', handleOutsideMouseDown);
     }, [dropdownOpen, selectedBroker]);
 
-    // One authentication path for the login form and for a web-terminal SSO link.
-    // ssoSignIn is false for the form. For an SSO link it is true. The one-time token is
-    // taken only after the guards below have passed, so a run that fails a guard leaves the
-    // link pending for a later pass. A saved-login restore in flight blocks the form only;
-    // SSO uses no saved form values, so it is not blocked.
-    const runAuthentication = async (ssoSignIn: boolean) => {
+    // The chosen SSO broker belongs to the handoff. The password form keeps
+    // its own broker selection, credential checks, and feedback timing.
+    const runAuthentication = async (ssoBroker: BrokerServerItem | false = false) => {
+        const isSsoSignIn = Boolean(ssoBroker);
         if (submittingRef.current) return;
-        if (restoring && !ssoSignIn) return;
-        if (ssoSignIn && !hasPendingWebTerminalSso()) return;
-        const isSsoSignIn = ssoSignIn;
+        if (restoring && !isSsoSignIn) return;
+        const ssoCapture = isSsoSignIn ? takePendingWebTerminalSso() : null;
+        if (isSsoSignIn && !ssoCapture) return;
         const operation = captureCredentialGuard(!isSsoSignIn);
         submittingRef.current = true;
         beginLoginPerformanceMeasurement();
         setLoading(true);
         setError(null);
-        const feedbackPaintPromise = waitForLoginFeedbackPaint();
+        const feedbackPaintPromise = isSsoSignIn ? Promise.resolve() : waitForLoginFeedbackPaint();
+        let committed = false;
 
         try {
-            if (!selectedBroker) {
+            const authBroker = ssoBroker || selectedBroker;
+            if (!authBroker) {
                 throw new Error('Please select a broker server.');
             }
 
-            if (isDesktopBrokerSelection && (
+            if (!isSsoSignIn && isDesktopBrokerSelection && (
                 brokerListStatus !== 'ready'
-                || (searchQuery !== selectedBroker.broker_name && searchQuery !== getBrokerInputLabel(selectedBroker))
-                || !isDirectoryBrokerSelectable(selectedBroker)
-                || !brokerList.some(broker => broker.broker_id === selectedBroker.broker_id && getDirectoryBrokerServerUrl(broker) === selectedBroker.server_url && isDirectoryBrokerSelectable(broker))
-                || verifiedBrokerTargetRef.current !== `${selectedBroker.broker_id}|${selectedBroker.server_url}`
+                || (searchQuery !== authBroker.broker_name && searchQuery !== getBrokerInputLabel(authBroker))
+                || !isDirectoryBrokerSelectable(authBroker)
+                || !brokerList.some(broker => broker.broker_id === authBroker.broker_id && getDirectoryBrokerServerUrl(broker) === authBroker.server_url && isDirectoryBrokerSelectable(broker))
+                || verifiedBrokerTargetRef.current !== `${authBroker.broker_id}|${authBroker.server_url}`
             )) {
                 throw new Error('Select an available broker and wait for the server check before logging in.');
             }
@@ -1014,14 +1029,13 @@ export function WelcomeTerminal({
                 if (operation.isFormCurrent()) setError('Could not connect to the selected broker.');
                 return;
             }
-            const submitBroker = normalizeBrokerInfoForTarget(selectedBroker) as BrokerServerItem;
-            const brokerServerUrl = isDesktopBrokerSelection ? selectedBroker.server_url! : resolveBrokerBackendUrl(submitBroker);
+            const submitBroker = normalizeBrokerInfoForTarget(authBroker) as BrokerServerItem;
+            const webTcpSso = isSsoSignIn && isWebTcpTerminal();
+            const brokerServerUrl = webTcpSso ? window.location.origin
+                : isDesktopBrokerSelection ? authBroker.server_url! : resolveBrokerBackendUrl(submitBroker);
             const brokerExtApiUrl = isDesktopBrokerSelection ? brokerServerUrl : resolveBrokerExtApiUrl(submitBroker);
-            const tcpAddr = selectedBroker.tcp_addr || submitBroker.tcp_addr;
+            const tcpAddr = (webTcpSso ? getDesktopTcpRoute().tcpAddr : '') || authBroker.tcp_addr || submitBroker.tcp_addr;
             assertWebTcpLoginRoute(submitBroker.broker_id);
-            // A guard failure leaves the single-use link pending.
-            const ssoCapture = ssoSignIn ? takePendingWebTerminalSso() : null;
-            if (ssoSignIn && !ssoCapture) return;
             const passwordRoute = captureBrokerPasswordRoute(submitBroker.broker_id, brokerExtApiUrl, tcpAddr);
             const persistPassword = isSsoSignIn ? null : preparePasswordPersistence(passwordRoute.scope, username.trim());
             const {
@@ -1067,13 +1081,21 @@ export function WelcomeTerminal({
 
             const data = await authenticationPromise;
             if (!operation.isCurrent()) return;
-            if (!isSsoSignIn && ((data.broker_id && data.broker_id !== submitBroker.broker_id)
-                || (/^\d+$/.test(username.trim()) && data.account_login != null && String(data.account_login) !== username.trim()))) {
+            if ((data.broker_id && data.broker_id !== submitBroker.broker_id)
+                || (!isSsoSignIn && /^\d+$/.test(username.trim()) && data.account_login != null && String(data.account_login) !== username.trim())) {
                 throw new Error('The broker did not return the requested account.');
             }
 
+            const accountId = data.account_login ?? (isSsoSignIn ? '' : username);
+            if (isSsoSignIn && ((typeof accountId !== 'number' && typeof accountId !== 'string')
+                || !/^\d+$/.test(String(accountId)) || !Number.isSafeInteger(Number(accountId)) || Number(accountId) <= 0)) {
+                throw new Error('The broker did not return a valid account login.');
+            }
             const token = data.access_token || data.token;
             if (!token) throw new Error('No authentication token received');
+            if (isSsoSignIn && (typeof token !== 'string' || token.trim() !== token)) {
+                throw new Error('No authentication token received');
+            }
             markAuthenticationAccepted();
 
             // Start the authenticated store import as soon as the broker accepts
@@ -1099,10 +1121,9 @@ export function WelcomeTerminal({
             const toastRuntime = toastRuntimePromise && await toastRuntimePromise;
             if (!operation.isCurrent()) return;
 
-            const displayServerLabel = formatBrokerDisplayServer(selectedBroker)
-                || String(selectedBroker.display_server || submitBroker.display_server || submitBroker.broker_name || '').trim();
+            const displayServerLabel = formatBrokerDisplayServer(authBroker)
+                || String(authBroker.display_server || submitBroker.display_server || submitBroker.broker_name || '').trim();
 
-            const accountId = data.account_login ?? username;
             const expiresInSec = Number(data.expires_in);
             const rawExpiresAt = data.expires_at
                 ?? (Number.isFinite(expiresInSec) && expiresInSec > 0 ? Date.now() + expiresInSec * 1000 : undefined);
@@ -1128,10 +1149,10 @@ export function WelcomeTerminal({
                     ...data,
                     access_token: token,
                     broker_id: submitBroker.broker_id,
-                    broker_name: selectedBroker.broker_name || submitBroker.broker_name,
+                    broker_name: authBroker.broker_name || submitBroker.broker_name,
                     display_server: displayServerLabel || submitBroker.broker_name,
                     broker_server: displayServerLabel || submitBroker.broker_name,
-                    ...(selectedBroker.tcp_addr ? { tcp_addr: selectedBroker.tcp_addr } : {}),
+                    ...(authBroker.tcp_addr || (webTcpSso && tcpAddr) ? { tcp_addr: tcpAddr } : {}),
                     backend_url: brokerServerUrl,
                     market_api_url: brokerExtApiUrl,
                     server_url: brokerServerUrl,
@@ -1175,6 +1196,7 @@ export function WelcomeTerminal({
                         ...(tradingAccountType ? { accountType: tradingAccountType, isLive: tradingAccountType === 'real' } : {}),
                         lastUsed: Date.now(),
                     } : undefined,
+                    ...(isSsoSignIn ? ['web-terminal-sso'] as const : [] as const),
                 );
                 const sessionGeneration = passwordSaveUnavailable ? toastRuntime?.getCommittedBrokerAccountSessionGeneration() : undefined;
                 window.dispatchEvent(new Event('auth:token-updated'));
@@ -1184,6 +1206,7 @@ export function WelcomeTerminal({
                 // flight. Keep the real login UI mounted until both authentication
                 // and preparation finish, then cross to a complete viewport.
                 markPostAuthenticationPhase('auth-terminal-ready');
+                committed = true;
                 onLogin(String(accountId), sessionHandoff);
                 if (sessionGeneration !== undefined) toastRuntime?.useTerminalToastStore.getState().enqueue({
                     severity: 'warning',
@@ -1216,7 +1239,7 @@ export function WelcomeTerminal({
             if (isDesktopBrokerSelection && tcpAddr && !isWebTcpTerminal()) {
                 const switched = await switchDesktopTcpBroker({
                     broker_id: submitBroker.broker_id,
-                    broker_name: selectedBroker.broker_name || submitBroker.broker_name,
+                    broker_name: authBroker.broker_name || submitBroker.broker_name,
                     tcp_addr: tcpAddr,
                 }, operation.isCurrent, commit, operation.isFormCurrent, prepareCommit, operation.commitSavedPassword);
                 if (!switched && operation.isFormCurrent()) setError(current => current || 'Could not connect to the selected broker.');
@@ -1228,13 +1251,12 @@ export function WelcomeTerminal({
             }
 
         } catch (err: unknown) {
-            if (!operation.isCurrent()) return;
-            const errorMessage = getErrorMessage(err, 'Authentication failed');
-            setError(errorMessage);
+            if (!isSsoSignIn && operation.isCurrent()) setError(getErrorMessage(err, 'Authentication failed'));
         } finally {
             operation.dispose();
             submittingRef.current = false;
             setLoading(false);
+            if (isSsoSignIn && !committed) setSsoState('failed');
         }
     };
 
@@ -1249,33 +1271,60 @@ export function WelcomeTerminal({
         await runAuthentication(false);
     };
 
-    // A CRM link opened this page with a one-time token. Exchange it once, from the
-    // login screen. On failure this same form stays up with the error message.
-    // The token is single use, so it is taken only once a broker is known. When the
-    // broker lookup settles with no broker, the form shows a message and the token is
-    // left untouched. The web-tcp terminal picks its broker from the desktop directory,
-    // so it also waits for the broker health check to pass before the token is spent.
-    // runAuthentication takes the token only after its guards pass. A pass that fails a guard
-    // leaves the token pending. The effect re-runs only when one of its guard inputs changes
-    // (broker, directory status, health, search text, broker list), so a failed guard does not loop:
-    // the loading and error state it sets re-renders the form without changing those inputs.
-    // Once the inputs become valid, the link is retried. A pass that already took the token finds nothing pending.
+    const directoryRoute = ssoState === 'pending' && !configuredRuntimeBroker && isWebTcpTerminal()
+        ? getDesktopTcpRoute()
+        : null;
+    const directoryBroker = brokerListStatus === 'ready' && directoryRoute?.brokerId && directoryRoute.tcpAddr
+        ? brokerList.find(broker => broker.broker_id === directoryRoute.brokerId && isDirectoryBrokerSelectable(broker))
+        : null;
+    const ssoBroker = configuredRuntimeBroker || directoryBroker;
+
+    // The timeout covers broker discovery only. The exchange has its own request timeout.
     useEffect(() => {
-        if (!isWebTerminalSsoEnabled(isDesktopBrokerSelection)) return;
-        if (!hasPendingWebTerminalSso()) return;
-        if (isDesktopBrokerSelection && healthStatus !== 'online') return;
+        if (ssoState !== 'pending') return;
+        const timeout = window.setTimeout(() => {
+            if (takePendingWebTerminalSso()) setSsoState('failed');
+        }, WEB_TERMINAL_SSO_BROKER_WAIT_MS);
+        return () => window.clearTimeout(timeout);
+    }, [ssoState]);
+
+    useEffect(() => {
+        if (ssoState !== 'pending' || !hasPendingWebTerminalSso()) return;
+        const requireHealthCheck = !configuredRuntimeBroker && isDesktopBrokerSelection;
         const start = resolveWebTerminalSsoStart({
-            hasBroker: Boolean(selectedBroker),
+            hasBroker: Boolean(ssoBroker),
             brokerDirectorySettled: brokerListStatus !== 'loading',
+            requireHealthCheck,
+            healthStatus,
         });
         if (start === 'wait') return;
-        if (start === 'no-broker') {
-            // eslint-disable-next-line react-hooks/set-state-in-effect -- surfaces SSO no-broker error after async broker directory lookup settles
-            setError(WEB_TERMINAL_SSO_NO_BROKER_MESSAGE);
-            return;
-        }
-        void runAuthenticationRef.current(true);
-    }, [isDesktopBrokerSelection, selectedBroker, brokerListStatus, healthStatus, searchQuery, brokerList]);
+        // StrictMode replays mount effects before this microtask runs. Only the
+        // surviving effect may start an exchange with the single-use ticket.
+        let cancelled = false;
+        queueMicrotask(() => {
+            if (cancelled) return;
+            if (ssoBroker && start === 'start') {
+                void runAuthenticationRef.current(ssoBroker);
+            } else if (takePendingWebTerminalSso()) {
+                setSsoState('failed');
+            }
+        });
+        return () => { cancelled = true; };
+    }, [ssoState, ssoBroker, brokerListStatus, healthStatus, configuredRuntimeBroker, isDesktopBrokerSelection]);
+
+    if (ssoState === 'pending') return <TerminalLoadFallback message={WEB_TERMINAL_SSO_PENDING_MESSAGE} showMessage />;
+    if (ssoState === 'failed') {
+        return (
+            <TerminalLoadFallback message={WEB_TERMINAL_SSO_FAILURE_MESSAGES.expired} isError>
+                <div className="rtx-terminal-loading__actions">
+                    <button type="button" onClick={() => {
+                        setError(null);
+                        setSsoState('idle');
+                    }}>{tr('Back to sign in')}</button>
+                </div>
+            </TerminalLoadFallback>
+        );
+    }
 
     const selectedBrokerName = selectedBroker?.broker_name || 'Select broker';
     const selectedBrokerDisplayServer = formatBrokerDisplayServer(selectedBroker) || selectedBrokerName;

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -18,7 +19,12 @@ import (
 	rtx5tcp "rtx5-tcp-protocol"
 )
 
-const saTestToken = "test-admin-token"
+var saTestToken = testSuperAdminBearer(time.Now().Add(time.Hour))
+
+func testSuperAdminBearer(expiry time.Time) string {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, expiry.Unix())))
+	return "header." + payload + ".signature"
+}
 
 // newSATestServer: a server whose control-plane check and :9100 dial are hooks (no network at all).
 func newSATestServer(t *testing.T) (*WebTerminalServer, *atomic.Int32) {
@@ -407,9 +413,9 @@ func TestSharedRedialerStartsWithFirstTabStopsAfterLast(t *testing.T) {
 	srv, _ := newSATestServer(t)
 	srv.saFeed.rdGap = 20 * time.Millisecond
 	base := runtime.NumGoroutine()
-	rel1 := srv.acquireSuperAdminRedialer()
-	rel2 := srv.acquireSuperAdminRedialer()
-	rel3 := srv.acquireSuperAdminRedialer()
+	rel1 := srv.acquireSuperAdminRedialer(saTestToken)
+	rel2 := srv.acquireSuperAdminRedialer(saTestToken)
+	rel3 := srv.acquireSuperAdminRedialer(saTestToken)
 	if srv.saFeed.rdStarts.Load() != 1 || srv.saFeed.rdRunning.Load() != 1 {
 		t.Fatalf("starts=%d running=%d, want one shared redialer", srv.saFeed.rdStarts.Load(), srv.saFeed.rdRunning.Load())
 	}
@@ -427,7 +433,7 @@ func TestSharedRedialerStartsWithFirstTabStopsAfterLast(t *testing.T) {
 	if srv.saFeed.rdEnsureOK.Load() != n {
 		t.Fatal("redialer still dialling after the last tab closed")
 	}
-	rel := srv.acquireSuperAdminRedialer() // restarts for the next first tab
+	rel := srv.acquireSuperAdminRedialer(saTestToken) // restarts for the next first tab
 	if srv.saFeed.rdStarts.Load() != 2 {
 		t.Fatalf("starts=%d, want 2", srv.saFeed.rdStarts.Load())
 	}
@@ -464,15 +470,17 @@ func TestSuperAdminStreamLeaksNoGoroutines(t *testing.T) {
 // ---- real session path: mock :9100 hub + stub control plane --------------------------------------------------------
 
 type saMockHub struct {
-	ln       net.Listener
-	cp       *httptest.Server
-	cpHits   atomic.Int32
-	cpStatus sync.Map // token -> int (default 200 for saTestToken, else 401)
-	mu       sync.Mutex
-	sessions []*rtx5tcp.MuxSession
+	ln           net.Listener
+	cp           *httptest.Server
+	cpHits       atomic.Int32
+	authOpeners  atomic.Int32
+	cpStatus     sync.Map // token -> int (default 200 for saTestToken, else 401)
+	mu           sync.Mutex
+	sessions     []*rtx5tcp.MuxSession
+	feedSessions []*rtx5tcp.MuxSession
 }
 
-func startSAMockHub(t *testing.T) *saMockHub {
+func startSAMockHub(t *testing.T, legacy ...bool) *saMockHub {
 	t.Helper()
 	h := &saMockHub{}
 	h.cp = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -505,17 +513,51 @@ func startSAMockHub(t *testing.T) *saMockHub {
 			go func(conn net.Conn) {
 				defer conn.Close()
 				tc, err := rtx5tcp.AcceptTunnel(conn, 2*time.Second)
-				if err != nil {
+				if err != nil || tc.PeerRole() != rtx5tcp.RoleSuperAdminClient {
 					return
 				}
-				sess := rtx5tcp.NewMuxSession(tc, true, func(svc, _ string) (string, string, error) {
+				legacyHub := len(legacy) != 0 && legacy[0]
+				var kind uint8
+				if !legacyHub {
+					var sid uint32
+					var flags uint8
+					var payload []byte
+					kind, sid, flags, payload, err = tc.ReadMuxFrameLimit(rtx5tcp.SuperAdminTokenMaxBytes + 22)
+					if err != nil || sid != 0 || flags != rtx5tcp.FlagNone {
+						return
+					}
+					switch kind {
+					case rtx5tcp.FrameSuperAdminAuth:
+						if string(payload) != saTestToken {
+							return
+						}
+						h.authOpeners.Add(1)
+					case rtx5tcp.FrameSuperAdminBootstrap:
+						if len(payload) != 0 {
+							return
+						}
+					default:
+						return
+					}
+				}
+				resolver := func(svc, _ string) (string, string, error) {
 					if svc == "control-plane" {
 						return h.cp.URL, h.cp.URL, nil
 					}
 					return "", "", http.ErrNotSupported
-				}, nil)
+				}
+				if !legacyHub && kind == rtx5tcp.FrameSuperAdminBootstrap {
+					expiry := time.Now().Add(5 * time.Second)
+					_ = tc.SetDeadline(expiry)
+					_ = rtx5tcp.ServeRestrictedRPC(tc, resolver, 64*1024, expiry, rtx5tcp.AllowSuperAdminPublicRPC)
+					return
+				}
+				sess := rtx5tcp.NewMuxSession(tc, true, resolver, nil)
 				h.mu.Lock()
 				h.sessions = append(h.sessions, sess)
+				if legacyHub || kind == rtx5tcp.FrameSuperAdminAuth {
+					h.feedSessions = append(h.feedSessions, sess)
+				}
 				h.mu.Unlock()
 				_ = sess.ServeLoop()
 			}(raw)
@@ -536,8 +578,8 @@ func startSAMockHub(t *testing.T) *saMockHub {
 func (h *saMockHub) session(i int) *rtx5tcp.MuxSession {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if i < len(h.sessions) {
-		return h.sessions[i]
+	if i < len(h.feedSessions) {
+		return h.feedSessions[i]
 	}
 	return nil
 }
@@ -594,6 +636,9 @@ func TestRealSessionFeedsTabsAndEndsThemOnSessionLoss(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
+	if got := h.authOpeners.Load(); got != 1 {
+		t.Fatalf("web feed sent %d authenticated opening frames, want one", got)
+	}
 	h.pushTicks(t, 0, manyTicks(80, 100))
 	if got := readSymbols(t, resp.Body, 80, 5*time.Second); len(got) != 80 {
 		t.Fatalf("hub ticks over the real session: %d symbols, want 80", len(got))
@@ -630,52 +675,42 @@ func TestRealSessionFeedsTabsAndEndsThemOnSessionLoss(t *testing.T) {
 	}
 }
 
-func TestLogoDialedSessionIsReplacedByFeedSession(t *testing.T) {
+func TestLogoBootstrapIsSeparateFromAuthenticatedFeed(t *testing.T) {
 	h := startSAMockHub(t)
 	srv := newSARealServer(h)
-	// a session dialled by the logo path has no control handler and is not the feeding session
-	plain, err := srv.getOrDialSuperAdminSession(context.Background(), false)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	bootstrap, err := srv.getOrDialSuperAdminBootstrap(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if srv.saFeed.isFeedSession(plain) != true {
-		t.Fatal("session dialled by the feed path must be the feeding session")
+	if srv.saFeed.isFeedSession(bootstrap) || srv.activeSuperAdminFeed() != nil {
+		t.Fatal("public logo connection became a feed connection")
 	}
-	_ = plain.Close()
-	eventually(t, "session to end", 3*time.Second, func() bool {
-		select {
-		case <-plain.Done():
-			return true
-		default:
-			return false
-		}
-	})
+	feed, err := srv.getOrDialSuperAdminFeed(ctx, saTestToken)
+	if err != nil || feed == bootstrap || !srv.saFeed.isFeedSession(feed) {
+		t.Fatalf("authenticated feed unavailable: %v", err)
+	}
+	if got, err := srv.getOrDialSuperAdminBootstrap(ctx, nil); err != nil || got != bootstrap {
+		t.Fatalf("public logo connection was replaced: %v", err)
+	}
+}
 
-	tc, err := rtx5tcp.DialTunnel(h.ln.Addr().String(), rtx5tcp.RoleSuperAdminClient, 2*time.Second)
-	if err != nil {
-		t.Fatal(err)
+func TestClientFirstAgainstLegacySuperAdminHub(t *testing.T) {
+	h := startSAMockHub(t, true)
+	srv := newSARealServer(h)
+	ts := httptest.NewServer(http.HandlerFunc(srv.serveBinaryMarketStream))
+	defer ts.Close()
+	resp, cancel := openStream(t, ts, "superadmin", saTestToken)
+	defer cancel()
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
 	}
-	foreign := rtx5tcp.NewMuxSession(tc, false, nil, nil)
-	go func() { _ = foreign.ServeLoop() }()
-	srv.mu.Lock()
-	srv.superAdminMux = foreign
-	srv.mu.Unlock()
-
-	if s, _ := srv.getOrDialSuperAdminSession(context.Background(), false); s != foreign {
-		t.Fatal("RPC callers must keep reusing the live foreign session")
+	h.pushTicks(t, 1, []rtx5tcp.BinaryTick{{Symbol: "LEGACY", TimestampMs: 1, Bid: 1, Ask: 2, Sequence: 1}})
+	if got := readSymbols(t, resp.Body, 1, 3*time.Second); !got["LEGACY"] {
+		t.Fatalf("legacy session did not stream: %v", got)
 	}
-	fed, err := srv.getOrDialSuperAdminSession(context.Background(), true)
-	if err != nil || fed == foreign || !srv.saFeed.isFeedSession(fed) {
-		t.Fatalf("feed caller must replace the foreign session (err=%v)", err)
-	}
-	eventually(t, "foreign session closed", 3*time.Second, func() bool {
-		select {
-		case <-foreign.Done():
-			return true
-		default:
-			return false
-		}
-	})
 }
 
 func TestDialHonoursCancelledContext(t *testing.T) {
@@ -683,7 +718,7 @@ func TestDialHonoursCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	start := time.Now()
-	if _, err := srv.getOrDialSuperAdminSession(ctx, true); err == nil {
+	if _, err := srv.getOrDialSuperAdminFeed(ctx, saTestToken); err == nil {
 		t.Fatal("dial with a cancelled context must fail")
 	}
 	if time.Since(start) > time.Second {
@@ -695,7 +730,7 @@ func TestDialHonoursCancelledContext(t *testing.T) {
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel2()
 	start = time.Now()
-	if _, err := srv.getOrDialSuperAdminSession(ctx2, true); err == nil || time.Since(start) > time.Second {
+	if _, err := srv.getOrDialSuperAdminFeed(ctx2, saTestToken); err == nil || time.Since(start) > time.Second {
 		t.Fatalf("lock wait ignored ctx (err=%v, took %v)", err, time.Since(start))
 	}
 }

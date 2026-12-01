@@ -22,7 +22,7 @@ import {
   parseStoredTokenExpiryMs,
 } from './authSessionStorage';
 import { startProactiveTokenRefresh } from './proactiveTokenRefresh';
-import { parsePositiveLogin } from './sessionIdentity';
+import { parsePositiveLogin, readStoredActiveAccountLogin } from './sessionIdentity';
 
 interface UseAppSessionLifecycleOptions {
   freshSessionHandoff: AuthenticatedSessionHandoff | null;
@@ -248,6 +248,7 @@ export const useAppSessionLifecycle = ({
 
       const token = getAccessToken();
       const refreshToken = getRefreshToken();
+      const storedActiveLogin = readStoredActiveAccountLogin();
       const rememberedLogin = localStorage.getItem('rtx_saved_username') || localStorage.getItem('rtx_last_login');
       localStorage.removeItem('rtx_saved_password');
 
@@ -293,7 +294,7 @@ export const useAppSessionLifecycle = ({
         }
       }
 
-      const targetLogin = lastAccountId || rememberedLogin;
+      const targetLogin = storedActiveLogin || lastAccountId || rememberedLogin;
       if (!targetLogin || (!token && !refreshToken)) {
         setIsAutoAuthenticating(false);
         return;
@@ -316,7 +317,16 @@ export const useAppSessionLifecycle = ({
         if (!activeToken) throw new Error('Session restore did not produce an access token');
 
         useAppStore.getState().setAuthTokens(activeToken, activeRefresh || undefined, expiresAt);
-        useAppStore.getState().setAuthenticated(true, restoredAccountId, activeToken, activeRefresh || undefined, expiresAt);
+        if (restoredAccountId === storedActiveLogin) {
+          useAppStore.getState().setAuthenticated(
+            true, restoredAccountId, activeToken, activeRefresh || undefined, expiresAt,
+            undefined, 'web-terminal-sso',
+          );
+        } else {
+          useAppStore.getState().setAuthenticated(
+            true, restoredAccountId, activeToken, activeRefresh || undefined, expiresAt,
+          );
+        }
         seedValidatedSessionAccountSummary(loginId, accountData, activeToken);
         chartDataService.preloadStartupHistory();
         setIsAuthenticated(true);

@@ -1535,6 +1535,8 @@ func (c *DesktopClient) serveBrokerRuntimeConfigJS(w http.ResponseWriter) {
 		"DISPLAY_SERVER":            displayServer,
 		"PUBLIC_MARKET_API":         "gateway-v2",
 		"USE_DEV_PROXY":             "false",
+		"ENABLE_BAR_REPLAY":         true,
+		"ENABLE_REPLAY_TRADING":     true,
 	}
 	b, _ := json.Marshal(cfgMap)
 

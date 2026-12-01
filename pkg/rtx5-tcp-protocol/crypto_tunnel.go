@@ -42,12 +42,15 @@ const (
 	FramePing uint8 = 0x01
 	FramePong uint8 = 0x02
 
-	FrameAuthChallenge      uint8 = 0x10
-	FrameAuthProof          uint8 = 0x11
-	FrameAuthLease          uint8 = 0x12
-	FrameHeartbeatChallenge uint8 = 0x13
-	FrameHeartbeatProof     uint8 = 0x14
-	FrameKillCommand        uint8 = 0x15
+	FrameAuthChallenge       uint8 = 0x10
+	FrameAuthProof           uint8 = 0x11
+	FrameAuthLease           uint8 = 0x12
+	FrameHeartbeatChallenge  uint8 = 0x13
+	FrameHeartbeatProof      uint8 = 0x14
+	FrameKillCommand         uint8 = 0x15
+	FrameSuperAdminAuth      uint8 = 0x16
+	FrameSuperAdminBootstrap uint8 = 0x17
+	FrameSuperAdminRelease   uint8 = 0x18
 
 	FrameLPTickBatch       uint8 = 0x20
 	FrameBinaryTickBatch   uint8 = 0x21
@@ -314,6 +317,10 @@ func deriveTunnelKeys(raw net.Conn, peerRole uint8, isServer bool, shared, clien
 	return tc, nil
 }
 
+func (t *TunnelConn) SetDeadline(deadline time.Time) error {
+	return t.raw.SetDeadline(deadline)
+}
+
 func (t *TunnelConn) PeerRole() uint8          { return t.peerRole }
 func (t *TunnelConn) TranscriptHash() [32]byte { return t.transcript }
 func (t *TunnelConn) RemoteAddr() net.Addr     { return t.raw.RemoteAddr() }
@@ -493,6 +500,11 @@ func (t *TunnelConn) WriteMuxFramesBatch(items []MuxFrameBatchItem) error {
 // ReadMuxFrame reads, verifies Magic ('R','T','X',0x05), authenticates monotonic 96-bit GCM nonce + AAD,
 // and decrypts [FrameType, StreamID, Flags, Payload].
 func (t *TunnelConn) ReadMuxFrame() (frameType uint8, streamID uint32, flags uint8, payload []byte, err error) {
+	return t.ReadMuxFrameLimit(MaxEncryptedFrameBytes)
+}
+
+// ReadMuxFrameLimit rejects oversized encrypted frames before allocating their body.
+func (t *TunnelConn) ReadMuxFrameLimit(maxCipherBytes uint32) (frameType uint8, streamID uint32, flags uint8, payload []byte, err error) {
 	t.readMu.Lock()
 	defer t.readMu.Unlock()
 
@@ -510,7 +522,7 @@ func (t *TunnelConn) ReadMuxFrame() (frameType uint8, streamID uint32, flags uin
 		return 0, 0, 0, nil, ErrBadMagic
 	}
 	cipherLen := binary.BigEndian.Uint32(hdr[4:8])
-	if cipherLen < uint32(6+t.rxAEAD.Overhead()) || cipherLen > MaxEncryptedFrameBytes {
+	if cipherLen < uint32(6+t.rxAEAD.Overhead()) || cipherLen > MaxEncryptedFrameBytes || cipherLen > maxCipherBytes {
 		return 0, 0, 0, nil, ErrFrameTooLarge
 	}
 

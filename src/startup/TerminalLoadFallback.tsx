@@ -32,6 +32,7 @@ interface TerminalLoadFallbackProps {
   message?: string;
   children?: ReactNode;
   isError?: boolean;
+  showMessage?: boolean;
 }
 
 function resolveBootBrandLabel(): string {
@@ -48,6 +49,7 @@ export function TerminalLoadFallback({
   message = 'Loading terminal…',
   children,
   isError = false,
+  showMessage = false,
 }: TerminalLoadFallbackProps) {
   const tr = useUiTranslation();
   useDesktopStartupReady(isError);
@@ -59,6 +61,7 @@ export function TerminalLoadFallback({
       data-terminal-module-loading="true"
       data-session-restore-pending={sessionRestorePending ? 'true' : undefined}
       data-rtx-splash-played={splashTiming.alreadyPlayed ? 'true' : undefined}
+      data-terminal-loading-message-visible={showMessage ? 'true' : undefined}
       role={isError ? 'alert' : 'status'}
       aria-live={isError ? 'assertive' : 'polite'}
       aria-busy={!isError}

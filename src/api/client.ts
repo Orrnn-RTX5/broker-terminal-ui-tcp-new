@@ -8,6 +8,7 @@ import {
 } from '../config/api';
 import { getBackendTarget, getRuntimeBrokerConfiguration, isDesktopBackendTarget, normalizeBrokerInfoForTarget } from '../config/backendTarget.js';
 import { assertLiveOrdersAllowed } from '../features/bar-replay/liveOrderGuard';
+import { WEB_TERMINAL_SSO_SESSION_KEY } from '../app/session/sessionIdentity';
 import { debugLog, redactUrlForDebugLog } from '../utils/debugLogging';
 import { commitBrokerAccountSessionScope, getAccessToken, getCommittedBrokerAccountSessionGeneration, getCommittedBrokerAccountSessionScope, getCommittedPasswordServerUrl, getRefreshToken as getBoundRefreshToken } from '../services/brokerSession';
 import { captureBrokerPasswordRoute } from '../services/brokerPasswordRoute';
@@ -160,7 +161,7 @@ export const removeToken = (): void => {
   invalidateBrokerLoginOperations();
   clearCachedAccountSessions();
   for (const storage of [localStorage, sessionStorage]) {
-    for (const key of ['auth_token', 'refresh_token', 'token_expires_at', 'account_login']) storage.removeItem(key);
+    for (const key of ['auth_token', 'refresh_token', 'token_expires_at', 'account_login', WEB_TERMINAL_SSO_SESSION_KEY]) storage.removeItem(key);
   }
   commitBrokerAccountSessionScope({ authenticated: false, accountId: null });
   dispatchTokenUpdated();

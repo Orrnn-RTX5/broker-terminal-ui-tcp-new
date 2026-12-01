@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readStoredActiveAccountLogin } from './app/session/sessionIdentity';
 
 // Execute the session lifecycle's actual restore effect with a deferred account
 // request. Parsing the effect avoids importing/mocking the unrelated App graph.
@@ -75,6 +76,7 @@ const createRestoreHarness = () => {
     getCommittedBrokerAccountSessionScope: () => scope,
     hasTokenExpiryElapsed: () => false,
     parsePositiveLogin: (value: unknown) => Number.parseInt(String(value), 10) || null,
+    readStoredActiveAccountLogin,
     getErrorMessage: (error: unknown) => error instanceof Error ? error.message : String(error),
     performSessionExpiredLogout,
     setIsAuthenticated,
@@ -85,7 +87,9 @@ const createRestoreHarness = () => {
     ...Object.values(bindings),
   ) as () => void;
   localStorage.setItem('auth_token', 'stored-token-A');
-  localStorage.setItem('rtx_last_login', '111111');
+  // An unmarked password session keeps the base store-first restore order.
+  localStorage.setItem('rtx_last_login', '222222');
+  localStorage.setItem('account_login', '333333');
   run();
   expect(getAccountSummary).toHaveBeenCalledWith(111111);
 

@@ -45,7 +45,7 @@ const readRuntimeFlagBags = (): RuntimeFlagBag[] => {
   ));
 };
 
-const readFlag = (keys: readonly string[], envKey: string): boolean => {
+const readFlag = (keys: readonly string[], envKey: string, defaultValue = true): boolean => {
   for (const bag of readRuntimeFlagBags()) {
     for (const key of keys) {
       if (bag && key in bag) {
@@ -61,7 +61,7 @@ const readFlag = (keys: readonly string[], envKey: string): boolean => {
     if (parsed !== undefined) return parsed;
   }
 
-  return false;
+  return defaultValue;
 };
 
 export const isBarReplayEnabled = (): boolean => {

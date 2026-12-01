@@ -1,3 +1,4 @@
+import { WEB_TERMINAL_SSO_SESSION_KEY } from '../app/session/sessionIdentity';
 import { clearCachedAccountSessions } from '../services/accountSessionCache';
 import {
   getRuntimeBrokerConfiguration,
@@ -19,7 +20,7 @@ export { CONFIGURED_WEB_SESSION_KEY } from '../services/webCredentialDeployment'
 // account_login is the active-session identity (fallback routing login), so it is cleared with the session.
 const ACTIVE_SESSION_KEYS = [
   'auth_token', 'refresh_token', 'token_expires_at', 'api_base_url',
-  'account_login',
+  'account_login', WEB_TERMINAL_SSO_SESSION_KEY,
   'rtx_saved_password', 'rtx_user', 'mt5_credentials', 'mt5_auto_login',
   'feed_broker_id',
   'rtx_last_authenticated_broker_id',

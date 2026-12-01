@@ -254,9 +254,7 @@ func (c *WebTerminalServer) resolveLinkForBrokerID(fallbackLink *brokerLink, bro
 // a short per-candidate cap respecting ctx so an unreachable SuperAdmin hub never
 // starves the Broker Gateway (:4443) secondary logo source.
 func (c *WebTerminalServer) getOrDialSuperAdminForLogo(ctx context.Context, link *brokerLink) (*rtx5tcp.MuxSession, error) {
-	// One shared dial path: the session it creates feeds the Super Admin market hub (control handler), ends the
-	// feed's tabs when it dies, and honours ctx for the lock wait and every dial.
-	return c.getOrDialSuperAdminSessionFor(ctx, link, false)
+	return c.getOrDialSuperAdminBootstrap(ctx, link)
 }
 
 func (c *WebTerminalServer) fetchDynamicBrokerLogo(ctx context.Context, link *brokerLink, brokerID string, forceRefresh bool) (*cachedBrokerLogo, bool) {
