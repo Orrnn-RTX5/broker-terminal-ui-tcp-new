@@ -25,7 +25,7 @@ describe('OneClickTrading flickering direction colors', () => {
   });
 
   it('colors both Sell and Buy buttons blue on uptick and both buttons red on downtick', () => {
-    render(<OneClickTrading symbol="EURUSD" visible />);
+    render(<OneClickTrading symbol="EURUSD" timeframe="M1" visible />);
 
     const sellButton = screen.getByRole('button', { name: /^SELL EURUSD/ });
     const buyButton = screen.getByRole('button', { name: /^BUY EURUSD/ });

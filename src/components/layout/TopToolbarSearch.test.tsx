@@ -1,9 +1,9 @@
 import React from 'react';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { TopToolbarSearch } from './TopToolbarSearch';
 import { commandBus } from '../../services/commandBus';
-import { useAppStore } from '../../store/useAppStore';
+import { useAppStore, type Tick } from '../../store/useAppStore';
 
 describe('TopToolbarSearch (Zero-Dropdown Direct In-Place UI Locator)', () => {
   const defaultProps = {
@@ -28,11 +28,18 @@ describe('TopToolbarSearch (Zero-Dropdown Direct In-Place UI Locator)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    useAppStore.setState({
-      symbols: [
-        { symbol: 'GBPUSD', description: 'Great Britain Pound vs US Dollar', category: 'Forex', digits: 5 },
-      ] as never,
-    });
+    const tick: Tick = {
+      symbol: 'GBPUSD',
+      bid: 1.25,
+      ask: 1.2502,
+      spread: 0.0002,
+      timestamp: 1_700_000_000_000,
+    };
+    useAppStore.getState().setTick(tick.symbol, tick);
+  });
+
+  afterEach(() => {
+    useAppStore.getState().setTicks({});
   });
 
   it('never renders a dropdown popover under the search bar and highlights Log Out directly inside Trading accounts', () => {

@@ -121,6 +121,7 @@ describe('independent one-click chart trading', { timeout: 30000 }, () => {
     // 1. Sufficient balance state
     useAppStore.setState({
       account: {
+        unrealizedPL: 0,
         balance: 5000,
         equity: 5000,
         margin: 100,
@@ -169,6 +170,7 @@ describe('independent one-click chart trading', { timeout: 30000 }, () => {
     act(() => {
       useAppStore.setState({
         account: {
+          unrealizedPL: 0,
           balance: 0,
           equity: 0,
           margin: 0,

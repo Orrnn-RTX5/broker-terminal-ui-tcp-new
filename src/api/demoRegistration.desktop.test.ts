@@ -22,7 +22,7 @@ const input = { name: 'Demo  Test User', email: ' demo@example.test ', password:
 describe('desktop demo registration through the broker Manager', () => {
   beforeEach(() => {
     localStorage.clear();
-    localStorage.setItem('broker_id', target);
+    localStorage.setItem('broker_id', target.brokerId);
     vi.mocked(apiClient.post).mockReset();
     vi.mocked(authV2Api.login).mockReset();
     vi.mocked(apiClient.get).mockReset();

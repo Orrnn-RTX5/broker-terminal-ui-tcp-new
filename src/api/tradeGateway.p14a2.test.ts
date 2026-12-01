@@ -240,7 +240,7 @@ describe('tradeGateway P14-A round 2 (L1/L2 test gaps)', () => {
     },
   );
 
-  it.each<['AB' | 'BA']>(['AB', 'BA'])(
+  it.each<'AB' | 'BA'>(['AB', 'BA'])(
     'pairs each unkeyed close-by exit at the same timestamp with its opposite-side opening without double use (exit order %s)',
     (exitOrder) => {
       const { openA, openB, closeA, closeB } = makeUnkeyedCloseByDeals();
