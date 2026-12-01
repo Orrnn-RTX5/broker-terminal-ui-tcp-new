@@ -18,10 +18,10 @@ let restoreRuntime: () => void;
 beforeEach(() => {
   localStorage.clear(); sessionStorage.clear(); useAppStore.getState().reset();
   vi.clearAllMocks();
-  restoreRuntime = installTestBrokerRuntime({ CONFIG_SOURCE: 'deployment', BROKER_ID: 'ExampleBroker', DISCOVERY_BASE_URL: 'https://directory.example.test' });
+  restoreRuntime = installTestBrokerRuntime({ CONFIG_SOURCE: 'deployment', BROKER_ID: 'example-routing', DISCOVERY_BASE_URL: 'https://directory.example.test' });
   vi.mocked(loadBrokerDirectory).mockResolvedValue([
     { broker_id: 'other-broker', broker_name: 'Other Broker' },
-    { broker_id: 'ExampleBroker', broker_name: 'ExampleBroker' },
+    { broker_id: 'example-routing', broker_name: 'ExampleBroker' },
   ]);
 });
 afterEach(() => { restoreRuntime(); localStorage.clear(); sessionStorage.clear(); });
@@ -29,7 +29,7 @@ afterEach(() => { restoreRuntime(); localStorage.clear(); sessionStorage.clear()
 describe('web Open an Account', () => {
   it('creates a demo for the deployment broker without offering other directory brokers', async () => {
     localStorage.setItem('broker_id', 'other-broker');
-    vi.mocked(registerRuntimeBrokerDemoAccount).mockResolvedValue({ token: 'demo-token', login: 123456, broker_id: 'ExampleBroker' });
+    vi.mocked(registerRuntimeBrokerDemoAccount).mockResolvedValue({ token: 'demo-token', login: 123456, broker_id: 'example-routing' });
     const onClose = vi.fn();
     render(<OpenAccountDialog isOpen onClose={onClose} />);
     expect(screen.getByRole('heading', { name: 'Create demo account' })).toBeInTheDocument();
@@ -42,13 +42,13 @@ describe('web Open an Account', () => {
     fireEvent.change(screen.getByLabelText('Confirm password'), { target: { value: 'Password1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create and continue' }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-    expect(registerRuntimeBrokerDemoAccount).toHaveBeenCalledWith(expect.any(Object), 'ExampleBroker', expect.any(AbortSignal));
-    expect(localStorage.getItem('broker_id')).toBe('ExampleBroker');
+    expect(registerRuntimeBrokerDemoAccount).toHaveBeenCalledWith(expect.any(Object), 'example-routing', expect.any(AbortSignal));
+    expect(localStorage.getItem('broker_id')).toBe('example-routing');
     expect(useAppStore.getState()).toMatchObject({ isAuthenticated: true, accountId: '123456' });
   });
 
   it('disables registration when the configured broker is absent from discovery', async () => {
-    vi.mocked(loadBrokerDirectory).mockResolvedValue([{ broker_id: 'examplebroker', broker_name: 'Other tenant' }]);
+    vi.mocked(loadBrokerDirectory).mockResolvedValue([{ broker_id: 'EXAMPLE-ROUTING', broker_name: 'Other tenant' }]);
     render(<OpenAccountDialog isOpen onClose={vi.fn()} />);
     expect(await screen.findByText('This terminal does not have a verified broker configured.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create and continue' })).toBeDisabled();
@@ -72,8 +72,8 @@ describe('web Open an Account', () => {
       isAuthenticated: true,
       accountId: '200039',
       savedAccounts: [
-        { login: 200034, name: 'Live', server: 'ExampleBroker', brokerId: 'ExampleBroker', accountType: 'real', isLive: true, lastUsed: 1 },
-        { login: 200039, name: 'Demo', server: 'ExampleBroker', brokerId: 'ExampleBroker', accountType: 'demo', isLive: false, lastUsed: 2 },
+        { login: 200034, name: 'Live', server: 'ExampleBroker', brokerId: 'example-routing', accountType: 'real', isLive: true, lastUsed: 1 },
+        { login: 200039, name: 'Demo', server: 'ExampleBroker', brokerId: 'example-routing', accountType: 'demo', isLive: false, lastUsed: 2 },
       ],
     });
     const onClose = vi.fn();

@@ -1,11 +1,9 @@
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { Copy, Minus, Square, X } from 'lucide-react';
-import { BROKER_CHROME_EVENT, getBrokerChrome, type BrokerChromeState } from '../../services/brokerPresentation';
-import { getRuntimeBrokerConfiguration } from '../../config/backendTarget.js';
-import { toLocalDevProxyUrl } from '../../config/api';
+import { BROKER_CHROME_EVENT } from '../../services/brokerChrome';
+import { PLATFORM_TITLE } from '../../services/brokerDisplayName';
 import './DesktopWindowShell.css';
-import { BrokerLogoImage, isPlaceholderBrokerLogoUrl, normalizeSameOriginHttpsUrl } from '../BrokerLogoImage';
 
 interface DesktopWindowShellProps {
   children: ReactNode;
@@ -13,12 +11,13 @@ interface DesktopWindowShellProps {
 
 type ElectronWindowApi = NonNullable<Window['electron']>['window'];
 
-const DEFAULT_DESKTOP_TITLE = 'RTX5 Terminal 64-Bit';
+// The shared caption writer supplies the document title after authentication.
+const DEFAULT_DESKTOP_TITLE = PLATFORM_TITLE;
 const DEFAULT_TITLEBAR_ICON = './titlebar-icon.png';
 
 const readDesktopTitle = (): string => {
   const title = typeof document === 'undefined' ? '' : document.title.trim();
-  return !title || /Web\s*Terminal/i.test(title) ? DEFAULT_DESKTOP_TITLE : title;
+  return title || DEFAULT_DESKTOP_TITLE;
 };
 
 function DesktopTitleClock() {
@@ -37,7 +36,6 @@ function ElectronDesktopWindowShell({
   const tr = useUiTranslation();
   const [isMaximized, setIsMaximized] = useState(false);
   const [title, setTitle] = useState(readDesktopTitle);
-  const [brokerChrome, setBrokerChrome] = useState(getBrokerChrome);
 
   useLayoutEffect(() => {
     document.documentElement.classList.add('rtx-desktop-shell-active');
@@ -68,7 +66,6 @@ function ElectronDesktopWindowShell({
   useEffect(() => {
     const refreshTitle = () => setTitle(readDesktopTitle());
     refreshTitle();
-    setBrokerChrome(getBrokerChrome());
 
     const observer = new MutationObserver(refreshTitle);
     const titleElement = document.querySelector('title');
@@ -78,11 +75,7 @@ function ElectronDesktopWindowShell({
       observer.observe(document.head, { childList: true, subtree: true });
     }
 
-    const onBrokerChrome = (event: Event) => {
-      const detail = (event as CustomEvent<BrokerChromeState>).detail;
-      setBrokerChrome(detail || getBrokerChrome());
-      refreshTitle();
-    };
+    const onBrokerChrome = () => refreshTitle();
     window.addEventListener(BROKER_CHROME_EVENT, onBrokerChrome);
 
     return () => {
@@ -91,36 +84,13 @@ function ElectronDesktopWindowShell({
     };
   }, []);
 
-  const storedBrokerId = typeof window !== 'undefined'
-    ? String(
-      window.localStorage.getItem('broker_id')
-      || window.localStorage.getItem('rtx_broker_id')
-      || getRuntimeBrokerConfiguration().brokerId
-      || '',
-    ).trim()
-    : '';
-  const effectiveBrokerId = String(brokerChrome.brokerId || storedBrokerId || '').trim();
-  const rawStoredLogo = typeof window !== 'undefined' ? String(window.localStorage.getItem('logo_url') || '').trim() : '';
-  const validStoredLogo = isPlaceholderBrokerLogoUrl(rawStoredLogo) ? '' : rawStoredLogo;
-  const rawChromeLogo = isPlaceholderBrokerLogoUrl(brokerChrome.logoUrl) ? '' : String(brokerChrome.logoUrl || '').trim();
-  const effectiveLogoUrl = toLocalDevProxyUrl(normalizeSameOriginHttpsUrl(rawChromeLogo || validStoredLogo));
-  const effectiveServerUrl = typeof window !== 'undefined'
-    ? String(window.localStorage.getItem('server_url') || window.localStorage.getItem('backend_url') || '').trim()
-    : '';
-
   return (
     <div className="rtx-desktop-shell" data-rtx-desktop-shell="true">
       <header className="rtx-desktop-titlebar" aria-label={tr("Application title bar")}>
         <div className="rtx-desktop-titlebar__drag-region">
-          <BrokerLogoImage
+          <img
             className="rtx-desktop-titlebar__icon"
-            broker={effectiveBrokerId || effectiveLogoUrl ? {
-              broker_id: effectiveBrokerId,
-              broker_name: brokerChrome.brokerName,
-              logo_url: effectiveLogoUrl,
-              server_url: effectiveServerUrl,
-            } : null}
-            appFallbackUrl={DEFAULT_TITLEBAR_ICON}
+            src={DEFAULT_TITLEBAR_ICON}
             alt=""
           />
           <DesktopTitleClock />

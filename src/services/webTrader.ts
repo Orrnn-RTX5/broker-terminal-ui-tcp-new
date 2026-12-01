@@ -2,6 +2,8 @@ import { BROKER_DISCOVERY_URL } from '../config/api';
 import { getBrokerConfigurationError, getRuntimeBrokerConfiguration, getRuntimeConfiguredBrokerId, isDesktopBackendTarget } from '../config/backendTarget.js';
 import { DEV_BROKER_DISCOVERY_PROXY_PREFIX, toLocalDevProxyUrl } from '../config/localDevProxy';
 import { extractBrokerDiscoveryList, type BrokerDiscoveryItem } from './brokerDiscovery';
+import { BROKER_PLACEHOLDER_NAME, cleanBrokerName, getBrokerCaptionRoutingIds } from './brokerDisplayName';
+import { rememberBrokerRoutingMetadata } from './brokerRoutingHandles';
 
 const WEB_TRADER_URL_FIELDS = [
   'webterminal_domain',
@@ -157,8 +159,14 @@ export const normalizeWebTraderUrl = (value: unknown): string | null => {
 const getDiscoveryEndpoint = (baseUrl: string): string =>
   `${String(baseUrl || '').trim().replace(/\/+$/, '')}/api/v2/broker/servers`;
 
-const getBrokerName = (broker: BrokerDiscoveryItem, brokerId: string): string =>
-  normalizeBrokerIdentity(broker.broker_name || broker.name || brokerId) || brokerId;
+const getBrokerName = (broker: BrokerDiscoveryItem, brokerId: string): string => {
+  const ids = getBrokerCaptionRoutingIds(brokerId, [
+    broker.broker_id, broker.id, broker.feed_broker_id, broker.feedBrokerId, broker.lookup_alias,
+  ]);
+  return cleanBrokerName(broker.broker_name, ...ids)
+    || cleanBrokerName(broker.name, ...ids)
+    || BROKER_PLACEHOLDER_NAME;
+};
 
 const getNestedWebTraderUrl = (broker: BrokerDiscoveryItem): unknown => {
   const domains = broker.domains;
@@ -231,14 +239,16 @@ export const resolveWebTraderTarget = async (
       credentials: 'omit',
     });
     if (!response.ok) {
-      throw new Error(`Broker discovery failed (${response.status})`);
+      return { status: 'discovery_failed', brokerId, message: `Broker discovery failed (${response.status})` };
     }
-    brokers = extractBrokerDiscoveryList(await response.json());
-  } catch (error) {
+    const payload: unknown = await response.json();
+    brokers = extractBrokerDiscoveryList(payload);
+    rememberBrokerRoutingMetadata(payload, ...brokers);
+  } catch {
     return {
       status: 'discovery_failed',
       brokerId,
-      message: error instanceof Error ? error.message : 'Broker discovery failed.',
+      message: 'Broker discovery failed.',
     };
   }
 
@@ -252,7 +262,7 @@ export const resolveWebTraderTarget = async (
     return {
       status: 'broker_not_found',
       brokerId,
-      message: `Broker "${brokerId}" is not available in the broker directory.`,
+      message: `${BROKER_PLACEHOLDER_NAME} is not available in the broker directory.`,
     };
   }
 
@@ -365,13 +375,13 @@ export const openWebTrader = async (
       url: resolution.url,
       openedWith: 'browser',
     };
-  } catch (error) {
+  } catch {
     return {
       status: 'open_failed',
       brokerId: resolution.brokerId,
       brokerName: resolution.brokerName,
       url: resolution.url,
-      message: error instanceof Error ? error.message : 'Unable to open Web Trader.',
+      message: 'Unable to open Web Trader.',
     };
   }
 };

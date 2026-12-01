@@ -75,7 +75,6 @@ describe('Electron desktop quick-actions toolbar contract', () => {
         expect(appSource).toContain('setSelectedSymbol(renderedChartSymbol);');
         expect(appSource).toContain('symbol={desktopToolbarSymbol}');
         expect(appSource).toMatch(/<WebDrawingToolsRail\s+selectedSymbol=\{desktopToolbarSymbol\}/);
-        expect(appSource).toContain('${desktopToolbarSymbol},${tf}`');
         expect(appSource).toContain('marketStatus={desktopToolbarMarketStatus}');
     });
 

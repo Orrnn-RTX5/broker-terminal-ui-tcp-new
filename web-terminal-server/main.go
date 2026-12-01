@@ -33,6 +33,14 @@ import (
 	rtx5tcp "rtx5-tcp-protocol"
 )
 
+const placeholderBrokerName = "Broker"
+const legacyTerminalLookupAlias = "AnimeshFX-Live"
+
+const (
+	legacyBrokerLookupAlias = "FXTrust-TCP-Live"
+	legacyBrokerLookupID    = "fxtrust-tcp"
+)
+
 //go:embed all:dist
 var embeddedDist embed.FS
 
@@ -41,6 +49,9 @@ var tcpToolbarJS []byte
 
 //go:embed security_drawer.js
 var securityDrawerJS []byte
+
+//go:embed broker_display_name.js
+var brokerDisplayNameJS []byte
 
 //go:embed authority-pub.json
 var embeddedAuthorityPubJSON []byte
@@ -54,6 +65,9 @@ type DiscoveredBroker struct {
 	LogoURL       string `json:"logo_url,omitempty"`
 	LogoVersion   string `json:"logo_version,omitempty"`
 	LogoUpdatedAt string `json:"logo_updated_at,omitempty"`
+	// Optional lookup-only handles published by the directory (never displayed).
+	LookupAlias string   `json:"lookup_alias,omitempty"`
+	Aliases     []string `json:"aliases,omitempty"`
 }
 
 type WebTerminalServer struct {
@@ -308,7 +322,11 @@ func main() {
 		defaultTargetTCP = "127.0.0.1:4443"
 	}
 
-	defaultBrokerID := envOrDefault("BROKER_ID", envOrDefault("VITE_BROKER_ID", "fxtrust-tcp"))
+	envLegacyRouting := legacyRoutingFromEnv(os.Getenv)
+	startupRouteID := mergeLegacyRouting(*builtinLegacyRouting, legacyRoutingFromLdflags(), envLegacyRouting).DefaultRouteID
+	brokerIDFromEnv := strings.TrimSpace(os.Getenv("BROKER_ID")) != "" || strings.TrimSpace(os.Getenv("VITE_BROKER_ID")) != ""
+	brokerNameFromEnv := strings.TrimSpace(os.Getenv("BROKER_NAME")) != ""
+	defaultBrokerID := envOrDefault("BROKER_ID", envOrDefault("VITE_BROKER_ID", startupRouteID))
 	defaultBrokerName := envOrDefault("BROKER_NAME", defaultBrokerID)
 
 	listenFlag := flag.String("listen", envOrDefault("WEB_TERMINAL_LISTEN", "0.0.0.0:8443"), "HTTP/HTTPS & Binary WebSocket listen address")
@@ -319,7 +337,19 @@ func main() {
 	brokerNameFlag := flag.String("broker-name", defaultBrokerName, "Initial Broker Name / Server label")
 	tlsCertFlag := flag.String("tls-cert", envOrDefault("WEB_TERMINAL_TLS_CERT", ""), "Optional TLS certificate PEM path for direct HTTPS/WSS (zero Cloudflare)")
 	tlsKeyFlag := flag.String("tls-key", envOrDefault("WEB_TERMINAL_TLS_KEY", ""), "Optional TLS private key PEM path for direct HTTPS/WSS (zero Cloudflare)")
+	lookupAliasesFlag := flag.String("lookup-aliases", "", "Comma separated legacy lookup aliases (lookup-only, never displayed)")
+	defaultRouteIDFlag := flag.String("default-route-id", "", "Default route id used before a broker id is known")
+	fallbackHandleFlag := flag.String("fallback-directory-handle", "", "Fallback directory handle used before a broker name is known")
 	flag.Parse()
+	flagLegacyRouting := legacyRoutingConfig{
+		LookupAliases:           parseAliasList(*lookupAliasesFlag),
+		DefaultRouteID:          *defaultRouteIDFlag,
+		FallbackDirectoryHandle: *fallbackHandleFlag,
+	}
+	var fileLegacyRouting legacyRoutingConfig
+	explicitFlags := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { explicitFlags[f.Name] = true })
+	fileBrokerID, fileBrokerName := false, false
 
 	if strings.TrimSpace(*gatewayRTOFlag) != "" {
 		_ = os.Setenv("BROKER_GATEWAY_RTO_ADDR", strings.TrimSpace(*gatewayRTOFlag))
@@ -337,6 +367,8 @@ func main() {
 			TLSCert       string `json:"tls_cert"`
 			TLSKey        string `json:"tls_key"`
 		}
+		// The legacy routing keys are parsed separately so a wrong type there cannot discard the rest.
+		fileLegacyRouting = parseLegacyRoutingFileJSON(rawCfg)
 		if json.Unmarshal(rawCfg, &fileCfg) == nil {
 			if fileCfg.Listen != "" {
 				*listenFlag = fileCfg.Listen
@@ -349,9 +381,11 @@ func main() {
 			}
 			if fileCfg.BrokerID != "" {
 				*brokerIDFlag = fileCfg.BrokerID
+				fileBrokerID = true
 			}
 			if fileCfg.BrokerName != "" {
 				*brokerNameFlag = fileCfg.BrokerName
+				fileBrokerName = true
 			}
 			if fileCfg.TLSCert != "" {
 				*tlsCertFlag = fileCfg.TLSCert
@@ -361,6 +395,15 @@ func main() {
 			}
 		}
 	}
+
+	// Precedence: flag > env > web-terminal-config.json > ldflags > built-in (see legacy_routing.go).
+	configuredLegacyRouting := resolveLegacyRouting(legacyRoutingFromLdflags(), fileLegacyRouting, envLegacyRouting, flagLegacyRouting)
+	setLegacyRouting(configuredLegacyRouting)
+	// The configured default route id becomes the initial broker id only when nothing explicit
+	// (BROKER_ID env, -broker-id flag, file broker_id) chose one; the name then follows the id as before.
+	applyDefaultRouteToIdentity(brokerIDFlag, brokerNameFlag, legacyRouting().DefaultRouteID,
+		brokerIDFromEnv || explicitFlags["broker-id"] || fileBrokerID,
+		brokerNameFromEnv || explicitFlags["broker-name"] || fileBrokerName)
 
 	if *tlsCertFlag != "" || *tlsKeyFlag != "" {
 		if _, err1 := os.Stat(*tlsCertFlag); err1 != nil {
@@ -983,13 +1026,73 @@ func (c *WebTerminalServer) refreshBrokerDirectory(initial bool) {
 			break
 		}
 	}
-	if !matched && (id == "" || id == "fxtrust-tcp") {
+	if !matched && (id == "" || id == legacyRouting().DefaultRouteID) {
 		t := strings.TrimSpace(list[0].TCPAddr)
 		if t == "" {
 			t = target
 		}
 		c.setDefaultBroker(list[0].BrokerID, list[0].BrokerName, t)
 	}
+}
+
+func brokerLookupAlias(id, name string) string {
+	trimmed := strings.TrimSpace(name)
+	if strings.EqualFold(trimmed, id) {
+		return name
+	}
+	for _, f := range legacyRouting().fallbackHandles {
+		if strings.EqualFold(trimmed, f) {
+			return name
+		}
+	}
+	return ""
+}
+
+func brokerLookupOnlyHandles(id, lookupAlias string) []string {
+	routing := legacyRouting()
+	handles := make([]string, 0, len(routing.screenHandles)+2)
+	handles = append(handles, routing.screenHandles...)
+	for _, value := range []string{id, lookupAlias} {
+		value = strings.TrimSpace(value)
+		if value != "" && !isBrokerLookupHandle(value, handles) {
+			handles = append(handles, value)
+		}
+	}
+	return handles
+}
+
+func isBrokerLookupHandle(name string, handles []string) bool {
+	for _, handle := range handles {
+		match := func(value string) bool {
+			return strings.EqualFold(strings.TrimRight(strings.TrimSpace(value), "/"), strings.TrimRight(strings.TrimSpace(handle), "/"))
+		}
+		if match(name) {
+			return true
+		}
+		for i := range name {
+			if name[i] == '(' && match(name[:i]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type brokerDirectoryRow struct {
+	DiscoveredBroker
+	LookupAlias string `json:"lookup_alias,omitempty"`
+}
+
+func brokerDirectoryLookupRows(brokers []DiscoveredBroker) []brokerDirectoryRow {
+	rows := make([]brokerDirectoryRow, 0, len(brokers))
+	for _, b := range brokers {
+		alias := brokerLookupAlias(b.BrokerID, b.BrokerName)
+		if alias == "" {
+			alias = b.LookupAlias
+		}
+		rows = append(rows, brokerDirectoryRow{DiscoveredBroker: b, LookupAlias: alias})
+	}
+	return rows
 }
 
 func (c *WebTerminalServer) getCachedBrokerDirectory(link *brokerLink) []DiscoveredBroker {
@@ -1003,10 +1106,10 @@ func (c *WebTerminalServer) getCachedBrokerDirectory(link *brokerLink) []Discove
 	c.mu.RUnlock()
 	curID, curName, curTCP := c.linkIdentity(link)
 	if curID == "" {
-		curID = "fxtrust-tcp"
+		curID = legacyRouting().DefaultRouteID
 	}
 	if curName == "" {
-		curName = "FXTrust-TCP-Live"
+		curName = legacyRouting().FallbackDirectoryHandle
 	}
 	return []DiscoveredBroker{{
 		BrokerID:   curID,
@@ -1201,12 +1304,14 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/rtx5-tcp-toolbar.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(brokerDisplayNameJS)
 		_, _ = w.Write(tcpToolbarJS)
 		return
 
 	case "/tcp-security-drawer.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(brokerDisplayNameJS)
 		_, _ = w.Write(securityDrawerJS)
 		return
 
@@ -1249,6 +1354,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if appKind == "superadmin" {
 			marketFeed = "superadmin-hub"
 		}
+		lookupAlias := brokerLookupAlias(bid, bnm)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"market_feed":       marketFeed,
 			"app":               appKindToStatusAppName(appKind),
@@ -1261,6 +1367,8 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			"fast_order_ws_url": wsOrigin + "/__rtx5_binary_order_ws",
 			"broker_id":         bid,
 			"broker_name":       bnm,
+			"lookup_alias":      lookupAlias,
+			"lookupOnlyHandles": brokerLookupOnlyHandles(bid, lookupAlias),
 			"rtt_ms":            rttMs,
 			"avg_rtt_ms":        avgRttMs,
 			"dll_verified":      true,
@@ -1337,7 +1445,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case "/api/tcp-client/brokers":
 		c.maybeRefreshBrokerDirectoryOnRequest()
-		writeJSON(w, http.StatusOK, c.getCachedBrokerDirectory(link))
+		writeJSON(w, http.StatusOK, brokerDirectoryLookupRows(c.getCachedBrokerDirectory(link)))
 		return
 
 	case "/api/tcp-client/switch-broker":
@@ -1385,11 +1493,12 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		activeID, activeName, activeTCP := c.linkIdentity(switched)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"broker_id":   activeID,
-			"broker_name": activeName,
-			"tcp_addr":    activeTCP,
-			"target_tcp":  activeTCP,
+			"ok":           true,
+			"broker_id":    activeID,
+			"broker_name":  activeName,
+			"lookup_alias": brokerLookupAlias(activeID, activeName),
+			"tcp_addr":     activeTCP,
+			"target_tcp":   activeTCP,
 		})
 		return
 
@@ -1452,6 +1561,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				"tcp_connected": err == nil && sess != nil,
 				"broker_id":     bid,
 				"broker_name":   bnm,
+				"lookup_alias":  brokerLookupAlias(bid, bnm),
 				"target_tcp":    tAddr,
 			})
 			return
@@ -1495,14 +1605,19 @@ func (c *WebTerminalServer) serveBrokerRuntimeConfigJS(w http.ResponseWriter, r 
 	httpOrigin, wsOrigin, _, _ := c.requestOrigin(r)
 	bid, bnm, target := c.linkIdentity(c.linkForRequest(r))
 	if bid == "" {
-		bid = "fxtrust-tcp"
+		bid = legacyRouting().DefaultRouteID
 	}
 	if bnm == "" {
-		bnm = "FXTrust-TCP-Live"
+		bnm = legacyRouting().FallbackDirectoryHandle
 	}
-	displayServer := bnm
+	lookupAlias := brokerLookupAlias(bid, bnm)
+	lookupOnlyHandles := brokerLookupOnlyHandles(bid, lookupAlias)
+	displayServer := strings.TrimSpace(bnm)
+	if displayServer == "" || isBrokerLookupHandle(displayServer, lookupOnlyHandles) {
+		displayServer = placeholderBrokerName
+	}
 	if target != "" {
-		displayServer = fmt.Sprintf("%s (%s)", bnm, target)
+		displayServer = fmt.Sprintf("%s (%s)", displayServer, target)
 	}
 
 	cfgMap := map[string]any{
@@ -1524,6 +1639,8 @@ func (c *WebTerminalServer) serveBrokerRuntimeConfigJS(w http.ResponseWriter, r 
 		"BROKER_ID":                 bid,
 		"FEED_BROKER_ID":            bid,
 		"BROKER_NAME":               bnm,
+		"BROKER_LOOKUP_ALIAS":       lookupAlias,
+		"lookupOnlyHandles":         lookupOnlyHandles,
 		"DEFAULT_MT5_SERVER":        bnm,
 		"TCP_SERVER_ADDR":           target,
 		"DISPLAY_SERVER":            displayServer,
@@ -1531,6 +1648,9 @@ func (c *WebTerminalServer) serveBrokerRuntimeConfigJS(w http.ResponseWriter, r 
 		"USE_DEV_PROXY":             "false",
 		"ENABLE_BAR_REPLAY":         envBoolDefault("ENABLE_BAR_REPLAY", true),
 		"ENABLE_REPLAY_TRADING":     envBoolDefault("ENABLE_REPLAY_TRADING", true),
+	}
+	for key, value := range legacyRouting().payloadExtras() {
+		cfgMap[key] = value
 	}
 	b, _ := json.Marshal(cfgMap)
 
@@ -1598,6 +1718,7 @@ func (c *WebTerminalServer) serveBrokerDirectoryPayload(w http.ResponseWriter, r
 			"broker_name":           b.BrokerName,
 			"name":                  b.BrokerName,
 			"server":                b.BrokerName,
+			"lookup_alias":          brokerLookupAlias(b.BrokerID, b.BrokerName),
 			"server_name":           displayServer,
 			"display_server":        displayServer,
 			"server_display":        displayServer,

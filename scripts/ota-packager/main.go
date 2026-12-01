@@ -1094,7 +1094,7 @@ func main() {
 		{Key: "superadmin", Name: "RTX5 Super Admin Control Plane", ClientSlug: "rtx5-superadmin-client", ExeName: "RTX5-SuperAdmin64.exe"},
 		{Key: "admin", Name: "RTX5 Broker Admin", ClientSlug: "rtx5-admin-client", ExeName: "RTX5-Admin64.exe"},
 		{Key: "manager", Name: "RTX5 Dealing Desk Manager", ClientSlug: "rtx5-manager-client", ExeName: "RTX5-Manager64.exe"},
-		{Key: "terminal", Name: "RTX5 Trader Terminal 64-Bit", ClientSlug: "rtx5-terminal-client", ExeName: "RTX5-Terminal64.exe"},
+		{Key: "terminal", Name: terminalAppName, ClientSlug: "rtx5-terminal-client", ExeName: "RTX5-Terminal64.exe"},
 	}
 
 	linuxSpecs := []linuxAppSpec{

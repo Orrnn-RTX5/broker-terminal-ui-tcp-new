@@ -35,12 +35,12 @@ interface TerminalLoadFallbackProps {
   showMessage?: boolean;
 }
 
+// Platform boot brand: the same text as the static splash slot in index.html. The splash never swaps to a
+// broker name, so the pre-login brand is always the RTX5 platform brand.
+const PLATFORM_BOOT_BRAND = 'RTX5';
+
 function resolveBootBrandLabel(): string {
-  if (typeof document !== 'undefined') {
-    const bootBrand = document.documentElement.getAttribute('data-rtx-boot-brand')?.trim();
-    if (bootBrand) return bootBrand;
-  }
-  return 'Web Terminal';
+  return PLATFORM_BOOT_BRAND;
 }
 
 /** Shared startup surface until the terminal can present its initial data. */
@@ -85,7 +85,7 @@ export function TerminalLoadFallback({
           d="M355 367L432.5 367L425 388.5L374.5 388.5L374.5 397L410 397C429 397 438.5 408 438.5 428.5C438.5 449.5 428 460.5 409 460.5L382 460.5C364.5 460.5 355 449 355 432L374.5 432C374.5 437.5 378.5 439.5 385 439.5L408 439.5C416 439.5 419.5 435.5 419.5 428.5C419.5 421.5 416 418 408 418L355 418L355 367Z"
         />
       </svg>
-      <div className="rtx-terminal-loading__brand">{brandLabel === 'Web Terminal' ? tr('Web Terminal') : brandLabel}</div>
+      <div className="rtx-terminal-loading__brand">{brandLabel}</div>
       <div className="rtx-terminal-loading__status">
         <div className="rtx-terminal-loading__message">{tr(message)}</div>
       </div>

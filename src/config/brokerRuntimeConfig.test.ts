@@ -410,3 +410,39 @@ describe('broker-neutral complete runtime configuration', () => {
     }).valid).toBe(true)
   })
 })
+
+describe('legacy lookup handles in the runtime payload', () => {
+  it('parses owner aliases, legacy aliases, default route id and fallback handle from arrays or text lists', () => {
+    const parsed = validateBrokerRuntimeConfig({
+      ...fixture(),
+      BROKER_LOOKUP_ALIAS: 'Handle-A',
+      aliases: ['Handle-B'], BROKER_LEGACY_ALIASES: 'Handle-C; Handle-D',
+      BROKER_LEGACY_LOOKUP_ALIASES: ['Handle-E', ' ', 42],
+      BROKER_DEFAULT_ROUTE_ID: 'route-x', BROKER_FALLBACK_DIRECTORY_HANDLE: 'Handle-F',
+    })
+    expect(parsed.lookupAlias).toBe('Handle-A')
+    expect(parsed.aliases).toEqual(['Handle-B', 'Handle-C', 'Handle-D'])
+    expect(parsed.legacyLookupAliases).toEqual(['Handle-E'])
+    expect(parsed.defaultRouteId).toBe('route-x')
+    expect(parsed.fallbackDirectoryHandle).toBe('Handle-F')
+  })
+
+  it('leaves them empty when the deployment configures none, without changing validity', () => {
+    const parsed = validateBrokerRuntimeConfig(fixture())
+    expect(parsed.valid).toBe(true)
+    expect(parsed.aliases).toEqual([])
+    expect(parsed.legacyLookupAliases).toEqual([])
+    expect(parsed.defaultRouteId).toBe('')
+    expect(parsed.fallbackDirectoryHandle).toBe('')
+  })
+
+  it('parses the same values inside the injected self-contained validator', () => {
+    const context: { window: { __RTX_VALIDATE_BROKER_CONFIG__?: (cfg: Record<string, unknown>) => Record<string, unknown> }; URL: typeof URL } = { window: {}, URL }
+    runInNewContext(renderBrokerRuntimeValidator(), context)
+    const parsed = context.window.__RTX_VALIDATE_BROKER_CONFIG__!({
+      ...fixture(), BROKER_LEGACY_LOOKUP_ALIASES: 'Handle-E,Handle-G', BROKER_DEFAULT_ROUTE_ID: 'route-x',
+    })
+    expect(parsed.legacyLookupAliases).toEqual(['Handle-E', 'Handle-G'])
+    expect(parsed.defaultRouteId).toBe('route-x')
+  })
+})

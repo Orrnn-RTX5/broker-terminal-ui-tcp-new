@@ -29,6 +29,13 @@ export type WebRuntimeConfig = {
   BROKER_ID: string
   VITE_BROKER_ID: string
   FEED_BROKER_ID: string
+  /** Optional lookup-only handles; each key is present only when configured. */
+  BROKER_LOOKUP_ALIAS?: string
+  BROKER_LOOKUP_ONLY_HANDLES?: string[]
+  aliases?: string[]
+  BROKER_LEGACY_LOOKUP_ALIASES?: string[]
+  BROKER_DEFAULT_ROUTE_ID?: string
+  BROKER_FALLBACK_DIRECTORY_HANDLE?: string
   USE_MOCK_DISCOVERY: boolean
   ENABLE_BAR_REPLAY: boolean
   ENABLE_REPLAY_TRADING: boolean
@@ -37,6 +44,21 @@ export type WebRuntimeConfig = {
 const first = (...values: Array<string | undefined>): string => {
   for (const value of values) if (value !== undefined) return String(value).trim()
   return ''
+}
+
+const handleList = (...values: Array<string | undefined>): string[] => {
+  const seen = new Set<string>()
+  const handles: string[] = []
+  for (const value of values) {
+    for (const part of String(value ?? '').split(/[,;]/)) {
+      const handle = part.trim()
+      if (handle && !seen.has(handle.toLowerCase())) {
+        seen.add(handle.toLowerCase())
+        handles.push(handle)
+      }
+    }
+  }
+  return handles
 }
 
 const withoutTrailingSlash = (value: string): string => value.replace(/\/+$/, '')
@@ -88,6 +110,20 @@ export const createWebRuntimeConfig = (env: Record<string, string>): WebRuntimeC
     ENABLE_BAR_REPLAY: truthyDefault(first(env.ENABLE_BAR_REPLAY, env.VITE_ENABLE_BAR_REPLAY), true),
     ENABLE_REPLAY_TRADING: truthyDefault(first(env.ENABLE_REPLAY_TRADING, env.VITE_ENABLE_REPLAY_TRADING), true),
   }
+  // Lookup-only handles flow like the other runtime keys, but only when configured, so an
+  // unconfigured deployment serves exactly the payload it always did.
+  const lookupAlias = first(env.BROKER_LOOKUP_ALIAS, env.VITE_BROKER_LOOKUP_ALIAS)
+  const lookupOnlyHandles = handleList(env.BROKER_LOOKUP_ONLY_HANDLES, env.VITE_BROKER_LOOKUP_ONLY_HANDLES)
+  const ownerAliases = handleList(env.BROKER_LEGACY_ALIASES, env.VITE_BROKER_LEGACY_ALIASES)
+  const legacyLookupAliases = handleList(env.BROKER_LEGACY_LOOKUP_ALIASES, env.VITE_BROKER_LEGACY_LOOKUP_ALIASES)
+  const defaultRouteId = first(env.BROKER_DEFAULT_ROUTE_ID, env.VITE_BROKER_DEFAULT_ROUTE_ID)
+  const fallbackDirectoryHandle = first(env.BROKER_FALLBACK_DIRECTORY_HANDLE, env.VITE_BROKER_FALLBACK_DIRECTORY_HANDLE)
+  if (lookupAlias) config.BROKER_LOOKUP_ALIAS = lookupAlias
+  if (lookupOnlyHandles.length) config.BROKER_LOOKUP_ONLY_HANDLES = lookupOnlyHandles
+  if (ownerAliases.length) config.aliases = ownerAliases
+  if (legacyLookupAliases.length) config.BROKER_LEGACY_LOOKUP_ALIASES = legacyLookupAliases
+  if (defaultRouteId) config.BROKER_DEFAULT_ROUTE_ID = defaultRouteId
+  if (fallbackDirectoryHandle) config.BROKER_FALLBACK_DIRECTORY_HANDLE = fallbackDirectoryHandle
   config.CONFIG_ERRORS = validateBrokerRuntimeConfig(config, { desktop: !config.PINNED_BROKER, allowLocal: !config.PINNED_BROKER }).errors
   return config
 }

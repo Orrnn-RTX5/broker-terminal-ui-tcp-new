@@ -203,9 +203,6 @@ export const FAST_CHANNEL_NOT_CONFIGURED_MESSAGE = 'Fast order channel is not co
 export const FAST_CHANNEL_UNAVAILABLE_MESSAGE = 'Fast order channel unavailable - order not sent, try again';
 export const FAST_CHANNEL_UNCERTAIN_MESSAGE =
   'The order was sent, but its final status could not be confirmed. Check history, do not repeat.';
-/** Backend LP_QUOTE_STALE (503): a definite refusal, the order was never sent to the LP, so it is never retried. */
-export const LP_QUOTE_STALE_ERROR_CODE = 'LP_QUOTE_STALE';
-export const FAST_CHANNEL_LP_QUOTE_STALE_MESSAGE = 'LP price unavailable - order not sent';
 
 const BINARY_ORDER_MAX_ATTEMPTS = 3;
 const BINARY_ORDER_RETRY_BACKOFF_MS = [10, 25] as const;
@@ -319,7 +316,6 @@ const isNonRetryableBinaryTcpOrderError = (error: BinaryTcpOrderError): boolean 
   || (error.status >= 400 && error.status < 500)
   || error.status === 500
   || error.status === 504
-  || error.code === LP_QUOTE_STALE_ERROR_CODE
 );
 
 const isRetryableBinaryTcpOrderError = (error: BinaryTcpOrderError): boolean => (
@@ -640,11 +636,9 @@ const toBinaryTcpApiError = (error: BinaryTcpOrderError, fallbackClientOrderId: 
     || code === 'EXECUTION_UNCERTAIN'
     || (error as { orderWasSent?: unknown }).orderWasSent === true;
   const rawMessage = String(error.backendMessage || error.message || '').trim();
-  const message = code === LP_QUOTE_STALE_ERROR_CODE
-    ? FAST_CHANNEL_LP_QUOTE_STALE_MESSAGE
-    : isUncertain && (!rawMessage || rawMessage.startsWith('Binary TCP order timed out'))
-      ? FAST_CHANNEL_UNCERTAIN_MESSAGE
-      : (rawMessage || code || 'Order rejected');
+  const message = isUncertain && (!rawMessage || rawMessage.startsWith('Binary TCP order timed out'))
+    ? FAST_CHANNEL_UNCERTAIN_MESSAGE
+    : (rawMessage || code || 'Order rejected');
   const clientOrderId = error.clientOrderId || fallbackClientOrderId;
   const apiError = new ApiError(status, message, {
     ...(code ? { code, error: code } : {}),

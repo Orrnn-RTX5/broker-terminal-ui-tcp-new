@@ -13,6 +13,8 @@ import { formatJournalLoginMessage, useSystemJournalStore } from './useSystemJou
 import { hasTradeHistoryPositionLevelChanges, rememberTradeHistoryPositionLevels } from '../utils/tradeHistoryLevelCache';
 import { isOlderPositionVersion, mergePositionRecord } from '../services/positionStream';
 import { answerOrder } from '../services/accountMetrics';
+import { getSavedAccountCaptionRoutingIds } from '../services/savedAccountServerCaption';
+import { rememberBrokerRoutingMetadata } from '../services/brokerRoutingHandles';
 import {
   commitBrokerAccountSessionScope,
   createCommittedBrokerAccountSessionScope,
@@ -357,6 +359,12 @@ export interface SavedAccount {
   server: string;
   brokerId?: string;
   serverUrl?: string;
+  captionRoutingIds?: string[];
+  /**
+   * Durable owner of a legacy row that predates brokerId/serverUrl, recorded once by the
+   * saved-account backfill. Ownership only; the row's routing fields are never rewritten.
+   */
+  legacyOwner?: { brokerId: string; serverUrl: string };
   accountType?: TradingAccountType;
   /** Legacy compatibility only; old logins defaulted this to true. */
   isLive?: boolean;
@@ -521,11 +529,20 @@ const sanitizeSavedAccount = (account: SavedAccount | (SavedAccount & { password
   const server = typeof account.server === 'string' ? account.server.trim() : '';
   if (!Number.isSafeInteger(login) || login <= 0 || !server) return null;
   const brokerId = typeof account.brokerId === 'string' ? account.brokerId.trim() : '';
+  const captionRoutingIds = Array.isArray(account.captionRoutingIds)
+    ? account.captionRoutingIds.filter(value => typeof value === 'string').map(value => value.trim()).filter(Boolean)
+    : [];
   const accountType = account.accountType === 'demo' || account.accountType === 'real' || account.accountType === 'contest'
     ? account.accountType : undefined;
   const serverUrl = typeof account.serverUrl === 'string' && account.serverUrl.trim()
     ? createCommittedBrokerAccountSessionScope({
       authenticated: false, brokerId: '', serverUrl: account.serverUrl,
+    }).serverUrl
+    : '';
+  const legacyOwnerBrokerId = typeof account.legacyOwner?.brokerId === 'string' ? account.legacyOwner.brokerId.trim() : '';
+  const legacyOwnerServerUrl = legacyOwnerBrokerId && typeof account.legacyOwner?.serverUrl === 'string' && account.legacyOwner.serverUrl.trim()
+    ? createCommittedBrokerAccountSessionScope({
+      authenticated: false, brokerId: '', serverUrl: account.legacyOwner.serverUrl,
     }).serverUrl
     : '';
   // Only account labels and preferences belong in persistent storage.
@@ -536,6 +553,8 @@ const sanitizeSavedAccount = (account: SavedAccount | (SavedAccount & { password
     server,
     ...(brokerId ? { brokerId } : {}),
     ...(serverUrl ? { serverUrl } : {}),
+    ...(captionRoutingIds.length ? { captionRoutingIds } : {}),
+    ...(legacyOwnerBrokerId && legacyOwnerServerUrl ? { legacyOwner: { brokerId: legacyOwnerBrokerId, serverUrl: legacyOwnerServerUrl } } : {}),
     ...(accountType ? { accountType, isLive: accountType === 'real' }
       : typeof account.isLive === 'boolean' ? { isLive: account.isLive } : {}),
     ...(typeof account.isFavorite === 'boolean' ? { isFavorite: account.isFavorite } : {}),
@@ -545,9 +564,11 @@ const sanitizeSavedAccount = (account: SavedAccount | (SavedAccount & { password
 
 const sanitizeSavedAccounts = (accounts: unknown): SavedAccount[] => {
   if (!Array.isArray(accounts)) return [];
-  return accounts
+  const saved = accounts
     .map((account) => sanitizeSavedAccount(account as SavedAccount & { password?: unknown }))
     .filter((account): account is SavedAccount => account !== null);
+  rememberBrokerRoutingMetadata(...saved);
+  return saved;
 };
 
 export { SAVED_ACCOUNTS_STORAGE_KEY } from '../services/savedAccountBookmarks';
@@ -643,7 +664,16 @@ const upsertSavedAccount = (accounts: unknown, account: SavedAccount): SavedAcco
   const safeAccount = sanitizeSavedAccount(account);
   if (!safeAccount) return retained;
 
-  const nextAccount = { ...safeAccount, lastUsed: Date.now() };
+  const captionRoutingIds = [...new Set([
+    ...(safeAccount.captionRoutingIds ?? []),
+    ...getSavedAccountCaptionRoutingIds(safeAccount.brokerId, safeAccount.serverUrl),
+  ])];
+  const nextAccount = {
+    ...safeAccount,
+    ...(captionRoutingIds.length ? { captionRoutingIds } : {}),
+    lastUsed: Date.now(),
+  };
+  rememberBrokerRoutingMetadata(nextAccount);
   const hasCanonicalOwner = Boolean(safeAccount.brokerId && safeAccount.serverUrl);
   const matchingIndices = retained.flatMap((candidate, index) => {
     if (candidate.login !== safeAccount.login) return [];
@@ -667,10 +697,15 @@ const upsertSavedAccount = (accounts: unknown, account: SavedAccount): SavedAcco
     ?? matchingAccounts.find(account => typeof account.isFavorite === 'boolean')?.isFavorite;
   const accountType = safeAccount.accountType
     ?? matchingAccounts.find(account => account.accountType !== undefined)?.accountType;
+  const mergedCaptionRoutingIds = [...new Set([
+    ...matchingAccounts.flatMap(account => account.captionRoutingIds ?? []),
+    ...captionRoutingIds,
+  ])];
   const merged = {
     ...matchingAccounts[0], ...nextAccount,
     ...(favorite !== undefined ? { isFavorite: favorite } : {}),
     ...(accountType ? { accountType, isLive: accountType === 'real' } : {}),
+    ...(mergedCaptionRoutingIds.length ? { captionRoutingIds: mergedCaptionRoutingIds } : {}),
   };
   const matchingSet = new Set(matchingIndices);
   return retained.flatMap((candidate, index) => (

@@ -25,6 +25,7 @@ var (
 	procDefWindowProcW    = user32DpiDLL.NewProc("DefWindowProcW")
 	procSetWindowPos      = user32DpiDLL.NewProc("SetWindowPos")
 	procSetWindowLongPtr  = user32DpiDLL.NewProc("SetWindowLongPtrW")
+	procSetWindowTextW    = user32DpiDLL.NewProc("SetWindowTextW")
 )
 
 func init() {
@@ -208,6 +209,36 @@ func ApplyDarkTitlebarAndIcon(hwnd uintptr) {
 		_, _, _ = procSetClassLongPtrW.Call(hwnd, gclpHIconSm, hSmall)
 	}
 	installWin32DpiHandler(hwnd)
+}
+
+// Bind before navigation so the shared caption writer can also run at boot.
+func bindNativeWindowCaption(bind func(string, any) error, hwnd uintptr, cleanCaption func(string) string) error {
+	return bind("rtx5SetDesktopTitle", func(title string) error {
+		title = cleanCaption(title)
+		text, err := syscall.UTF16PtrFromString(title)
+		if err != nil {
+			return err
+		}
+		if result, _, winErr := procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(text))); result == 0 {
+			return winErr
+		}
+		return nil
+	})
+}
+
+func (c *DesktopClient) nativeWindowCaption(title string) string {
+	if c.cfg.Kind != KindTerminal {
+		return title
+	}
+	platform := c.cfg.WindowTitle
+	suffix, found := strings.CutPrefix(title, platform+" - ")
+	if !found {
+		return platform
+	}
+	c.mu.RLock()
+	handles := c.brokerLookupOnlyHandlesLocked(c.activeBrokerID, c.activeBrokerName)
+	c.mu.RUnlock()
+	return platform + " - " + brokerCaption(suffix, handles)
 }
 
 func (s *desktopShutdown) armWebViewStartupWatchdog(budget time.Duration, show func()) func() bool {

@@ -1,3 +1,4 @@
+import { applyGuestBrokerChrome } from './services/brokerChrome';
 import BugReportHost from './components/BugReportHost';
 import { useUiTranslation } from './hooks/useUiTranslation';
 import { useCallback, useEffect, useState } from 'react';
@@ -258,6 +259,7 @@ export default function AppShell({
     setShouldMountTerminal(true);
   }, []);
   const handleSessionEnded = useCallback(() => {
+    applyGuestBrokerChrome();
     setInitialSessionHandoff(null);
     setShouldMountTerminal(true);
     // Web keeps the public workspace open, but account-owned component state

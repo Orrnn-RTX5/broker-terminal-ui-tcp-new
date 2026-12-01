@@ -1,11 +1,14 @@
 import { useGuestMarketData } from './hooks/useGuestMarketData';
 import { useBrokerAccountSessionScope } from './hooks/useBrokerAccountSessionScope';
+import { useBrokerRoutingHandleRevision } from './hooks/useBrokerRoutingHandleRevision';
 import { useGuestChartLoginContinuity } from './hooks/useGuestChartLoginContinuity';
 import { getChartMarketSourceIdentity } from './utils/chartLoginTransition';
-import { getLogoUrl, getWebTerminalTitle, isSameTerminalLabel, useTerminalBrokerInfo } from './hooks/useTerminalTitle';
+import { getLogoUrl, useTerminalBrokerInfo } from './hooks/useTerminalTitle';
 import { buildBrokerDirectoryLogoUrl } from './components/BrokerLogoImage';
-import { brokerDisplayName } from './services/brokerDisplayName';
-import { applyBrokerChrome } from './services/brokerPresentation';
+import { cleanBrokerName, getBrokerCaptionFeedIds, getConfiguredBrokerRoutingAlias } from './services/brokerDisplayName';
+import { applyBrokerChrome, applyGuestBrokerChrome, applyTerminalWindowTitle } from './services/brokerPresentation';
+import { brokerCaptionScopeMatches } from './services/brokerChrome';
+import { normalizeBrokerIdentityEndpoint } from './services/brokerServerIdentity';
 import { getBackendTarget, getRuntimeBrokerConfiguration } from './config/backendTarget.js';
 import { ChartSymbolDropdown } from './components/ChartSymbolDropdown';
 import { translateUi } from './hooks/useUiTranslation';
@@ -98,6 +101,7 @@ import { getSharedChartTrade } from './utils/tradeShareLink';
 import { closePositionsLocalFirst } from './services/localFirstCloseCoordinator';
 import { getActiveChartSource, getActiveChartSourceId, subscribeActiveChartSource } from './services/activeChartSource';
 import {
+  createCommittedBrokerAccountSessionScope,
   getCommittedBrokerAccountSessionScope,
   getCommittedBrokerAccountSessionScopeKey,
   onCommittedBrokerAccountSessionScopeChange,
@@ -246,7 +250,7 @@ interface AppProps {
   onSessionEnded?: () => void;
 }
 
-function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
+function App({ initialSessionHandoff = null, onSessionEnded = applyGuestBrokerChrome }: AppProps = {}) {
   // Public quotes and charts before login, in the browser and in RTX5-Terminal64.exe alike.
   const guestMarketAccess = true;
   const drawingSidebarVisible = useDrawingSidebarStore((state) => state.visible);
@@ -1979,9 +1983,46 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
   }, []);
 
   const terminalBrokerInfo = useTerminalBrokerInfo(desktopToolbarSymbol);
+  const brokerRoutingHandleRevision = useBrokerRoutingHandleRevision();
+  const lastWindowCaption = useRef<{ scope: string; caption: Parameters<typeof applyTerminalWindowTitle>[0] } | null>(null);
 
   useEffect(() => {
-    const server = brokerDisplayName(terminalBrokerInfo.serverName, terminalBrokerInfo.brokerName);
+    if (!isAuthenticated) {
+      lastWindowCaption.current = null;
+      return;
+    }
+    const committed = getCommittedBrokerAccountSessionScope();
+    const { brokerId } = committed;
+    const selected = createCommittedBrokerAccountSessionScope({ authenticated: true, accountId: committed.accountId });
+    const config = getRuntimeBrokerConfiguration();
+    if (!brokerCaptionScopeMatches(committed, selected)) {
+      const previous = lastWindowCaption.current;
+      applyTerminalWindowTitle(previous?.scope === chartSessionScope ? previous.caption : { brokerId, brokerName: '' });
+      return;
+    }
+    const serverUrl = normalizeBrokerIdentityEndpoint(committed.serverUrl);
+    const defaultServer = getConfiguredBrokerRoutingAlias(config, brokerId, true, serverUrl);
+    const feedBrokerIds = Object.values(getBrokerCaptionFeedIds(brokerId, config, serverUrl));
+    const metadataRoutingIds = terminalBrokerInfo.captionBrokerId === brokerId
+      && terminalBrokerInfo.captionEndpoint === serverUrl ? terminalBrokerInfo.captionRoutingIds ?? [] : [];
+    const storedBrokerId = localStorage.getItem('broker_id') || localStorage.getItem('rtx_broker_id');
+    const storedCaption = brokerId && storedBrokerId === brokerId ? localStorage.getItem('rtx_broker_caption_name') : null;
+    const legacyStoredName = brokerId && storedBrokerId === brokerId ? localStorage.getItem('broker_name') : '';
+    const routingIds = [brokerId, defaultServer, ...feedBrokerIds, ...metadataRoutingIds, ...(config.lookupOnlyHandles ?? [])];
+    const verifiedName = (terminalBrokerInfo.captionBrokerId === brokerId && terminalBrokerInfo.captionEndpoint === serverUrl
+      ? terminalBrokerInfo.explicitBrokerName : '');
+    const brokerName = verifiedName || cleanBrokerName(storedCaption ?? legacyStoredName, ...routingIds);
+    const caption = { brokerId, brokerName, verifiedName: Boolean(verifiedName), serverUrl, routingIds };
+    lastWindowCaption.current = { scope: chartSessionScope, caption };
+    applyTerminalWindowTitle(caption);
+  }, [isAuthenticated, chartSessionScope, terminalBrokerInfo.explicitBrokerName, terminalBrokerInfo.captionBrokerId, terminalBrokerInfo.captionEndpoint, terminalBrokerInfo.captionRoutingIds, brokerRoutingHandleRevision]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const committed = getCommittedBrokerAccountSessionScope();
+    if (committed.authenticated && !brokerCaptionScopeMatches(committed, createCommittedBrokerAccountSessionScope({
+      authenticated: true, accountId: committed.accountId,
+    }))) return;
     const resolvedLogoUrl = getLogoUrl(terminalBrokerInfo.logoUrl, terminalBrokerInfo.logoBaseCandidates);
     const runtimeBrokerId = (() => {
       try {
@@ -1993,6 +2034,9 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     const activeBrokerId = typeof window === 'undefined'
       ? runtimeBrokerId
       : String(window.localStorage.getItem('broker_id') || window.localStorage.getItem('rtx_broker_id') || runtimeBrokerId || '').trim();
+    const brokerName = terminalBrokerInfo.captionBrokerId === activeBrokerId
+      && terminalBrokerInfo.captionEndpoint === normalizeBrokerIdentityEndpoint(committed.serverUrl)
+      ? terminalBrokerInfo.explicitBrokerName : '';
     const effectiveChromeLogoUrl = resolvedLogoUrl
       || (activeBrokerId
         ? (buildBrokerDirectoryLogoUrl(activeBrokerId) || buildBrokerDirectoryLogoUrl(activeBrokerId, getBackendTarget()))
@@ -2001,37 +2045,16 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
       ? ''
       : String(window.localStorage.getItem('broker_theme_color') || '');
 
-    if (isAuthenticated && accountId) {
-      const tfLabel: Record<string, string> = {
-        '1m': 'M1', '5m': 'M5', '15m': 'M15', '30m': 'M30',
-        '1h': 'H1', '4h': 'H4', '1d': 'D1',
-      };
-      const accountName = window.electron?.window ? terminalBrokerInfo.accountName : '';
-      const accountLabel = accountName ? `${accountId} - ${accountName}` : accountId;
-      const marginMode = terminalBrokerInfo.marginMode;
-      const broker = getWebTerminalTitle();
-      const tf         = tfLabel[timeframe] ?? timeframe.toUpperCase();
-      // FIX: Browser/Electron chrome follows the rendered active dock tab, not a
-      // stale Market Watch or pre-restore selection.
-      // Broker display name (discovery/runtime-config) renders once: the server
-      // segment drops out only when it repeats the displayed broker name, so an
-      // unconfigured broker still shows its server label exactly once.
-      const showServer = server && !isSameTerminalLabel(server, broker);
-      const title      = `${accountLabel} - ${showServer ? `${server} - ` : ''}${marginMode} - ${broker} - ${desktopToolbarSymbol},${tf}`;
-
-      document.title = title;
-      window.electron?.window?.setTitle(title);
-    }
-
-    if (isAuthenticated || activeBrokerId || effectiveChromeLogoUrl) {
-      applyBrokerChrome({
-        brokerId: activeBrokerId,
-        brokerName: server,
-        logoUrl: effectiveChromeLogoUrl,
-        themeColor: activeThemeColor,
-      });
-    }
-  }, [isAuthenticated, accountId, desktopToolbarSymbol, timeframe, terminalBrokerInfo.accountName, terminalBrokerInfo.serverName, terminalBrokerInfo.brokerName, terminalBrokerInfo.logoUrl, terminalBrokerInfo.logoBaseCandidates, terminalBrokerInfo.marginMode]);
+    applyBrokerChrome({
+      brokerId: activeBrokerId,
+      brokerName,
+      verifiedName: Boolean(brokerName),
+      serverUrl: terminalBrokerInfo.captionEndpoint,
+      routingIds: terminalBrokerInfo.captionRoutingIds,
+      logoUrl: effectiveChromeLogoUrl,
+      themeColor: activeThemeColor,
+    });
+  }, [isAuthenticated, chartSessionScope, terminalBrokerInfo.explicitBrokerName, terminalBrokerInfo.captionBrokerId, terminalBrokerInfo.captionEndpoint, terminalBrokerInfo.captionRoutingIds, terminalBrokerInfo.logoUrl, terminalBrokerInfo.logoBaseCandidates]);
 
   // TODO: Replace with API call to /api/notifications
   // Fetch real notifications from backend

@@ -108,6 +108,11 @@ export interface PasswordChangeResponse {
 export interface BrokerServer {
   id: number | string;
   broker_id: string;
+  lookup_alias?: string;
+  /** Owner-scoped lookup-only handles published by the directory (never displayed). */
+  aliases?: string[];
+  feed_broker_id?: string;
+  feedBrokerId?: string;
   broker_name: string;
   server: string;
   server_url?: string;
@@ -144,6 +149,8 @@ export interface BrokerConfig {
 
 export interface Broker {
   broker_id: string;
+  feed_broker_id?: string;
+  feedBrokerId?: string;
   license_plan: string;
   logo_url: string;
   logo_version?: string;

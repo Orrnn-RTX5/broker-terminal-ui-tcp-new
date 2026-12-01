@@ -2,6 +2,8 @@ package main
 
 import rtx5tcp "rtx5-tcp-protocol"
 
+const terminalAppName = "RTX5 Terminal 64-Bit"
+
 // Each repository versions its own parts (RELEASE_RULES.md rule 5): everything
 // started at v1.0.0, and after that a deploy changes only the version of the
 // release-list entries it builds. A Super Admin push must not relabel the broker
@@ -48,7 +50,7 @@ func missingManifestEntryName(ciApp, channel string) (appName string, ok bool) {
 	case "manager":
 		return "RTX5 Dealing Desk Manager", true
 	case "terminal":
-		return "RTX5 Trader Terminal 64-Bit", true
+		return terminalAppName, true
 	}
 	return "", false
 }
@@ -83,6 +85,10 @@ func mergeCIArtifactIntoManifest(m *rtx5tcp.OTAManifest, ch, ciApp, ver string, 
 		}
 		if ciAppOwnsManifestKey(ciApp, k) && (ch == "production" || !linux) && a.Version != ver {
 			a.Version = ver
+			changed = true
+		}
+		if ciApp == "terminal" && k == ciApp && a.AppName != terminalAppName {
+			a.AppName = terminalAppName
 			changed = true
 		}
 		if k == ciApp && up.SHA != "" && (ch == "production" || !linux) {

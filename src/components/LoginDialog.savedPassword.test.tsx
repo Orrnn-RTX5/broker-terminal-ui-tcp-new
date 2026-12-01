@@ -267,7 +267,7 @@ it('keeps every 1.2.20 row after rejected manual sign-in', async () => {
   enterCredentials();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Save password' }));
   fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
-  await screen.findByText('Invalid login');
+  await screen.findByText('Authentication failed');
   expect(runtime.login).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ password: 'fixture-password' }), expect.any(Object));
   expect(await readVaultKeys()).toEqual(originalKeys);
 });
@@ -405,7 +405,7 @@ it('does not save passwords from unchecked or rejected logins', async () => {
   await ready();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Save password' }));
   fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
-  await screen.findByText('Invalid login');
+  await screen.findByText('Authentication failed');
   unvault2();
   expect(await loadSavedLogin(currentScope(), '12345')).toBeNull();
 });

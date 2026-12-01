@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type shortcutSpec struct {
@@ -33,6 +35,52 @@ type clientConfig struct {
 	SuperAdminTCP string `json:"superadmin_tcp"`
 	Protocol      string `json:"protocol"`
 	MagicHex      string `json:"magic_hex"`
+
+	// Optional legacy routing handles read by the desktop client (omitted when unset).
+	LegacyLookupAliases     []string `json:"legacy_lookup_aliases,omitempty"`
+	DefaultRouteID          string   `json:"default_route_id,omitempty"`
+	FallbackDirectoryHandle string   `json:"fallback_directory_handle,omitempty"`
+}
+
+func validLegacyValue(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" || utf8.RuneCountInString(v) > 128 {
+		return "", false
+	}
+	for _, r := range v {
+		if unicode.IsControl(r) {
+			return "", false
+		}
+	}
+	return v, true
+}
+
+// buildClientConfig assembles the embedded client-config.json document. The optional legacy
+// routing fields are only emitted when configured, so default output is unchanged.
+func buildClientConfig(serverTCP, superadminTCP, lookupAliasesCSV, defaultRouteID, fallbackHandle string) clientConfig {
+	cfg := clientConfig{
+		ServerTCP:     serverTCP,
+		SuperAdminTCP: superadminTCP,
+		Protocol:      "RTX5-BINARY-TCP-V2",
+		MagicHex:      "52545805",
+	}
+	// Same light validation as the runtimes: trim, drop empty/control-char/over-long entries,
+	// de-duplicate case-insensitively, cap the list; invalid single values are omitted.
+	seen := map[string]bool{}
+	for _, a := range strings.FieldsFunc(lookupAliasesCSV, func(r rune) bool { return r == ',' || r == ';' }) {
+		a, ok := validLegacyValue(a)
+		if !ok || seen[strings.ToLower(a)] {
+			continue
+		}
+		seen[strings.ToLower(a)] = true
+		cfg.LegacyLookupAliases = append(cfg.LegacyLookupAliases, a)
+		if len(cfg.LegacyLookupAliases) == 32 {
+			break
+		}
+	}
+	cfg.DefaultRouteID, _ = validLegacyValue(defaultRouteID)
+	cfg.FallbackDirectoryHandle, _ = validLegacyValue(fallbackHandle)
+	return cfg
 }
 
 func main() {
@@ -46,6 +94,9 @@ func main() {
 	shortcutName := flag.String("shortcut", "", "shortcut display name")
 	serverTCP := flag.String("server-tcp", "51.195.188.172:4443", "primary server tcp")
 	superadminTCP := flag.String("superadmin-tcp", "51.195.188.172:9100", "superadmin tcp")
+	lookupAliases := flag.String("lookup-aliases", "", "comma separated legacy lookup aliases written to client-config.json (optional)")
+	defaultRouteID := flag.String("default-route-id", "", "default route id written to client-config.json (optional)")
+	fallbackHandle := flag.String("fallback-directory-handle", "", "fallback directory handle written to client-config.json (optional)")
 	filesCSV := flag.String("files", "", "comma-separated payload files")
 	flag.Parse()
 
@@ -72,12 +123,7 @@ func main() {
 		MainExe:    *mainExe,
 		Shortcuts:  []shortcutSpec{{Name: *shortcutName, Exe: *mainExe}},
 	}
-	cfg := clientConfig{
-		ServerTCP:     *serverTCP,
-		SuperAdminTCP: *superadminTCP,
-		Protocol:      "RTX5-BINARY-TCP-V2",
-		MagicHex:      "52545805",
-	}
+	cfg := buildClientConfig(*serverTCP, *superadminTCP, *lookupAliases, *defaultRouteID, *fallbackHandle)
 
 	var zipBuf bytes.Buffer
 	zw := zip.NewWriter(&zipBuf)

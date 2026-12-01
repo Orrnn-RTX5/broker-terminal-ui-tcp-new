@@ -1,7 +1,6 @@
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { ConnectionStatus } from '../ConnectionStatus';
-import { BrokerLogoImage } from '../BrokerLogoImage';
-import { toPublicAssetPath } from '../welcomeHeroAssets';
+import { APP_FALLBACK_LOGO_SRC, BrokerLogoImage } from '../BrokerLogoImage';
 import { useActiveBrokerBrand } from '../../hooks/useActiveBrokerBrand';
 import { useDesktopUpdater } from '../../hooks/useDesktopUpdater';
 import { useTerminalBarsStore } from '../../store/useTerminalBarsStore';
@@ -26,17 +25,18 @@ export function StatusBar({ wsRef, reconnectCallback, symbol, timeframe, marketS
     const visible = useTerminalBarsStore(state => state.statusBarVisible);
     const activeBrand = useActiveBrokerBrand({ symbol: symbol ?? '' });
     const brokerInfo = activeBrand.brokerInfo;
-    const statusBarFallbackLogoSrc = toPublicAssetPath('favicon.png');
     const resolvedBrokerLogoUrl = activeBrand.logoUrl;
     const activeBrokerId = activeBrand.brokerId;
+    const brokerName = activeBrand.brokerName;
+    const webTerminalTitle = symbol && timeframe ? '' : getWebTerminalTitle(...activeBrand.captionRoutingIds);
 
     const terminalTitle = symbol && timeframe
-        ? formatTerminalTitle(brokerInfo, symbol, timeframe, marketStatus)
+        ? formatTerminalTitle({ ...brokerInfo, brokerName, explicitBrokerName: activeBrand.verifiedBrokerName }, symbol, timeframe, marketStatus, activeBrand.captionRoutingIds)
         : (brokerInfo.accountId && brokerInfo.accountId !== '---'
-            ? `${getWebTerminalTitle()} - ${brokerInfo.accountId}`
-                + (isSameTerminalLabel(brokerInfo.brokerName, getWebTerminalTitle()) ? '' : ` - ${brokerInfo.brokerName}`)
+            ? `${webTerminalTitle} - ${brokerInfo.accountId}`
+                + (!brokerName || isSameTerminalLabel(brokerName, webTerminalTitle) ? '' : ` - ${brokerName}`)
                 + ` - ${brokerInfo.marginMode}`
-            : getWebTerminalTitle());
+            : webTerminalTitle);
 
     const hasUpdater = Boolean(window.electron?.updater?.isSupported);
     const { updatePhase, updateLabel, updateButtonDisabled, handleUpdateClick } = useDesktopUpdater();
@@ -51,13 +51,19 @@ export function StatusBar({ wsRef, reconnectCallback, symbol, timeframe, marketS
                     <BrokerLogoImage
                         broker={resolvedBrokerLogoUrl || activeBrokerId ? {
                             broker_id: activeBrokerId,
-                            broker_name: activeBrand.brokerName || brokerInfo.brokerName,
+                            broker_name: brokerName,
                             logo_url: resolvedBrokerLogoUrl,
                             server_url: activeBrand.serverUrl || brokerInfo.logoBaseCandidates?.[0],
                         } : null}
-                        alt={`${activeBrand.brokerName || brokerInfo.brokerName} Logo`}
+                        alt={`${brokerName} Logo`}
                         className="rtx-status-bar__logo h-4 w-4 shrink-0 rounded-sm object-contain"
-                        appFallbackUrl={statusBarFallbackLogoSrc}
+                        // Broker slot: no platform art, the initial renders instead. No broker: the RTX5 app icon.
+                        appFallbackUrl={resolvedBrokerLogoUrl || activeBrokerId ? '' : APP_FALLBACK_LOGO_SRC}
+                        fallback={(
+                            <span aria-hidden="true">
+                                {String(brokerName || '').trim().slice(0, 1).toUpperCase()}
+                            </span>
+                        )}
                     />
                     <div className="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap">
                         <span className="rtx-status-bar__metric rtx-status-bar__title truncate whitespace-nowrap font-normal" title={tr(terminalTitle)}>{tr(terminalTitle)}</span>

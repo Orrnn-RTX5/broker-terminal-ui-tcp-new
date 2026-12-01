@@ -147,6 +147,26 @@ describe('OpenAccountDialog account flows', () => {
         vi.unstubAllGlobals();
     });
 
+    it('shows Broker for an unnamed directory entry without displaying the routing id', async () => {
+        mocks.loadAppBrokerDirectory.mockResolvedValue([{ ...brokers[0], broker_name: undefined }]);
+        render(<OpenAccountDialog isOpen onClose={vi.fn()} />);
+        expect((await screen.findAllByText('Broker')).length).toBeGreaterThan(0);
+        expect(screen.getByRole('dialog')).not.toHaveTextContent(brokers[0].broker_id);
+    });
+
+    it.each(['distinct feed', 'pinned alias'])('masks an owned %s in the broker picker', async source => {
+        const route = 'private-routing';
+        const broker = { ...brokers[0], broker_name: route, feed_broker_id: source === 'distinct feed' ? route : undefined };
+        if (source === 'pinned alias') {
+            Object.assign(mocks.configuration, { pinned: true, brokerId: broker.broker_id, defaultMt5Server: route });
+        }
+        mocks.getCachedBrokerDirectory.mockReturnValue([broker]);
+        mocks.loadAppBrokerDirectory.mockResolvedValue([broker]);
+        render(<OpenAccountDialog isOpen onClose={vi.fn()} />);
+        expect((await screen.findAllByText('Broker')).length).toBeGreaterThan(0);
+        expect(screen.getByRole('dialog')).not.toHaveTextContent(route);
+    });
+
     it('contains keyboard focus and restores the trigger without creating or connecting an account', () => {
         vi.stubGlobal('electron', { window: {} });
         mocks.getCachedBrokerDirectory.mockReturnValue(brokers);
@@ -525,6 +545,40 @@ describe('OpenAccountDialog account flows', () => {
         expect(prepare).not.toHaveBeenCalled();
     });
 
+    it.each([
+        [undefined, "Broker 'broker-two' not found", 'Broker temporarily unavailable'],
+        [401, "Broker 'broker-two' not found", 'Broker temporarily unavailable'],
+        [undefined, 'Sign-in rejected by Second Desk Private-Live.', 'Sign-in rejected by Broker Two.'],
+        [403, 'This account has been disabled', 'This account has been disabled'],
+        [403, 'Trading account is no longer active', 'Trading account is no longer active'],
+        [403, 'Account on broker-two is disabled; contact support.', 'Account on Broker Two is disabled; contact support.'],
+        [undefined, 'Additional verification is required.', 'Additional verification is required.'],
+    ])('shows safe existing-account feedback for status %s and %s', async (status, message, displayMessage) => {
+        mocks.loadAppBrokerDirectory.mockResolvedValue([
+            brokers[0],
+            { ...brokers[1], lookup_alias: 'Second Desk Private-Live' },
+        ]);
+        const rejection = status === undefined
+            ? new Error(message)
+            : Object.assign(new Error(message), { status });
+        mocks.login.mockRejectedValueOnce(rejection);
+
+        const onClose = await renderDialog();
+        await selectSecondBrokerAndContinue();
+        fireEvent.click(screen.getByRole('radio', { name: 'Existing account' }));
+        fireEvent.change(screen.getByLabelText('Existing account ID'), { target: { value: '200009' } });
+        fireEvent.change(screen.getByLabelText('Existing account password'), { target: { value: 'example-password' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent(displayMessage);
+        expect(screen.getByRole('dialog')).not.toHaveTextContent(/broker-two|Second Desk Private-Live/i);
+        expect(mocks.login).toHaveBeenCalledWith(
+            { username: '200009', password: 'example-password', broker_id: 'broker-two' },
+            expect.objectContaining({ baseUrl: 'https://two-market.example/api/v2', skipDynamicUrl: true }),
+        );
+        expect(onClose).not.toHaveBeenCalled();
+    });
+
     it('disables the real-account option without a broker onboarding contract instead of closing without effect', async () => {
         const onClose = vi.fn();
         await renderDialog(onClose);
@@ -702,7 +756,7 @@ describe('OpenAccountDialog account flows', () => {
         fireEvent.change(password, { target: { value: 'typed-fixture' } });
         fireEvent.keyDown(password, { key: 'Enter', code: 'Enter' });
 
-        expect(await screen.findByText('The account belongs to a different broker.')).toBeInTheDocument();
+        expect(await screen.findByText('Authentication failed')).toBeInTheDocument();
         expect(mocks.login).toHaveBeenCalledWith(expect.objectContaining({ broker_id: 'broker-two' }),
             expect.objectContaining({ persistSession: false }));
         expect(mocks.setAuthTokens).not.toHaveBeenCalled();

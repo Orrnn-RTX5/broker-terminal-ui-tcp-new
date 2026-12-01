@@ -1,88 +1,41 @@
 import { normalizeBrokerServerUrl, toLocalDevProxyUrl } from '../config/api';
-import { isBrokerName } from './brokerDisplayName';
 import { normalizeBrokerThemeColor } from './brokerThemeColor';
-import { isConfiguredBrokerEndpoint, isDesktopBackendTarget, getRuntimeBrokerConfiguration, getRuntimeConfiguredBrokerId } from '../config/backendTarget.js';
-import { NEUTRAL_TERMINAL_TITLE, resolveTerminalTitle } from './brokerDisplayName';
-import { resolveServerDisplayLabel } from './brokerServerIdentity';
+import { getRuntimeBrokerConfiguration, isConfiguredBrokerEndpoint, isDesktopBackendTarget, getRuntimeConfiguredBrokerId } from '../config/backendTarget.js';
+import { getBrokerCaptionOwnerRoutingIds, isBrokerName, cleanVerifiedBrokerNameForEndpoint } from './brokerDisplayName';
+import { rememberBrokerRoutingMetadata } from './brokerRoutingHandles';
 import { assertBrokerRequestAllowed } from '../api/brokerRequestGuard';
 
 export { normalizeBrokerThemeColor } from './brokerThemeColor';
 
-export const BROKER_CHROME_EVENT = 'rtx:broker-chrome';
+export {
+  BROKER_CHROME_EVENT,
+  DEFAULT_LOGIN_TITLE,
+  applyBrokerChrome,
+  applyGuestBrokerChrome,
+  applyTerminalWindowTitle,
+  getBrokerChrome,
+  getLoginTitle,
+  type BrokerChromeState,
+} from './brokerChrome';
 
 export interface BrokerPresentationConfig {
   logo_url?: string;
   theme_color?: string;
   broker_name?: string;
+  server_name?: string;
+  owner?: { brokerId: string; serverUrl: string };
 }
 
 export interface BrokerPresentationSource {
   broker_id?: string | number;
   broker_name?: string;
+  displayName?: string;
   logo_url?: string;
   theme_color?: string;
   [key: string]: unknown;
 }
 
-export interface BrokerChromeState {
-  brokerId: string;
-  brokerName: string;
-  logoUrl: string;
-  themeColor: string;
-}
-
 const ABSOLUTE_ASSET_URL = /^(?:https?:|data:|blob:)/i;
-/** Neutral login/desktop title. No vendor string; prefer getLoginTitle(). */
-export const DEFAULT_LOGIN_TITLE = NEUTRAL_TERMINAL_TITLE;
-const originalFavicons = new WeakMap<HTMLLinkElement, { href: string; type: string | null }>();
-
-const updateBrokerFavicon = (): void => {
-  let favicon = document.querySelector<HTMLLinkElement>('link[rel~="icon"]');
-  if (!favicon) {
-    favicon = document.createElement('link');
-    favicon.rel = 'icon';
-    favicon.setAttribute('href', './favicon.png');
-    favicon.type = 'image/png';
-    document.head.appendChild(favicon);
-  }
-  if (!originalFavicons.has(favicon)) {
-    originalFavicons.set(favicon, { href: favicon.getAttribute('href') || './favicon.png', type: favicon.getAttribute('type') });
-  }
-  const original = originalFavicons.get(favicon)!;
-  if (favicon.getAttribute('href') !== original.href) favicon.setAttribute('href', original.href);
-  if (original.type === null) favicon.removeAttribute('type');
-  else favicon.setAttribute('type', original.type);
-};
-
-let currentChrome: BrokerChromeState = {
-  brokerId: '',
-  brokerName: '',
-  logoUrl: '',
-  themeColor: '',
-};
-
-export const getBrokerChrome = (): BrokerChromeState => currentChrome;
-
-/**
- * White-label login title: broker display name from broker config when
- * configured, neutral fallback otherwise. Never a vendor default.
- */
-export const getLoginTitle = (): string => {
-  try {
-    const config = getRuntimeBrokerConfiguration() as {
-      brokerName?: unknown; defaultMt5Server?: unknown; brokerId?: unknown;
-    } | null;
-    // The build fallback DEFAULT_MT5_SERVER yields to the broker-published
-    // server name once the broker config is available.
-    return resolveServerDisplayLabel(resolveTerminalTitle({
-      displayName: config?.brokerName,
-      defaultMt5Server: config?.defaultMt5Server,
-      brokerId: config?.brokerId,
-    }));
-  } catch {
-    return NEUTRAL_TERMINAL_TITLE;
-  }
-};
 
 export const buildBrokerPresentationUrl = (
   serverUrl: unknown,
@@ -166,12 +119,15 @@ export const normalizeBrokerPresentationConfig = (
   const logoUrl = appendPresentationLogoVersion(baseLogoUrl, raw.logo_version || raw.logo_updated_at);
   const themeColor = normalizeBrokerThemeColor(raw.theme_color);
   const brokerName = isBrokerName(raw.broker_name) ? String(raw.broker_name).trim() : '';
-  if (!logoUrl && !themeColor && !brokerName) return null;
+  const serverName = [raw.server_name, raw.serverName].filter(isBrokerName)
+    .map(value => String(value).trim()).find(Boolean) || '';
+  if (!logoUrl && !themeColor && !brokerName && !serverName) return null;
 
   return {
     ...(logoUrl ? { logo_url: logoUrl } : {}),
     ...(themeColor ? { theme_color: themeColor } : {}),
     ...(brokerName ? { broker_name: brokerName } : {}),
+    ...(serverName ? { server_name: serverName } : {}),
   };
 };
 
@@ -203,7 +159,14 @@ export async function loadBrokerPresentation(
   if (!isDesktopBackendTarget() && (!isConfiguredBrokerEndpoint(url, 'http')
     || String(broker.broker_id) !== getRuntimeConfiguredBrokerId()
     || (payload?.broker_id !== undefined && String(payload.broker_id) !== getRuntimeConfiguredBrokerId()))) return null;
-  return normalizeBrokerPresentationConfig(payload, broker.server_url);
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    rememberBrokerRoutingMetadata({ ...payload, broker_id: broker.broker_id, server_url: broker.server_url });
+  }
+  const presentation = normalizeBrokerPresentationConfig(payload, broker.server_url);
+  return presentation ? {
+    ...presentation,
+    owner: { brokerId: String(broker.broker_id).trim(), serverUrl: url },
+  } : null;
 }
 
 export const mergeBrokerPresentation = <T extends BrokerPresentationSource>(
@@ -211,20 +174,27 @@ export const mergeBrokerPresentation = <T extends BrokerPresentationSource>(
   presentation: BrokerPresentationConfig | null,
 ): T => {
   if (!presentation) return broker;
+  const owner = String(broker.broker_id ?? '').trim();
+  if (presentation.owner && (presentation.owner.brokerId !== owner
+    || presentation.owner.serverUrl !== buildBrokerPresentationUrl(broker.server_url, owner))) return broker;
 
-  const hasTcpDirectoryIdentity = Boolean(
-    String((broker as { tcp_addr?: unknown }).tcp_addr || '').trim()
-    && String(broker.broker_name || '').trim(),
-  );
   const logoUrl = presentation.logo_url || String(broker.logo_url || '').trim();
   const themeColor = presentation.theme_color || normalizeBrokerThemeColor(broker.theme_color);
-  const brokerName = hasTcpDirectoryIdentity
-    ? String(broker.broker_name || '').trim()
-    : (presentation.broker_name || String(broker.broker_name || '').trim());
+  const directoryName = String(broker.broker_name || '').trim();
+  const hasTcpDirectoryIdentity = Boolean(String(broker.tcp_addr || '').trim() && directoryName);
+  const brokerName = hasTcpDirectoryIdentity ? directoryName : (presentation.broker_name || directoryName);
+  const configuration = getRuntimeBrokerConfiguration();
+  const routingIds = getBrokerCaptionOwnerRoutingIds(owner, [
+    broker.lookup_alias, broker.feed_broker_id, broker.feedBrokerId,
+    ...(Array.isArray(broker.aliases) ? broker.aliases : []),
+  ], configuration, broker.server_url).concat(configuration.lookupOnlyHandles ?? []);
+  const displayName = [presentation.broker_name, presentation.server_name, broker.displayName]
+    .map(value => cleanVerifiedBrokerNameForEndpoint(value, owner, broker.server_url, ...routingIds)).find(Boolean) || '';
   if (
     logoUrl === String(broker.logo_url || '').trim()
     && themeColor === normalizeBrokerThemeColor(broker.theme_color)
-    && brokerName === String(broker.broker_name || '').trim()
+    && brokerName === directoryName
+    && displayName === String(broker.displayName || '').trim()
   ) {
     return broker;
   }
@@ -232,51 +202,8 @@ export const mergeBrokerPresentation = <T extends BrokerPresentationSource>(
   return {
     ...broker,
     ...(brokerName ? { broker_name: brokerName } : {}),
+    ...(displayName ? { displayName } : {}),
     ...(logoUrl ? { logo_url: logoUrl } : {}),
     ...(themeColor ? { theme_color: themeColor } : {}),
   };
-};
-
-/**
- * Paints selected-broker identity onto the desktop chrome. Routing, health,
- * and login stay on the directory server_url — this only updates visuals.
- */
-export const applyBrokerChrome = (
-  input: Partial<BrokerChromeState> & { updateLoginTitle?: boolean } = {},
-): BrokerChromeState => {
-  currentChrome = {
-    brokerId: String(input.brokerId || '').trim(),
-    brokerName: String(input.brokerName || '').trim(),
-    logoUrl: String(input.logoUrl || '').trim(),
-    themeColor: normalizeBrokerThemeColor(input.themeColor),
-  };
-
-  if (typeof document === 'undefined') return currentChrome;
-  updateBrokerFavicon();
-
-  const root = document.documentElement;
-  if (currentChrome.brokerId) root.setAttribute('data-broker-id', currentChrome.brokerId);
-  else root.removeAttribute('data-broker-id');
-
-  if (currentChrome.themeColor) root.style.setProperty('--rtx-broker-accent', currentChrome.themeColor);
-  else root.style.removeProperty('--rtx-broker-accent');
-
-  if (input.updateLoginTitle) {
-    const loginTitle = getLoginTitle();
-    const chromeName = currentChrome.brokerName.trim();
-    // Broker name renders once: drop it when it repeats the login title.
-    const title = chromeName && chromeName.toLowerCase() !== loginTitle.toLowerCase()
-      ? `${loginTitle} - ${currentChrome.brokerName}`
-      : loginTitle;
-    document.title = title;
-    if (typeof window !== 'undefined') {
-      window.electron?.window?.setTitle?.(title);
-    }
-  }
-
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent<BrokerChromeState>(BROKER_CHROME_EVENT, { detail: currentChrome }));
-  }
-
-  return currentChrome;
 };

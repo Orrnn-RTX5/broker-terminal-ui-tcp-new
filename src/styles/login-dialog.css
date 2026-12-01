@@ -170,7 +170,21 @@
   }
 
   .rtx-login-mark {
-    display: none;
+    display: grid;
+    place-items: center;
+    flex: 0 0 24px;
+    width: 24px;
+    height: 24px;
+    border-radius: 4px;
+    background: var(--login-surface);
+    color: var(--login-text);
+    font-weight: 600;
+  }
+
+  .rtx-login-mark img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
   }
 
   .rtx-login-title {
@@ -297,6 +311,13 @@
     height: 16px;
     object-fit: contain;
     border-radius: 3px;
+  }
+
+  .rtx-login-broker-initial {
+    display: grid;
+    place-items: center;
+    font-size: 11px;
+    font-weight: 600;
   }
 
   .rtx-login-input {

@@ -1,94 +1,187 @@
 import { getRuntimeBrokerConfiguration, isDesktopBackendTarget } from '../config/backendTarget.js';
-import { getKnownBrokerServerName, resolveServerDisplayLabel } from './brokerServerIdentity';
+import { BROKER_PLACEHOLDER_NAME, cleanBrokerName, cleanVerifiedBrokerNameForEndpoint, isBrokerName, PLATFORM_TITLE } from './brokerNames';
+import {
+  getBuildFallbackServer, getCurrentBrokerServerIdentityScope, getCurrentScopedBrokerServerName,
+  getKnownBrokerServerName, normalizeBrokerIdentityEndpoint, resolveServerDisplayLabel,
+} from './brokerServerIdentity';
 
 const text = (value: unknown): string => String(value ?? '').trim();
 const identity = (value: unknown): string => text(value).replace(/\/+$/, '').toLowerCase();
 
-// A valid display name cannot be empty, cannot be the literal placeholder 'Broker' (case-insensitive),
-// cannot be a URL, and cannot be a generic terminal window title.
-export const isBrokerName = (value: unknown): boolean => {
-  const s = text(value);
-  if (!s) return false;
-  if (/^broker$/i.test(s)) return false;
-  if (/^rtx\s*5?\s*(?:web\s*)?terminal$/i.test(s)) return false;
-  if (/^(?:https?:|wss?:|\/\/)/i.test(s)) return false;
-  if (/^[^\s/]+\.[a-z]{2,}(?:[/:]|$)/i.test(s)) return false;
-  return true;
-};
+export { BROKER_PLACEHOLDER_NAME, cleanBrokerName, cleanVerifiedBrokerName, cleanVerifiedBrokerNameForEndpoint, isBrokerName, PLATFORM_TITLE, sanitizeBrokerDisplayName } from './brokerNames';
 
-/**
- * Display metadata only: never change the server used for routing or login.
- * The build fallback DEFAULT_MT5_SERVER is shown as the broker-published
- * server name once the broker config is available; every other label is
- * shown exactly as resolved.
- */
-export function brokerDisplayName(server: string, ...names: unknown[]): string {
-  // A server keyed by the broker-published name displays as that name.
-  const publishedName = getKnownBrokerServerName();
-  if (publishedName && identity(server) === identity(publishedName)) return publishedName;
-  return resolveServerDisplayLabel(resolveBrokerDisplayLabel(server, names));
+/** Reject routing identifiers after replacing a build fallback with a published label. */
+export function cleanResolvedBrokerName(value: unknown, ...routingIds: unknown[]): string {
+  const fallback = identity(getBuildFallbackServer());
+  const published = fallback && identity(value) === fallback ? getCurrentScopedBrokerServerName() : '';
+  if (!published) return cleanBrokerName(value, ...routingIds);
+  const owner = getCurrentBrokerServerIdentityScope();
+  return cleanVerifiedBrokerNameForEndpoint(published, owner.brokerId, owner.serverUrl, ...routingIds);
 }
 
-function resolveBrokerDisplayLabel(server: string, names: unknown[]): string {
-  const config = getRuntimeBrokerConfiguration();
-  const configuredServers = [config.apiHost, config.apiHostExt].filter(Boolean);
-  const matchesConfig = configuredServers.some(value => identity(server) === identity(value))
-    || Boolean(config.brokerId && identity(server) === identity(config.brokerId));
-  if (!isDesktopBackendTarget() && config.valid && matchesConfig && isBrokerName(config.brokerName)) {
-    return config.brokerName;
-  }
+/** Feed IDs used only to screen captions for the matching primary broker. */
+export function getBrokerCaptionFeedIds(brokerId?: string | null, config = getRuntimeBrokerConfiguration(), endpoint?: unknown) {
+  return getOwnedBrokerCaptionFeedIds(config, brokerId, Boolean(endpoint), endpoint);
+}
 
-  // Explicit directory names remain presentation metadata only.
-  const suppliedName = names.map(text).find(isBrokerName);
+type BrokerConfiguration = ReturnType<typeof getRuntimeBrokerConfiguration>;
+
+function getOwnedBrokerCaptionFeedIds(config: BrokerConfiguration, brokerId?: string | null, exact = false, endpoint?: unknown) {
+  const storedBrokerId = typeof localStorage === 'undefined' ? '' :
+    localStorage.getItem('broker_id') || localStorage.getItem('rtx_broker_id');
+  const ownerKey = (value: unknown) => exact ? text(value) : text(value).toLowerCase();
+  const owner = ownerKey(brokerId);
+  const matchesStorage = Boolean(owner && owner === ownerKey(storedBrokerId)
+    && (!endpoint || normalizeBrokerIdentityEndpoint(endpoint) === getCurrentBrokerServerIdentityScope().serverUrl));
+  return {
+    configured: owner && owner === ownerKey(config.brokerId) && matchesCaptionConfigEndpoint(config, endpoint) ? config.feedBrokerId : '',
+    stored: matchesStorage ? localStorage.getItem('feed_broker_id') : '',
+    selected: matchesStorage ? localStorage.getItem('rtx_broker_caption_feed_id') : '',
+  };
+}
+
+function matchesCaptionConfigEndpoint(config: BrokerConfiguration, endpoint?: unknown): boolean {
+  const normalized = normalizeBrokerIdentityEndpoint(endpoint);
+  return !endpoint || Boolean(normalized && [config.apiHost, config.apiHostExt].map(normalizeBrokerIdentityEndpoint).includes(normalized));
+}
+
+export function getConfiguredBrokerRoutingAlias(config: BrokerConfiguration, brokerId?: string | null, exact = false, endpoint?: unknown): string {
+  const ownerKey = (value: unknown) => exact ? text(value) : text(value).toLowerCase();
+  const owner = ownerKey(brokerId);
+  if (!owner || owner !== ownerKey(config.brokerId) || !matchesCaptionConfigEndpoint(config, endpoint)) return '';
+  if (config.lookupAlias || config.lookupOnlyHandles?.length) return config.lookupAlias || '';
+  if (config.valid && identity(config.explicitBrokerName)
+    && identity(config.explicitBrokerName) === identity(config.defaultMt5Server)) return '';
+  // The default server is the legacy lookup marker before hosts publish an explicit list.
+  return config.pinned ? config.defaultMt5Server : '';
+}
+
+/** Owner-specific handles that can accompany a saved account. */
+export function getBrokerCaptionOwnerRoutingIds(
+  brokerId?: string | null,
+  knownRoutingIds: readonly unknown[] = [],
+  config = getRuntimeBrokerConfiguration(),
+  endpoint?: unknown,
+): unknown[] {
+  return [
+    brokerId,
+    ...Object.values(getOwnedBrokerCaptionFeedIds(config, brokerId, true, endpoint)),
+    getConfiguredBrokerRoutingAlias(config, brokerId, true, endpoint),
+    ...(brokerId === config.brokerId && matchesCaptionConfigEndpoint(config, endpoint) ? config.aliases ?? [] : []),
+    ...knownRoutingIds,
+  ];
+}
+
+export function getBrokerCaptionRoutingIds(
+  brokerId?: string | null,
+  knownRoutingIds: readonly unknown[] = [],
+  config = getRuntimeBrokerConfiguration(),
+  endpoint?: unknown,
+): unknown[] {
+  return endpoint ? [
+    ...getBrokerCaptionOwnerRoutingIds(brokerId, knownRoutingIds, config, endpoint),
+    ...(config.lookupOnlyHandles ?? []),
+  ] : [
+    brokerId,
+    ...Object.values(getOwnedBrokerCaptionFeedIds(config, brokerId)),
+    getConfiguredBrokerRoutingAlias(config, brokerId),
+    ...(brokerId === config.brokerId ? config.aliases ?? [] : []),
+    ...knownRoutingIds,
+    ...(config.lookupOnlyHandles ?? []),
+  ];
+}
+
+const lookupName = (value: unknown): string => isBrokerName(value) ? text(value) : '';
+
+/** Preserve labels used by older saved-account and session lookups. */
+export function legacyBrokerDisplayName(server: string, ...names: unknown[]): string {
+  const published = getKnownBrokerServerName();
+  if (published && identity(server) === identity(published)) return published;
+  return resolveServerDisplayLabel(resolveBrokerLabel(server, names, getRuntimeBrokerConfiguration(), lookupName, true));
+}
+
+export function brokerDisplayName(server: string, ...names: unknown[]): string {
+  const config = getRuntimeBrokerConfiguration();
+  const storedId = typeof localStorage === 'undefined' ? '' :
+    localStorage.getItem('broker_id') || localStorage.getItem('rtx_broker_id');
+  const { brokerId: activeId, serverUrl } = getCurrentBrokerServerIdentityScope();
+  const routingIds = getBrokerCaptionRoutingIds(activeId, [config.brokerId, storedId, ...(config.lookupOnlyHandles ?? [])], config, serverUrl);
+  const configuredName = cleanVerifiedBrokerNameForEndpoint(config.explicitBrokerName, config.brokerId, config.apiHost, ...routingIds);
+  if (!isDesktopBackendTarget() && config.valid && configuredName
+    && [config.apiHost, config.apiHostExt, config.brokerId].some(value => value && identity(value) === identity(server))) {
+    return configuredName;
+  }
+  const published = getCurrentScopedBrokerServerName();
+  const buildLabel = identity(config.defaultMt5Server);
+  const publishedName = cleanVerifiedBrokerNameForEndpoint(published, activeId, serverUrl, ...routingIds);
+  const clean = (value: unknown, brokerId?: unknown) => published && buildLabel && identity(value) === buildLabel
+    ? publishedName : cleanBrokerName(value, ...routingIds, brokerId);
+  if (published && identity(server) === identity(published)) return publishedName || BROKER_PLACEHOLDER_NAME;
+  return resolveBrokerLabel(server, names, config, clean) || BROKER_PLACEHOLDER_NAME;
+}
+
+function resolveBrokerLabel(
+  server: string,
+  names: unknown[],
+  config: BrokerConfiguration,
+  nameFor: (value: unknown, brokerId?: unknown) => string,
+  useLegacyCachedName = false,
+): string {
+  const desktop = isDesktopBackendTarget();
+  const matchesConfig = [config.apiHost, config.apiHostExt, config.brokerId]
+    .some(value => Boolean(value) && identity(server) === identity(value));
+  const configuredName = nameFor(config.brokerName);
+  if (!desktop && config.valid && matchesConfig && configuredName) return configuredName;
+
+  const suppliedName = names.map(value => nameFor(value)).find(Boolean);
   if (suppliedName) return suppliedName;
 
-  // 3. Check storage metadata from active session or cached broker presentation.
   if (typeof localStorage !== 'undefined') {
     const matches = ['rtx_broker_server', 'server_url', 'backend_url', 'market_api_url', 'broker_id', 'rtx_broker_id']
       .some(key => !!identity(server) && identity(localStorage.getItem(key)) === identity(server));
+    const storedName = nameFor(localStorage.getItem('broker_name'));
+    if (matches && storedName && useLegacyCachedName) return storedName;
 
-    const storedName = text(localStorage.getItem('broker_name'));
-    if (matches && isBrokerName(storedName)) return storedName;
-
-    // Check presentation cache written during broker discovery / login
     try {
       const presentation = JSON.parse(localStorage.getItem('rtx_broker_presentation_v1') || 'null');
-      if (presentation?.brokerName && isBrokerName(presentation.brokerName)) {
-        if (identity(server) === identity(presentation.brokerId)) {
-          return String(presentation.brokerName).trim();
+      if (useLegacyCachedName && presentation?.brokerId && identity(server) === identity(presentation.brokerId)) {
+        const cachedName = nameFor(presentation.brokerName, presentation.brokerId);
+        if (cachedName) return cachedName;
+      }
+      if (!useLegacyCachedName && presentation?.brokerId) {
+        const owner = getCurrentBrokerServerIdentityScope();
+        const endpoint = normalizeBrokerIdentityEndpoint(server);
+        if (server === presentation.brokerId && server !== owner.brokerId) return BROKER_PLACEHOLDER_NAME;
+        if (server === owner.brokerId || (endpoint && endpoint === owner.serverUrl)) {
+          if (presentation.brokerId !== owner.brokerId || !owner.serverUrl
+            || normalizeBrokerIdentityEndpoint(presentation.serverUrl) !== owner.serverUrl) return BROKER_PLACEHOLDER_NAME;
+          return cleanVerifiedBrokerNameForEndpoint(presentation.displayName, owner.brokerId, owner.serverUrl, ...getBrokerCaptionRoutingIds(owner.brokerId, [], config, owner.serverUrl))
+            || BROKER_PLACEHOLDER_NAME;
         }
       }
     } catch {
-      // Ignore JSON parse errors
+      // The cached presentation may be absent or malformed.
     }
 
-    // If matches session and storedName is valid (even if storedName was set without matches check)
-    if (isBrokerName(storedName) && (!server || matches)) {
-      return storedName;
-    }
+    if ((matches || !server) && storedName) return storedName;
   }
 
-  const configuredName = text(config.brokerName || config.defaultMt5Server);
-  if (matchesConfig && isBrokerName(configuredName)) return configuredName;
-
-  // 5. A desktop deployment can name only the broker it was configured for.
-  // Do not apply that fallback label to a different broker selected from the
-  // shared directory when its session metadata is unavailable.
-  if (isDesktopBackendTarget()) {
-    if (matchesConfig) {
-      if (isBrokerName(configuredName)) return configuredName;
-    }
-    return 'Broker';
-  }
+  const fallback = nameFor(config.brokerName || config.defaultMt5Server);
+  if (matchesConfig && fallback) return fallback;
+  if (desktop) return BROKER_PLACEHOLDER_NAME;
 
   // 6. Named servers (e.g. 'MetaQuotes-Demo', 'ICMarkets-Live') keep their name.
-  return isBrokerName(text(server)) ? text(server) : 'Broker';
+  return nameFor(server) || BROKER_PLACEHOLDER_NAME;
 }
 
-/** Neutral terminal window title. No vendor string. */
-export const NEUTRAL_TERMINAL_TITLE = 'Web Terminal';
+/** Neutral terminal title: the same single platform constant as PLATFORM_TITLE. */
+export const NEUTRAL_TERMINAL_TITLE = PLATFORM_TITLE;
 
+/** Routing identifiers only exclude matching display values. */
 export interface BrokerTitleSource {
+  brokerId?: unknown;
+  broker_id?: unknown;
+  id?: unknown;
   displayName?: unknown;
   brokerName?: unknown;
   broker_name?: unknown;
@@ -96,14 +189,11 @@ export interface BrokerTitleSource {
   defaultMt5Server?: unknown;
   default_mt5_server?: unknown;
   server?: unknown;
-  brokerId?: unknown;
-  broker_id?: unknown;
-  id?: unknown;
 }
 
 /**
  * Terminal window title: the broker display name when configured, the
- * neutral fallback otherwise. Pure: no imports, no I/O. No vendor string.
+ * platform title otherwise.
  */
 export function resolveTerminalTitle(broker?: BrokerTitleSource | null): string {
   if (!broker || typeof broker !== 'object') return NEUTRAL_TERMINAL_TITLE;
@@ -115,9 +205,6 @@ export function resolveTerminalTitle(broker?: BrokerTitleSource | null): string 
     broker.defaultMt5Server,
     broker.default_mt5_server,
     broker.server,
-    broker.brokerId,
-    broker.broker_id,
-    broker.id,
-  ].map(text).find(Boolean);
+  ].map(value => cleanBrokerName(value, broker.brokerId, broker.broker_id, broker.id)).find(Boolean);
   return configured || NEUTRAL_TERMINAL_TITLE;
 }

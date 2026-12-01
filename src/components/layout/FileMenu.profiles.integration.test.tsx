@@ -361,7 +361,7 @@ describe('FileMenu Profiles lifecycle with persisted workspaces', () => {
     });
 
     it('passes the active broker logo from MenuBar into the Trading accounts circular avatar', () => {
-        localStorage.setItem('broker_id', 'orrnn');
+        localStorage.setItem('broker_id', 'orrnn-routing');
         localStorage.setItem('broker_name', 'Orrnn');
         localStorage.setItem('logo_url', 'https://orrnn.example/logo.svg');
         let unmountMenu: (() => void) | undefined;
@@ -377,7 +377,7 @@ describe('FileMenu Profiles lifecycle with persisted workspaces', () => {
 
             act(() => {
                 applyBrokerChrome({
-                    brokerId: 'orrnn',
+                    brokerId: 'orrnn-routing',
                     brokerName: 'Orrnn',
                     logoUrl: 'https://orrnn.example/live.png',
                 });

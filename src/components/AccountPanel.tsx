@@ -5,7 +5,7 @@ import { useUiTranslation } from '../hooks/useUiTranslation';
  */
 
 import { Icon } from './ui/Icon';
-import React, { useState, useEffect, useId, useRef } from 'react';
+import React, { useState, useEffect, useId, useMemo, useReducer, useRef } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { accountMetricProvided } from '../services/accountMetrics';
 import { METRIC_UNAVAILABLE } from '../features/bottom-dock/trade/tradeTabModel';
@@ -15,7 +15,12 @@ import { OneClickDisclaimerDialog } from './ui/OneClickDisclaimerDialog';
 import { getStoredAccountLogin, tradeGatewayApi } from '../api/tradeGateway';
 import { ChangePasswordDialog } from './ChangePasswordDialog';
 import { openBottomDockTab } from '../services/bottomDockNavigation';
-import { resolveServerDisplayLabel } from '../services/brokerServerIdentity';
+import { subscribeBrokerDirectoryCaptionMetadata } from '../services/brokerDirectory';
+import { getCommittedBrokerAccountSessionScope, onCommittedBrokerAccountSessionScopeChange } from '../services/brokerSession';
+import { getSavedAccountServerCaption } from '../services/savedAccountServerCaption';
+import { getSavedAccountServerIdentities, isSavedAccountInBrokerSession } from '../services/savedAccountScope';
+import { subscribeKnownBrokerServerName } from '../services/brokerServerIdentity';
+import { useBrokerRoutingHandleRevision } from '../hooks/useBrokerRoutingHandleRevision';
 
 interface AccountPanelProps {
   onClose: () => void;
@@ -34,7 +39,9 @@ interface Transaction {
 export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
   const tr = useUiTranslation();
   const disclaimerOwnerId = useId();
-  const { account, accountId, savedAccounts } = useAppStore();
+  const account = useAppStore(state => state.account);
+  const accountId = useAppStore(state => state.accountId);
+  const savedAccounts = useAppStore(state => state.savedAccounts);
   const oneClickTradingSetting = useOneClickTrading();
   const acceptedInSession = useOneClickDisclaimerStore((state) => state.acceptedInSession);
   const oneClickTrading = oneClickTradingSetting && acceptedInSession;
@@ -45,8 +52,30 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
   const [leverage, setLeverage] = useState<number>(account?.leverage || 100);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
 
-  const activeLogin = Number.parseInt(accountId || '', 10) || getStoredAccountLogin() || 0;
-  const savedAccountMeta = savedAccounts.find((item) => item.login === activeLogin);
+  const [captionRevision, refreshCaption] = useReducer((revision: number) => revision + 1, 0);
+  const routingRevision = useBrokerRoutingHandleRevision();
+  useEffect(() => {
+    const unsubscribe = [
+      subscribeBrokerDirectoryCaptionMetadata(refreshCaption),
+      onCommittedBrokerAccountSessionScopeChange(refreshCaption),
+      subscribeKnownBrokerServerName(refreshCaption),
+    ];
+    return () => unsubscribe.forEach(remove => remove());
+  }, []);
+  const { activeLogin, savedAccountMeta, serverLabel } = useMemo(() => {
+    const login = Number.parseInt(accountId || '', 10) || getStoredAccountLogin() || 0;
+    const scope = getCommittedBrokerAccountSessionScope();
+    const matching = savedAccounts.filter(item => item.login === login);
+    let meta: (typeof matching)[number] | undefined = matching[0];
+    if (scope.authenticated && matching.length) {
+      const identities = getSavedAccountServerIdentities();
+      meta = matching.find(item => item.brokerId && item.serverUrl && isSavedAccountInBrokerSession(item, scope, identities))
+        ?? matching.find(item => isSavedAccountInBrokerSession(item, scope, identities));
+    }
+    return { activeLogin: login, savedAccountMeta: meta, serverLabel: getSavedAccountServerCaption(meta) };
+  // Caption metadata can change independently of the account record.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountId, savedAccounts, captionRevision, routingRevision]);
   const resolvedAccountType = savedAccountMeta?.accountType === 'real' || savedAccountMeta?.isLive
     ? 'Live'
     : savedAccountMeta?.accountType === 'demo'
@@ -193,7 +222,7 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
                   {accountInfo.accountNumber}
                 </span>
               </div>
-              {savedAccountMeta?.server && (
+              {serverLabel && (
                 <div className="flex items-center justify-between">
                   <span
                     className="text-[14px] leading-[21px] font-normal"
@@ -204,9 +233,9 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
                   <span
                     className="text-[13px] leading-[19.5px] font-normal truncate max-w-[160px]"
                     style={{ color: 'var(--text-primary, #e2e2e8)' }}
-                    title={resolveServerDisplayLabel(savedAccountMeta.server)}
+                    title={serverLabel}
                   >
-                    {resolveServerDisplayLabel(savedAccountMeta.server)}
+                    {serverLabel}
                   </span>
                 </div>
               )}

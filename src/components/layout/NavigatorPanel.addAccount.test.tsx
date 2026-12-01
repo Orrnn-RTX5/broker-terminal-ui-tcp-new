@@ -60,7 +60,7 @@ const configureWebBrokerRuntime = () => {
     API_HOST: SERVER_URL,
     API_HOST_EXT: SERVER_URL,
     WS_HOST: 'wss://alpha.example',
-    DEFAULT_MT5_SERVER: BROKER_NAME,
+    DEFAULT_MT5_SERVER: 'alpha-login-route',
     DISCOVERY_BASE_URL: 'https://directory.example',
   };
   localStorage.setItem('broker_id', BROKER_ID);

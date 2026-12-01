@@ -1,5 +1,16 @@
 import { useEffect } from 'react';
+import { getRuntimeBrokerConfiguration } from '../config/backendTarget.js';
 import { useAppStore, type SavedAccount } from '../store/useAppStore';
+import { getCommittedBrokerAccountSessionScope, onCommittedBrokerAccountSessionScopeChange } from './brokerSession';
+import { isNeutralPlatformLabel } from './brokerNames';
+import { isKnownBrokerRoutingHandle, normalizeBrokerRoutingHandle } from './brokerRoutingHandles';
+import {
+  getOwnerScopedLookupHandles,
+  getOwnerStampIdentities,
+  getVerifiedSavedAccountOwner,
+  normalizeSavedAccountServer,
+  type SavedAccountOwner,
+} from './savedAccountScope';
 import {
   getBuildFallbackServer,
   getCurrentBrokerId,
@@ -36,6 +47,62 @@ const sameLabel = (a: unknown, b: unknown): boolean => {
   return Boolean(x) && x === text(b).toLowerCase();
 };
 const compatible = (a?: string, b?: string): boolean => !a || !b || a === b;
+
+const MAX_BACKFILLED_HANDLES = 16;
+
+/**
+ * One-time, durable backfill of legacy saved-account rows (no brokerId and no serverUrl).
+ *
+ * A row the current verified owner owns today (its server is one of the owner's identities)
+ * gets that owner recorded on the row (legacyOwner) and the routing handles it was owned
+ * through appended to captionRoutingIds. Afterwards ownership and caption screening come from
+ * the row itself, so they survive a deployment that stops publishing the legacy handles.
+ *
+ * Guarantees: pure; returns the same array when nothing changes (idempotent, replay-safe);
+ * never drops, reorders or merges rows; never changes login, server, brokerId, serverUrl or
+ * any other field of a row (routing fields are only read); a row that already has an owner
+ * record, a brokerId or a serverUrl is skipped; a row owned by another broker or endpoint is
+ * skipped; a server that is a public name (not a routing handle) is owned but never added to
+ * the screening list, so its caption does not change. Passwords are not read.
+ */
+export const backfillLegacySavedAccountOwners = (
+  accounts: readonly SavedAccount[],
+  owner: SavedAccountOwner,
+  ownedIdentities: ReadonlySet<string>,
+  ownerHandles: readonly string[],
+  isRoutingHandle: (normalized: string) => boolean,
+): SavedAccount[] => {
+  const source = accounts as SavedAccount[];
+  if (!owner.brokerId || !owner.serverUrl) return source;
+  let changed = false;
+  const next = accounts.map((account): SavedAccount => {
+    if (account.brokerId || account.serverUrl || account.legacyOwner) return account;
+    const key = normalizeSavedAccountServer(account.server);
+    // A neutral platform label can be owned today but never becomes a durable stamp key.
+    if (!key || isNeutralPlatformLabel(key) || !ownedIdentities.has(key)) return account;
+    // Handles already on the row are kept as they are; new ones are appended after them.
+    const recorded: string[] = [...(account.captionRoutingIds ?? [])];
+    const seen = new Set<string>([normalizeBrokerRoutingHandle(owner.brokerId), 'broker',
+      ...recorded.map(normalizeBrokerRoutingHandle)]);
+    const record = (value: unknown) => {
+      const handle = typeof value === 'string' ? value.trim() : '';
+      const normalized = normalizeBrokerRoutingHandle(handle);
+      if (!normalized || seen.has(normalized)) return;
+      seen.add(normalized);
+      recorded.push(handle);
+    };
+    // The row's own server is recorded only when it is a routing handle, never a public name.
+    if (isRoutingHandle(normalizeBrokerRoutingHandle(account.server))) record(account.server);
+    ownerHandles.forEach(record);
+    changed = true;
+    return {
+      ...account,
+      legacyOwner: { brokerId: owner.brokerId, serverUrl: owner.serverUrl },
+      ...(recorded.length ? { captionRoutingIds: recorded.slice(0, Math.max(MAX_BACKFILLED_HANDLES, account.captionRoutingIds?.length ?? 0)) } : {}),
+    };
+  });
+  return changed ? next : source;
+};
 
 /** Context for the current broker, or null while the broker config is unavailable. */
 export const getSavedAccountServerMigrationContext = (): SavedAccountServerMigrationContext | null => {
@@ -138,15 +205,80 @@ export const migrateFallbackServerAccounts = (
   return slots.map((rows, index) => (migratedSlots.has(index) && rows.length > 1 ? mergeRows(rows) : rows[0]));
 };
 
-/** Apply the migration to the saved-account store. Returns true when it changed. */
-export const applySavedAccountServerMigration = (): boolean => {
+const needsOwnerBackfill = (account: SavedAccount): boolean => (
+  !account.brokerId && !account.serverUrl && !account.legacyOwner
+);
+
+/**
+ * Durable, versioned record that the backfill has run for an owner, so a later release can
+ * verify readiness before it drops a legacy handle. Content is deterministic (no timestamp):
+ * the verified owners the backfill has evaluated and how many legacy rows were still not
+ * ownable at the last evaluation. Written only when it changes.
+ */
+export const SAVED_ACCOUNT_BACKFILL_MARKER_KEY = 'rtx5_saved_account_backfill_v1';
+export interface SavedAccountBackfillMarker { version: 1; owners: string[]; pending: number }
+
+export const readSavedAccountBackfillMarker = (): SavedAccountBackfillMarker | null => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SAVED_ACCOUNT_BACKFILL_MARKER_KEY) || 'null') as Partial<SavedAccountBackfillMarker> | null;
+    return parsed && parsed.version === 1 && Array.isArray(parsed.owners) && typeof parsed.pending === 'number'
+      ? { version: 1, owners: parsed.owners.filter((owner): owner is string => typeof owner === 'string'), pending: parsed.pending }
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const recordBackfillMarker = (owner: SavedAccountOwner, accounts: readonly SavedAccount[]): void => {
+  try {
+    const previous = readSavedAccountBackfillMarker();
+    const key = JSON.stringify([owner.brokerId, owner.serverUrl]);
+    const owners = [...new Set([...(previous?.owners ?? []), key])].sort();
+    const next = JSON.stringify({ version: 1, owners, pending: accounts.filter(needsOwnerBackfill).length });
+    if (localStorage.getItem(SAVED_ACCOUNT_BACKFILL_MARKER_KEY) !== next) localStorage.setItem(SAVED_ACCOUNT_BACKFILL_MARKER_KEY, next);
+  } catch {
+    // Readiness metadata only: a storage failure must not interrupt the terminal.
+  }
+};
+
+/** Backfill against the current verified owner. Returns the same array when nothing applies. */
+const backfillCurrentOwner = (accounts: SavedAccount[]): { rows: SavedAccount[]; owner: SavedAccountOwner | null } => {
+  const config = getRuntimeBrokerConfiguration();
+  const scope = getCommittedBrokerAccountSessionScope();
+  const owner = getVerifiedSavedAccountOwner(scope, config);
+  if (!owner) return { rows: accounts, owner: null };
+  // Cheap exit first: nothing to do once every row has an owner or an owner record.
+  if (!accounts.some(needsOwnerBackfill)) return { rows: accounts, owner };
+  // Owner-scoped sources only: never the storage-derived identities the Navigator uses.
+  const identities = getOwnerStampIdentities(owner, config);
+  const ownerHandles = getOwnerScopedLookupHandles(owner, config);
+  const screened = new Set<string>([...ownerHandles, ...(config.lookupOnlyHandles ?? [])].map(normalizeBrokerRoutingHandle));
+  const isRoutingHandle = (normalized: string): boolean => Boolean(normalized)
+    && (screened.has(normalized) || isKnownBrokerRoutingHandle(normalized, [], owner.brokerId, owner.serverUrl));
+  return { rows: backfillLegacySavedAccountOwners(accounts, owner, identities, ownerHandles, isRoutingHandle), owner };
+};
+
+/**
+ * Apply the migration to the saved-account store. Returns true when it changed.
+ * The legacy-owner backfill is part of it unless `backfill` is false (the Navigator hook
+ * keeps its original fallback-label scope; the app-wide installation does the backfill).
+ */
+export const applySavedAccountServerMigration = ({ backfill = true }: { backfill?: boolean } = {}): boolean => {
   const ctx = getSavedAccountServerMigrationContext();
-  if (!ctx) return false;
+  if (!ctx && !backfill) return false;
   const current = useAppStore.getState().savedAccounts;
-  const next = migrateFallbackServerAccounts(current, ctx);
-  if (next === current) return false;
-  useAppStore.setState({ savedAccounts: next });
-  return true;
+  // One state write for both steps: the persisted record is replaced whole or not at all.
+  const first = backfill ? backfillCurrentOwner(current) : { rows: current, owner: null };
+  // Migrating a fallback label can turn a row into an owned one, so backfill runs again on
+  // the result: one call reaches the fixed point and the next call changes nothing.
+  const migrated = ctx ? migrateFallbackServerAccounts(first.rows, ctx) : first.rows;
+  const second = backfill && ctx ? backfillCurrentOwner(migrated) : { rows: migrated, owner: first.owner };
+  const next = second.rows;
+  const changed = next !== current;
+  if (changed) useAppStore.setState({ savedAccounts: next });
+  // Marker after the rows are published: a crash in between only repeats the same pure run.
+  if (backfill && second.owner) recordBackfillMarker(second.owner, next);
+  return changed;
 };
 
 /**
@@ -158,7 +290,7 @@ export const useSavedAccountServerMigration = (): void => {
   const serverName = useKnownBrokerServerName();
   const savedAccounts = useAppStore(state => state.savedAccounts);
   useEffect(() => {
-    applySavedAccountServerMigration();
+    applySavedAccountServerMigration({ backfill: false });
   }, [serverName, savedAccounts]);
 };
 
@@ -173,8 +305,11 @@ export const installSavedAccountServerMigration = (): (() => void) => {
   const stopStore = useAppStore.subscribe((state, previous) => {
     if (state.savedAccounts !== previous.savedAccounts) applySavedAccountServerMigration();
   });
+  // A committed login is what verifies the owner of legacy rows.
+  const stopScope = onCommittedBrokerAccountSessionScopeChange(() => { applySavedAccountServerMigration(); });
   return () => {
     stopIdentity();
     stopStore();
+    stopScope();
   };
 };

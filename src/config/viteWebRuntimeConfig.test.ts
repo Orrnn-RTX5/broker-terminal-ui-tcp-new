@@ -504,3 +504,39 @@ describe('environment-based web runtime configuration', () => {
     expect(plugin.configurePreviewServer).toBeUndefined()
   })
 })
+
+describe('legacy lookup handles forwarded to the web runtime config', () => {
+  const base = {
+    VITE_BACKEND_TARGET: 'web', VITE_BACKEND_URL: 'https://api.independent-broker.test',
+    VITE_BROKER_ID: 'independent-broker', VITE_DEFAULT_MT5_SERVER: 'Independent Broker',
+  }
+
+  it('adds no key and changes no value when nothing is configured', () => {
+    const config = createWebRuntimeConfig(base)
+    for (const key of ['BROKER_LOOKUP_ALIAS', 'BROKER_LOOKUP_ONLY_HANDLES', 'aliases', 'BROKER_LEGACY_LOOKUP_ALIASES',
+      'BROKER_DEFAULT_ROUTE_ID', 'BROKER_FALLBACK_DIRECTORY_HANDLE']) {
+      expect(Object.hasOwn(config, key)).toBe(false)
+    }
+  })
+
+  it('forwards configured handles like the other runtime keys, de-duplicated, with the unprefixed name first', () => {
+    const config = createWebRuntimeConfig({
+      ...base,
+      BROKER_LOOKUP_ALIAS: ' Handle-A ', VITE_BROKER_LOOKUP_ALIAS: 'ignored',
+      BROKER_LOOKUP_ONLY_HANDLES: 'Handle-B, handle-b ;Handle-C',
+      BROKER_LEGACY_ALIASES: 'Handle-D', VITE_BROKER_LEGACY_LOOKUP_ALIASES: 'Handle-E,Handle-F',
+      BROKER_DEFAULT_ROUTE_ID: 'route-x', VITE_BROKER_FALLBACK_DIRECTORY_HANDLE: 'Handle-G',
+    })
+    expect(config).toMatchObject({
+      BROKER_LOOKUP_ALIAS: 'Handle-A',
+      BROKER_LOOKUP_ONLY_HANDLES: ['Handle-B', 'Handle-C'],
+      aliases: ['Handle-D'],
+      BROKER_LEGACY_LOOKUP_ALIASES: ['Handle-E', 'Handle-F'],
+      BROKER_DEFAULT_ROUTE_ID: 'route-x',
+      BROKER_FALLBACK_DIRECTORY_HANDLE: 'Handle-G',
+    })
+    const served = executeConfig(renderWebRuntimeConfig(config)).RUNTIME_CONFIG as Record<string, unknown>
+    expect(served.aliases).toEqual(['Handle-D'])
+    expect(served.BROKER_FALLBACK_DIRECTORY_HANDLE).toBe('Handle-G')
+  })
+})

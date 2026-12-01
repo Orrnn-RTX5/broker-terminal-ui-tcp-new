@@ -143,8 +143,9 @@ describe('saved-account migration against the store', () => {
     const accounts = [account(200001, FALLBACK), account(200002, BROKER_ID)];
     useAppStore.setState({ savedAccounts: accounts });
 
+    // This case covers the fallback-label migration only; the owner backfill has its own tests.
     expect(getSavedAccountServerMigrationContext()).toBeNull();
-    expect(applySavedAccountServerMigration()).toBe(false);
+    expect(applySavedAccountServerMigration({ backfill: false })).toBe(false);
     expect(useAppStore.getState().savedAccounts).toBe(accounts);
   });
 
@@ -182,7 +183,7 @@ describe('saved-account migration against the store', () => {
     recordBrokerServerIdentity({ server_name: ' Local-Dev ' });
 
     expect(getSavedAccountServerMigrationContext()).toBeNull();
-    expect(applySavedAccountServerMigration()).toBe(false);
+    expect(applySavedAccountServerMigration({ backfill: false })).toBe(false);
     expect(useAppStore.getState().savedAccounts).toBe(accounts);
     expect(migrateFallbackServerAccounts(accounts, { ...ctx, serverName: 'LOCAL-DEV' })).toBe(accounts);
   });

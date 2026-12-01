@@ -36,7 +36,6 @@ vi.mock('react-i18next', async (importOriginal) => {
         'menu.file.openAccount': 'Open an Account',
         'menu.file.loginTrade': 'Login to Trade Account',
         'menu.file.loginWeb': 'Login to Web Trader',
-        'menu.file.loginMql5': 'Login to RTX5.community',
         'menu.file.exit': 'Exit',
     };
     return {

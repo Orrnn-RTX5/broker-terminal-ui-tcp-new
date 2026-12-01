@@ -8,6 +8,13 @@ export type BrokerRuntimeConfiguration = {
   brokerId: string
   feedBrokerId: string
   defaultMt5Server: string
+  lookupAlias: string
+  lookupOnlyHandles: string[]
+  aliases?: string[]
+  /** Global legacy lookup handles; owner-scoped only for the default route broker. */
+  legacyLookupAliases?: string[]
+  defaultRouteId?: string
+  fallbackDirectoryHandle?: string
   discoveryBaseUrl: string
   explicitBrokerName: string
   brokerName: string
@@ -182,11 +189,29 @@ export function validateBrokerRuntimeConfig(
     } catch { errors.push(`${label} is not a valid HTTPS URL.`) }
   }
   const explicitBrokerName = read('BROKER_NAME', 'VITE_BROKER_NAME')
+  // Handle lists arrive as arrays (runtime payload) or comma/semicolon lists (env text).
+  const readHandleList = (...keys: string[]): string[] => keys.flatMap(key => {
+    const value = config?.[key]
+    const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[,;]/) : []
+    return items.filter((item): item is string => typeof item === 'string').map(item => item.trim()).filter(Boolean)
+  })
+  const lookupOnlyHandles = [config?.lookupOnlyHandles, config?.lookup_only_handles, config?.BROKER_LOOKUP_ONLY_HANDLES]
+    .flatMap(value => Array.isArray(value) ? value.filter((handle): handle is string => typeof handle === 'string') : [])
   return {
     source, pinned: !options.desktop, valid: errors.length === 0,
     apiHost, apiHostExt, wsHost, brokerId,
     feedBrokerId: read('FEED_BROKER_ID', 'VITE_FEED_BROKER_ID') || brokerId,
     defaultMt5Server, discoveryBaseUrl,
+    lookupAlias: read('BROKER_LOOKUP_ALIAS'),
+    aliases: [
+      ...(Array.isArray(config?.aliases) ? config.aliases.filter((handle): handle is string => typeof handle === 'string') : []),
+      ...readHandleList('BROKER_LEGACY_ALIASES'),
+      read('feed_broker_id'), read('feedBrokerId'), read('lookup_alias'), read('lookupAlias'),
+    ].filter(Boolean),
+    lookupOnlyHandles: lookupOnlyHandles.filter(Boolean),
+    legacyLookupAliases: readHandleList('legacyLookupAliases', 'legacy_lookup_aliases', 'BROKER_LEGACY_LOOKUP_ALIASES'),
+    defaultRouteId: read('BROKER_DEFAULT_ROUTE_ID', 'defaultRouteId', 'default_route_id'),
+    fallbackDirectoryHandle: read('BROKER_FALLBACK_DIRECTORY_HANDLE', 'fallbackDirectoryHandle', 'fallback_directory_handle'),
     explicitBrokerName,
     brokerName: explicitBrokerName || defaultMt5Server || brokerId,
     brokerLogoUrl, brokerLoginHeroUrl, brokerLoginHeroMobileUrl, brokerTermsUrl,

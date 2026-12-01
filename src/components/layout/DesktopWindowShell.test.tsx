@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyBrokerChrome } from '../../services/brokerPresentation';
+import { applyBrokerChrome, applyTerminalWindowTitle } from '../../services/brokerPresentation';
 import { DesktopWindowShell } from './DesktopWindowShell';
 
 type ElectronWindowApi = NonNullable<Window['electron']>['window'];
@@ -37,7 +37,7 @@ const installElectronBridge = () => {
 
 describe('DesktopWindowShell', () => {
   beforeEach(() => {
-    document.title = 'Web Terminal';
+    document.title = 'RTX5 Terminal 64-Bit';
     delete window.electron;
   });
 
@@ -89,7 +89,11 @@ describe('DesktopWindowShell', () => {
     const shell = view.container.querySelector('[data-rtx-desktop-shell="true"]');
     expect(shell).not.toBeNull();
     expect(document.documentElement.classList.contains('rtx-desktop-shell-active')).toBe(true);
-    expect(view.getByText('Web Terminal')).toBeTruthy();
+    // Platform surface: with no broker title the window shows the RTX5 product brand, not a neutral label.
+    expect(view.getByText('RTX5 Terminal 64-Bit')).toBeTruthy();
+    expect(view.container.querySelector('[data-rtx-desktop-shell="true"]')?.textContent).not.toMatch(/Web Terminal/);
+    // No broker is hardcoded: before login the shell shows no broker name or vendor domain.
+    expect(view.container.querySelector('[data-rtx-desktop-shell="true"]')?.textContent).not.toMatch(/FXTrust|AnimeshFX|IC Markets|Nexa|Achiever|orrnn/i);
 
     fireEvent.click(view.getByRole('button', { name: 'Minimize window' }));
     fireEvent.click(view.getByRole('button', { name: 'Maximize window' }));
@@ -108,24 +112,6 @@ describe('DesktopWindowShell', () => {
     expect(document.documentElement.classList.contains('rtx-desktop-shell-active')).toBe(false);
   });
 
-  it('renders a broker title with no vendor brand (ds-16)', async () => {
-    installElectronBridge();
-    const view = render(
-      <DesktopWindowShell>
-        <div>Desktop content</div>
-      </DesktopWindowShell>,
-    );
-
-    act(() => {
-      document.title = 'Acme Trading - 100043 - Hedge - EURUSD,M15';
-    });
-
-    await waitFor(() => {
-      expect(view.getByText('Acme Trading - 100043 - Hedge - EURUSD,M15')).toBeTruthy();
-    });
-    expect(view.container.textContent).not.toMatch(/RTX/);
-  });
-
   it('tracks the authenticated terminal title without importing authenticated state', async () => {
     installElectronBridge();
     const view = render(
@@ -135,15 +121,15 @@ describe('DesktopWindowShell', () => {
     );
 
     act(() => {
-      document.title = '100043 - RTX-Server - Hedge - RTX - EURUSD,M15';
+      applyTerminalWindowTitle({ brokerId: 'fixture-routing', brokerName: 'Fixture Markets' });
     });
 
     await waitFor(() => {
-      expect(view.getByText('100043 - RTX-Server - Hedge - RTX - EURUSD,M15')).toBeTruthy();
+      expect(view.getByText('RTX5 Terminal 64-Bit - Fixture Markets')).toBeTruthy();
     });
   });
 
-  it('replaces the titlebar icon when the selected broker chrome changes', async () => {
+  it('keeps the RTX5 titlebar icon when a broker is selected', async () => {
     installElectronBridge();
     const view = render(
       <DesktopWindowShell>
@@ -153,7 +139,7 @@ describe('DesktopWindowShell', () => {
 
     act(() => {
       applyBrokerChrome({
-        brokerId: 'Nexa',
+        brokerId: 'nexa-routing',
         brokerName: 'Nexa',
         logoUrl: 'https://directory.example.test/nexa.ico',
         updateLoginTitle: true,
@@ -161,10 +147,10 @@ describe('DesktopWindowShell', () => {
     });
 
     await waitFor(() => {
-      expect(view.getByText('Web Terminal - Nexa')).toBeTruthy();
+      expect(view.getByText('RTX5 Terminal 64-Bit')).toBeTruthy();
       expect(view.container.querySelector('.rtx-desktop-titlebar__icon')).toHaveAttribute(
         'src',
-        'https://directory.example.test/nexa.ico',
+        './titlebar-icon.png',
       );
     });
   });

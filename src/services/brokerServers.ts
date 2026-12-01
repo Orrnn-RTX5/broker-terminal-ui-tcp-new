@@ -7,15 +7,17 @@ import {
   resolveBrokerDefaultMt5Server,
 } from '../config/backendTarget.js';
 import type { BrokerServer } from '../types/api';
+import { BROKER_PLACEHOLDER_NAME } from './brokerDisplayName';
+import { isNeutralPlatformLabel } from './brokerNames';
 
 // Neutral fallback display label for "no broker server known yet". This must stay
 // brand-free: the brand-driven display name is resolved downstream by
 // brokerDisplayName(), which reads the per-tenant broker-config (brokerName /
 // defaultMt5Server) when the server matches the deployment. A module-level
 // constant cannot read runtime config, so the fallback itself stays neutral.
-// 'Broker' matches the existing neutral label brokerDisplayName() already uses
+// BROKER_PLACEHOLDER_NAME matches the neutral label brokerDisplayName() already uses
 // for unknown/URL-like servers.
-export const DEFAULT_BROKER_SERVER = 'Broker';
+export const DEFAULT_BROKER_SERVER = BROKER_PLACEHOLDER_NAME;
 export const BROKER_SERVER_STORAGE_KEY = 'rtx_broker_server';
 
 // Broker-neutral stored-server rule (white-label): session-anchored storage
@@ -64,6 +66,12 @@ const normalizeServerName = (value: unknown): string => String(value || '').trim
 /** True for the neutral fallback label (case-insensitive). */
 export const isDefaultBrokerServerValue = (value: unknown): boolean =>
   normalizeServerName(value).toLowerCase() === DEFAULT_BROKER_SERVER.toLowerCase();
+
+/**
+ * True for the neutral platform labels (placeholder, product name, platform title;
+ * case-insensitive). They name no broker, so they are never a NEW ownership key.
+ */
+export const isNeutralPlatformServerValue = (value: unknown): boolean => isNeutralPlatformLabel(value);
 
 const isDefaultDisplayServer = (value: string): boolean => isDefaultBrokerServerValue(value);
 const brokerServerRegistry = new Map<string, BrokerServer>();

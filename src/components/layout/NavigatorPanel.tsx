@@ -1,6 +1,9 @@
 import { desktopLoginRouteHeaders, desktopPipelineSuspended, getDesktopTcpRoute } from '../../services/desktopBrokerRouting';
-import { brokerDisplayName, isBrokerName } from '../../services/brokerDisplayName';
+import { BROKER_PLACEHOLDER_NAME, cleanBrokerName, getBrokerCaptionRoutingIds, isBrokerName, legacyBrokerDisplayName } from '../../services/brokerDisplayName';
+import { sanitizeBrokerDisplayName } from '../../services/brokerNames';
+import { rememberBrokerRoutingMetadata } from '../../services/brokerRoutingHandles';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
+import { useBrokerRoutingHandleRevision } from '../../hooks/useBrokerRoutingHandleRevision';
 import { useBrokerAccountSessionScope } from '../../hooks/useBrokerAccountSessionScope';
 import { Icon } from '../ui/Icon';
 import React, { lazy, useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -14,12 +17,12 @@ import { ChangePasswordDialog } from '../ChangePasswordDialog';
 import { api } from '../../services/api';
 import { getStoredBrokerServer } from '../../services/brokerServers';
 import { useSavedAccountServerMigration } from '../../services/savedAccountServerMigration';
-import { useKnownBrokerServerName } from '../../services/brokerServerIdentity';
+import { getCurrentBrokerId, useKnownBrokerServerName } from '../../services/brokerServerIdentity';
 import * as tradeApiModule from '../../api/trade';
 import { brokerV2Api } from '../../api/trade';
 import { parseTokenExpiresAt } from '../../api/client';
 import { toLocalDevProxyUrl } from '../../config/api';
-import { getBackendTarget, getRuntimeDiscoveryBaseUrl, isDesktopBackendTarget } from '../../config/backendTarget.js';
+import { getBackendTarget, getRuntimeBrokerConfiguration, getRuntimeDiscoveryBaseUrl, isDesktopBackendTarget } from '../../config/backendTarget.js';
 import { assertBrokerRequestAllowed } from '../../api/brokerRequestGuard';
 import { captureBrokerPasswordRoute } from '../../services/brokerPasswordRoute';
 import {
@@ -58,11 +61,18 @@ const OpenAccountDialog = openAccountFeature.Component;
 type BrokerLogoInfo = {
     candidates: string[];
     brokerName: string;
+    legacyBrokerName: string;
 };
 
-type BrokerLogoTarget = { serverName: string; brokerId: string; serverUrl: string };
+type BrokerLogoTarget = {
+    serverName: string;
+    brokerId: string;
+    serverUrl: string;
+    savedCaptionRoutingIds?: readonly string[];
+    publishedBrokerName?: string;
+};
 type StoredBrokerLogo = BrokerLogoTarget & { logoUrl: string; brokerName: string };
-type BrokerMenuTarget = BrokerLogoTarget & { displayLabel: string };
+type BrokerMenuTarget = BrokerLogoTarget & { displayLabel: string; caption: string };
 type BrokerActionMenuState = BrokerMenuTarget & { position: { x: number; y: number }; scopeKey: string };
 
 const brokerLogoKey = (target: BrokerLogoTarget) => JSON.stringify(target);
@@ -215,24 +225,43 @@ const buildBrokerLogoInfo = (
     }
     const sessionBrokerId = getStoredNavigatorValue('broker_id') || getStoredNavigatorValue('rtx_broker_id');
     const sessionBrokerName = getStoredNavigatorValue('broker_name');
-    const explicitBrokerNames: unknown[] = [
+    const currentBrokerNames: unknown[] = [
         ...owned.flatMap(source => [source.broker_name, 'name' in source ? source.name : '']),
         broker?.name,
+    ];
+    const explicitBrokerNames: unknown[] = [
+        ...currentBrokerNames,
         storedMatches ? stored?.brokerName : '',
         brokerId && sessionBrokerId && brokerId === sessionBrokerId ? sessionBrokerName : '',
     ];
-    const resolvedBrokerName = explicitBrokerNames
+    const config = getRuntimeBrokerConfiguration();
+    const configuredOwner = brokerId && brokerId.toLowerCase() === config.brokerId?.trim().toLowerCase()
+        && (!target.serverUrl || [config.apiHost, config.apiHostExt].some(url => url
+            && normalizeSavedAccountServer(url) === normalizeSavedAccountServer(target.serverUrl)));
+    const routingIds = getBrokerCaptionRoutingIds(brokerId, [
+        broker?.feed_broker_id, broker?.feedBrokerId,
+        ...owned.flatMap(source => [source.feed_broker_id, source.feedBrokerId, source.lookup_alias]),
+        ...(target.savedCaptionRoutingIds ?? []),
+    ], config);
+    // Saved rows may still carry historical server handles while discovery is pending.
+    const resolvedBrokerName = [...currentBrokerNames, configuredOwner ? config.explicitBrokerName : '', target.publishedBrokerName]
+        .map(value => cleanBrokerName(value, ...routingIds))
+        .find(Boolean);
+    // Existing account grouping and locked login depend on the raw directory label.
+    const legacyBrokerName = explicitBrokerNames
         .map(value => String(value ?? '').trim())
-        .find(isBrokerName);
+        .find(isBrokerName) || legacyBrokerDisplayName(target.serverName, brokerId);
 
     return {
         candidates,
-        brokerName: resolvedBrokerName || brokerDisplayName(target.serverName, brokerId),
+        brokerName: resolvedBrokerName || BROKER_PLACEHOLDER_NAME,
+        legacyBrokerName,
     };
 };
 
 export const NavigatorPanel: React.FC = () => {
     const tr = useUiTranslation();
+    useBrokerRoutingHandleRevision();
     const accountId = useAppStore(state => state.accountId);
     const savedAccounts = useAppStore(state => state.savedAccounts);
     const removeSavedAccount = useAppStore(state => state.removeSavedAccount);
@@ -345,17 +374,20 @@ export const NavigatorPanel: React.FC = () => {
 
     // Group accounts by server
     const servers = Array.from(new Set(visibleAccounts.map(a => a.server)));
+    const publishedBrokerName = storedBrokerLogo && brokerScope.brokerId === getCurrentBrokerId()
+        ? knownBrokerServerName : '';
     const getLogoTarget = (serverName: string, account?: SavedAccount): BrokerLogoTarget => {
+        const savedCaptionRoutingIds = account ? account.captionRoutingIds ?? [] : undefined;
         if (isAuthenticated && brokerScope.authenticated) {
-            return { serverName, brokerId: brokerScope.brokerId, serverUrl: brokerScope.serverUrl };
+            return { serverName, brokerId: brokerScope.brokerId, serverUrl: brokerScope.serverUrl, savedCaptionRoutingIds, publishedBrokerName };
         }
         if (account?.brokerId || account?.serverUrl) {
-            return { serverName, brokerId: account.brokerId || '', serverUrl: account.serverUrl || '' };
+            return { serverName, brokerId: account.brokerId || '', serverUrl: account.serverUrl || '', savedCaptionRoutingIds };
         }
         if (storedBrokerLogo && accountServerIdentities.has(normalizeSavedAccountServer(serverName))) {
-            return { serverName, brokerId: storedBrokerLogo.brokerId, serverUrl: storedBrokerLogo.serverUrl };
+            return { serverName, brokerId: storedBrokerLogo.brokerId, serverUrl: storedBrokerLogo.serverUrl, savedCaptionRoutingIds };
         }
-        return { serverName, brokerId: '', serverUrl: /^https?:\/\//i.test(serverName) ? serverName : '' };
+        return { serverName, brokerId: '', serverUrl: /^https?:\/\//i.test(serverName) ? serverName : '', savedCaptionRoutingIds };
     };
     const placeholderServer = getStoredBrokerServer();
     const logoTargets = [...visibleAccounts, ...favoriteAccounts].map(account => getLogoTarget(account.server, account));
@@ -368,7 +400,9 @@ export const NavigatorPanel: React.FC = () => {
     const brokerLogos = brokerLogoState.scope === logoScopeKey ? brokerLogoState.logos : {};
     const logoFor = (serverName: string, account?: SavedAccount) => {
         const target = getLogoTarget(serverName, account);
-        return brokerLogos[brokerLogoKey(target)] || buildBrokerLogoInfo(target, getCachedBrokerDirectory() || [], [], [], storedBrokerLogo);
+        const cached = brokerLogos[brokerLogoKey(target)];
+        if (cached) return { ...cached, brokerName: sanitizeBrokerDisplayName(cached.brokerName, ...(target.savedCaptionRoutingIds ?? [])) };
+        return buildBrokerLogoInfo(target, getCachedBrokerDirectory() || [], [], [], storedBrokerLogo);
     };
     const serverGroups = (() => {
         const groups = new Map<string, {
@@ -382,7 +416,7 @@ export const NavigatorPanel: React.FC = () => {
         for (const acc of visibleAccounts) {
             const target = getLogoTarget(acc.server, acc);
             const info = logoFor(acc.server, acc);
-            const displayLabel = info.brokerName || brokerDisplayName(acc.server, target.brokerId);
+            const displayLabel = info.legacyBrokerName || legacyBrokerDisplayName(acc.server, target.brokerId);
             const groupKey = target.brokerId
                 ? `broker:${target.brokerId.toLowerCase()}|${normalizeSavedAccountServer(target.serverUrl).toLowerCase()}`
                 : (displayLabel || acc.server).trim().toLowerCase();
@@ -407,7 +441,7 @@ export const NavigatorPanel: React.FC = () => {
                         name: acc.name || existing.accounts[existingLoginIdx].name,
                     };
                 }
-                if (isAccountActive(acc) || (existing.displayLabel === 'Broker' && displayLabel !== 'Broker')) {
+                if (isAccountActive(acc) || (existing.displayLabel === BROKER_PLACEHOLDER_NAME && displayLabel !== BROKER_PLACEHOLDER_NAME)) {
                     existing.serverName = acc.server;
                     existing.displayLabel = displayLabel;
                     existing.brokerId = target.brokerId || existing.brokerId;
@@ -464,6 +498,7 @@ export const NavigatorPanel: React.FC = () => {
 
                 const brokers = Array.isArray(brokersData?.brokers) ? brokersData.brokers : [];
                 const safeBrokerServers = Array.isArray(brokerServers) ? brokerServers : [];
+                rememberBrokerRoutingMetadata(brokersData, ...safeBrokerServers, ...brokers);
                 update(cachedDirectory, safeBrokerServers, brokers);
 
                 if (cachedDirectory.length === 0 || chromeLogoRefreshTick > 0) {
@@ -689,12 +724,11 @@ export const NavigatorPanel: React.FC = () => {
                 const result = await openWebTrader();
                 window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
                     detail: result.status === 'opened'
-                        ? { message: `Opened ${result.brokerName} Web Trader.`, type: 'success' }
+                        ? { message: `Opened ${cleanBrokerName(result.brokerName, result.brokerId) || BROKER_PLACEHOLDER_NAME} Web Trader.`, type: 'success' }
                         : { message: result.message, type: 'error' },
                 }));
             },
         },
-        { label: 'Login to RTX5.community', icon: <Icon name="zap" size="xs" />, disabled: true },
         { divider: true },
         {
             label: 'Change Password',
@@ -752,10 +786,11 @@ export const NavigatorPanel: React.FC = () => {
 
     const placeholderLogoTarget = getLogoTarget(placeholderServer);
     const placeholderLogoInfo = logoFor(placeholderServer);
-    const placeholderDisplayLabel = placeholderLogoInfo.brokerName || brokerDisplayName(placeholderServer);
+    const placeholderDisplayLabel = placeholderLogoInfo.legacyBrokerName || legacyBrokerDisplayName(placeholderServer);
     const placeholderBrokerTarget: BrokerMenuTarget = {
         serverName: placeholderServer,
         displayLabel: placeholderDisplayLabel,
+        caption: placeholderLogoInfo.brokerName,
         brokerId: placeholderLogoTarget.brokerId,
         serverUrl: placeholderLogoTarget.serverUrl,
     };
@@ -768,11 +803,11 @@ export const NavigatorPanel: React.FC = () => {
                     <TreeItem label={tr("Accounts")} icon={<Icon name="user" size="sm" />} defaultOpen>
                         {serverGroups.map(({ serverName, displayLabel, brokerId, serverUrl, logoInfo, accounts: accountsInServer }, sIdx) => {
                             const isLastServer = sIdx === serverGroups.length - 1 && visibleAccounts.length > 0 && !showLoggedOutLoginRow;
-                            const brokerTarget: BrokerMenuTarget = { serverName, displayLabel, brokerId, serverUrl };
+                            const brokerTarget: BrokerMenuTarget = { serverName, displayLabel, brokerId, serverUrl, caption: logoInfo.brokerName };
                             return (
                                 <TreeItem
                                     key={displayLabel.toLowerCase() || serverName}
-                                    label={displayLabel}
+                                    label={logoInfo.brokerName}
                                     icon={<BrokerServerIcon serverName={serverName} logoInfo={logoInfo} />}
                                     defaultOpen
                                     isLast={isLastServer}
@@ -814,7 +849,7 @@ export const NavigatorPanel: React.FC = () => {
                         {/* Add Account Placeholder if empty */}
                         {visibleAccounts.length === 0 && (
                             <TreeItem
-                                label={placeholderDisplayLabel}
+                                label={placeholderLogoInfo.brokerName}
                                 icon={
                                     <BrokerServerIcon
                                         serverName={placeholderServer}
@@ -858,7 +893,7 @@ export const NavigatorPanel: React.FC = () => {
                             return (
                                 <ContextMenu key={`${sessionScope}:${accountKey(acc)}`} items={getAccountContextMenuItems(acc)} variant="theme">
                                     <TreeItem
-                                        label={`${acc.login}${acc.name && acc.name !== String(acc.login) ? `: ${acc.name}` : ''} · ${logoFor(acc.server, acc).brokerName || brokerDisplayName(acc.server)}`}
+                                        label={`${acc.login}${acc.name && acc.name !== String(acc.login) ? `: ${acc.name}` : ''} · ${logoFor(acc.server, acc).brokerName}`}
                                         icon={<AccountIcon isActive={isActive} accountType={resolveDisplayAccountType(acc)} />}
                                         isFavorite
                                         accountActive={isActive}
@@ -958,6 +993,7 @@ export const NavigatorPanel: React.FC = () => {
                 }
                 lockedBrokerId={addAccountTarget && isDesktopBackendTarget() && addAccountTarget.brokerId ? addAccountTarget.brokerId : undefined}
                 lockedBrokerDisplayName={addAccountTarget && isDesktopBackendTarget() && addAccountTarget.brokerId ? addAccountTarget.displayLabel : undefined}
+                lockedBrokerCaption={addAccountTarget && isDesktopBackendTarget() && addAccountTarget.brokerId ? addAccountTarget.caption : undefined}
             />
             </RetainedLazyFeature>
 
@@ -1020,7 +1056,7 @@ function BrokerServerIcon({
             <img
                 key={currentSrc}
                 src={currentSrc}
-                alt={`${logoInfo?.brokerName || serverName} Logo`}
+                alt={`${logoInfo?.brokerName || BROKER_PLACEHOLDER_NAME} Logo`}
                 className={`inline-block h-[14px] w-[14px] flex-shrink-0 rounded-sm object-contain ${muted ? 'opacity-70' : ''}`}
                 onError={() => setAttempt({ signature: candidateSignature, index: candidateIndex + 1 })}
             />

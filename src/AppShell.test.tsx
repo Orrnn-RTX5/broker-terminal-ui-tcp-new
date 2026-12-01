@@ -4,6 +4,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AppShell from './AppShell';
+import { applyBrokerChrome, applyTerminalWindowTitle, getBrokerChrome } from './services/brokerPresentation';
 
 const runtimeWindow = window as Window & {
   __RTX_RUNTIME_CONFIG__?: Record<string, unknown>;
@@ -244,6 +245,18 @@ describe('AppShell startup boundary', () => {
     expect(shellMocks.terminalUnmount).toHaveBeenCalledOnce();
     expect(view.getByTestId('authenticated-terminal')).toBeTruthy();
     expect(view.queryByTestId('login-input')).toBeNull();
+  });
+
+  it('restores the platform title on logout from broker A when the guest has no selection', async () => {
+    const view = render(<AppShell />);
+    await waitFor(() => expect(view.getByTestId('terminal-logout')).toBeTruthy());
+    applyBrokerChrome({ brokerId: 'broker-a-routing', brokerName: 'Broker A' });
+    applyTerminalWindowTitle({ brokerId: 'broker-a-routing', brokerName: 'Broker A' });
+    localStorage.setItem('broker_id', 'broker-a-routing');
+    localStorage.setItem('broker_name', 'Broker A');
+    fireEvent.click(view.getByTestId('terminal-logout'));
+    expect(getBrokerChrome().brokerId).toBe('');
+    expect(document.title).toBe('RTX5 Terminal 64-Bit');
   });
 
   it('keeps web guests in the terminal after their session ends', async () => {

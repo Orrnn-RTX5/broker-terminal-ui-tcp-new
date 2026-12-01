@@ -275,18 +275,9 @@
         : {};
       var validatedBrokerConfig = typeof window.__RTX_VALIDATE_BROKER_CONFIG__ === 'function'
         ? window.__RTX_VALIDATE_BROKER_CONFIG__(runtimeConfig) : null;
-      // Tenant brand before first paint: only an explicitly configured
-      // BROKER_NAME of a valid deployment. Otherwise the neutral static title
-      // stays and the app resolves the broker-published name after boot.
-      try {
-        var bootBrandName = validatedBrokerConfig && validatedBrokerConfig.valid
-          ? String(runtimeConfig.BROKER_NAME || runtimeConfig.VITE_BROKER_NAME || '').trim()
-          : '';
-        if (bootBrandName) {
-          document.title = bootBrandName;
-          root.setAttribute('data-rtx-boot-brand', bootBrandName);
-        }
-      } catch (_) { /* The brand title must never delay the terminal. */ }
+      // The window title and the splash stay on the RTX5 platform brand before login. A configured
+      // broker name is never written here (BROKER_NAME is not a display name before a broker is selected);
+      // the app shows the selected broker's name after selection or login.
       function firstConfiguredValue(values) {
         for (var index = 0; index < values.length; index++) {
           if (values[index] !== undefined && values[index] !== null) return String(values[index]).trim().toLowerCase();
@@ -498,17 +489,14 @@
           <path class="rtx-terminal-loading__icon-wing" d="M137 172L264.5 172L413 342.5L289.5 342.5Z M372 480.5L501.5 480.5L654.5 650.5L525.5 650.5Z M456.5 390L555 390C625 314 700 232 766 161C769.5 157.5 767 155.5 761 158.5C718 184.5 672 202 610 202L512 201.5C484 201.5 466 224 459 250C456.5 260 460 265 470 264.5L526 263C552 263 559 279 544 296L456.5 390Z M335 450L236.5 450C166.5 526 91.5 608 25.5 679C22 682.5 24.5 684.5 30.5 681.5C73.5 655.5 119.5 638 181.5 638L279.5 638.5C307.5 638.5 325.5 616 332.5 590C335 580 331.5 575 321.5 575.5L265.5 577C239.5 577 232.5 561 247.5 544L335 450Z" />
           <path class="rtx-terminal-loading__icon-five" d="M355 367L432.5 367L425 388.5L374.5 388.5L374.5 397L410 397C429 397 438.5 408 438.5 428.5C438.5 449.5 428 460.5 409 460.5L382 460.5C364.5 460.5 355 449 355 432L374.5 432C374.5 437.5 378.5 439.5 385 439.5L408 439.5C416 439.5 419.5 435.5 419.5 428.5C419.5 421.5 416 418 408 418L355 418L355 367Z" />
         </svg>
-        <div class="rtx-terminal-loading__brand" data-rtx-boot-brand-slot>RTX 5</div>
+        <div class="rtx-terminal-loading__brand" data-rtx-boot-brand-slot>RTX5</div>
         <div class="rtx-terminal-loading__status">
           <div class="rtx-terminal-loading__message" data-rtx-boot-message-slot>Loading terminal…</div>
         </div>
         <script>
-          (function applyBootBrand() {
+          (function applyBootMessage() {
             try {
               var root = document.documentElement;
-              var brand = root.getAttribute('data-rtx-boot-brand');
-              var slot = document.querySelector('[data-rtx-boot-brand-slot]');
-              if (brand && slot) slot.textContent = brand;
               if (root.hasAttribute('data-rtx-sso-pending')) {
                 var message = document.querySelector('[data-rtx-boot-message-slot]');
                 message.textContent = 'Signing you in...';

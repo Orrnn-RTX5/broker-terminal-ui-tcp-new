@@ -31,7 +31,13 @@ import {
     isDirectoryBrokerSelectable,
 } from '../services/brokerDiscovery';
 import { loadAppBrokerDirectory } from '../services/brokerDirectory';
-import { persistBrokerSessionDiscovery } from '../services/brokerSession';
+import { BROKER_PLACEHOLDER_NAME, cleanBrokerName, getBrokerCaptionOwnerRoutingIds, getBrokerCaptionRoutingIds } from '../services/brokerDisplayName';
+import { cleanVerifiedBrokerNameForEndpoint } from '../services/brokerNames';
+import { normalizeBrokerIdentityEndpoint } from '../services/brokerServerIdentity';
+import { rememberBrokerRoutingMetadata } from '../services/brokerRoutingHandles';
+import { getLoginFailureMessage } from '../services/loginFailureMessage';
+import { useBrokerRoutingHandleRevision } from '../hooks/useBrokerRoutingHandleRevision';
+import { getCommittedBrokerAccountSessionScope, persistBrokerSessionDiscovery } from '../services/brokerSession';
 import {
     applyBrokerChrome,
     loadBrokerPresentation,
@@ -39,6 +45,7 @@ import {
 } from '../services/brokerPresentation';
 import { pickDiscoveryBroker, type BrokerServerItem } from './WelcomeTerminal';
 import { BrokerLogoImage } from './BrokerLogoImage';
+import { formatScreenedLoginHeading, formatScreenedLoginMark } from './loginTitleBrand';
 import { User, X, ChevronDown, LockKeyhole, Eye, EyeOff, Copy, Check, LoaderCircle, Server, AlertCircle } from 'lucide-react';
 import '../styles/login-dialog.css';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
@@ -64,8 +71,10 @@ interface LoginDialogProps {
     reason?: 'trade' | 'add-account';
     /** Prevent this broker-branded terminal from authenticating against another tenant. */
     lockedBrokerId?: string;
-    /** Trusted policy display label; never used as the broker identity. */
+    /** Existing label used in the locked selection and login request. */
     lockedBrokerDisplayName?: string;
+    /** Verified public caption for a locked selection opened from saved accounts. */
+    lockedBrokerCaption?: string;
 }
 
 
@@ -73,9 +82,6 @@ const isAbortError = (err: unknown): boolean =>
     err instanceof DOMException
         ? err.name === 'AbortError'
         : Boolean(err && typeof err === 'object' && 'name' in err && err.name === 'AbortError');
-
-const getErrorMessage = (err: unknown, fallback: string): string =>
-    err instanceof Error ? err.message : fallback;
 
 const normalizeBrokerId = (value: unknown): string => String(value ?? '').trim();
 
@@ -103,8 +109,10 @@ export function LoginDialog({
     reason,
     lockedBrokerId: requestedLockedBrokerId,
     lockedBrokerDisplayName,
+    lockedBrokerCaption,
 }: LoginDialogProps) {
     const tr = useUiTranslation();
+    useBrokerRoutingHandleRevision();
     const dialogId = useId();
     const tradeLogin = reason === 'trade';
     const addAccountLogin = reason === 'add-account';
@@ -337,7 +345,12 @@ export function LoginDialog({
         setSearchQuery(item.broker_name);
         setDropdownOpen(false);
 
-        applyBrokerChrome({
+        const canUpdateBrokerChrome = () => {
+            const scope = getCommittedBrokerAccountSessionScope();
+            return !scope.authenticated || (scope.brokerId === nextBroker.broker_id
+                && normalizeBrokerIdentityEndpoint(scope.serverUrl) === normalizeBrokerIdentityEndpoint(normalizedServerUrl));
+        };
+        if (canUpdateBrokerChrome()) applyBrokerChrome({
             brokerId: nextBroker.broker_id,
             brokerName: nextBroker.broker_name,
             logoUrl: nextBroker.logo_url,
@@ -361,9 +374,11 @@ export function LoginDialog({
                     selectedBrokerRef.current = presentationBroker;
                     return presentationBroker;
                 });
-                applyBrokerChrome({
+                if (canUpdateBrokerChrome()) applyBrokerChrome({
                     brokerId: presentationBroker.broker_id,
-                    brokerName: presentationBroker.broker_name,
+                    brokerName: presentationBroker.displayName || presentationBroker.broker_name,
+                    verifiedName: Boolean(presentationBroker.displayName),
+                    serverUrl: normalizedServerUrl,
                     logoUrl: presentationBroker.logo_url,
                     themeColor: presentationBroker.theme_color,
                 });
@@ -425,7 +440,9 @@ export function LoginDialog({
             .then((payload: unknown) => {
                 if (!isMounted) return;
                 const currentDisplayName = lockedBrokerDisplayNameRef.current;
-                const discovered = extractBrokerDiscoveryList(payload) as BrokerServerItem[];
+                const discovered: BrokerServerItem[] = (extractBrokerDiscoveryList(payload) as BrokerServerItem[])
+                    .map(item => ({ ...item, displayName: undefined }));
+                rememberBrokerRoutingMetadata(payload, ...discovered);
                 const data = lockedBrokerKey
                     ? discovered.filter(item => normalizeBrokerId(item.broker_id) === lockedBrokerKey)
                     : discovered;
@@ -545,6 +562,27 @@ export function LoginDialog({
         String(b.region || '').toLowerCase().includes(searchQuery.toLowerCase())
     );
 
+    const getConfiguredCaption = (brokerId?: string, endpoint?: string, routingIds: readonly unknown[] = []) => {
+        const normalized = normalizeBrokerIdentityEndpoint(endpoint);
+        const matchesEndpoint = !endpoint || Boolean(normalized && [configuration.apiHost, configuration.apiHostExt]
+            .map(normalizeBrokerIdentityEndpoint).includes(normalized));
+        return brokerId && brokerId === configuration.brokerId && matchesEndpoint
+            ? cleanVerifiedBrokerNameForEndpoint(configuration.explicitBrokerName, brokerId, endpoint || configuration.apiHost, ...routingIds) : '';
+    };
+    const getDisplayName = (broker: BrokerServerItem) => {
+        const endpoint = getDirectoryBrokerServerUrl(broker);
+        const routingIds = getBrokerCaptionRoutingIds(broker.broker_id, [
+            broker.feed_broker_id, broker.feedBrokerId, broker.lookup_alias,
+        ], configuration, endpoint);
+        const configured = getConfiguredCaption(broker.broker_id, endpoint, routingIds);
+        return cleanVerifiedBrokerNameForEndpoint(broker.displayName, broker.broker_id, endpoint, ...routingIds)
+            || (configuration.pinned ? configured : '')
+            || (broker.broker_id === lockedBrokerKey
+                ? cleanVerifiedBrokerNameForEndpoint(lockedBrokerCaption, broker.broker_id, endpoint, ...routingIds) : '')
+            || cleanBrokerName(broker.broker_name, ...routingIds)
+            || configured;
+    };
+
     const handleSubmit = async (e?: React.FormEvent) => {
         if (e) e.preventDefault();
         if (deploymentError) { setError(deploymentError); return; }
@@ -624,6 +662,17 @@ export function LoginDialog({
             if (!token) throw new Error('No authentication token received');
             markAuthenticationAccepted();
 
+            const selectedRoutingIds = [
+                submitBroker.feed_broker_id, submitBroker.feedBrokerId, selectedBroker.lookup_alias,
+            ];
+            const captionRoutingIds = getBrokerCaptionRoutingIds(submitBroker.broker_id, selectedRoutingIds, configuration, brokerServerUrl);
+            const captionOwnerRoutingIds = getBrokerCaptionOwnerRoutingIds(submitBroker.broker_id, selectedRoutingIds, configuration, brokerServerUrl);
+            const publishedCaption = cleanVerifiedBrokerNameForEndpoint(data.broker_name, submitBroker.broker_id, brokerServerUrl, ...captionRoutingIds);
+            const presentationEndpoint = getDirectoryBrokerServerUrl(selectedBroker);
+            const selectedCaption = getDisplayName(selectedBroker);
+            const hasHydratedCaption = Boolean(selectedCaption && selectedCaption === selectedBroker.displayName);
+            const captionFeedBrokerId = submitBroker.feed_broker_id || submitBroker.feedBrokerId;
+
             const accountId = data.account_login ?? login.trim();
             const persistenceError = savePassword
                 ? 'Unable to save the password. Turn off Save password to log in without saving it.'
@@ -673,7 +722,15 @@ export function LoginDialog({
                     feed_status_url: data.feed_status_url || submitBroker.feed_status_url,
                     logo_url: data.logo_url?.trim() || submitBroker.logo_url,
                     theme_color: submitBroker.theme_color,
-                }, { notifySessionChange: false, notifyAuthTokenUpdate: false });
+                }, {
+                    notifySessionChange: false,
+                    notifyAuthTokenUpdate: false,
+                    captionBrokerName: publishedCaption || selectedCaption,
+                    ...(publishedCaption || hasHydratedCaption ? { publishedCaptionScope: {
+                        brokerId: submitBroker.broker_id, serverUrl: publishedCaption ? brokerServerUrl : presentationEndpoint,
+                    } } : {}),
+                    ...(typeof captionFeedBrokerId === 'string' ? { captionFeedBrokerId } : {}),
+                });
                 sessionStorage.removeItem('auth_token');
                 for (const [key, value] of [['refresh_token', data.refresh_token], ['token_expires_at', expiresAt]] as const) {
                     sessionStorage.removeItem(key);
@@ -706,6 +763,8 @@ export function LoginDialog({
                         login: loginNum,
                         name: getAuthenticatedAccountName(data),
                         server: displayServerLabel || submitBroker.broker_name || '',
+                        captionRoutingIds: captionOwnerRoutingIds.filter((value): value is string =>
+                            typeof value === 'string' && Boolean(value.trim())),
                         ...(tradingAccountType ? { accountType: tradingAccountType, isLive: tradingAccountType === 'real' } : {}),
                         lastUsed: Date.now(),
                     } : undefined,
@@ -735,6 +794,7 @@ export function LoginDialog({
                     broker_id: submitBroker.broker_id,
                     broker_name: selectedBroker.broker_name || submitBroker.broker_name,
                     tcp_addr: tcpAddr,
+                    lookup_alias: selectedBroker.lookup_alias,
                 }, operation.isCurrent, commit, operation.isFormCurrent, prepareCommit, operation.commitSavedPassword);
                 if (!switched && operation.isFormCurrent()) setError(current => current || 'Could not connect to the selected broker.');
             } else {
@@ -745,7 +805,18 @@ export function LoginDialog({
             }
         } catch (err: unknown) {
             if (!isCurrentRequest() || !operation.isCurrent()) return;
-            setError(getErrorMessage(err, 'Authentication failed'));
+            const selectedRoutingIds = selectedBroker
+                ? getBrokerCaptionOwnerRoutingIds(selectedBroker.broker_id, [
+                    selectedBroker.feed_broker_id, selectedBroker.feedBrokerId, selectedBroker.lookup_alias,
+                ], configuration, getDirectoryBrokerServerUrl(selectedBroker))
+                : [];
+            const selectedBrokerCaption = selectedBroker
+                ? getDisplayName(selectedBroker) || BROKER_PLACEHOLDER_NAME
+                : BROKER_PLACEHOLDER_NAME;
+            setError(getLoginFailureMessage(err, tr, {
+                routingHandles: selectedRoutingIds,
+                brokerName: selectedBrokerCaption,
+            }));
         } finally {
             operation.dispose();
             submittingRef.current = false;
@@ -755,6 +826,16 @@ export function LoginDialog({
 
     if (!isOpen) return null;
 
+    const hasBroker = !deploymentError && Boolean(selectedBroker || lockedBrokerKey);
+    const getOptionLabel = (broker: BrokerServerItem) => getDisplayName(broker) || BROKER_PLACEHOLDER_NAME;
+    const pendingRoutingIds = getBrokerCaptionRoutingIds(lockedBrokerId, [], configuration);
+    const brokerName = selectedBroker ? getDisplayName(selectedBroker)
+        : getConfiguredCaption(lockedBrokerId, undefined, pendingRoutingIds)
+            || cleanBrokerName(lockedBrokerCaption || lockedBrokerDisplayName, ...pendingRoutingIds);
+    const brokerInitial = formatScreenedLoginMark(brokerName, hasBroker);
+    const loginHeading = addAccountLogin ? tr("Add another account") : formatScreenedLoginHeading(brokerName, hasBroker);
+    const visibleSearchQuery = lockedBrokerKey || (selectedBroker && searchQuery === selectedBroker.broker_name)
+        ? brokerName || BROKER_PLACEHOLDER_NAME : searchQuery;
     const serverStatusLabel = directoryLoading
         ? 'Loading broker servers...'
         : healthStatus === 'checking' ? 'Checking server...'
@@ -786,11 +867,13 @@ export function LoginDialog({
             >
                 <header className="rtx-login-header" {...dragHandleProps}>
                     <div className="rtx-login-heading">
-                        <div className="rtx-login-mark" aria-hidden="true">
-                            <User size={20} strokeWidth={2} />
-                        </div>
+                        {hasBroker && !addAccountLogin && (
+                            <span className="rtx-login-mark" data-rtx-login-title-brand aria-hidden="true">
+                                <BrokerLogoImage broker={selectedBroker} alt="" appFallbackUrl="" fallback={<span>{brokerInitial}</span>} />
+                            </span>
+                        )}
                         <div>
-                            <h2 id={`${dialogId}-title`} className="rtx-dialog-title rtx-login-title">{tr(tradeLogin ? "Log in to trade" : addAccountLogin ? "Add another account" : "Login")}</h2>
+                            <h2 id={`${dialogId}-title`} className="rtx-dialog-title rtx-login-title">{loginHeading}</h2>
                             {!tradeLogin && <p id={`${dialogId}-description`} className="rtx-login-description">{tr(addAccountLogin ? "Log in to add another account on this broker." : "Access your trading account.")}</p>}
                         </div>
                     </div>
@@ -815,6 +898,7 @@ export function LoginDialog({
                                         void loadAppBrokerDirectory({ forceRefresh: true, desktop: true })
                                             .then((payload: unknown) => {
                                                 const discovered = extractBrokerDiscoveryList(payload) as BrokerServerItem[];
+                                                rememberBrokerRoutingMetadata(payload, ...discovered);
                                                 if (discovered.length > 0 && getBrokerDirectorySignature(discovered) !== getBrokerDirectorySignature(brokerListRef.current)) {
                                                     brokerListRef.current = discovered;
                                                     setBrokerList(discovered);
@@ -830,10 +914,7 @@ export function LoginDialog({
                                 >
                                     <option value="" disabled>{tr(directoryLoading ? "Loading broker servers..." : "Select broker server")}</option>
                                     {brokerList.map(broker => {
-                                        const optionLabel = String(
-                                            broker.broker_name
-                                            || String(broker.display_server || '').replace(/\s*\([^)]*:\d+\)\s*$/, '').trim()
-                                        );
+                                        const optionLabel = getOptionLabel(broker);
                                         return (
                                             <option key={broker.broker_id} value={broker.broker_id} disabled={!isDirectoryBrokerSelectable(broker)}>
                                                 {optionLabel}{!isDirectoryBrokerSelectable(broker) ? ` (${tr("Unavailable")})` : ''}
@@ -961,7 +1042,7 @@ export function LoginDialog({
                                         alt=""
                                         className="rtx-login-broker-logo"
                                         appFallbackUrl=""
-                                        fallback={<Server size={17} className="rtx-login-field-icon" aria-hidden="true" />}
+                                        fallback={<span className="rtx-login-broker-logo rtx-login-broker-initial" aria-hidden="true">{brokerInitial}</span>}
                                     />
                                 ) : <Server size={17} className="rtx-login-field-icon" aria-hidden="true" />}
                                 <input
@@ -969,7 +1050,7 @@ export function LoginDialog({
                                     type="text"
                                     autoComplete="off"
                                     disabled={loading || directoryLoading}
-                                    value={searchQuery}
+                                    value={visibleSearchQuery}
                                     onChange={(e) => {
                                         if (lockedBrokerKey) return;
                                         setSearchQuery(e.target.value);
@@ -1008,11 +1089,11 @@ export function LoginDialog({
                                                         appFallbackUrl=""
                                                         fallback={(
                                                             <div className="w-[16px] h-[16px] rounded bg-white/5 flex items-center justify-center text-[10px] text-zinc-500 flex-shrink-0">
-                                                                B
+                                                                {formatScreenedLoginMark(getOptionLabel(item), true)}
                                                             </div>
                                                         )}
                                                     />
-                                                    <span className="truncate">{item.broker_name}</span>
+                                                    <span className="truncate">{getOptionLabel(item)}</span>
                                                 </div>
                                                 {item.region && (
                                                     <span className="rtx-login-broker-region">

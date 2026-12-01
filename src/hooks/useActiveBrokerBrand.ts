@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useBrokerRoutingHandleRevision } from './useBrokerRoutingHandleRevision';
 import { toLocalDevProxyUrl } from '../config/api';
 import { getRuntimeBrokerConfiguration } from '../config/backendTarget.js';
 import { getBrokerChrome, BROKER_CHROME_EVENT, type BrokerChromeState } from '../services/brokerPresentation';
-import { brokerDisplayName, isBrokerName, NEUTRAL_TERMINAL_TITLE } from '../services/brokerDisplayName';
+import { brokerDisplayName, BROKER_PLACEHOLDER_NAME, cleanBrokerName, getBrokerCaptionRoutingIds, isBrokerName, NEUTRAL_TERMINAL_TITLE } from '../services/brokerDisplayName';
 import { getCachedBrokerDirectory } from '../services/brokerDirectory';
 import type { BrokerDiscoveryItem } from '../services/brokerDiscovery';
 import { getCommittedBrokerAccountSessionScope } from '../services/brokerSession';
+import { normalizeBrokerIdentityEndpoint } from '../services/brokerServerIdentity';
 import { useBrokerAccountSessionScope } from './useBrokerAccountSessionScope';
 import { getLogoUrl, getWebTerminalTitle, useTerminalBrokerInfo, type TerminalBrokerInfo } from './useTerminalTitle';
 import {
@@ -28,6 +30,8 @@ export interface ActiveBrokerBrand {
     serverUrl: string;
     brokerInfo: TerminalBrokerInfo;
     matchedDirectoryBroker: BrokerDiscoveryItem | undefined;
+    captionRoutingIds: readonly unknown[];
+    verifiedBrokerName?: string;
     isSpecificBrokerLabel: (value?: string | null) => value is string;
 }
 
@@ -46,7 +50,7 @@ const isSpecificBrokerLabel = (value?: string | null): value is string => {
 
 const formatBrandTitleLabel = (brokerName: string): string => {
     const trimmed = brokerName.trim();
-    if (!trimmed || trimmed === NEUTRAL_TERMINAL_TITLE) return trimmed;
+    if (!trimmed || trimmed === NEUTRAL_TERMINAL_TITLE || trimmed === BROKER_PLACEHOLDER_NAME) return trimmed;
     if (/(?:-| )(?:live|demo)$/i.test(trimmed)) return trimmed;
     return `${trimmed}-Live`;
 };
@@ -125,16 +129,42 @@ export function useActiveBrokerBrand({
     const storedBrokerServer = typeof window !== 'undefined'
         ? (localStorage.getItem('rtx_broker_server') || localStorage.getItem('server_url') || '')
         : '';
+    const directoryServer = `${sessionScope.serverUrl || storedBrokerServer}`;
+    const { captionBrokerId, captionRoutingIds: resolvedCaptionRoutingIds } = brokerInfo;
+    const committedEndpoint = normalizeBrokerIdentityEndpoint(sessionScope.serverUrl);
+    const captionMatchesSession = !sessionScope.authenticated
+        || (captionBrokerId === sessionScope.brokerId && brokerInfo.captionEndpoint === committedEndpoint);
+    const chromeMatchesSession = brokerChrome.brokerId === sessionScope.brokerId
+        && (!brokerChrome.verifiedServerUrl || normalizeBrokerIdentityEndpoint(brokerChrome.verifiedServerUrl) === committedEndpoint);
+    const verifiedName = (captionMatchesSession ? brokerInfo.explicitBrokerName : '')
+        || (brokerChrome.verifiedServerUrl && chromeMatchesSession ? brokerChrome.brokerName : '');
 
-    const matchedDirectoryBroker = useMemo(() => {
+    const brokerRoutingHandleRevision = useBrokerRoutingHandleRevision();
+    const { matchedDirectoryBroker, captionRoutingIds } = useMemo(() => {
         const cachedDirectory = getCachedBrokerDirectory() || [];
-        return cachedDirectory.find((entry) => {
+        const matched = cachedDirectory.find((entry) => {
             if (brokerId && String(entry.broker_id || '').trim() === brokerId) return true;
             const entryServer = String(entry.server_url || '').trim().replace(/\/+$/, '').toLowerCase();
-            const scopeServer = String(sessionScope.serverUrl || storedBrokerServer || '').trim().replace(/\/+$/, '').toLowerCase();
+            const scopeServer = directoryServer.trim().replace(/\/+$/, '').toLowerCase();
             return Boolean(entryServer && scopeServer && entryServer === scopeServer);
         });
-    }, [brokerId, sessionScope.serverUrl, storedBrokerServer]);
+        const directoryBrokerId = brokerId || matched?.broker_id;
+        const activeCaptionRoutingIds = captionBrokerId === brokerId && resolvedCaptionRoutingIds
+            ? resolvedCaptionRoutingIds
+            : getBrokerCaptionRoutingIds(brokerId);
+        return {
+            matchedDirectoryBroker: matched,
+            captionRoutingIds: [
+                directoryBrokerId,
+                ...cachedDirectory
+                    .filter(entry => directoryBrokerId && String(entry.broker_id || '').trim() === directoryBrokerId)
+                    .flatMap(entry => [entry.feed_broker_id, entry.feedBrokerId, entry.lookup_alias]),
+                ...activeCaptionRoutingIds,
+                ...(storedBrokerId && storedBrokerId !== brokerId
+                    ? getBrokerCaptionRoutingIds(storedBrokerId) : []),
+            ],
+        };
+    }, [brokerId, captionBrokerId, directoryServer, resolvedCaptionRoutingIds, storedBrokerId]);
 
     const directoryLogoWithVersion = appendBrokerLogoVersionParam(
         matchedDirectoryBroker?.logo_url,
@@ -155,22 +185,33 @@ export function useActiveBrokerBrand({
         || orderedLogoCandidates.find(Boolean)
         || '';
 
-    const webTerminalTitle = getWebTerminalTitle();
     const brokerName = useMemo(() => {
+        if (verifiedName) return verifiedName;
+        if (!captionMatchesSession) {
+            return (chromeMatchesSession && cleanBrokerName(brokerChrome.brokerName, sessionScope.brokerId))
+                || BROKER_PLACEHOLDER_NAME;
+        }
         const candidates = [
             accountBrokerName,
             brokerInfo.brokerName,
             brokerChrome.brokerName,
             storedBrokerName,
-            matchedDirectoryBroker?.broker_name,
-            brokerDisplayName(storedBrokerServer || brokerId || ''),
+            cleanBrokerName(matchedDirectoryBroker?.broker_name, matchedDirectoryBroker?.broker_id,
+                matchedDirectoryBroker?.feed_broker_id, matchedDirectoryBroker?.feedBrokerId),
         ];
-        const specific = candidates.find(isSpecificBrokerLabel);
-        if (specific) return specific.trim();
-        return candidates.find((value) => isBrokerName(value))?.trim() || webTerminalTitle;
-    }, [accountBrokerName, brokerChrome.brokerName, brokerId, brokerInfo.brokerName, matchedDirectoryBroker?.broker_name, storedBrokerName, storedBrokerServer, webTerminalTitle]);
+        const specific = candidates.map(name => cleanBrokerName(name, ...captionRoutingIds)).find(isSpecificBrokerLabel)
+            || cleanBrokerName(brokerDisplayName(storedBrokerServer || brokerId || ''), ...captionRoutingIds);
+        if (isSpecificBrokerLabel(specific)) return specific.trim();
+        return brokerId ? BROKER_PLACEHOLDER_NAME : getWebTerminalTitle(...captionRoutingIds);
+    // The shared sanitizer can learn a historical handle while these candidates stay the same.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [accountBrokerName, brokerChrome.brokerName, brokerId, brokerInfo.brokerName, captionMatchesSession, captionRoutingIds,
+        chromeMatchesSession, matchedDirectoryBroker, sessionScope.brokerId, storedBrokerName, storedBrokerServer, brokerRoutingHandleRevision, verifiedName]);
 
-    const brandTitle = formatBrandTitleLabel(brokerName);
+    const formattedBrandTitle = verifiedName || formatBrandTitleLabel(brokerName);
+    const brandTitle = formattedBrandTitle === brokerName
+        ? brokerName
+        : cleanBrokerName(formattedBrandTitle, ...captionRoutingIds) || brokerName;
     const serverUrl = brokerInfo.logoBaseCandidates?.[0]
         || matchedDirectoryBroker?.server_url
         || sessionScope.serverUrl
@@ -184,6 +225,8 @@ export function useActiveBrokerBrand({
         serverUrl,
         brokerInfo,
         matchedDirectoryBroker,
+        captionRoutingIds,
+        verifiedBrokerName: verifiedName || undefined,
         isSpecificBrokerLabel,
     };
 }

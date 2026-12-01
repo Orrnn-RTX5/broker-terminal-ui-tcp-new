@@ -51,9 +51,9 @@ func TestMissingManifestEntryName(t *testing.T) {
 		{"manager", "production", "RTX5 Dealing Desk Manager", true},
 		{"manager", "beta", "RTX5 Dealing Desk Manager", true},
 		{"manager", "alpha", "RTX5 Dealing Desk Manager", true},
-		{"terminal", "production", "RTX5 Trader Terminal 64-Bit", true},
-		{"terminal", "beta", "RTX5 Trader Terminal 64-Bit", true},
-		{"terminal", "alpha", "RTX5 Trader Terminal 64-Bit", true},
+		{"terminal", "production", "RTX5 Terminal 64-Bit", true},
+		{"terminal", "beta", "RTX5 Terminal 64-Bit", true},
+		{"terminal", "alpha", "RTX5 Terminal 64-Bit", true},
 		{"superadmin-linux", "production", "RTX5 Super Admin Linux VPS Backend (:9100 Hub + :8102 Control Plane)", true},
 		{"superadmin-linux", "beta", "", false},
 		{"superadmin-linux", "alpha", "", false},
@@ -105,6 +105,35 @@ func TestMergeExistingUnchangedReturnsFalse(t *testing.T) {
 	}}
 	if mergeCIArtifactIntoManifest(m, "production", "admin", "1.0.10", testUI()) {
 		t.Fatal("expected changed=false for identical entry")
+	}
+}
+
+func TestMergeExistingTerminalNameWithoutArtifactChanges(t *testing.T) {
+	for _, channel := range []string{"production", "beta", "alpha"} {
+		t.Run(channel, func(t *testing.T) {
+			const version = "1.2.21"
+			up := ciUploadedUI{
+				ZipName: "terminal-ui.zip", SHA: "ui-hash", TreeSHA: "ui-tree", Size: 1234,
+				ExeName: "RTX5-Terminal64.exe", ExeSHA: "exe-hash", ExeSize: 5678,
+			}
+			entry := &rtx5tcp.OTAAppArtifact{
+				AppKey: "terminal", AppName: "Previous terminal name", Version: version,
+				UIZipFile: up.ZipName, UISHA256: up.SHA, UITreeSHA256: up.TreeSHA, UISize: up.Size,
+				ExeFile: up.ExeName, ExeSHA256: up.ExeSHA, ExeSize: up.ExeSize,
+			}
+			want := *entry
+			want.AppName = "RTX5 Terminal 64-Bit"
+			m := &rtx5tcp.OTAManifest{Apps: map[string]*rtx5tcp.OTAAppArtifact{"terminal": entry}}
+			if !mergeCIArtifactIntoManifest(m, channel, "terminal", version, up) {
+				t.Fatal("expected the name change to trigger manifest signing")
+			}
+			if *entry != want {
+				t.Fatalf("unexpected entry after name update: %+v", entry)
+			}
+			if mergeCIArtifactIntoManifest(m, channel, "terminal", version, up) {
+				t.Fatal("expected the repeated merge to be unchanged")
+			}
+		})
 	}
 }
 

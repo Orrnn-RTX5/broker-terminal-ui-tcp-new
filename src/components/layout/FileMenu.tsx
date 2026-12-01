@@ -16,6 +16,8 @@ import { RetainedLazyFeature } from '../../startup/RetainedLazyFeature';
 import { useAppStore } from '../../store/useAppStore';
 import { getBrokerSavedAccountTypes } from '../../services/tradingAccountType';
 import { BROKER_CHROME_EVENT, getBrokerChrome, type BrokerChromeState } from '../../services/brokerPresentation';
+import { BROKER_PLACEHOLDER_NAME, cleanBrokerName, getBrokerCaptionRoutingIds } from '../../services/brokerDisplayName';
+import { useBrokerRoutingHandleRevision } from '../../hooks/useBrokerRoutingHandleRevision';
 import { getCommittedBrokerAccountSessionScope, onSessionChange } from '../../services/brokerSession';
 import { getCachedBrokerDirectory } from '../../services/brokerDirectory';
 import { getRuntimeBrokerConfiguration } from '../../config/backendTarget.js';
@@ -124,6 +126,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
     hasUnsavedChanges = false
 }) => {
     const tr = useUiTranslation();
+    useBrokerRoutingHandleRevision();
     const { t } = useTranslation();
     const [showSaveDialog, setShowSaveDialog] = useState(false);
     const [showSavePictureDialog, setShowSavePictureDialog] = useState(false);
@@ -237,13 +240,17 @@ export const FileMenu: React.FC<FileMenuProps> = ({
             || orderedLogos[0]
             || '';
 
-        const resolvedBrokerName = String(
-            brokerName
-            || (chromeMatchesActiveBroker ? brokerChrome.brokerName : '')
-            || readFileMenuStoredValue('broker_name')
-            || matchedDirectoryBroker?.broker_name
-            || '',
-        ).trim();
+        const routingIds = getBrokerCaptionRoutingIds(effectiveBrokerId, [
+            matchedDirectoryBroker?.lookup_alias,
+            matchedDirectoryBroker?.feed_broker_id,
+            matchedDirectoryBroker?.feedBrokerId,
+        ]);
+        const resolvedBrokerName = [
+            brokerName,
+            chromeMatchesActiveBroker ? brokerChrome.brokerName : '',
+            readFileMenuStoredValue('broker_name'),
+            matchedDirectoryBroker?.broker_name,
+        ].map(name => cleanBrokerName(name, ...routingIds)).find(Boolean);
         const resolvedServerUrl = String(
             brokerServerUrl
             || matchedDirectoryBroker?.server_url
@@ -255,7 +262,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
         const brokerSource = resolvedLogoUrl || effectiveBrokerId
             ? {
                 broker_id: effectiveBrokerId,
-                broker_name: resolvedBrokerName,
+                broker_name: resolvedBrokerName || BROKER_PLACEHOLDER_NAME,
                 logo_url: resolvedLogoUrl,
                 server_url: resolvedServerUrl,
             }
@@ -263,9 +270,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
 
         return {
             brokerSource,
-            alt: resolvedBrokerName
-                ? `${resolvedBrokerName} Logo`
-                : (effectiveBrokerId ? `${effectiveBrokerId} Logo` : 'Active broker logo'),
+            alt: `${resolvedBrokerName || BROKER_PLACEHOLDER_NAME} Logo`,
         };
     })();
 
@@ -1175,20 +1180,6 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                         <Icon name="globe" size="sm" />
                     </div>
                     <span className="flex-1">{t('menu.file.loginWeb')}</span>
-                </button>
-
-                {/* Login to RTX5.community */}
-                <button
-                    data-file-menu-item="login-community"
-                    onMouseEnter={closeFileSubmenus}
-                    disabled
-                    className="w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left text-zinc-600 [.rtx-advanced-view_&]:text-gray-400 cursor-not-allowed"
-                    title={tr("RTX5 Community is not configured for this deployment")}
-                >
-                    <div className="w-4 flex items-center justify-center">
-                        <Icon name="help-circle" size="sm" className="text-blue-500/50" />
-                    </div>
-                    <span className="flex-1">{t('menu.file.loginMql5')}</span>
                 </button>
 
                 {/* Exit */}

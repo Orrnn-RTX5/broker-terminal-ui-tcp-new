@@ -15,13 +15,86 @@ import (
 	rtx5tcp "rtx5-tcp-protocol"
 )
 
+func TestBrokerOnlyLogoUsesNotFoundForMissingBrokerArt(t *testing.T) {
+	client := &DesktopClient{}
+	client.setCachedBrokerLogoEntry("fixture", &cachedBrokerLogo{fetchedAt: time.Now()})
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/brokers/fixture/logo?fallback=none", nil)
+	client.serveDynamicBrokerLogo(response, request, "fixture")
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("missing requested broker logo status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+}
+
+func TestRuntimeBrokerNameRequiresConfiguredOrDiscoveredName(t *testing.T) {
+	const id, target = "fixture-routing", "127.0.0.1:4443"
+	for _, tc := range []struct{ activeName, payloadName, defaultServer, displayName string }{
+		{"", "FXTrust-TCP-Live", "FXTrust-TCP-Live", "Broker"},
+		{"  ", "  ", "  ", "Broker"},
+		{"FIXTURE-ROUTING", "FIXTURE-ROUTING", "FIXTURE-ROUTING", "Broker"},
+		{"Fixture Markets", "Fixture Markets", "Fixture Markets", "Fixture Markets"},
+	} {
+		client := &DesktopClient{
+			activeBrokerID:   id,
+			activeBrokerName: tc.activeName,
+			targetTCPAddr:    target,
+			cachedBrokers:    []DiscoveredBroker{{BrokerID: "other-route", BrokerName: "Another Broker"}},
+		}
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/runtime-config.js", nil)
+		client.serveHTTP(response, request)
+		body := response.Body.String()
+		if !strings.Contains(body, `"BROKER_ID":"`+id+`"`) ||
+			!strings.Contains(body, `"TCP_SERVER_ADDR":"`+target+`"`) ||
+			!strings.Contains(body, `"BROKER_NAME":"`+tc.payloadName+`"`) ||
+			!strings.Contains(body, `"DEFAULT_MT5_SERVER":"`+tc.defaultServer+`"`) ||
+			!strings.Contains(body, `"DISPLAY_SERVER":"`+tc.displayName+` (`+target+`)"`) ||
+			!strings.Contains(body, `"lookupOnlyHandles":["`+LegacyTerminalLookupAlias+`","`+legacyBrokerLookupAlias+
+				`","`+legacyBrokerLookupID+`","`+id+`","`+target+`","other-route"]`) {
+			t.Errorf("runtime did not preserve the route and use display name %q for active name %q", tc.displayName, tc.activeName)
+		}
+	}
+}
+
+func TestUnnamedBrokerDirectoryFallbackPreservesLegacyLookup(t *testing.T) {
+	const id, target, alias = "fixture-routing", "127.0.0.1:4443", "AnimeshFX-Live"
+	client := &DesktopClient{
+		activeBrokerName: alias,
+		activeBrokerID:   id,
+		targetTCPAddr:    target,
+	}
+	rows := client.getCachedBrokerDirectory()
+	if len(rows) != 1 || rows[0].BrokerID != id || rows[0].TCPAddr != target ||
+		rows[0].BrokerName != alias {
+		t.Fatalf("fallback row lost the legacy lookup or route: %+v", rows)
+	}
+	response := httptest.NewRecorder()
+	client.serveBrokerRuntimeConfigJS(response)
+	body := response.Body.String()
+	if !strings.Contains(body, `"DEFAULT_MT5_SERVER":"`+alias+`"`) ||
+		!strings.Contains(body, `"BROKER_LOOKUP_ALIAS":"`+alias+`"`) ||
+		!strings.Contains(body, `"BROKER_NAME":"`+alias+`"`) ||
+		!strings.Contains(body, `"DISPLAY_SERVER":"Broker (`+target+`)"`) {
+		t.Fatal("runtime did not preserve the legacy lookup with a neutral display")
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/broker/servers", nil)
+	response = httptest.NewRecorder()
+	client.serveBrokerDirectoryPayload(response, request, true)
+	body = response.Body.String()
+	if !strings.Contains(body, `"server":"`+alias+`"`) ||
+		!strings.Contains(body, `"lookup_alias":"`+alias+`"`) ||
+		!strings.Contains(body, `"display_server":"`+alias+` (`+target+`)"`) {
+		t.Fatal("directory did not preserve the original alias-plus-endpoint lookup")
+	}
+}
+
 func TestOnDemandBrokerDirectoryRefreshAndSwitchBroker(t *testing.T) {
 	var dirMu sync.Mutex
 	serverBrokers := []DiscoveredBroker{
 		{
 			BrokerID:   "fxtrust-tcp",
 			BrokerName: "FXTrust-TCP-Live",
-			TCPAddr:    "192.168.1.59:4443",
+			TCPAddr:    "127.0.0.1:1",
 			Plan:       "Enterprise-TCP",
 			Online:     true,
 		},
@@ -72,7 +145,7 @@ func TestOnDemandBrokerDirectoryRefreshAndSwitchBroker(t *testing.T) {
 		fastOrderOrigin:  "http://127.0.0.1:18440",
 		fastOrderPort:    18440,
 		superAdminTCP:    hubLn.Addr().String(),
-		targetTCPAddr:    "192.168.1.59:4443",
+		targetTCPAddr:    "127.0.0.1:1",
 		activeBrokerID:   "fxtrust-tcp",
 		activeBrokerName: "FXTrust-TCP-Live",
 		cachedBrokers:    append([]DiscoveredBroker(nil), serverBrokers...),
@@ -84,8 +157,8 @@ func TestOnDemandBrokerDirectoryRefreshAndSwitchBroker(t *testing.T) {
 	dirMu.Lock()
 	serverBrokers = append(serverBrokers, DiscoveredBroker{
 		BrokerID:   "friendfx",
-		BrokerName: "FriendFX",
-		TCPAddr:    "192.168.1.48:4443",
+		BrokerName: "Friend FX",
+		TCPAddr:    "127.0.0.1:2",
 		Plan:       "Professional-TCP",
 		Online:     true,
 	})
@@ -109,8 +182,8 @@ func TestOnDemandBrokerDirectoryRefreshAndSwitchBroker(t *testing.T) {
 	// 2. Commit the selected directory route with the current generation.
 	switchBody, _ := json.Marshal(map[string]string{
 		"broker_id":   "friendfx",
-		"broker_name": "FriendFX",
-		"tcp_addr":    "192.168.1.48:4443",
+		"broker_name": "Friend FX",
+		"tcp_addr":    "127.0.0.1:2",
 	})
 	withoutGeneration := httptest.NewRecorder()
 	dc.serveHTTP(withoutGeneration, httptest.NewRequest(http.MethodPost, "/api/tcp-client/switch-broker", bytes.NewReader(switchBody)))
@@ -133,7 +206,7 @@ func TestOnDemandBrokerDirectoryRefreshAndSwitchBroker(t *testing.T) {
 	if err := json.Unmarshal(rec3.Body.Bytes(), &statusResp); err != nil {
 		t.Fatalf("unmarshal /api/tcp-client/status: %v", err)
 	}
-	if statusResp["broker_id"] != "friendfx" || statusResp["broker_name"] != "FriendFX" || statusResp["target_tcp"] != "192.168.1.48:4443" {
+	if statusResp["broker_id"] != "friendfx" || statusResp["broker_name"] != "Friend FX" || statusResp["target_tcp"] != "127.0.0.1:2" {
 		t.Fatalf("unexpected /api/tcp-client/status after switch: %+v", statusResp)
 	}
 
@@ -143,8 +216,8 @@ func TestOnDemandBrokerDirectoryRefreshAndSwitchBroker(t *testing.T) {
 	dc.serveHTTP(rec4, req4)
 	jsBody := rec4.Body.String()
 	if !strings.Contains(jsBody, `"BROKER_ID":"friendfx"`) ||
-		!strings.Contains(jsBody, `"BROKER_NAME":"FriendFX"`) ||
-		!strings.Contains(jsBody, `"TCP_SERVER_ADDR":"192.168.1.48:4443"`) {
+		!strings.Contains(jsBody, `"BROKER_NAME":"Friend FX"`) ||
+		!strings.Contains(jsBody, `"TCP_SERVER_ADDR":"127.0.0.1:2"`) {
 		t.Fatalf("unexpected /runtime-config.js after switch: %s", jsBody)
 	}
 }
