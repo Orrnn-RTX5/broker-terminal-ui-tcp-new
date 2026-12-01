@@ -1,6 +1,6 @@
 import { useDesktopUpdater } from '../../hooks/useDesktopUpdater';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
-import React, { useCallback, useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useCallback, useId, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import ReactDOM from 'react-dom';
 import { Bug, Menu as MenuIcon } from 'lucide-react';
 import { Icon, type IconName } from '../ui/Icon';
@@ -32,8 +32,11 @@ import { BrokerLogoImage } from '../BrokerLogoImage';
 import { toPublicAssetPath } from '../welcomeHeroAssets';
 import { useActiveBrokerBrand } from '../../hooks/useActiveBrokerBrand';
 import { useThemeAppearanceStore } from '../../store/useThemeAppearanceStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
+import { syncOneClickChartPanelVisibility, useOneClickDisclaimerStore } from '../../store/useOneClickDisclaimerStore';
 import { DARK_THEME_PRESETS, LIGHT_THEME_PRESETS } from '../../utils/themePresets';
 import { OPEN_THEME_SETTINGS_EVENT, ThemeSettingsDialog } from '../settings/ThemeAppearanceSettings';
+import { OneClickDisclaimerDialog } from '../ui/OneClickDisclaimerDialog';
 
 import { optionsFeature, symbolsFeature, loginFeature, chartPropertiesFeature, chartObjectsFeature, depthOfMarketFeature } from '../../startup/terminalFeatures';
 const OptionsDialog = optionsFeature.Component;
@@ -62,6 +65,7 @@ interface ApplicationLauncherItem {
     icon: IconName;
     children?: MenuItem[];
     opensFileMenu?: boolean;
+    checked?: boolean;
     action?: () => void;
     dividerBefore?: boolean;
     disabled?: boolean;
@@ -465,8 +469,19 @@ export const MenuBar = ({
                 ? 'area'
                 : 'candlestick';
 
+    const oneClickDisclaimerOwnerId = useId();
+    const oneClickTradingSetting = useSettingsStore((state) => state.trade.oneClickTrading);
+    const oneClickAcceptedInSession = useOneClickDisclaimerStore((state) => state.acceptedInSession);
+    const oneClickActive = oneClickTradingSetting && oneClickAcceptedInSession;
+
     const toggleOneClickTrading = () => {
-        runTerminalShortcutAction('trading.toggle-one-click');
+        if (oneClickActive) {
+            useOneClickDisclaimerStore.getState().resetSessionAcceptance();
+            useSettingsStore.getState().updateTradeSettings({ oneClickTrading: false });
+            syncOneClickChartPanelVisibility(false);
+            return;
+        }
+        void useOneClickDisclaimerStore.getState().requestOneClickAcceptance(oneClickDisclaimerOwnerId);
     };
 
     const openShortcutHelp = () => {
@@ -978,6 +993,8 @@ export const MenuBar = ({
                 label: 'One Click Trading',
                 shortcut: getTerminalShortcutHint('trading.toggle-one-click'),
                 icon: <Icon name="cursor" size="sm" />,
+                checked: oneClickActive,
+                checkRole: 'checkbox',
                 action: toggleOneClickTrading,
             },
             ...toolsRemainingItems,
@@ -1118,9 +1135,10 @@ export const MenuBar = ({
             id: 'one-click-trading',
             label: 'One Click Trading',
             icon: 'cursor',
+            checked: oneClickActive,
             action: () => {
-                toggleOneClickTrading();
                 closeMenu();
+                toggleOneClickTrading();
             },
         },
         {
@@ -1505,6 +1523,8 @@ export const MenuBar = ({
                 }}
             />
             </RetainedLazyFeature>
+
+            <OneClickDisclaimerDialog ownerId={oneClickDisclaimerOwnerId} />
         </>
     );
 };
@@ -1601,6 +1621,7 @@ const ApplicationRootMenuItem = ({
                     title={item.unavailableReason ? tr(item.unavailableReason) : undefined}
                     data-root-menu-item="true"
                     data-menu-key={item.id}
+                    data-checked={item.checked !== undefined ? (item.checked ? 'true' : 'false') : undefined}
                     aria-haspopup={hasSubmenu ? 'menu' : undefined}
                     aria-expanded={hasSubmenu ? isActive : undefined}
                     onClick={onClick}
@@ -1616,6 +1637,8 @@ const ApplicationRootMenuItem = ({
                         </span>
                     ) : hasSubmenu ? (
                         <Icon name="chevron-right" size="xs" className="rtx-application-menu__chevron" />
+                    ) : item.checked ? (
+                        <Icon name="check-circle" size="xs" className="rtx-menu-row__check" />
                     ) : null}
                 </button>
 
