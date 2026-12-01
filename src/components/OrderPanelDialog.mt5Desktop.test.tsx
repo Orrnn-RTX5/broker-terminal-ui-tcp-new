@@ -575,7 +575,6 @@ describe('OrderPanelDialog MT5 Desktop layout and behavior', () => {
     try {
       useAppStore.setState({
         account: {
-          unrealizedPL: 0,
           balance: 0,
           equity: 0,
           margin: 0,
@@ -623,7 +622,6 @@ describe('OrderPanelDialog MT5 Desktop layout and behavior', () => {
       useAppStore.setState({
         accountId: '900001',
         account: {
-          unrealizedPL: 0,
           balance: 10,
           equity: 10,
           margin: 0,
@@ -666,7 +664,6 @@ describe('OrderPanelDialog MT5 Desktop layout and behavior', () => {
       // 1. Sufficient balance (5,000 USD free margin vs 208.69 USD required margin)
       useAppStore.setState({
         account: {
-          unrealizedPL: 0,
           balance: 5000,
           equity: 5000,
           margin: 0,
@@ -709,7 +706,6 @@ describe('OrderPanelDialog MT5 Desktop layout and behavior', () => {
       await act(async () => {
         useAppStore.setState({
           account: {
-            unrealizedPL: 0,
             balance: 0,
             equity: 0,
             margin: 0,

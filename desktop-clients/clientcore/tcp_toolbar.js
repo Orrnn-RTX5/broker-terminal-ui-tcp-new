@@ -2,11 +2,24 @@
   if (window.__RTX5_TCP_TOOLBAR__) return;
   window.__RTX5_TCP_TOOLBAR__ = true;
 
+  // The one generic display label for a broker/server with no configured name (never a routing id).
+  var BROKER_PLACEHOLDER_NAME = 'Broker';
+  var legacyServerLabel = 'Trading Server';
+
+  var brokerDisplay = window.__RTX5_BROKER_DISPLAY__;
+
+  function brokerDisplayName(broker) {
+    return broker.broker_name === legacyServerLabel
+      ? BROKER_PLACEHOLDER_NAME : brokerDisplay.sanitize(broker.broker_name, broker);
+  }
+
   var latestStatus = {
     connected: true,
     target_tcp: (window.__RTX5_RUNTIME_CONFIG__ && window.__RTX5_RUNTIME_CONFIG__.TCP_SERVER_ADDR) || '127.0.0.1:4443',
     broker_id: (window.__RTX5_RUNTIME_CONFIG__ && window.__RTX5_RUNTIME_CONFIG__.BROKER_ID) || '',
     broker_name: (window.__RTX5_RUNTIME_CONFIG__ && window.__RTX5_RUNTIME_CONFIG__.BROKER_NAME) || 'Trading Server',
+    lookup_alias: (window.__RTX5_RUNTIME_CONFIG__ && window.__RTX5_RUNTIME_CONFIG__.BROKER_LOOKUP_ALIAS) || '',
+    feed_broker_id: (window.__RTX5_RUNTIME_CONFIG__ && window.__RTX5_RUNTIME_CONFIG__.FEED_BROKER_ID) || '',
     rtt_ms: 0,
     avg_rtt_ms: 0,
     dll_verified: true,
@@ -673,6 +686,7 @@
       var r = await fetch('/api/tcp-client/status', { cache: 'no-store' });
       if (!r.ok) return latestStatus;
       var s = await r.json();
+      brokerDisplay.rememberRows([window.__RTX5_RUNTIME_CONFIG__, s], true);
       latestStatus = Object.assign({}, latestStatus, s);
       window.__RTX5_TCP_STATUS__ = latestStatus;
       window.dispatchEvent(new CustomEvent('rtx5-tcp-status', { detail: latestStatus }));
@@ -689,6 +703,7 @@
       if (!r.ok) return [];
       var data = await r.json();
       if (!Array.isArray(data)) return [];
+      brokerDisplay.rememberRows(data);
       return data.filter(function (b) {
         return b && (b.broker_name || b.broker_id) && b.tcp_addr;
       });
@@ -745,7 +760,7 @@
     var brokers = results[1] || [];
     var ota = st.ota || {};
     var curChannel = String(ota.channel || 'production').toLowerCase();
-    var brokerName = st.broker_name || 'Trading Server';
+    var brokerName = brokerDisplayName(st);
     var latencyTxt = formatLatency(st);
     var updateTxt = formatUpdateStatus(ota);
     var securityTxt = st.dll_verified !== false ? 'Encrypted & Verified' : 'Encrypted';
@@ -753,7 +768,8 @@
 
     var activeBroker = {
       broker_id: st.broker_id || '',
-      broker_name: brokerName,
+      broker_name: st.broker_name || legacyServerLabel,
+      lookup_alias: st.lookup_alias,
       tcp_addr: st.target_tcp || ''
     };
     var selectedBroker = activeBroker;
@@ -766,14 +782,14 @@
           (st.broker_id && b.broker_id === st.broker_id) ||
           (st.broker_name && b.broker_name === st.broker_name);
         if (isCurrent) selectedBroker = b;
-        var label = b.broker_name || 'Server ' + (idx + 1);
+        var label = brokerDisplayName(b);
         return '<option value="' + idx + '"' + (isCurrent ? ' selected' : '') + '>' + escapeHtml(label) + '</option>';
       }).join('');
 
       brokerSelectHtml =
         '<div class="rtx5-tcp-section">' +
           '<label class="rtx5-tcp-field">' +
-            '<span class="rtx5-tcp-label">Switch Trading Server</span>' +
+            '<span class="rtx5-tcp-label">Switch Broker</span>' +
             '<div class="rtx5-tcp-select-wrap">' +
               '<select id="rtx5-tcp-broker-select" class="rtx5-tcp-select">' + optionsHtml + '</select>' +
               '<span class="rtx5-tcp-select-chevron">' + ICON_CHEVRON + '</span>' +
@@ -919,8 +935,8 @@
     function onLiveStatus(ev) {
       var next = (ev && ev.detail) || latestStatus;
       if (!next) return;
-      if (serverNameEl && next.broker_name) {
-        serverNameEl.textContent = next.broker_name;
+      if (serverNameEl) {
+        serverNameEl.textContent = brokerDisplayName(next);
       }
       if (connStateEl) {
         connStateEl.textContent = next.connected ? 'Connected' : 'Reconnecting';
@@ -939,6 +955,15 @@
         otaLine.textContent = formatUpdateStatus(nextOta);
       }
     }
+    function updateBrokerCaptions() {
+      if (serverNameEl) serverNameEl.textContent = brokerDisplayName(latestStatus);
+      if (brokerSelect) {
+        selectableBrokers.forEach(function (broker, i) {
+          brokerSelect.options[i].textContent = brokerDisplayName(broker);
+        });
+      }
+    }
+    window.addEventListener('rtx:broker-routing-handles', updateBrokerCaptions);
     window.addEventListener('rtx5-tcp-status', onLiveStatus);
 
     /* Draggable title bar with viewport clamping */
@@ -1073,7 +1098,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             tcp_addr: target.tcp_addr,
-            broker_name: target.broker_name || 'Trading Server',
+            broker_name: target.broker_name || legacyServerLabel,
             broker_id: target.broker_id || ''
           })
         });
@@ -1116,6 +1141,7 @@
     window.addEventListener('keydown', onWindowKeyDown);
 
     activeModalCleanup = function () {
+      window.removeEventListener('rtx:broker-routing-handles', updateBrokerCaptions);
       window.removeEventListener('rtx5-tcp-status', onLiveStatus);
       window.removeEventListener('rtx:theme-appearance-change', onThemeChange);
       window.removeEventListener('keydown', onWindowKeyDown);

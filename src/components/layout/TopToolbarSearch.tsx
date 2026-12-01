@@ -1121,22 +1121,6 @@ export const TopToolbarSearch: React.FC<TopToolbarSearchProps> = ({
         ],
         execute: () => revealMenuBarPath('trading-accounts', 'File', []),
       },
-      {
-        id: 'file-login-community',
-        title: 'Login to the community',
-        category: 'menus',
-        categoryLabel: 'Trading accounts',
-        description: 'Community integration status inside Trading accounts menu',
-        keywords: ['login to the community', 'community', 'trading accounts'],
-        locations: [
-          {
-            path: 'Menu Bar → Trading accounts → Login to the community',
-            prepare: () => revealMenuBarPath('trading-accounts', 'File', []),
-            findElements: () => findFileMenuElements('login-community'),
-          },
-        ],
-        execute: () => revealMenuBarPath('trading-accounts', 'File', []),
-      },
     );
 
     // =========================================================================

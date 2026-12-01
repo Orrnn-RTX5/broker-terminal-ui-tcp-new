@@ -9,8 +9,6 @@ import {
   createTradeLevelControlBar,
 } from '../../../utils/chartTradeControls';
 import { TradingChartView } from './TradingChartView';
-import type { TradingViewChartTheme } from '../../../types/chart';
-import type { SymbolMarketStatusState } from '../../../hooks/useSymbolMarketStatus';
 
 vi.mock('../../../components/OneClickTrading', () => ({
   OneClickTrading: ({ visible }: { visible: boolean }) => (
@@ -26,45 +24,6 @@ vi.mock('../../../components/dialogs/ChartBackgroundImageDialog', () => ({
 }));
 vi.mock('../../../components/DrawingContextMenu', () => ({ DrawingContextMenu: () => null }));
 
-const makeChartTheme = (): TradingViewChartTheme => ({
-  background: '#000000',
-  text: '#e2e8f0',
-  axisText: '#94a3b8',
-  gridVertical: '#1e293b',
-  gridHorizontal: '#1e293b',
-  scaleBorder: '#1e293b',
-  crosshair: '#94a3b8',
-  candleUp: '#22c55e',
-  candleDown: '#ef4444',
-  barUp: '#22c55e',
-  barDown: '#ef4444',
-  wickUp: '#22c55e',
-  wickDown: '#ef4444',
-  line: '#3b82f6',
-  areaTop: 'rgba(59,130,246,0.2)',
-  areaBottom: 'rgba(59,130,246,0)',
-  areaUpLine: '#22c55e',
-  areaUpTop: 'rgba(34,197,94,0.2)',
-  areaUpBottom: 'rgba(34,197,94,0)',
-  areaDownLine: '#ef4444',
-  areaDownTop: 'rgba(239,68,68,0.2)',
-  areaDownBottom: 'rgba(239,68,68,0)',
-  volumeUp: 'rgba(34,197,94,0.35)',
-  volumeDown: 'rgba(239,68,68,0.35)',
-  volumeLineUp: '#22c55e',
-  volumeLineDown: '#ef4444',
-});
-
-const makeMarketStatus = (): SymbolMarketStatusState => ({
-  status: 'open',
-  label: 'Open',
-  isOpen: true,
-  isTradeBlocked: false,
-  loading: false,
-  error: null,
-  refreshedAt: null,
-});
-
 const buildViewProps = (loadingPhase: 'connecting' | 'receiving' | 'ready' | 'hidden', activeChartSourceId = 'chart-1') => ({
   activeChartSourceId,
   activeTimeframe: 'M1' as const,
@@ -72,7 +31,23 @@ const buildViewProps = (loadingPhase: 'connecting' | 'receiving' | 'ready' | 'hi
   bindDrawingManagerToChart: () => true,
   centerRef: createRef<HTMLDivElement>(),
   chartSettings: { ...defaultChartProperties, showQuickTradingButtons: true, showTicker: true, showOHLC: true },
-  chartTheme: makeChartTheme(),
+  chartTheme: {
+    background: '#000000',
+    text: '#e2e8f0',
+    axisText: '#94a3b8',
+    grid: '#1e293b',
+    upColor: '#22c55e',
+    downColor: '#ef4444',
+    wickUpColor: '#22c55e',
+    wickDownColor: '#ef4444',
+    borderUpColor: '#22c55e',
+    borderDownColor: '#ef4444',
+    lineColor: '#3b82f6',
+    areaTopColor: 'rgba(59,130,246,0.2)',
+    areaBottomColor: 'rgba(59,130,246,0)',
+    volumeUpColor: 'rgba(34,197,94,0.35)',
+    volumeDownColor: 'rgba(239,68,68,0.35)',
+  },
   closeCtxMenu: () => undefined,
   containerRef: createRef<HTMLDivElement>(),
   ctxAutoScroll: true,
@@ -110,7 +85,7 @@ const buildViewProps = (loadingPhase: 'connecting' | 'receiving' | 'ready' | 'hi
   initialLivePriceOverlayColors: {
     lineColor: '#778899',
     badgeBackground: '#778899',
-    badgeTextColor: '#ffffff' as const,
+    badgeTextColor: '#ffffff',
   },
   isActive: true,
   isAdvancedUntitledLight: false,
@@ -123,7 +98,15 @@ const buildViewProps = (loadingPhase: 'connecting' | 'receiving' | 'ready' | 'hi
   loadingPhase,
   retainedPublicChartSurface: false,
   localChartType: 'candlestick' as const,
-  marketStatus: makeMarketStatus(),
+  marketStatus: {
+    status: 'open' as const,
+    label: 'Open',
+    canTrade: true,
+    isOpen: true,
+    isClosed: false,
+    isCloseOnly: false,
+    isDisabled: false,
+  },
   ohlcCloseRef: createRef<HTMLSpanElement>(),
   ohlcHighRef: createRef<HTMLSpanElement>(),
   ohlcLowRef: createRef<HTMLSpanElement>(),

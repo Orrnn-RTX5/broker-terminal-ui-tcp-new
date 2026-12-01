@@ -35,7 +35,7 @@ import {
     isBrokerSuspended,
 } from '../services/brokerDiscovery';
 import { loadAppBrokerDirectory } from '../services/brokerDirectory';
-import { resolveServerDisplayLabel, useKnownBrokerServerName } from '../services/brokerServerIdentity';
+import { useKnownBrokerServerName } from '../services/brokerServerIdentity';
 import {
     applyBrokerChrome,
     loadBrokerPresentation,
@@ -62,7 +62,10 @@ import {
     isPlaceholderBrokerLogoUrl,
     normalizeSameOriginHttpsUrl,
 } from './BrokerLogoImage';
-import { resolveLoginTitleBrandName } from './loginTitleBrand';
+import { formatScreenedLoginHeading, formatScreenedLoginMark } from './loginTitleBrand';
+import { BROKER_PLACEHOLDER_NAME, cleanBrokerName, cleanVerifiedBrokerNameForEndpoint, getBrokerCaptionOwnerRoutingIds, getBrokerCaptionRoutingIds, PLATFORM_TITLE } from '../services/brokerDisplayName';
+import { getLoginFailureMessage } from '../services/loginFailureMessage';
+import { useBrokerRoutingHandleRevision } from '../hooks/useBrokerRoutingHandleRevision';
 import {
     beginLoginPerformanceMeasurement,
     markAuthenticationAccepted,
@@ -85,7 +88,9 @@ const OpenAccountDialog = openAccountFeature.Component;
 export interface BrokerServerItem {
     broker_id: string;
     broker_name: string;
+    displayName?: string;
     display_server?: string;
+    lookup_alias?: string;
     tcp_addr?: string;
     id?: string | number;
     name?: string;
@@ -146,8 +151,6 @@ const LOGIN_FIELD_FOCUS_SHADOW = '0 0 0 3px rgba(53, 216, 178, 0.12)';
 const ACCENT_LOGIN_FIELD_BORDER = '#1d3f68';
 const ACCENT_LOGIN_FIELD_FOCUS = '#2f8cff';
 const ACCENT_LOGIN_FIELD_FOCUS_SHADOW = '0 0 0 3px rgba(47, 140, 255, 0.16)';
-const LOGIN_TITLE_TEXT = 'Sign in to';
-const LOGIN_TITLE_ACCESSIBLE_LABEL = 'Sign in';
 const BROKER_PRESENTATION_CACHE_KEY = 'rtx_broker_presentation_v1';
 export const LAST_AUTHENTICATED_BROKER_ID_KEY = 'rtx_last_authenticated_broker_id';
 
@@ -155,6 +158,8 @@ interface BrokerPresentationCache {
     version: 1;
     brokerId: string;
     brokerName: string;
+    displayName?: string;
+    serverUrl?: string;
     logoUrl: string;
     region?: string;
     healthVerifiedAt?: number;
@@ -172,6 +177,8 @@ const readBrokerPresentationCache = (brokerId: string): BrokerPresentationCache 
             version: 1,
             brokerId,
             brokerName: String(parsed.brokerName || brokerId),
+            displayName: typeof parsed.displayName === 'string' ? parsed.displayName : undefined,
+            serverUrl: typeof parsed.serverUrl === 'string' ? parsed.serverUrl : undefined,
             logoUrl: isPlaceholderBrokerLogoUrl(cachedLogoUrl) ? '' : cachedLogoUrl,
             region: parsed.region ? String(parsed.region) : undefined,
             healthVerifiedAt: Number.isFinite(Number(parsed.healthVerifiedAt))
@@ -189,10 +196,16 @@ const writeBrokerPresentationCache = (broker: BrokerServerItem, healthVerifiedAt
         const existing = readBrokerPresentationCache(String(broker.broker_id));
         const rawBrokerLogo = String(broker.logo_url || '').trim();
         const validBrokerLogo = isPlaceholderBrokerLogoUrl(rawBrokerLogo) ? '' : rawBrokerLogo;
+        const routingIds = getBrokerCaptionRoutingIds(broker.broker_id, [
+            broker.lookup_alias, broker.feed_broker_id, broker.feedBrokerId,
+        ]);
         const cached: BrokerPresentationCache = {
             version: 1,
             brokerId: String(broker.broker_id),
             brokerName: String(broker.broker_name || broker.broker_id),
+            displayName: cleanVerifiedBrokerNameForEndpoint(broker.displayName, broker.broker_id, broker.server_url, ...routingIds)
+                || cleanBrokerName(broker.broker_name, ...routingIds) || BROKER_PLACEHOLDER_NAME,
+            serverUrl: getDirectoryBrokerServerUrl(broker),
             logoUrl: validBrokerLogo || existing?.logoUrl || '',
             region: broker.region ? String(broker.region) : undefined,
             healthVerifiedAt: healthVerifiedAt ?? existing?.healthVerifiedAt,
@@ -225,6 +238,19 @@ const buildDesktopBrokerPreview = (
     const configuredBroker = configuredRuntimeBroker?.broker_id === savedBrokerId
         ? configuredRuntimeBroker
         : null;
+    const savedEndpoint = getDirectoryBrokerServerUrl({
+        server_url: localStorage.getItem('server_url') || localStorage.getItem('backend_url') || configuredBroker?.server_url,
+    });
+    const configuredEndpoint = getDirectoryBrokerServerUrl(configuredBroker);
+    const configuration = getRuntimeBrokerConfiguration();
+    const configuredDisplayName = configuredEndpoint && configuredEndpoint === savedEndpoint
+        ? configuration.explicitBrokerName : undefined;
+    const cachedDisplayName = savedEndpoint && savedEndpoint === getDirectoryBrokerServerUrl({
+        server_url: cachedPresentation?.serverUrl,
+    }) ? cachedPresentation?.displayName : undefined;
+    const routingIds = getBrokerCaptionRoutingIds(savedBrokerId, [
+        configuredBroker?.lookup_alias, configuredBroker?.feed_broker_id, configuredBroker?.feedBrokerId,
+    ], configuration);
     const rawStoredLogoUrl = String(localStorage.getItem('logo_url') || '').trim();
     const validStoredLogoUrl = isPlaceholderBrokerLogoUrl(rawStoredLogoUrl) ? '' : rawStoredLogoUrl;
     const rawConfiguredLogoUrl = String(configuredBroker?.logo_url || '').trim();
@@ -236,6 +262,8 @@ const buildDesktopBrokerPreview = (
             || String(localStorage.getItem('broker_name') || '').trim()
             || configuredBroker?.broker_name
             || savedBrokerId,
+        displayName: cleanVerifiedBrokerNameForEndpoint(configuredDisplayName, savedBrokerId, savedEndpoint, ...routingIds)
+            || cleanVerifiedBrokerNameForEndpoint(cachedDisplayName, savedBrokerId, savedEndpoint, ...routingIds),
         server: savedBrokerId,
         server_url: configuredBroker?.server_url || '',
         logo_url: normalizeSameOriginHttpsUrl(
@@ -495,6 +523,7 @@ export const buildConfiguredRuntimeBroker = (): BrokerServerItem | undefined => 
         broker_id: brokerId,
         broker_name: configuredBrokerName || cachedPresentation?.brokerName || brokerId,
         server: configuration.defaultMt5Server,
+        ...(configuration.lookupAlias ? { lookup_alias: configuration.lookupAlias } : {}),
         server_url: backendUrl,
         backend_url: backendUrl,
         market_api_url: backendUrl,
@@ -554,15 +583,15 @@ const isAbortError = (err: unknown): boolean =>
         ? err.name === 'AbortError'
         : Boolean(err && typeof err === 'object' && 'name' in err && err.name === 'AbortError');
 
-const getErrorMessage = (err: unknown, fallback: string): string =>
-    err instanceof Error ? err.message : fallback;
-
 const getBrokerInputLabel = (broker: BrokerServerItem | null | undefined): string => {
     if (!broker) return '';
     const name = String(broker.broker_name || '').trim();
     const tcpAddr = String(broker.tcp_addr || '').trim();
     return tcpAddr && name ? `${name} (${tcpAddr})` : name;
 };
+
+const getBrokerVisibleServerLabel = (name: string, tcpAddr: string | undefined, routingIds: unknown[]): string =>
+    tcpAddr ? cleanBrokerName(`${name} (${tcpAddr})`, ...routingIds) || name : name;
 
 const schedulePostLoginBookkeeping = (task: () => void): void => {
     const run = () => {
@@ -587,6 +616,7 @@ export function WelcomeTerminal({
     onPreloadTerminalPresentation,
 }: WelcomeTerminalProps) {
     const tr = useUiTranslation();
+    useBrokerRoutingHandleRevision();
     // Re-render broker labels when the broker-published server name arrives
     // (it replaces the build fallback label of the configured broker).
     useKnownBrokerServerName();
@@ -649,6 +679,23 @@ export function WelcomeTerminal({
     const selectedBrokerRef = useRef(selectedBroker);
     const userSelectedBrokerRef = useRef<BrokerServerItem | null>(null);
     const [searchQuery, setSearchQuery] = useState(getBrokerInputLabel(startupBroker));
+    const [maskedSearchEdit, setMaskedSearchEdit] = useState<{
+        query: string;
+        displayPrefix: string;
+        queryPrefix: string;
+    } | null>(null);
+    const brokerInputEditStartRef = useRef<number | null>(null);
+    const trackBrokerInput = useCallback((input: HTMLInputElement | null) => {
+        if (!input) return;
+        // Read the selection before an edit changes the value and moves its caret.
+        const recordEdit = (event: InputEvent) => {
+            const start = input.selectionStart;
+            brokerInputEditStartRef.current = start !== null && start === input.selectionEnd
+                && event.inputType === 'deleteContentBackward' ? start - 1 : start;
+        };
+        input.addEventListener('beforeinput', recordEdit);
+        return () => input.removeEventListener('beforeinput', recordEdit);
+    }, []);
     const [dropdownOpen, setDropdownOpen] = useState(false);
     const [healthStatus, setHealthStatus] = useState<'checking' | 'online' | 'offline' | null>(() => {
         if (isDesktopBrokerSelection || !configuredRuntimeBroker) return null;
@@ -794,7 +841,10 @@ export function WelcomeTerminal({
             setHealthStatus(response.ok ? 'online' : 'offline');
             if (response.ok) {
                 verifiedBrokerTargetRef.current = `${broker.broker_id}|${cleanUrl}`;
-                writeBrokerPresentationCache(broker, Date.now());
+                const currentBroker = selectedBrokerRef.current;
+                const presentationBroker = currentBroker?.broker_id === broker.broker_id
+                    && currentBroker.server_url === broker.server_url ? currentBroker : broker;
+                writeBrokerPresentationCache(presentationBroker, Date.now());
             }
         } catch (err: unknown) {
             if (healthAbortRef.current === controller && !isAbortError(err)) {
@@ -851,6 +901,7 @@ export function WelcomeTerminal({
             ...broker,
             ...normalizedBroker,
             broker_name: broker.broker_name || normalizedBroker.broker_name,
+            displayName: undefined,
             display_server: displayServer,
             server_url: serverUrl,
             ...(isDesktopBrokerSelection ? { backend_url: serverUrl, market_api_url: serverUrl } : {}),
@@ -965,15 +1016,16 @@ export function WelcomeTerminal({
     }, [applySelectedBroker, configuredRuntimeBroker, isDesktopBrokerSelection, directoryAttempt, updateBrokerList]);
 
     useEffect(() => {
-        if (!isDesktopBrokerSelection && !selectedBroker) return;
         applyBrokerChrome({
             brokerId: selectedBroker?.broker_id,
-            brokerName: selectedBroker?.broker_name,
+            brokerName: selectedBroker?.displayName || selectedBroker?.broker_name,
+            verifiedName: Boolean(selectedBroker?.displayName),
+            serverUrl: selectedBroker?.server_url,
             logoUrl: selectedBroker?.logo_url,
             themeColor: normalizeBrokerThemeColor(selectedBroker?.theme_color),
-            updateLoginTitle: isDesktopBrokerSelection,
+            updateLoginTitle: true,
         });
-    }, [isDesktopBrokerSelection, selectedBroker]);
+    }, [selectedBroker]);
 
     useEffect(() => {
         if (!dropdownOpen) return;
@@ -989,6 +1041,8 @@ export function WelcomeTerminal({
         document.addEventListener('mousedown', handleOutsideMouseDown);
         return () => document.removeEventListener('mousedown', handleOutsideMouseDown);
     }, [dropdownOpen, selectedBroker]);
+
+    const configuration = getRuntimeBrokerConfiguration();
 
     // The chosen SSO broker belongs to the handoff. The password form keeps
     // its own broker selection, credential checks, and feedback timing.
@@ -1144,6 +1198,18 @@ export function WelcomeTerminal({
                 }
             });
 
+            const selectedRoutingIds = [
+                submitBroker.feed_broker_id, submitBroker.feedBrokerId, authBroker.lookup_alias,
+            ];
+            const captionRoutingIds = getBrokerCaptionRoutingIds(submitBroker.broker_id, selectedRoutingIds, configuration, brokerServerUrl);
+            const ownerRoutingIds = getBrokerCaptionOwnerRoutingIds(submitBroker.broker_id, selectedRoutingIds, configuration, brokerServerUrl);
+            const captionFeedBrokerId = submitBroker.feed_broker_id || submitBroker.feedBrokerId;
+            const configuredCaption = submitBroker.broker_id === configuration.brokerId
+                && authBroker.server_url === configuredRuntimeBroker?.server_url
+                ? cleanVerifiedBrokerNameForEndpoint(configuration.explicitBrokerName, configuration.brokerId, authBroker.server_url, ...captionRoutingIds) : '';
+            const publishedCaption = cleanVerifiedBrokerNameForEndpoint(data.broker_name, submitBroker.broker_id, brokerServerUrl, ...captionRoutingIds);
+            const hydratedCaption = cleanVerifiedBrokerNameForEndpoint(authBroker.displayName, submitBroker.broker_id, authBroker.server_url, ...captionRoutingIds);
+
             const commit = () => {
                 persistBrokerSessionDiscovery({
                     ...data,
@@ -1162,7 +1228,18 @@ export function WelcomeTerminal({
                     feed_status_url: data.feed_status_url || submitBroker.feed_status_url,
                     logo_url: data.logo_url?.trim() || submitBroker.logo_url,
                     theme_color: submitBroker.theme_color,
-                }, { notifySessionChange: false, notifyAuthTokenUpdate: false });
+                }, {
+                    notifySessionChange: false,
+                    notifyAuthTokenUpdate: false,
+                    captionBrokerName: publishedCaption
+                        || hydratedCaption
+                        || configuredCaption
+                        || cleanBrokerName(authBroker.broker_name || submitBroker.broker_name, ...captionRoutingIds),
+                    ...(publishedCaption || hydratedCaption ? { publishedCaptionScope: {
+                        brokerId: submitBroker.broker_id, serverUrl: publishedCaption ? brokerServerUrl : authBroker.server_url || '',
+                    } } : {}),
+                    ...(typeof captionFeedBrokerId === 'string' ? { captionFeedBrokerId } : {}),
+                });
                 sessionStorage.removeItem('auth_token');
                 for (const [key, value] of [['refresh_token', data.refresh_token], ['token_expires_at', sessionHandoff.expiresAt]] as const) {
                     sessionStorage.removeItem(key);
@@ -1193,6 +1270,8 @@ export function WelcomeTerminal({
                         login: loginNum,
                         name: getAuthenticatedAccountName(data),
                         server: displayServerLabel || submitBroker.broker_name || '',
+                        captionRoutingIds: ownerRoutingIds.filter((value): value is string =>
+                            typeof value === 'string' && Boolean(value.trim())),
                         ...(tradingAccountType ? { accountType: tradingAccountType, isLive: tradingAccountType === 'real' } : {}),
                         lastUsed: Date.now(),
                     } : undefined,
@@ -1241,6 +1320,7 @@ export function WelcomeTerminal({
                     broker_id: submitBroker.broker_id,
                     broker_name: authBroker.broker_name || submitBroker.broker_name,
                     tcp_addr: tcpAddr,
+                    lookup_alias: authBroker.lookup_alias,
                 }, operation.isCurrent, commit, operation.isFormCurrent, prepareCommit, operation.commitSavedPassword);
                 if (!switched && operation.isFormCurrent()) setError(current => current || 'Could not connect to the selected broker.');
             } else {
@@ -1251,7 +1331,30 @@ export function WelcomeTerminal({
             }
 
         } catch (err: unknown) {
-            if (!isSsoSignIn && operation.isCurrent()) setError(getErrorMessage(err, 'Authentication failed'));
+            if (!isSsoSignIn && operation.isCurrent()) {
+                const selectedRoutingIds = selectedBroker
+                    ? getBrokerCaptionOwnerRoutingIds(selectedBroker.broker_id, [
+                        selectedBroker.feed_broker_id, selectedBroker.feedBrokerId, selectedBroker.lookup_alias,
+                    ], configuration, selectedBroker.server_url)
+                    : [];
+                const selectedCaptionIds = selectedBroker
+                    ? getBrokerCaptionRoutingIds(selectedBroker.broker_id, [
+                        selectedBroker.feed_broker_id, selectedBroker.feedBrokerId, selectedBroker.lookup_alias,
+                    ], configuration, selectedBroker.server_url)
+                    : [];
+                const selectedBrokerCaption = selectedBroker
+                    ? cleanVerifiedBrokerNameForEndpoint(selectedBroker.displayName, selectedBroker.broker_id ?? '', selectedBroker.server_url, ...selectedCaptionIds)
+                        || cleanBrokerName(selectedBroker.broker_name, ...selectedCaptionIds)
+                        || (selectedBroker.broker_id === configuration.brokerId && selectedBroker.server_url === configuredRuntimeBroker?.server_url
+                            ? cleanVerifiedBrokerNameForEndpoint(configuration.explicitBrokerName, configuration.brokerId, selectedBroker.server_url, ...selectedCaptionIds)
+                            : '')
+                        || BROKER_PLACEHOLDER_NAME
+                    : BROKER_PLACEHOLDER_NAME;
+                setError(getLoginFailureMessage(err, tr, {
+                    routingHandles: selectedRoutingIds,
+                    brokerName: selectedBrokerCaption,
+                }));
+            }
         } finally {
             operation.dispose();
             submittingRef.current = false;
@@ -1326,8 +1429,36 @@ export function WelcomeTerminal({
         );
     }
 
-    const selectedBrokerName = selectedBroker?.broker_name || 'Select broker';
-    const selectedBrokerDisplayServer = formatBrokerDisplayServer(selectedBroker) || selectedBrokerName;
+    const isConfiguredBroker = selectedBroker?.broker_id === configuration.brokerId
+        && selectedBroker?.server_url === configuredRuntimeBroker?.server_url;
+    // Older caches can contain raw lookup handles without the directory's routing metadata.
+    const isCachedDesktopPreview = isDesktopBrokerSelection && selectedBroker === startupBroker
+        && (startupBroker !== configuredRuntimeBroker || !(configuration.brokerName || configuration.defaultMt5Server));
+    const captionRoutingIds = getBrokerCaptionRoutingIds(selectedBroker?.broker_id, [
+        selectedBroker?.feed_broker_id, selectedBroker?.feedBrokerId, selectedBroker?.lookup_alias,
+    ], configuration, selectedBroker?.server_url);
+    const verifiedDisplayName = cleanVerifiedBrokerNameForEndpoint(selectedBroker?.displayName, selectedBroker?.broker_id ?? '', selectedBroker?.server_url, ...captionRoutingIds);
+    const directoryDisplayName = isCachedDesktopPreview ? '' : cleanBrokerName(selectedBroker?.broker_name, ...captionRoutingIds);
+    const configuredDisplayName = !isCachedDesktopPreview && isConfiguredBroker
+        ? cleanVerifiedBrokerNameForEndpoint(configuration.explicitBrokerName, configuration.brokerId, selectedBroker?.server_url, ...captionRoutingIds) : '';
+    const selectedBrokerName = selectedBroker
+        ? verifiedDisplayName || (configuration.pinned ? configuredDisplayName : '') || directoryDisplayName
+            || configuredDisplayName || BROKER_PLACEHOLDER_NAME
+        : 'Select broker';
+    const selectedBrokerDisplayServer = getBrokerVisibleServerLabel(selectedBrokerName, selectedBroker?.tcp_addr, captionRoutingIds);
+    const loginHeading = formatScreenedLoginHeading(selectedBrokerName, Boolean(selectedBroker));
+    const brokerInitial = formatScreenedLoginMark(selectedBrokerName, Boolean(selectedBroker));
+    const selectedInputLabel = getBrokerInputLabel(selectedBroker);
+    const isSelectedInputQuery = selectedBroker
+        && (searchQuery === selectedInputLabel || searchQuery === selectedBroker.broker_name);
+    const selectedInputDisplay = searchQuery === selectedBroker?.broker_name && directoryDisplayName
+        ? selectedBrokerName : selectedBrokerDisplayServer;
+    const selectedInputMask = isSelectedInputQuery && searchQuery && searchQuery !== selectedInputDisplay
+        ? { displayPrefix: selectedInputDisplay, queryPrefix: searchQuery } : null;
+    const activeInputMask = selectedInputMask
+        || (!isSelectedInputQuery && maskedSearchEdit?.query === searchQuery ? maskedSearchEdit : null);
+    const visibleSearchQuery = activeInputMask
+        ? activeInputMask.displayPrefix + searchQuery.slice(activeInputMask.queryPrefix.length) : searchQuery;
     const desktopLoginReady = brokerListStatus === 'ready' && selectedBroker && healthStatus === 'online'
         && (searchQuery === selectedBroker.broker_name || searchQuery === getBrokerInputLabel(selectedBroker))
         // eslint-disable-next-line react-hooks/refs -- verifiedBrokerTargetRef updates alongside healthStatus transitions and is read synchronously by runAuthentication; keeping ref avoids extra render cycles
@@ -1461,11 +1592,11 @@ export function WelcomeTerminal({
                             <div className="rtx-login-broker-identity-logo">
                                 <BrokerLogoImage
                                     broker={selectedBroker}
-                                    fallback={<span>{selectedBrokerName.slice(0, 1).toUpperCase()}</span>}
+                                    fallback={<span>{brokerInitial}</span>}
                                 />
                             </div>
                             <div className="rtx-login-broker-identity-copy">
-                                <span>RTX5 Terminal 64-Bit</span>
+                                <span>{PLATFORM_TITLE}</span>
                                 <strong>{selectedBrokerDisplayServer}</strong>
                             </div>
                         </div>
@@ -1476,18 +1607,16 @@ export function WelcomeTerminal({
                     <section data-welcome-card className="rtx-login-panel" aria-label={tr("Terminal login")}>
                         <div className="rtx-login-body">
                             <header className="rtx-form-header">
-                                <h1 className="rtx-login-title" aria-label={LOGIN_TITLE_ACCESSIBLE_LABEL}>
-                                    <span className="rtx-login-title-text">{LOGIN_TITLE_TEXT}</span>
-                                    {/* Broker logo from the broker config / directory; the broker
-                                        name (or neutral 'Broker') when no logo loads. Never a vendor mark. */}
-                                    <span className="rtx-login-title-logo-reveal" data-rtx-login-title-brand>
+                                <h1 className="rtx-login-title">
+                                    <span className="rtx-login-title-text">{loginHeading}</span>
+                                    {selectedBroker && <span className="rtx-login-title-logo-reveal" data-rtx-login-title-brand aria-hidden="true">
                                         <BrokerLogoImage
                                             broker={selectedBroker}
                                             appFallbackUrl=""
                                             className="rtx-login-title-logo rtx-login-title-logo--broker"
-                                            fallback={<span className="rtx-login-title-brand">{resolveLoginTitleBrandName(selectedBroker?.broker_name)}</span>}
+                                            fallback={<span className="rtx-login-title-brand">{brokerInitial}</span>}
                                         />
-                                    </span>
+                                    </span>}
                                 </h1>
                             </header>
 
@@ -1496,7 +1625,8 @@ export function WelcomeTerminal({
                                     <div className="rtx-route-logo">
                                         <BrokerLogoImage
                                             broker={selectedBroker}
-                                            fallback={<span>{selectedBrokerName.slice(0, 1).toUpperCase()}</span>}
+                                            appFallbackUrl=""
+                                            fallback={selectedBroker && <span>{brokerInitial}</span>}
                                         />
                                     </div>
                                     <div className="rtx-route-copy" style={{ minWidth: 0, overflow: 'hidden' }}>
@@ -1678,9 +1808,10 @@ export function WelcomeTerminal({
                                         className={`rtx-broker-input-wrap ${isDesktopBrokerSelection ? 'is-selectable' : 'is-locked'}`}
                                     >
                                         {selectedBroker && (
-                                            <BrokerLogoImage broker={selectedBroker} className="rtx-broker-logo" />
+                                            <BrokerLogoImage broker={selectedBroker} className="rtx-broker-logo" fallback={<span className="rtx-broker-logo" aria-hidden="true">{brokerInitial}</span>} />
                                         )}
                                         <input
+                                            ref={trackBrokerInput}
                                             id="rtxBrokerServer"
                                             name="brokerServer"
                                             type="text"
@@ -1689,7 +1820,7 @@ export function WelcomeTerminal({
                                             }
                                             required
                                             autoComplete="organization"
-                                            value={searchQuery}
+                                            value={visibleSearchQuery}
                                             disabled={loading}
                                             readOnly={!isDesktopBrokerSelection}
                                             role={isDesktopBrokerSelection ? 'combobox' : undefined}
@@ -1698,9 +1829,22 @@ export function WelcomeTerminal({
                                             aria-expanded={isDesktopBrokerSelection ? dropdownOpen : undefined}
                                             aria-controls={isDesktopBrokerSelection ? 'rtxBrokerServerMenu' : undefined}
                                             title={isDesktopBrokerSelection ? tr("Choose broker server") : tr("Broker server is resolved automatically from this domain")}
-                                            onChange={e => {
+                                            onInput={e => {
                                                 if (!isDesktopBrokerSelection) return;
-                                                setSearchQuery(e.target.value);
+                                                const value = e.currentTarget.value;
+                                                const editStart = brokerInputEditStartRef.current;
+                                                brokerInputEditStartRef.current = null;
+                                                // An edit that retains the selected label should search with
+                                                // that label's original prefix while keeping the mask visible.
+                                                if (activeInputMask && editStart !== null && editStart >= activeInputMask.displayPrefix.length
+                                                    && value.startsWith(activeInputMask.displayPrefix)) {
+                                                    const query = activeInputMask.queryPrefix + value.slice(activeInputMask.displayPrefix.length);
+                                                    setMaskedSearchEdit({ ...activeInputMask, query });
+                                                    setSearchQuery(query);
+                                                } else {
+                                                    setMaskedSearchEdit(null);
+                                                    setSearchQuery(value);
+                                                }
                                                 setDropdownOpen(true);
                                             }}
                                             onFocus={refreshDesktopBrokerDirectory}
@@ -1747,6 +1891,11 @@ export function WelcomeTerminal({
                                                     filteredBrokers.map(item => {
                                                         const suspended = isBrokerSuspended(item);
                                                         const unavailable = !isDirectoryBrokerSelectable(item);
+                                                        const routingIds = getBrokerCaptionRoutingIds(item.broker_id, [
+                                                            item.feed_broker_id, item.feedBrokerId, item.lookup_alias,
+                                                        ], configuration);
+                                                        const name = cleanBrokerName(item.broker_name, ...routingIds) || BROKER_PLACEHOLDER_NAME;
+                                                        const label = getBrokerVisibleServerLabel(name, item.tcp_addr, routingIds);
                                                         return (
                                                             <button
                                                                 key={item.broker_id}
@@ -1755,7 +1904,7 @@ export function WelcomeTerminal({
                                                                 aria-selected={selectedBroker?.broker_id === item.broker_id}
                                                                 aria-disabled={unavailable || undefined}
                                                                 disabled={unavailable || loading}
-                                                                title={suspended ? tr("{{value0}} is suspended", { value0: item.broker_name }) : undefined}
+                                                                title={suspended ? tr("{{value0}} is suspended", { value0: name }) : undefined}
                                                                 onMouseDown={event => event.preventDefault()}
                                                                 onClick={() => handleSelectBroker(item)}
                                                                 className={`rtx-broker-option ${selectedBroker?.broker_id === item.broker_id ? 'is-selected' : ''}`}
@@ -1763,9 +1912,9 @@ export function WelcomeTerminal({
                                                                 <span>
                                                                     <BrokerLogoImage
                                                                         broker={item}
-                                                                        fallback={<i aria-hidden="true">B</i>}
+                                                                        fallback={<i aria-hidden="true">{formatScreenedLoginMark(name, true)}</i>}
                                                                     />
-                                                                    <strong>{item.tcp_addr ? `${item.broker_name} (${item.tcp_addr})` : resolveServerDisplayLabel(item.broker_name)}</strong>
+                                                                    <strong>{label}</strong>
                                                                 </span>
                                                                 {suspended ? <em>{tr("Suspended")}</em> : unavailable ? <em>{tr("Unavailable")}</em> : item.tcp_addr ? <em>{item.tcp_addr}</em> : item.region ? <em>{item.region}</em> : null}
                                                             </button>

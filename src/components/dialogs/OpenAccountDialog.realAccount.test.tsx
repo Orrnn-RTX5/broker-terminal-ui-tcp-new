@@ -54,6 +54,7 @@ vi.mock('../../services/brokerSession', () => ({
 }));
 
 vi.mock('../../services/brokerDirectory', () => ({
+  subscribeBrokerDirectoryCaptionMetadata: () => () => undefined,
     loadBrokerDirectory: mocks.loadAppBrokerDirectory,
     loadAppBrokerDirectory: mocks.loadAppBrokerDirectory,
     getCachedBrokerDirectory: mocks.getCachedBrokerDirectory,

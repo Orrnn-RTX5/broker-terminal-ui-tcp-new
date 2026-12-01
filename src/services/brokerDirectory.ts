@@ -2,6 +2,7 @@ import { BROKER_DISCOVERY_URL } from '../config/api';
 import { getBrokerConfigurationError, getRuntimeBrokerConfiguration, isDesktopBackendTarget } from '../config/backendTarget.js';
 import { DEV_BROKER_DISCOVERY_PROXY_PREFIX, toLocalDevProxyUrl } from '../config/localDevProxy';
 import { extractBrokerDiscoveryList, isDirectoryBrokerSelectable, type BrokerDiscoveryItem } from './brokerDiscovery';
+import { rememberBrokerRoutingMetadata } from './brokerRoutingHandles';
 
 export const BROKER_DIRECTORY_CACHE_TTL_MS = 5 * 60_000;
 export const BROKER_DIRECTORY_TIMEOUT_MS = 10_000;
@@ -21,6 +22,13 @@ interface DirectoryEntry {
 // Public directory metadata only. Never populate this from saved account/session
 // routing, and never reuse it across different directory endpoints.
 const directories = new Map<string, DirectoryEntry>();
+const captionListeners = new Set<() => void>();
+
+export function subscribeBrokerDirectoryCaptionMetadata(listener: () => void): () => void {
+  captionListeners.add(listener);
+  return () => { captionListeners.delete(listener); };
+}
+
 const directoryEndpoint = (baseUrl: string): string =>
   `${baseUrl.replace(/\/+$/, '')}/api/v2/broker/servers`;
 
@@ -86,11 +94,12 @@ export function loadBrokerDirectory({
       if (!response.ok) throw new Error(`Broker discovery failed (${response.status})`);
       return response.json();
     })
-    .then((payload: unknown) => extractBrokerDiscoveryList(payload));
+    .then((payload: unknown) => ({ payload, rows: extractBrokerDiscoveryList(payload) }));
 
   const currentEntry = entry;
   currentEntry.pending = Promise.race([request, deadline])
-    .then(rows => {
+    .then(({ payload, rows }) => {
+      rememberBrokerRoutingMetadata(payload, ...rows);
       currentEntry.rows = rows;
       currentEntry.expiresAt = Date.now() + BROKER_DIRECTORY_CACHE_TTL_MS;
       return rows;
@@ -98,6 +107,7 @@ export function loadBrokerDirectory({
     .finally(() => {
       clearTimeout(timeoutId);
       currentEntry.pending = null;
+      captionListeners.forEach(listener => listener());
     });
   return currentEntry.pending;
 }

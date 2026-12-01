@@ -303,7 +303,7 @@ describe('P01 round 4 -> round 9 (R2): sub-unit quotes use configured digits and
     );
     expect(shown.bid).toBe(0.09);
     expect(shown.ask).toBe(0.14);
-    expect(shown).toHaveProperty('spread', 0.05);
+    expect(shown.spread).toBe(0.05);
   });
 
   it('digits 1, tick 0.1, m=3 on 0.55 / 0.60: uses configured digits -> 0.4 / 0.7, spread 0.3', () => {
@@ -314,7 +314,7 @@ describe('P01 round 4 -> round 9 (R2): sub-unit quotes use configured digits and
     );
     expect(shown.bid).toBe(0.4);
     expect(shown.ask).toBe(0.7);
-    expect(shown).toHaveProperty('spread', 0.3);
+    expect(shown.spread).toBe(0.3);
   });
 });
 

@@ -1,4 +1,5 @@
 import { useUiTranslation } from '../../hooks/useUiTranslation';
+import { useBrokerRoutingHandleRevision } from '../../hooks/useBrokerRoutingHandleRevision';
 import React, { useEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom';
 import { Icon } from '../ui/Icon';
@@ -59,6 +60,7 @@ export const DesktopQuickActions: React.FC<DesktopQuickActionsProps> = ({
     const menuRef = useRef<HTMLDivElement>(null);
     const accountAnchorRef = useRef<HTMLButtonElement>(null);
     const accountBadge = formatDesktopAccountBadge(savedAccountCount);
+    useBrokerRoutingHandleRevision();
     const brokerName = accountServer || accountBrokerName
         ? brokerDisplayName(accountServer || '', accountBrokerName)
         : '';

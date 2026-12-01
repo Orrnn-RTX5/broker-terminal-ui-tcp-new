@@ -700,7 +700,7 @@ describe('createDockedLevelChip', () => {
       isLightSurface: false,
       leftInset: 10,
       plainLabel: true,
-      hoverDetails: { ticketLabel: '987', entryPriceLabel: '1.10000' },
+      hoverDetails: { ticketLabel: '987' },
       onShare: vi.fn(),
     });
     const tpChip = document.createElement('div');

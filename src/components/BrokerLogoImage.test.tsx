@@ -99,11 +99,23 @@ describe('BrokerLogoImage', () => {
       expect.stringContaining('/api/v1/brokers/TEST/logo'),
     );
 
+    // A broker slot never falls back to the RTX5 app icon: once every source failed, the caller's letter renders.
     fireEvent.error(screen.getByRole('img', { name: 'TEST broker logo' }));
-    expect(screen.getByRole('img', { name: 'TEST broker logo' })).toHaveAttribute(
+    expect(screen.queryByRole('img', { name: 'TEST broker logo' })).toBeNull();
+  });
+
+  it('shows the RTX5 app icon only when no broker is passed (pre-login)', () => {
+    render(<BrokerLogoImage broker={null} alt="Platform logo" />);
+    expect(screen.getByRole('img', { name: 'Platform logo' })).toHaveAttribute(
       'src',
       expect.stringContaining('/brand/terminal-icon.png'),
     );
+  });
+
+  it('requests a broker-only logo from the same-origin terminal host', () => {
+    const url = `${window.location.origin}/api/v2/brokers/broker-a/logo?v=abc`;
+    render(<BrokerLogoImage broker={{ broker_id: 'broker-a', logo_url: url }} alt="Broker logo" />);
+    expect(screen.getByRole('img', { name: 'Broker logo' })).toHaveAttribute('src', `${url}&fallback=none`);
   });
 
   it('shows a newly selected broker immediately after the previous logo failed', () => {

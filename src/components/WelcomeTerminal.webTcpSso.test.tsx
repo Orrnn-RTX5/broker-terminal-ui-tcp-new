@@ -361,6 +361,29 @@ describe('web-tcp SSO link on the login screen', () => {
     expect(runtime.login.mock.calls[0][0]).toMatchObject({ password: sameEndpoint ? 'fixture-vault-password' : 'fixture-interactive-password' });
   });
 
+  it.each([
+    { name: 'Fixture-Live', caption: 'Broker' },
+    { name: 'Fixture-TCP-Live', caption: 'Broker' },
+    { name: 'Desk-Live', caption: 'Broker', lookupAlias: 'desk-live' },
+    { name: 'Desk Markets', caption: 'Desk Markets' },
+  ])('screens the configured web-tcp label $name before discovery', async ({ name, caption, lookupAlias }) => {
+    Object.assign(runtimeWindow.__RTX_RUNTIME_CONFIG__!, {
+      BROKER_NAME: name, DEFAULT_MT5_SERVER: name, BROKER_LOOKUP_ALIAS: lookupAlias,
+      BROKER_LOOKUP_ONLY_HANDLES: ['Fixture-Live', 'Fixture-TCP-Live'],
+    });
+    let resolveDirectory!: (response: Response) => void;
+    const directory = new Promise<Response>(resolve => { resolveDirectory = resolve; });
+    fetchMock.mockImplementation(async (url: string) => url.endsWith('/broker/servers') ? directory : json({}));
+
+    render(<WelcomeTerminal onLogin={vi.fn()} />);
+
+    expect(screen.getByRole('heading', { name: `Sign in to ${caption}` })).toBeInTheDocument();
+    expect(screen.getByRole('combobox')).toHaveValue(caption);
+    expect(runtimeWindow.__RTX_RUNTIME_CONFIG__!.BROKER_NAME).toBe(name);
+    await act(async () => { resolveDirectory(json([webTcpBroker])); });
+    expect(screen.getByRole('heading', { name: 'Sign in to Test Broker' })).toBeInTheDocument();
+  });
+
   it('exchanges the link once, with the broker the terminal selected', async () => {
     armLink();
     const onLogin = vi.fn();

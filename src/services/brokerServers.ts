@@ -7,15 +7,16 @@ import {
   resolveBrokerDefaultMt5Server,
 } from '../config/backendTarget.js';
 import type { BrokerServer } from '../types/api';
+import { BROKER_PLACEHOLDER_NAME } from './brokerDisplayName';
 
 // Neutral fallback display label for "no broker server known yet". This must stay
 // brand-free: the brand-driven display name is resolved downstream by
 // brokerDisplayName(), which reads the per-tenant broker-config (brokerName /
 // defaultMt5Server) when the server matches the deployment. A module-level
 // constant cannot read runtime config, so the fallback itself stays neutral.
-// 'Broker' matches the existing neutral label brokerDisplayName() already uses
+// BROKER_PLACEHOLDER_NAME matches the neutral label brokerDisplayName() already uses
 // for unknown/URL-like servers.
-export const DEFAULT_BROKER_SERVER = 'Broker';
+export const DEFAULT_BROKER_SERVER = BROKER_PLACEHOLDER_NAME;
 export const BROKER_SERVER_STORAGE_KEY = 'rtx_broker_server';
 
 // Broker-neutral stored-server rule (white-label): session-anchored storage

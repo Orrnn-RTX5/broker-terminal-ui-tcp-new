@@ -60,7 +60,6 @@ vi.mock('react-i18next', async (importOriginal) => {
         'menu.file.openAccount': 'Open an Account',
         'menu.file.loginTrade': 'Login to Trade Account',
         'menu.file.loginWeb': 'Login to Web Trader',
-        'menu.file.loginMql5': 'Login to RTX5.community',
         'menu.file.exit': 'Exit',
     };
     return {
@@ -335,7 +334,7 @@ describe('FileMenu Component', () => {
                 <FileMenu
                     {...mockHandlers}
                     accountId="200010"
-                    brokerId="orrnn"
+                    brokerId="orrnn-routing"
                     brokerName="Orrnn"
                     brokerLogoUrl="https://orrnn.example/logo.svg"
                     brokerServerUrl="https://orrnn.example"
@@ -361,7 +360,7 @@ describe('FileMenu Component', () => {
 
             fireEvent.error(logoImg);
             const directoryFallbackImg = within(avatar).getByRole('img', { name: 'Orrnn Logo' });
-            expect(directoryFallbackImg).toHaveAttribute('src', 'https://orrnn.example/api/v1/brokers/orrnn/logo');
+            expect(directoryFallbackImg).toHaveAttribute('src', 'https://orrnn.example/api/v1/brokers/orrnn-routing/logo');
 
             fireEvent.error(directoryFallbackImg);
             expect(within(avatar).queryByRole('img')).not.toBeInTheDocument();
@@ -372,7 +371,7 @@ describe('FileMenu Component', () => {
                 <FileMenu
                     {...mockHandlers}
                     accountId="200010"
-                    brokerId="acme"
+                    brokerId="acme-routing"
                     brokerName="Acme"
                     brokerLogoUrl="https://acme.example/logo.png"
                     brokerServerUrl="https://acme.example"
@@ -385,8 +384,28 @@ describe('FileMenu Component', () => {
             expect(switchedLogo).toHaveClass('object-cover');
         });
 
+        it('uses neutral logo text for the saved host lookup alias', () => {
+            const runtimeWindow = window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> };
+            const previousConfig = runtimeWindow.__RTX_RUNTIME_CONFIG__;
+            runtimeWindow.__RTX_RUNTIME_CONFIG__ = {
+                BACKEND_TARGET: 'desktop',
+                BROKER_ID: 'fixture-route',
+                BROKER_LOOKUP_ALIAS: 'Legacy Alias',
+                DEFAULT_MT5_SERVER: 'Legacy Alias',
+            };
+            try {
+                render(<FileMenu {...mockHandlers} accountId="200010" brokerId="fixture-route"
+                    brokerName="Legacy Alias" brokerLogoUrl="https://fixture.example/logo.png" onLogout={vi.fn()} />);
+                const avatar = screen.getByTestId('file-menu-broker-avatar');
+                expect(within(avatar).getByRole('img', { name: 'Broker Logo' })).toBeInTheDocument();
+            } finally {
+                if (previousConfig) runtimeWindow.__RTX_RUNTIME_CONFIG__ = previousConfig;
+                else delete runtimeWindow.__RTX_RUNTIME_CONFIG__;
+            }
+        });
+
         it('reads and updates the circular broker logo live from broker storage and chrome events when rendered standalone', () => {
-            localStorage.setItem('broker_id', 'orrnn');
+            localStorage.setItem('broker_id', 'orrnn-routing');
             localStorage.setItem('broker_name', 'Orrnn');
             localStorage.setItem('logo_url', 'https://orrnn.example/initial.png');
             let unmountMenu: (() => void) | undefined;
@@ -400,7 +419,7 @@ describe('FileMenu Component', () => {
 
                 act(() => {
                     applyBrokerChrome({
-                        brokerId: 'orrnn',
+                        brokerId: 'orrnn-routing',
                         brokerName: 'Orrnn',
                         logoUrl: 'https://orrnn.example/updated.svg',
                     });

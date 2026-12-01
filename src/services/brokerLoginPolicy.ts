@@ -11,6 +11,7 @@ export interface BrokerLoginPolicy {
   status: 'ready' | 'error';
   brokerId: string;
   displayName: string;
+  captionRoutingIds?: readonly unknown[];
   locked: true;
   local: boolean;
   error?: string;
@@ -67,6 +68,7 @@ const readyPolicy = (broker: BrokerDiscoveryItem): BrokerLoginPolicy => ({
   status: 'ready',
   brokerId: String(broker.broker_id),
   displayName: String(broker.broker_name || broker.broker_id),
+  captionRoutingIds: [broker.lookup_alias, broker.feed_broker_id, broker.feedBrokerId],
   locked: true,
   local: false,
 });

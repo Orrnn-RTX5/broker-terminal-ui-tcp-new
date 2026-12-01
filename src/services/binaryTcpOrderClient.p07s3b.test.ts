@@ -581,8 +581,7 @@ describe('P07-3 R2 (L4c, L4d): flag OFF ignores invalid values and matches BASEL
 
       for (const badFilling of [3, Number.NaN, 'x']) {
         for (const tc of cases) {
-          // badFilling is a deliberately malformed value (NaN or a string) under test.
-          const frames = encodeAllFrames(client, { ...tc.base, filling: badFilling as number });
+          const frames = encodeAllFrames(client, { ...tc.base, filling: badFilling });
           expect(toHex(frames.http)).toBe(BASELINE_GOLDEN_FRAMES[tc.key].http);
           expect(toHex(frames.wsA)).toBe(BASELINE_GOLDEN_FRAMES[tc.key].wsA);
           expect(toHex(frames.wsB)).toBe(BASELINE_GOLDEN_FRAMES[tc.key].wsB);

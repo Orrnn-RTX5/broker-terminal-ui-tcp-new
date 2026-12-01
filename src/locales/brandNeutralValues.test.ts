@@ -18,8 +18,11 @@ describe('brand-neutral catalog values', () => {
     for (const namespace of ['ui', 'translation']) {
       const catalog = catalogs[`./${code}/${namespace}.json`];
       expect(catalog, `${code}/${namespace} exists`).toBeDefined();
-      const branded = leaves(catalog).filter(([, value]) => VENDOR_BRAND.test(value));
+      const entries = leaves(catalog);
+      const branded = entries.filter(([, value]) => VENDOR_BRAND.test(value));
       expect(branded, `${code}/${namespace}`).toEqual([]);
+      const communityKeys = entries.filter(([key]) => /(?:^|\.)(?:Community|RTX5 Community|Login to the community|Login to RTX5\.community)$/i.test(key));
+      expect(communityKeys, `${code}/${namespace}`).toEqual([]);
     }
   });
 
@@ -29,7 +32,9 @@ describe('brand-neutral catalog values', () => {
     expect(ui['RTX5 AlgoBook']).toBe('AlgoBook');
     expect(ui['RTX5 Terminal']).toBe('Terminal');
     expect(ui['RTX5 for iOS']).toBe('Terminal for iOS');
-    expect(ui['Login to RTX5.community']).toBe('Login to the community');
+    // The community login item is hidden (no broker community link is configured), so its catalog keys are gone.
+    expect(ui['Login to the community']).toBeUndefined();
+    expect(ui['Login to RTX5.community']).toBeUndefined();
     expect((englishMenu as { menu: { help: Record<string, string> } }).menu.help.algoBook).toBe('AlgoBook');
   });
 });

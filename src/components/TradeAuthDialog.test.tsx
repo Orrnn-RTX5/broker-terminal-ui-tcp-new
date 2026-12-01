@@ -12,12 +12,14 @@ import { registerRuntimeBrokerDemoAccount } from '../api/demoRegistration';
 import { getCachedBrokerDirectory, loadAppBrokerDirectory, loadBrokerDirectory } from '../services/brokerDirectory';
 
 vi.mock('../services/brokerDirectory', () => ({
+  subscribeBrokerDirectoryCaptionMetadata: () => () => undefined,
   loadBrokerDirectory: vi.fn(),
   loadAppBrokerDirectory: vi.fn(),
   getCachedBrokerDirectory: vi.fn(),
 }));
 
-vi.mock('../api/demoRegistration', () => ({
+vi.mock('../api/demoRegistration', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../api/demoRegistration')>(),
   registerRuntimeBrokerDemoAccount: vi.fn(),
   loadDemoRegistrationModes: vi.fn().mockResolvedValue({ hedging: null, netting: false }),
 }));
@@ -97,6 +99,18 @@ describe('TradeAuthDialog', () => {
     expect(screen.getByRole('button', { name: /create demo account/i })).toBeDisabled();
     expect(screen.queryByText(/verifying.*broker configuration/i)).not.toBeInTheDocument();
     view.unmount();
+  });
+
+  it.each([
+    ['runtime-feed', 'Broker'],
+    ['Runtime Markets', 'Runtime Markets'],
+  ])('screens the discovered web demo caption %s using its owning row', async (name, expected) => {
+    vi.mocked(loadBrokerDirectory).mockResolvedValue([{
+      broker_id: 'runtime-broker', broker_name: name, feedBrokerId: 'runtime-feed',
+    }]);
+    render(<TradeAuthDialog isOpen initialMode="demo" intent={null} onClose={vi.fn()} onAuthenticated={vi.fn()} />);
+    await waitFor(() => expect(screen.getByRole('dialog').querySelector('.rtx-auth-broker__value')?.textContent).toBe(expected));
+    expect(screen.queryByText('runtime-feed')).not.toBeInTheDocument();
   });
 
   it('closes the credential form when broker metadata rejects account access', async () => {

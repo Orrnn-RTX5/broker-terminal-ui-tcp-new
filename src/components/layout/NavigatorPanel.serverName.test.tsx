@@ -21,6 +21,7 @@ vi.mock('../../api/trade', () => ({
 }));
 vi.mock('../../services/api', () => ({ api: { auth: { logout: vi.fn() } } }));
 vi.mock('../../services/brokerDirectory', () => ({
+  subscribeBrokerDirectoryCaptionMetadata: () => () => undefined,
   getCachedBrokerDirectory: () => null,
   loadAppBrokerDirectory: vi.fn().mockResolvedValue([]),
 }));
@@ -129,7 +130,6 @@ describe('Navigator server groups', () => {
     (window as RuntimeWindow).__RTX_RUNTIME_CONFIG__ = {
       ...(window as RuntimeWindow).__RTX_RUNTIME_CONFIG__,
       BROKER_NAME: 'Example Broker',
-      DEFAULT_MT5_SERVER: 'Example Broker',
     };
     localStorage.setItem('broker_name', 'Example Broker');
     act(() => { recordBrokerServerIdentity({ server_name: 'Generic-Live' }); });

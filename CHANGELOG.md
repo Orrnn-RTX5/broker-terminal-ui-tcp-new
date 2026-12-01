@@ -1,9 +1,5 @@
 # Changelog - Broker-Terminal-UI-TCP
 
-## [1.2.26] - 2026-12-01
-### Added
-- Terminal batch: drawing sync (transient read errors retry, no permanent block; snapshot gate), test-type fixes, @testing-library/dom dependency, CI display names (owner-approved 2026-11-28)
-
 ## [1.2.25] - 2026-11-30 (VERSION file; terminal UI)
 ### Fixed
 - Web suite `superadmin_feed` sends the SA admin auth opener and terminal desktop public logo lookup sends the bootstrap opener; OTA packager hashes, zips, and reads artifacts before dialing the SA hub.

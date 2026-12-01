@@ -255,12 +255,14 @@ describe('instant startup shell source contract', () => {
     });
   });
 
-  it('paints only an explicitly configured broker name before first paint', () => {
+  it('keeps the RTX5 platform title and splash before first paint, even when BROKER_NAME is set', () => {
     const branded = runInstantShell({
       runtimeConfig: { BACKEND_TARGET: 'web', API_HOST: 'https://service.example', BROKER_NAME: 'Fixture Markets' },
     });
-    expect(branded.title).toBe('Fixture Markets');
-    expect(branded.documentElement.getAttribute('data-rtx-boot-brand')).toBe('Fixture Markets');
+    // BROKER_NAME is not a display name before a broker is selected: the pre-paint title is not changed to it.
+    expect(branded.title).toBe('Startup');
+    expect(branded.title).not.toMatch(/Fixture Markets/);
+    expect(branded.documentElement.hasAttribute('data-rtx-boot-brand')).toBe(false);
 
     const unnamed = runInstantShell({ runtimeConfig: { BACKEND_TARGET: 'web', API_HOST: 'https://service.example' } });
     expect(unnamed.title).toBe('Startup');
@@ -271,21 +273,23 @@ describe('instant startup shell source contract', () => {
     expect(invalid.documentElement.hasAttribute('data-rtx-boot-brand')).toBe(false);
   });
 
-  it('keeps the neutral loading label and swaps in only the boot brand', () => {
+  it('shows the RTX5 platform title and splash brand, and never swaps the splash to a broker name', () => {
     const html = readSource('index.html');
-    expect(html).toContain('<title>Web Terminal</title>');
-    expect(html).toContain('<div class="rtx-terminal-loading__brand" data-rtx-boot-brand-slot>Web Terminal</div>');
-    const brandScript = html.match(/<script>\s*(\(function applyBootBrand[\s\S]*?)<\/script>/)?.[1];
-    if (!brandScript) throw new Error('Boot brand script missing');
-    const run = (brand: string | null) => {
-      const doc = document.implementation.createHTMLDocument('Startup');
-      doc.body.innerHTML = '<div class="rtx-terminal-loading__brand" data-rtx-boot-brand-slot>Web Terminal</div>';
-      if (brand !== null) doc.documentElement.setAttribute('data-rtx-boot-brand', brand);
-      runInNewContext(brandScript, { document: doc });
-      return doc.querySelector('[data-rtx-boot-brand-slot]')?.textContent;
-    };
-    expect(run('Fixture <b>Markets</b>')).toBe('Fixture <b>Markets</b>');
-    expect(run(null)).toBe('Web Terminal');
+    // Platform surface (before login): the static title and splash slot carry the RTX5 product brand.
+    expect(html).toContain('<title>RTX5 Terminal 64-Bit</title>');
+    expect(html).toContain('<div class="rtx-terminal-loading__brand" data-rtx-boot-brand-slot>RTX5</div>');
+    // The boot script no longer writes the title or the splash slot from BROKER_NAME.
+    expect(html).not.toContain('applyBootBrand');
+    expect(html).not.toMatch(/document\.title\s*=\s*bootBrandName/);
+    expect(html).not.toContain("root.setAttribute('data-rtx-boot-brand'");
+    // The React fallback label is the same platform text as the static slot, so the splash never flips brand.
+    expect(readSource('src/startup/TerminalLoadFallback.tsx')).toContain("PLATFORM_BOOT_BRAND = 'RTX5'");
+    expect(readSource('src/startup/TerminalLoadFallback.tsx')).not.toContain('data-rtx-boot-brand');
+    // Even with BROKER_NAME set, the splash text stays the platform text before first paint.
+    const branded = runInstantShell({
+      runtimeConfig: { BACKEND_TARGET: 'web', API_HOST: 'https://service.example', BROKER_NAME: 'Fixture Markets' },
+    });
+    expect(branded.title).not.toMatch(/Fixture Markets/);
   });
 
   it.each([
@@ -407,7 +411,7 @@ describe('instant startup shell source contract', () => {
     const html = readSource('index.html');
     const staticMarkup = new DOMParser().parseFromString(html, 'text/html');
     shell.body.innerHTML = staticMarkup.body.innerHTML;
-    const script = html.match(/<script>\s*(\(function applyBootBrand[\s\S]*?)<\/script>/)?.[1];
+    const script = html.match(/<script>\s*(\(function applyBootMessage[\s\S]*?)<\/script>/)?.[1];
     if (!script) throw new Error('Boot presentation script missing');
     runInNewContext(script, { document: shell });
 

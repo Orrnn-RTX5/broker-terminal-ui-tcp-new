@@ -10,13 +10,15 @@ import { useTerminalBrokerInfo } from '../../hooks/useTerminalTitle';
 
 const originalElectronDescriptor = Object.getOwnPropertyDescriptor(window, 'electron');
 const originalAppActiveDescriptor = Object.getOwnPropertyDescriptor(window, '__RTX_APP_ACTIVE__');
+const runtimeWindow = window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> };
+const originalRuntimeConfig = runtimeWindow.__RTX_RUNTIME_CONFIG__;
 
 vi.mock('../../hooks/useUiTranslation', () => ({
   useUiTranslation: () => (value: string) => value,
 }));
 vi.mock('../../hooks/useTerminalTitle', () => ({
-  WEB_TERMINAL_TITLE: 'Web Terminal',
-  getWebTerminalTitle: () => 'Web Terminal',
+  WEB_TERMINAL_TITLE: 'RTX5 Terminal 64-Bit',
+  getWebTerminalTitle: () => 'RTX5 Terminal 64-Bit',
   isSameTerminalLabel: (a: unknown, b: unknown) => {
     const x = String(a ?? '').trim().toLowerCase();
     const y = String(b ?? '').trim().toLowerCase();
@@ -30,7 +32,7 @@ vi.mock('../../hooks/useTerminalTitle', () => ({
     logoBaseCandidates: ['https://broker.example'],
   })),
   getLogoUrl: (url: string) => url,
-  formatTerminalTitle: () => 'Web Terminal',
+  formatTerminalTitle: () => 'RTX5 Terminal 64-Bit',
 }));
 vi.mock('../../hooks/useDesktopUpdater', () => ({
   useDesktopUpdater: () => ({ updatePhase: 'idle', updateLabel: '' }),
@@ -69,6 +71,11 @@ afterEach(() => {
   cleanup();
   useTerminalBarsStore.setState({ statusBarVisible: true, chartsBarVisible: true });
   localStorage.removeItem('rtx-terminal-bars');
+  localStorage.removeItem('broker_id');
+  localStorage.removeItem('broker_name');
+  localStorage.removeItem('feed_broker_id');
+  if (originalRuntimeConfig) runtimeWindow.__RTX_RUNTIME_CONFIG__ = originalRuntimeConfig;
+  else delete runtimeWindow.__RTX_RUNTIME_CONFIG__;
   if (originalElectronDescriptor) {
     Object.defineProperty(window, 'electron', originalElectronDescriptor);
   } else {
@@ -94,6 +101,60 @@ describe.each(['web', 'packaged desktop'] as const)('StatusBar in %s', (runtime)
     });
   });
 
+  it('uses Broker in authenticated status text when restored branding is a routing id', () => {
+    const id = 'private-routing-id';
+    localStorage.setItem('broker_id', id);
+    localStorage.setItem('broker_name', id);
+    const mock = vi.mocked(useTerminalBrokerInfo);
+    const original = mock.getMockImplementation()!;
+    mock.mockImplementation(() => ({
+      ...original(''),
+      accountId: '12345',
+      brokerName: id,
+      logoUrl: '',
+    }));
+    try {
+      const { container } = render(<StatusBar />);
+      expect(container.querySelector('.rtx-status-bar__title')).toHaveTextContent('12345 - Broker - Hedge');
+      expect(container).not.toHaveTextContent(id);
+    } finally {
+      mock.mockImplementation(original);
+    }
+  });
+
+  it.each(runtime === 'web' ? ['distinct feed', 'pinned alias'] : ['distinct feed'])('uses Broker for %s in the status caption and logo', source => {
+    const brokerId = 'primary-routing';
+    const route = 'distinct-routing';
+    localStorage.setItem('broker_id', brokerId);
+    localStorage.setItem('broker_name', route);
+    if (source === 'distinct feed') localStorage.setItem('feed_broker_id', route);
+    else {
+      runtimeWindow.__RTX_RUNTIME_CONFIG__ = {
+        CONFIG_SOURCE: 'deployment',
+        BACKEND_TARGET: 'web',
+        BROKER_ID: brokerId,
+        API_HOST: 'https://broker.example',
+        WS_HOST: 'wss://broker.example',
+        DEFAULT_MT5_SERVER: route,
+      };
+    }
+    const mock = vi.mocked(useTerminalBrokerInfo);
+    const original = mock.getMockImplementation()!;
+    mock.mockImplementation(() => ({
+      ...original(''),
+      accountId: '12345',
+      brokerName: route,
+    }));
+    try {
+      const { container } = render(<StatusBar />);
+      expect(container.querySelector('.rtx-status-bar__title')).toHaveTextContent('12345 - Broker - Hedge');
+      expect(screen.getByRole('img', { name: 'Broker Logo' })).toBeInTheDocument();
+      expect(container).not.toHaveTextContent(route);
+    } finally {
+      mock.mockImplementation(original);
+    }
+  });
+
   it('passes its shown symbol to the broker info hook (account-mode read)', () => {
     render(<StatusBar wsRef={{ current: null }} symbol="WIRESYM" timeframe="m15" />);
     expect(vi.mocked(useTerminalBrokerInfo)).toHaveBeenCalledWith('WIRESYM');
@@ -117,6 +178,8 @@ describe.each(['web', 'packaged desktop'] as const)('StatusBar in %s', (runtime)
     expect(logo).toBeInTheDocument();
     expect(logo).toHaveAttribute('src', 'https://broker.example/custom-logo.png');
 
+    // Removing the id announces a routing change that re-renders the mounted bar: settle it before queueing the one-shot info.
+    act(() => { localStorage.removeItem('broker_id'); });
     vi.mocked(useTerminalBrokerInfo).mockReturnValueOnce({
       accountId: '---',
       accountName: '',
@@ -126,10 +189,10 @@ describe.each(['web', 'packaged desktop'] as const)('StatusBar in %s', (runtime)
       logoUrl: '',
       logoBaseCandidates: [],
     });
-    localStorage.removeItem('broker_id');
     const fallbackRender = render(<StatusBar wsRef={{ current: null }} />);
     const fallbackLogo = fallbackRender.container.querySelector('.rtx-status-bar__identity .rtx-status-bar__logo');
-    expect(fallbackLogo).toHaveAttribute('src', toPublicAssetPath('favicon.png'));
+    // No broker: the RTX5 app icon (same bytes as favicon.png). A broker slot would show its letter instead.
+    expect(fallbackLogo).toHaveAttribute('src', toPublicAssetPath('brand/terminal-icon.png'));
   });
 
   it('shows Demo in green, Real in yellow, and Contest in blue matching account colors without background and separated by a hyphen', () => {

@@ -27,7 +27,9 @@ import {
 } from '../config/backendTarget.js';
 import { isCleartextDowngradeAllowedHost } from '../config/urlSecurity';
 import { readStoredActiveAccountLogin, WEB_TERMINAL_SSO_SESSION_KEY } from '../app/session/sessionIdentity';
-import { brokerDisplayName, isBrokerName } from './brokerDisplayName';
+import { isBrokerName, legacyBrokerDisplayName } from './brokerDisplayName';
+import { rememberBrokerRoutingHandles, rememberBrokerRoutingMetadata } from './brokerRoutingHandles';
+import { normalizeBrokerIdentityEndpoint } from './brokerServerIdentity';
 import { normalizeBrokerThemeColor } from './brokerThemeColor';
 import {
   CONFIGURED_WEB_SESSION_KEY, checkWebCredentialDeployment, createWebCredentialDeployment, normalizeConfiguredHttpBase,
@@ -56,6 +58,7 @@ const emitAuthTokenUpdated = (): void => {
 
 const COMMITTED_SESSION_SCOPE_STORAGE_KEY = 'rtx_committed_broker_account_scope_v1';
 const NATIVE_CREDENTIAL_TARGET_KEY = 'rtx_native_credential_target_v1';
+const PUBLISHED_BROKER_CAPTION_SCOPE_KEY = 'rtx_broker_published_caption_scope_v1';
 const IS_VITEST_ENV = import.meta.env?.MODE === 'test';
 
 const ROUTING_STORAGE_KEYS = new Set(['broker_id', 'rtx_broker_id', 'server_url', 'backend_url',
@@ -311,6 +314,14 @@ export const getCommittedBrokerAccountSessionScope = (): CommittedBrokerAccountS
   return committedBrokerAccountSessionScope;
 };
 
+export function getPublishedSignInBrokerCaption(scope: CommittedBrokerAccountSessionScope, brokerId: string, serverUrl: string): string {
+  if (!scope.authenticated || !brokerId || !serverUrl || scope.brokerId !== brokerId
+    || normalizeBrokerIdentityEndpoint(scope.serverUrl) !== serverUrl) return '';
+  const name = getLocalStorageItem('rtx_broker_caption_name');
+  return name && getLocalStorageItem(PUBLISHED_BROKER_CAPTION_SCOPE_KEY) === JSON.stringify([brokerId, serverUrl, name])
+    ? name : '';
+}
+
 export const getCommittedBrokerAccountSessionScopeKey = (
   scope: CommittedBrokerAccountSessionScope = committedBrokerAccountSessionScope,
 ): string => (
@@ -457,6 +468,9 @@ export interface BrokerSessionDiscoveryInput {
   token?: string | null;
   broker_id?: string | null;
   feed_broker_id?: string | null;
+  feedBrokerId?: string | null;
+  lookup_alias?: string | null;
+  lookupOnlyHandles?: readonly string[];
   broker_name?: string | null;
   brokerName?: string | null;
   name?: string | null;
@@ -821,10 +835,17 @@ const pickPersistedWsUrl = (
 
 export function persistBrokerSessionDiscovery(
   input: BrokerSessionDiscoveryInput,
-  options: { notifySessionChange?: boolean | 'routing-changes'; notifyAuthTokenUpdate?: boolean } = {},
+  options: {
+    notifySessionChange?: boolean | 'routing-changes';
+    notifyAuthTokenUpdate?: boolean;
+    captionBrokerName?: string;
+    captionFeedBrokerId?: string | null;
+    publishedCaptionScope?: Pick<CommittedBrokerAccountSessionScope, 'brokerId' | 'serverUrl'>;
+  } = {},
 ): void {
   if (typeof window === 'undefined') return;
 
+  const captionMetadata = input;
   if (!isDesktopBackendTarget()) {
     const config = getRuntimeBrokerConfiguration();
     if (!config.valid) throw new Error(config.errors.join(' ') || 'Broker deployment configuration is invalid.');
@@ -837,6 +858,8 @@ export function persistBrokerSessionDiscovery(
     input = { ...input, broker_id: config.brokerId, feed_broker_id: config.feedBrokerId || config.brokerId };
   }
 
+  rememberBrokerRoutingMetadata(captionMetadata, input);
+  rememberBrokerRoutingHandles(input.broker_id, input.feed_broker_id, options.captionFeedBrokerId);
   const normalizedInput = normalizeBrokerInfoForTarget(input) as BrokerSessionDiscoveryInput;
   const connectionInputKeys = ['broker_id', 'backend_url', 'server_url', 'ws_url', 'feed_url', 'feed_broker_id'];
   const previousConnectionInputs = connectionInputKeys.map(key => getLocalStorageItem(key) || '');
@@ -922,9 +945,23 @@ export function persistBrokerSessionDiscovery(
   ).trim();
   const resolvedBrokerName = isBrokerName(rawBrokerName)
     ? rawBrokerName
-    : brokerDisplayName(serverUrl || backendUrl || brokerId, rawBrokerName);
+    : legacyBrokerDisplayName(serverUrl || backendUrl || brokerId, rawBrokerName);
   if (resolvedBrokerName && resolvedBrokerName !== 'Broker') {
     setLocalStorageItem('broker_name', resolvedBrokerName);
+  }
+
+  if (options.captionBrokerName !== undefined) {
+    setLocalStorageItem('rtx_broker_caption_name', options.captionBrokerName);
+    setOrRemove('rtx_broker_caption_feed_id', String(options.captionFeedBrokerId || '').trim());
+    const endpoint = normalizeBrokerIdentityEndpoint(options.publishedCaptionScope?.serverUrl);
+    if (hasToken && options.captionBrokerName && options.publishedCaptionScope?.brokerId === brokerId
+      && endpoint && endpoint === normalizeBrokerIdentityEndpoint(getServerUrl())) {
+      setLocalStorageItem(PUBLISHED_BROKER_CAPTION_SCOPE_KEY, JSON.stringify([brokerId, endpoint, options.captionBrokerName]));
+    } else removeLocalStorageItem(PUBLISHED_BROKER_CAPTION_SCOPE_KEY);
+  } else if (brokerChanged) {
+    removeLocalStorageItem('rtx_broker_caption_name');
+    removeLocalStorageItem('rtx_broker_caption_feed_id');
+    removeLocalStorageItem(PUBLISHED_BROKER_CAPTION_SCOPE_KEY);
   }
 
   // Publish credentials only after their broker routing has been committed.
