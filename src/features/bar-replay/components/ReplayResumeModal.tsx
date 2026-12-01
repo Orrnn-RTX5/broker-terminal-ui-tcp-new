@@ -101,9 +101,9 @@ const ReplayResumeDialogContent: React.FC<{
         <div className="mb-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md"
+              className="inline-flex shrink-0 items-center justify-center"
               style={{
-                backgroundColor: 'color-mix(in srgb, var(--drawing-tool-accent) 16%, transparent)',
+                backgroundColor: 'transparent',
                 color: 'var(--drawing-tool-accent)',
               }}
             >
