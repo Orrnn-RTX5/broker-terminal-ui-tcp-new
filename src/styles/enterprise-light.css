@@ -447,13 +447,17 @@ html.rtx-desktop-shell-active .rtx-toolbar-icon-button[aria-pressed="true"],
 .rtx-toolbar-icon-button[aria-pressed="true"],
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-period-separator-toggle[aria-pressed="true"],
 html.rtx-desktop-shell-active .rtx-period-separator-toggle[aria-pressed="true"],
-.rtx-period-separator-toggle[aria-pressed="true"] {
+.rtx-period-separator-toggle[aria-pressed="true"],
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-trade-history-overlay-button[aria-expanded="true"],
+html.rtx-desktop-shell-active .rtx-trade-history-overlay-button[aria-expanded="true"],
+.rtx-trade-history-overlay-button[aria-expanded="true"] {
   border-radius: 4px !important;
   box-shadow: none !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light :is(.rtx-toolbar-icon-button[aria-pressed="true"],
-  .rtx-period-separator-toggle[aria-pressed="true"]) {
+  .rtx-period-separator-toggle[aria-pressed="true"],
+  .rtx-trade-history-overlay-button[aria-expanded="true"]) {
   border-color: transparent !important;
   outline: none !important;
 }
@@ -1718,7 +1722,7 @@ html.rtx-advanced-view.rtx-skin-untitled-light .rtx-toolbar-icon-button svg.rtx-
   stroke-width: 1 !important;
 }
 
-html.rtx-advanced-view.rtx-skin-untitled-light .rtx-toolbar-icon-button:not([aria-pressed="true"]):not([aria-checked="true"]):not(:hover):not(:focus-visible) {
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-toolbar-icon-button:not([aria-pressed="true"]):not([aria-checked="true"]):not([aria-expanded="true"]):not(:hover):not(:focus-visible) {
   color: var(--rtx-light-text) !important;
 }
 

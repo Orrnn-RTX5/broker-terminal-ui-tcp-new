@@ -1,15 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ReplaySessionSummaryModal } from '../components/ReplaySessionSummaryModal';
 import type { ReplaySessionSummary } from '../types';
-
-vi.mock('../../../utils/clipboard', () => ({
-  copyTextToClipboard: vi.fn().mockResolvedValue(true),
-}));
-
-import { copyTextToClipboard } from '../../../utils/clipboard';
 
 const makeSummary = (overrides: Partial<ReplaySessionSummary> = {}): ReplaySessionSummary => ({
   symbol: 'AUS200',
@@ -81,6 +75,7 @@ describe('ReplaySessionSummaryModal', () => {
     expect(css).toMatch(/\.rtx-replay-summary__return-text\s*\{[^}]*background:\s*transparent;/);
     expect(css).toMatch(/\.rtx-replay-summary__status\s*\{[^}]*background:\s*transparent;/);
     expect(css).toMatch(/\.rtx-replay-summary__status--warning\s*\{[^}]*background:\s*transparent;/);
+    expect(css).toMatch(/\.rtx-replay-summary__footer\s*\{[^}]*justify-content:\s*flex-end;/);
   });
 
   it('colors ending balance and equity independently, formats breakdown, and handles singular/plural open positions', () => {
@@ -136,18 +131,10 @@ describe('ReplaySessionSummaryModal', () => {
     ).toBeInTheDocument();
   });
 
-  it('copies a clean text summary to clipboard with feedback', async () => {
+  it('omits the Copy Summary action from the footer', () => {
     render(<ReplaySessionSummaryModal summary={makeSummary({ symbol: 'EURUSD', timeframe: 'M5', profitFactor: 2.35 })} onClose={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy Summary' }));
-    await waitFor(() => {
-      expect(copyTextToClipboard).toHaveBeenCalledTimes(1);
-    });
-    const copiedText = vi.mocked(copyTextToClipboard).mock.calls[0]?.[0] ?? '';
-    expect(copiedText).toContain('EURUSD (M5)');
-    expect(copiedText).toContain('Net P&L: +0.04 USD');
-    expect(copiedText).toContain('Profit Factor: 2.35');
-    expect(await screen.findByText('Copied')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Copy Summary/i })).not.toBeInTheDocument();
   });
 
   it('closes on Escape, close button clicks, and backdrop click without closing on sheet body click', () => {
