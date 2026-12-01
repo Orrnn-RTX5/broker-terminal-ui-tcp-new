@@ -1,3 +1,4 @@
+import { sameAccountDisplay } from '../components/BottomDock.trade';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBrokerAccountSessionScope } from './useBrokerAccountSessionScope';
 import { normalizeAccountMetrics } from '../services/accountMetrics';
@@ -270,6 +271,7 @@ const positionSignature = (position: ToolboxTradePosition): string => [
   position.digits ?? '',
   position.contractSize ?? position.contract_size ?? '',
   position.lot_divisor ?? '',
+  position.valuationTermsKey ?? '',
   position.margin ?? position.used_margin ?? '',
   position.hasBackendMargin ?? '',
   position.margin_available ?? '',
@@ -310,28 +312,6 @@ const memoPositionsSignature = (
   cache.current = { list: positions, sig };
   return sig;
 };
-
-const accountSignature = (account: Account | null): string => (
-  account
-    ? [
-      account.balance,
-      account.equity,
-      account.margin,
-      account.freeMargin,
-      account.marginLevel,
-      account.unrealizedPL,
-      account.credit ?? 0,
-      account.hasBackendEquity ?? '',
-      account.hasBackendBalance ?? '',
-      account.hasBackendMargin ?? '',
-      account.hasBackendUnrealizedPL ?? '',
-      account.hasBackendCredit ?? '',
-      account.hasBackendFreeMargin ?? '',
-      account.hasBackendMarginLevel ?? '',
-      account.currency,
-    ].join(':')
-    : ''
-);
 
 const isFullPosition = (raw: unknown): boolean => {
   const record = raw as RawPositionLike | null | undefined;
@@ -861,10 +841,9 @@ export function useToolboxTradeData() {
   }, []);
 
   const commitAccount = useCallback((account: Account | null) => {
-    const previousSig = accountSignature(accountRef.current);
-    const nextSig = accountSignature(account);
+    const unchanged = sameAccountDisplay(accountRef.current, account);
     accountRef.current = account;
-    if (previousSig === nextSig) return;
+    if (unchanged) return;
     setState((prev) => ({ ...prev, account }));
   }, []);
 
@@ -1168,7 +1147,7 @@ export function useToolboxTradeData() {
       // Apply the stream directly once. A React store selector followed by a
       // copying effect first painted the old rows, then scheduled a nested
       // render for every account/position packet.
-      if (accountChanged && accountSignature(accountRef.current) !== accountSignature(snapshot.account)) {
+      if (accountChanged && !sameAccountDisplay(accountRef.current, snapshot.account)) {
         accountRef.current = snapshot.account;
       }
       let deferSnapshot = false;

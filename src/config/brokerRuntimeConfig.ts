@@ -8,9 +8,6 @@ export type BrokerRuntimeConfiguration = {
   brokerId: string
   feedBrokerId: string
   defaultMt5Server: string
-  lookupAlias: string
-  lookupOnlyHandles: string[]
-  aliases?: string[]
   discoveryBaseUrl: string
   explicitBrokerName: string
   brokerName: string
@@ -185,19 +182,11 @@ export function validateBrokerRuntimeConfig(
     } catch { errors.push(`${label} is not a valid HTTPS URL.`) }
   }
   const explicitBrokerName = read('BROKER_NAME', 'VITE_BROKER_NAME')
-  const lookupOnlyHandles = [config?.lookupOnlyHandles, config?.lookup_only_handles, config?.BROKER_LOOKUP_ONLY_HANDLES]
-    .flatMap(value => Array.isArray(value) ? value.filter((handle): handle is string => typeof handle === 'string') : [])
   return {
     source, pinned: !options.desktop, valid: errors.length === 0,
     apiHost, apiHostExt, wsHost, brokerId,
     feedBrokerId: read('FEED_BROKER_ID', 'VITE_FEED_BROKER_ID') || brokerId,
     defaultMt5Server, discoveryBaseUrl,
-    lookupAlias: read('BROKER_LOOKUP_ALIAS'),
-    aliases: [
-      ...(Array.isArray(config?.aliases) ? config.aliases.filter((handle): handle is string => typeof handle === 'string') : []),
-      read('feed_broker_id'), read('feedBrokerId'), read('lookup_alias'), read('lookupAlias'),
-    ].filter(Boolean),
-    lookupOnlyHandles: lookupOnlyHandles.filter(Boolean),
     explicitBrokerName,
     brokerName: explicitBrokerName || defaultMt5Server || brokerId,
     brokerLogoUrl, brokerLoginHeroUrl, brokerLoginHeroMobileUrl, brokerTermsUrl,

@@ -15,6 +15,7 @@
       "openAccount": "Abrir una cuenta",
       "loginTrade": "Iniciar sesión en cuenta de trading",
       "loginWeb": "Iniciar sesión en Web Trader",
+      "loginMql5": "Iniciar sesión en la comunidad",
       "exit": "Salir"
     },
     "view": {

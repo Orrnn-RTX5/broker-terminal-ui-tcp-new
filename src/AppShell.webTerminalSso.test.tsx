@@ -272,7 +272,7 @@ describe('web-terminal SSO startup', () => {
     expect(requestsTo(fetchMock, EXCHANGE)).toHaveLength(0);
   }, 15_000);
 
-  it.each([undefined, 'Fixture Markets'])('renders the RTX5 platform brand on the signing-in screen and never a boot brand attribute (%j)', async configuredBrand => {
+  it.each([undefined, 'Fixture Markets'])('renders a brand-neutral signing-in screen driven by runtime branding config (%j)', async configuredBrand => {
     configureRuntime(false);
     if (configuredBrand) document.documentElement.setAttribute('data-rtx-boot-brand', configuredBrand);
     openLink();
@@ -282,8 +282,7 @@ describe('web-terminal SSO startup', () => {
 
     renderShell();
     expectPendingHandoff();
-    expect(screen.getByText('RTX5')).toBeInTheDocument();
-    if (configuredBrand) expect(screen.queryByText(configuredBrand)).not.toBeInTheDocument();
+    expect(screen.getByText(configuredBrand ?? 'Web Terminal')).toBeInTheDocument();
     await act(async () => exchange.resolve(session()));
     await expectAuthenticated();
   }, 15_000);

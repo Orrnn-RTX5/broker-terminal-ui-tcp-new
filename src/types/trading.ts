@@ -501,7 +501,6 @@ export type UpdateActionResult = {
 
 declare global {
   interface Window {
-    rtx5SetDesktopTitle?: (title: string) => Promise<void>;
     electron?: {
       appVersion: string;
       isPackaged: boolean;

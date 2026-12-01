@@ -26,7 +26,7 @@ const makeAccount = (overrides: Record<string, unknown> = {}) => {
   const now = Date.now();
   return {
     balance: 100000, credit: 0, equity: 100000, margin: 1080, freeMargin: 98920, unrealizedPL: 0, marginLevel: 9259.26,
-    currency: 'USD', currencyDigits: 2, leverage: 100,
+    currency: 'USD', currencyConfirmed: true, currencyDigits: 2, leverage: 100,
     hasBackendBalance: true, hasBackendEquity: true, hasBackendMargin: true, hasBackendFreeMargin: true,
     hasBackendMarginLevel: true, hasBackendFloatingPnL: true, hasBackendUnrealizedPL: true, hasBackendCredit: true,
     metricsStatus: 'valid',
@@ -58,7 +58,7 @@ describe('live quote consumers (array mode)', () => {
   let root: Root;
 
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
     (binaryTcpMarketStream as unknown as { ensureStarted: () => void }).ensureStarted = () => {};
     resetLiveQuotesForTests();
     commitBrokerAccountSessionScope({ authenticated: true, accountId: '200003', brokerId: 'test', serverUrl: 'https://broker.invalid' });
@@ -270,7 +270,9 @@ describe('live quote consumers (array mode)', () => {
   });
 
   it('Trade tab: rows and the footer follow ticks with no store write per tick', () => {
-    seedPositions([rawRow(6001, 'EURUSD', 'BUY', 0.1, 1.08)]);
+    seedPositions([rawRow(6001, 'EURUSD', 'BUY', 0.1, 1.08, {
+      lot_divisor: 1, calc_mode: 'forex', profit_currency: 'USD',
+    })]);
     useAppStore.setState({ account: makeAccount({ balance: 5000, equity: 5000, margin: 108, freeMargin: 4892 }) as never });
 
     const Harness = () => {
@@ -290,7 +292,7 @@ describe('live quote consumers (array mode)', () => {
     const storePositionsBefore = useAppStore.getState().positions;
     const listeners = (binaryTcpMarketStream as unknown as { tickListeners: Set<(tick: unknown) => void> }).tickListeners;
     flushSync(() => {
-      listeners.forEach((listener) => listener({ symbol: 'EURUSD', bid: 1.083, ask: 1.0832, spread: 0.0002, timestamp: 1_800_000_500_000 }));
+      listeners.forEach((listener) => listener({ symbol: 'EURUSD', bid: 1.083, ask: 1.0832, spread: 0.0002, timestamp: Date.now() }));
       flushFrames();
     });
 

@@ -67,18 +67,6 @@ export const buildBrokerDirectoryLogoUrl = (
 
 const DYNAMIC_BROKER_LOGO_PATH_RE = /\/api\/v[12]\/brokers\/[^/]+\/logo$/i;
 
-const withoutHostPlaceholder = (value: string): string => {
-  if (typeof window === 'undefined' || !DYNAMIC_BROKER_LOGO_PATH_RE.test(value.split(/[?#]/, 1)[0])) return value;
-  try {
-    const url = new URL(value);
-    if (url.origin !== window.location.origin) return value;
-    url.searchParams.set('fallback', 'none');
-    return url.href;
-  } catch {
-    return value;
-  }
-};
-
 /** Upgrade same-host http:// asset URLs to https:// on TLS pages (e.g. behind reverse proxies). */
 // eslint-disable-next-line react-refresh/only-export-components -- URL protocol normalizer helper co-located with BrokerLogoImage
 export const normalizeSameOriginHttpsUrl = (value: string): string => {
@@ -253,7 +241,6 @@ interface BrokerLogoImageProps {
   className?: string;
   decoding?: 'async' | 'auto' | 'sync';
   fallback?: ReactNode;
-  /** Platform art shown only when no broker is passed. Default '' for a broker slot (the letter/initial fallback renders). */
   appFallbackUrl?: string;
   onLoad?: ReactEventHandler<HTMLImageElement>;
   onExhausted?: () => void;
@@ -269,16 +256,7 @@ export function BrokerLogoImage({
   onLoad,
   onExhausted,
 }: BrokerLogoImageProps) {
-  // A broker slot never shows the RTX5 app icon: with a broker the default is '' so the caller's letter fallback renders.
-  // With no broker (pre-login) the RTX5 app icon is the default.
-  const effectiveFallbackUrl = appFallbackUrl ?? (broker ? '' : APP_FALLBACK_LOGO_SRC);
-  const candidates = useMemo(
-    () => {
-      const candidates = buildBrokerLogoCandidates(broker, undefined, effectiveFallbackUrl);
-      return broker ? candidates.map(withoutHostPlaceholder) : candidates;
-    },
-    [broker, effectiveFallbackUrl],
-  );
+  const candidates = useMemo(() => buildBrokerLogoCandidates(broker, undefined, appFallbackUrl), [broker, appFallbackUrl]);
   const candidateSignature = candidates.join('\n');
   const [attempt, setAttempt] = useState({ signature: candidateSignature, index: 0 });
   const candidateIndex = attempt.signature === candidateSignature ? attempt.index : 0;

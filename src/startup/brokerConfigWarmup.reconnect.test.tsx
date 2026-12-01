@@ -2,8 +2,8 @@
 /**
  * Broker config while the API is unreachable: the warmup retries transport
  * failures with a capped exponential backoff and records the broker's server
- * name once the API answers, so the neutral display updates without a page
- * reload. Other failures keep the single-attempt neutral behaviour.
+ * name once the API answers, so the build fallback is replaced without a
+ * page reload. Other failures keep the single-attempt neutral behaviour.
  *
  * Fixtures are neutral: no real broker, host or account literals.
  */
@@ -11,7 +11,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../services/api';
 import { ApiError } from '../api/client';
-import { brokerDisplayName, legacyBrokerDisplayName } from '../services/brokerDisplayName';
+import { brokerDisplayName } from '../services/brokerDisplayName';
 import { getWebTerminalTitle } from '../hooks/useTerminalTitle';
 import { useBrokerConfigWarmup } from './brokerConfigWarmup';
 
@@ -58,8 +58,7 @@ describe('useBrokerConfigWarmup reconnect', () => {
     renderHook(() => useBrokerConfigWarmup());
     await flush();
     expect(getConfig()).toHaveBeenCalledTimes(1);
-    expect(legacyBrokerDisplayName(FALLBACK)).toBe(FALLBACK);
-    expect(brokerDisplayName(FALLBACK)).toBe('Broker');
+    expect(brokerDisplayName(FALLBACK)).toBe(FALLBACK);
 
     await advance(999);
     expect(getConfig()).toHaveBeenCalledTimes(1);
@@ -80,7 +79,7 @@ describe('useBrokerConfigWarmup reconnect', () => {
     await flush();
     await advance(120_000);
     expect(getConfig()).toHaveBeenCalledTimes(1);
-    expect(brokerDisplayName(FALLBACK)).toBe('Broker');
+    expect(brokerDisplayName(FALLBACK)).toBe(FALLBACK);
   });
 
   it('stops retrying after unmount', async () => {

@@ -15,8 +15,7 @@ import { getRuntimeBrokerConfiguration, isDesktopBackendTarget } from '../config
 
 const STORAGE_KEY = 'rtx_broker_server_identity_v1';
 
-interface BrokerServerIdentityScope { brokerId: string; serverUrl: string }
-type StoredIdentity = BrokerServerIdentityScope & { serverName: string };
+type StoredIdentity = { brokerId: string; serverName: string };
 
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 const sameLabel = (a: unknown, b: unknown): boolean => {
@@ -62,25 +61,6 @@ export const getCurrentBrokerId = (): string => {
   return isDesktop() ? selected || deployment : deployment || selected;
 };
 
-export const normalizeBrokerIdentityEndpoint = (value: unknown): string => {
-  try {
-    const url = new URL(text(value));
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return '';
-    return `${url.origin}${url.pathname.replace(/\/+$/, '')}${url.search}${url.hash}`;
-  } catch {
-    return '';
-  }
-};
-
-export const getCurrentBrokerServerIdentityScope = (): BrokerServerIdentityScope => {
-  const brokerId = getCurrentBrokerId();
-  const config = getRuntimeBrokerConfiguration();
-  const storageKeys = ['server_url', 'backend_url', 'rtx_broker_server'];
-  const storedEndpoint = isDesktop() ? storageKeys.map(key => normalizeBrokerIdentityEndpoint(readStorage(key))).find(Boolean) : '';
-  const configuredEndpoint = brokerId === config.brokerId ? normalizeBrokerIdentityEndpoint(config.apiHost) : '';
-  return { brokerId, serverUrl: storedEndpoint || configuredEndpoint };
-};
-
 /** The build fallback server label (runtime DEFAULT_MT5_SERVER). */
 export const getBuildFallbackServer = (): string => readRuntime().defaultMt5Server;
 
@@ -89,23 +69,10 @@ const readStoredIdentity = (): StoredIdentity | null => {
     const parsed = JSON.parse(readStorage(STORAGE_KEY) || 'null') as Partial<StoredIdentity> | null;
     if (!parsed || typeof parsed !== 'object') return null;
     const serverName = text(parsed.serverName);
-    return serverName ? { brokerId: text(parsed.brokerId), serverUrl: normalizeBrokerIdentityEndpoint(parsed.serverUrl), serverName } : null;
+    return serverName ? { brokerId: text(parsed.brokerId), serverName } : null;
   } catch {
     return null;
   }
-};
-
-/** A published caption is reusable only at its recorded owner and endpoint. */
-export const getKnownBrokerServerNameForOwner = (brokerId: string, serverUrl: string): string => {
-  const endpoint = normalizeBrokerIdentityEndpoint(serverUrl);
-  if (!brokerId || !endpoint) return '';
-  const stored = readStoredIdentity();
-  return stored?.brokerId === brokerId && stored.serverUrl === endpoint ? stored.serverName : '';
-};
-
-export const getCurrentScopedBrokerServerName = (): string => {
-  const { brokerId, serverUrl } = getCurrentBrokerServerIdentityScope();
-  return getKnownBrokerServerNameForOwner(brokerId, serverUrl);
 };
 
 /** The broker-published server name for the current broker, or '' when unknown. */
@@ -140,13 +107,8 @@ const selectServerEntryLabel = (servers: readonly unknown[], brokerId: string): 
  * and, when it has none, from the current broker's `/broker/servers` entry.
  * Returns the recorded name ('' when the documents carry none for this broker).
  */
-export const recordBrokerServerIdentity = (
-  config: unknown,
-  servers: readonly unknown[] = [],
-  { brokerId, serverUrl }: BrokerServerIdentityScope = getCurrentBrokerServerIdentityScope(),
-): string => {
-  const currentScope = getCurrentBrokerServerIdentityScope();
-  if (brokerId !== currentScope.brokerId || serverUrl !== currentScope.serverUrl) return '';
+export const recordBrokerServerIdentity = (config: unknown, servers: readonly unknown[] = []): string => {
+  const brokerId = getCurrentBrokerId();
   const document = config && typeof config === 'object'
     ? config as { server_name?: unknown; serverName?: unknown; broker_id?: unknown; brokerId?: unknown }
     : null;
@@ -157,9 +119,9 @@ export const recordBrokerServerIdentity = (
   const serverName = fromConfig || selectServerEntryLabel(servers, brokerId);
   if (!serverName) return '';
   const current = readStoredIdentity();
-  if (current?.serverName === serverName && current.brokerId === brokerId && current.serverUrl === serverUrl) return serverName;
+  if (current?.serverName === serverName && current.brokerId === brokerId) return serverName;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ brokerId, serverUrl, serverName } satisfies StoredIdentity));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ brokerId, serverName } satisfies StoredIdentity));
   } catch {
     // Display metadata only: a storage failure must not interrupt the terminal.
   }

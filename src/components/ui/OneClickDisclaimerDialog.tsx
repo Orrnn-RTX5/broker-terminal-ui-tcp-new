@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
-import { useBrokerRoutingHandleRevision } from '../../hooks/useBrokerRoutingHandleRevision';
 import { useDialogFocusScope } from '../../hooks/useDialogFocusScope';
 import { useDraggableSheet } from '../../hooks/useDraggableSheet';
 import { brokerDisplayName, isBrokerName, NEUTRAL_TERMINAL_TITLE } from '../../services/brokerDisplayName';
@@ -25,7 +24,6 @@ function resolveOneClickDisclaimerEntityName(serverName: string): string {
 }
 
 export function OneClickDisclaimerDialog({ globalHost = false, ownerId }: OneClickDisclaimerDialogProps = {}) {
-  useBrokerRoutingHandleRevision();
   const tr = useUiTranslation();
   const isOpen = useOneClickDisclaimerStore((state) => state.isOpen);
   const activeOwnerId = useOneClickDisclaimerStore((state) => state.ownerId);

@@ -33,7 +33,6 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -45,18 +44,6 @@ import (
 
 	rtx5tcp "rtx5-tcp-protocol"
 )
-
-const placeholderBrokerName = "Broker"
-
-// Legacy routing defaults retained from the previous release. They are only used as the
-// fallback identity and are also screened as lookup-only handles; a separate ticket removes them.
-const (
-	legacyDefaultBrokerID   = "fxtrust-tcp"
-	legacyDefaultBrokerName = "FXTrust-TCP-Live"
-)
-
-//go:embed broker_display_name.js
-var brokerDisplayNameJS []byte
 
 //go:embed security_drawer.js
 var securityDrawerJS []byte
@@ -968,93 +955,6 @@ func (c *DesktopClient) refreshBrokerDirectory(initial bool) {
 	}
 }
 
-// brokerLookupAlias returns name when it is only a routing handle: the broker id, the legacy
-// default name, or the packaged server name the host was configured with at runtime.
-func (c *DesktopClient) brokerLookupAlias(id, name string) string {
-	trimmed := strings.TrimSpace(name)
-	if strings.EqualFold(trimmed, id) || strings.EqualFold(trimmed, legacyDefaultBrokerName) {
-		return name
-	}
-	if packaged := strings.TrimSpace(c.cfg.DefaultBrokerName); packaged != "" && strings.EqualFold(trimmed, packaged) {
-		return name
-	}
-	return ""
-}
-
-var nonBrokerCaption = regexp.MustCompile(`(?i)^(rtx\s*5?\s*(web\s*)?terminal(\s+64-bit)?$|rtx5$|https?:|wss?:|//|[^\s/]+\.[a-z]{2,}([/:]|$))`)
-
-func brokerCaption(value string, lookupOnlyHandles []string) string {
-	label := strings.TrimSpace(value)
-	base, _, _ := strings.Cut(label, "(")
-	base = strings.TrimSpace(base)
-	host, _, _ := net.SplitHostPort(base)
-	if label == "" || strings.EqualFold(label, placeholderBrokerName) || nonBrokerCaption.MatchString(label) ||
-		net.ParseIP(base) != nil || net.ParseIP(host) != nil {
-		return placeholderBrokerName
-	}
-	for _, handle := range lookupOnlyHandles {
-		if brokerCaptionMatchesHandle(label, handle) {
-			return placeholderBrokerName
-		}
-	}
-	return label
-}
-
-func brokerCaptionMatchesHandle(label, handle string) bool {
-	match := func(value string) bool {
-		return strings.EqualFold(strings.TrimRight(strings.TrimSpace(value), "/"), strings.TrimRight(strings.TrimSpace(handle), "/"))
-	}
-	if match(label) {
-		return true
-	}
-	for i := range label {
-		if label[i] == '(' && match(label[:i]) {
-			return true
-		}
-	}
-	return false
-}
-
-// brokerLookupOnlyHandlesLocked returns caption exclusions from the same snapshot as the
-// active broker payload. Callers hold c.mu for reading.
-func (c *DesktopClient) brokerLookupOnlyHandlesLocked(id, name string) []string {
-	handles := make([]string, 0, 7+2*len(c.cachedBrokers))
-	seen := make(map[string]bool, cap(handles))
-	add := func(value string) {
-		value = strings.TrimSpace(value)
-		key := strings.ToLower(strings.TrimRight(value, "/"))
-		if key != "" && !seen[key] {
-			handles = append(handles, value)
-			seen[key] = true
-		}
-	}
-	add(c.cfg.DefaultBrokerName)
-	add(legacyDefaultBrokerName)
-	add(legacyDefaultBrokerID)
-	add(c.cfg.DefaultBrokerID)
-	add(id)
-	add(c.brokerLookupAlias(id, name))
-	add(c.targetTCPAddr)
-	for _, broker := range c.cachedBrokers {
-		add(broker.BrokerID)
-		add(c.brokerLookupAlias(broker.BrokerID, broker.BrokerName))
-	}
-	return handles
-}
-
-type brokerDirectoryRow struct {
-	DiscoveredBroker
-	LookupAlias string `json:"lookup_alias,omitempty"`
-}
-
-func (c *DesktopClient) brokerDirectoryLookupRows(brokers []DiscoveredBroker) []brokerDirectoryRow {
-	rows := make([]brokerDirectoryRow, 0, len(brokers))
-	for _, b := range brokers {
-		rows = append(rows, brokerDirectoryRow{DiscoveredBroker: b, LookupAlias: c.brokerLookupAlias(b.BrokerID, b.BrokerName)})
-	}
-	return rows
-}
-
 func (c *DesktopClient) getCachedBrokerDirectory() []DiscoveredBroker {
 	c.mu.RLock()
 	if len(c.cachedBrokers) > 0 {
@@ -1068,10 +968,10 @@ func (c *DesktopClient) getCachedBrokerDirectory() []DiscoveredBroker {
 	curTCP := c.targetTCPAddr
 	c.mu.RUnlock()
 	if curID == "" {
-		curID = legacyDefaultBrokerID
+		curID = "fxtrust-tcp"
 	}
 	if curName == "" {
-		curName = legacyDefaultBrokerName
+		curName = "FXTrust-TCP-Live"
 	}
 	return []DiscoveredBroker{{
 		BrokerID:   curID,
@@ -1151,14 +1051,12 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/tcp-security-drawer.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(brokerDisplayNameJS)
 		_, _ = w.Write(securityDrawerJS)
 		return
 
 	case "/rtx5-tcp-toolbar.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(brokerDisplayNameJS)
 		_, _ = w.Write(tcpToolbarJS)
 		return
 
@@ -1171,7 +1069,6 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		bnm := c.activeBrokerName
 		rttMs := c.lastRTTMs
 		avgRttMs := c.avgRTTMs
-		lookupOnlyHandles := c.brokerLookupOnlyHandlesLocked(bid, bnm)
 		c.mu.RUnlock()
 		connected := false
 		if sess != nil {
@@ -1193,7 +1090,6 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			hwidPref = hwidPref[:16]
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"lookupOnlyHandles": lookupOnlyHandles,
 			"app":               c.cfg.Kind,
 			"connected":         connected,
 			"magic":             "RTX\\x05 (0x52 0x54 0x58 0x05)",
@@ -1204,7 +1100,6 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			"broker_id":         bid,
 			"broker_name":       bnm,
 			"route_generation":  strconv.FormatUint(generation, 10),
-			"lookup_alias":      c.brokerLookupAlias(bid, bnm),
 			"rtt_ms":            rttMs,
 			"avg_rtt_ms":        avgRttMs,
 			"dll_verified":      true,
@@ -1313,7 +1208,7 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case "/api/tcp-client/brokers":
 		c.maybeRefreshBrokerDirectoryOnRequest()
-		writeJSON(w, http.StatusOK, c.brokerDirectoryLookupRows(c.getCachedBrokerDirectory()))
+		writeJSON(w, http.StatusOK, c.getCachedBrokerDirectory())
 		return
 
 	case "/api/tcp-client/switch-broker":
@@ -1370,17 +1265,14 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		activeName := c.activeBrokerName
 		activeTCP := c.targetTCPAddr
 		generation := c.brokerRouteGeneration
-		lookupOnlyHandles := c.brokerLookupOnlyHandlesLocked(activeID, activeName)
 		c.mu.RUnlock()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":                true,
-			"broker_id":         activeID,
-			"broker_name":       activeName,
-			"lookup_alias":      c.brokerLookupAlias(activeID, activeName),
-			"lookupOnlyHandles": lookupOnlyHandles,
-			"tcp_addr":          activeTCP,
-			"target_tcp":        activeTCP,
-			"route_generation":  strconv.FormatUint(generation, 10),
+			"ok":               true,
+			"broker_id":        activeID,
+			"broker_name":      activeName,
+			"tcp_addr":         activeTCP,
+			"target_tcp":       activeTCP,
+			"route_generation": strconv.FormatUint(generation, 10),
 		})
 		return
 
@@ -1429,16 +1321,13 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				bid := c.activeBrokerID
 				bnm := c.activeBrokerName
 				tAddr := c.targetTCPAddr
-				lookupOnlyHandles := c.brokerLookupOnlyHandlesLocked(bid, bnm)
 				c.mu.RUnlock()
 				writeJSON(w, http.StatusOK, map[string]any{
-					"status":            "ok",
-					"tcp_connected":     true,
-					"broker_id":         bid,
-					"broker_name":       bnm,
-					"lookup_alias":      c.brokerLookupAlias(bid, bnm),
-					"lookupOnlyHandles": lookupOnlyHandles,
-					"target_tcp":        tAddr,
+					"status":        "ok",
+					"tcp_connected": true,
+					"broker_id":     bid,
+					"broker_name":   bnm,
+					"target_tcp":    tAddr,
 				})
 				return
 			}
@@ -1483,18 +1372,16 @@ func (c *DesktopClient) serveBrokerRuntimeConfigJS(w http.ResponseWriter) {
 	bnm := c.activeBrokerName
 	target := c.targetTCPAddr
 	generation := c.brokerRouteGeneration
-	lookupOnlyHandles := c.brokerLookupOnlyHandlesLocked(bid, bnm)
 	c.mu.RUnlock()
 	if bid == "" {
-		bid = legacyDefaultBrokerID
+		bid = "fxtrust-tcp"
 	}
 	if bnm == "" {
-		bnm = legacyDefaultBrokerName
+		bnm = "FXTrust-TCP-Live"
 	}
-	lookupAlias := c.brokerLookupAlias(bid, bnm)
-	displayServer := brokerCaption(bnm, lookupOnlyHandles)
+	displayServer := bnm
 	if target != "" {
-		displayServer = fmt.Sprintf("%s (%s)", displayServer, target)
+		displayServer = fmt.Sprintf("%s (%s)", bnm, target)
 	}
 	wsOrigin := strings.Replace(c.localOrigin, "http://", "ws://", 1)
 
@@ -1523,8 +1410,6 @@ func (c *DesktopClient) serveBrokerRuntimeConfigJS(w http.ResponseWriter) {
 		"BROKER_ID":                 bid,
 		"FEED_BROKER_ID":            bid,
 		"BROKER_NAME":               bnm,
-		"BROKER_LOOKUP_ALIAS":       lookupAlias,
-		"lookupOnlyHandles":         lookupOnlyHandles,
 		"DEFAULT_MT5_SERVER":        bnm,
 		"TCP_SERVER_ADDR":           target,
 		"TCP_ROUTE_GENERATION":      strconv.FormatUint(generation, 10),
@@ -1596,7 +1481,6 @@ func (c *DesktopClient) serveBrokerDirectoryPayload(w http.ResponseWriter, r *ht
 			"broker_name":           b.BrokerName,
 			"name":                  b.BrokerName,
 			"server":                b.BrokerName,
-			"lookup_alias":          c.brokerLookupAlias(b.BrokerID, b.BrokerName),
 			"server_name":           displayServer,
 			"display_server":        displayServer,
 			"server_display":        displayServer,

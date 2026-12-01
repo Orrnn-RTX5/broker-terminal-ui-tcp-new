@@ -22,8 +22,6 @@ import { assertTerminalConnectedToBroker, useDesktopDemoBroker } from '../hooks/
 import { updateDynamicUrls } from '../config/api';
 import { getRuntimeBrokerConfiguration, isDesktopBackendTarget, isElectronRuntime, normalizeBrokerInfoForTarget } from '../config/backendTarget.js';
 import type { BrokerLoginPolicy } from '../services/brokerLoginPolicy';
-import { BROKER_PLACEHOLDER_NAME, cleanBrokerName, getBrokerCaptionOwnerRoutingIds, getBrokerCaptionRoutingIds } from '../services/brokerDisplayName';
-import { useBrokerRoutingHandleRevision } from '../hooks/useBrokerRoutingHandleRevision';
 import {
   formatBrokerDisplayServer,
   getDirectoryBrokerServerUrl,
@@ -33,7 +31,6 @@ import { persistBrokerSessionDiscovery } from '../services/brokerSession';
 import { getBrokerSavedAccountTypes } from '../services/tradingAccountType';
 import { captureBrokerLoginOperation } from '../services/desktopBrokerRouting';
 import { useUiTranslation } from '../hooks/useUiTranslation';
-import { getLoginFailureMessage } from '../services/loginFailureMessage';
 
 interface TradeAuthDialogProps {
   isOpen: boolean;
@@ -60,6 +57,8 @@ interface TradeAuthFlowProps extends TradeAuthDialogProps {
 // Same key the desktop login writes (WelcomeTerminal.LAST_AUTHENTICATED_BROKER_ID_KEY).
 const LAST_AUTHENTICATED_BROKER_ID_KEY = 'rtx_last_authenticated_broker_id';
 
+const getErrorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : 'Unable to create the demo account.';
 const normalizeBrokerId = (value: unknown): string => String(value ?? '').trim();
 
 /**
@@ -135,22 +134,14 @@ function TradeAuthFlow({
   const [accountMode, setAccountMode] = useState<DemoAccountMode>('hedging');
   const [demoModes, setDemoModes] = useState<{ brokerId: string; modes: DemoRegistrationModes } | null>(null);
   const tr = useUiTranslation();
-  useBrokerRoutingHandleRevision();
   const dialogId = useId();
   const dialogRef = useRef<HTMLElement>(null);
   const { dragStyle, dragHandleProps } = useDraggableSheet({ isOpen, elementRef: dialogRef });
   const demoRequestGenerationRef = useRef(0);
   const demoRequestAbortRef = useRef<AbortController | null>(null);
   const brokerId = brokerPolicy?.status === 'ready' ? brokerPolicy.brokerId : '';
-  const configuration = getRuntimeBrokerConfiguration();
-  const ownRoutingIds = [
-    ...(brokerPolicy?.captionRoutingIds ?? []),
-    desktopBroker?.lookup_alias, desktopBroker?.feed_broker_id, desktopBroker?.feedBrokerId,
-  ];
-  const ownerCaptionRoutingIds = getBrokerCaptionOwnerRoutingIds(brokerId, ownRoutingIds, configuration);
-  const captionRoutingIds = getBrokerCaptionRoutingIds(brokerId, ownRoutingIds, configuration);
-  const brokerCaption = cleanBrokerName(brokerPolicy?.displayName, ...captionRoutingIds) || BROKER_PLACEHOLDER_NAME;
   const brokerPolicyError = brokerPolicy?.status === 'error' ? brokerPolicy.error : undefined;
+  const configuration = getRuntimeBrokerConfiguration();
   const configurationIdentity = JSON.stringify(configuration);
   const termsUrl = configuration.valid ? configuration.brokerTermsUrl : '';
   const storeState = typeof useAppStore.getState === 'function' ? useAppStore.getState() : undefined;
@@ -304,7 +295,7 @@ function TradeAuthFlow({
     }
   }, [brokerId, desktop, isOpen, mode]);
 
-  const completeDemoSession = (response: Awaited<ReturnType<typeof registerRuntimeBrokerDemoAccount>>, receivedAt: number) => {
+  const completeDemoSession = (response: Awaited<ReturnType<typeof registerRuntimeBrokerDemoAccount>>) => {
     if (!brokerId) throw new Error('This terminal does not have a broker configured.');
     const desktopSession = desktop ? describeDesktopBrokerSession(desktopBroker, brokerId) : null;
     if (desktop && !desktopSession) throw new Error('This terminal does not have a broker configured.');
@@ -316,7 +307,7 @@ function TradeAuthFlow({
     if (!token || !accountId) throw new Error('The demo session response is incomplete.');
 
     const expiresAt = parseTokenExpiresAt(response.expires_at)
-      || (response.expires_in ? receivedAt + response.expires_in * 1000 : undefined);
+      || (response.expires_in ? Date.now() + response.expires_in * 1000 : undefined);
 
     const sessionServerUrl = localStorage.getItem('server_url')
       || localStorage.getItem('backend_url')
@@ -366,11 +357,9 @@ function TradeAuthFlow({
       server: desktopSession
         ? desktopSession.displayServer || brokerPolicy?.displayName || brokerId
         : response.broker_name || brokerPolicy?.displayName || response.server || response.broker_id || brokerId,
-      captionRoutingIds: ownerCaptionRoutingIds
-        .map(value => normalizeBrokerId(value)).filter(Boolean),
       accountType: 'demo' as const,
       isLive: false,
-      lastUsed: receivedAt,
+      lastUsed: Date.now(),
     } : undefined;
     if (desktopSession) {
       // Like the desktop login: one store commit publishes the whole session.
@@ -455,24 +444,16 @@ function TradeAuthFlow({
           await assertTerminalConnectedToBroker(desktopBroker);
         } catch {
           const login = Number(response.account_login ?? response.login);
+          const formBroker = brokerPolicy?.displayName || brokerId;
           if (!Number.isSafeInteger(login) || login <= 0) throw new Error('The broker connection changed during demo registration.');
-          throw Object.assign(new Error(`Demo account ${login} was created, but the terminal's broker connection changed during sign-up, so you were not logged in. Log in at ${brokerCaption} with account ${login} and the password you chose.`), { terminalComposed: true });
+          throw new Error(`Demo account ${login} was created, but the terminal's broker connection changed during sign-up, so you were not logged in. Log in at ${formBroker} with account ${login} and the password you chose.`);
         }
         if (!isCurrent()) return;
       }
-      completeDemoSession(response, Date.now());
+      completeDemoSession(response);
     } catch (registrationError) {
       if (!isCurrent()) return;
-      if (registrationError instanceof Error && (registrationError as { terminalComposed?: boolean }).terminalComposed) {
-        // Built by the terminal from the already-screened display name: not server text.
-        setError(tr(registrationError.message));
-      } else {
-        setError(tr(getLoginFailureMessage(registrationError, message => message, {
-          fallback: 'Unable to create the demo account.',
-          routingHandles: ownerCaptionRoutingIds,
-          brokerName: brokerCaption,
-        })));
-      }
+      setError(tr(getErrorMessage(registrationError)));
     } finally {
       operation.dispose();
       if (demoRequestAbortRef.current === form) demoRequestAbortRef.current = null;
@@ -691,7 +672,7 @@ function TradeAuthFlow({
               <div className="rtx-auth-broker">
                 <span className="rtx-auth-broker__label">Broker</span>
                 <span className="rtx-auth-broker__value">
-                  {brokerCaption}
+                  {brokerPolicy?.displayName || 'Not configured'}
                 </span>
               </div>
 

@@ -4,6 +4,8 @@ import { commitBrokerAccountSessionScope } from '../../services/brokerSession';
 import { loadSessionTradeSnapshot, type SessionTradeSnapshot } from '../../services/tradeStartupSnapshot';
 import { useAppStore, type SavedAccount } from '../../store/useAppStore';
 import { useAccountSnapshotRuntime } from './useAccountSnapshotRuntime';
+import { createLiveAccountMetrics } from '../../hooks/useLiveAccountMetrics';
+import { resetLiveQuotesForTests, setLiveQuote } from '../../services/liveQuotes';
 
 vi.mock('../../services/tradeStartupSnapshot', () => ({ loadSessionTradeSnapshot: vi.fn() }));
 
@@ -65,7 +67,35 @@ describe('account summary saved-account ownership', () => {
     useAppStore.setState({ isAuthenticated: false, accountId: null, authToken: null, savedAccounts: [], account: null });
     commitBrokerAccountSessionScope({ authenticated: false, accountId: null, brokerId: '', serverUrl: '' });
     localStorage.clear();
+    resetLiveQuotesForTests();
   });
+
+  it.each([[undefined, 'USD', 100], ['EUR', 'EUR', 102], ['EUR', 'USD', 100]])(
+    'reprices startup only with broker currency %s matching position currency %s',
+    async (currency, profitCurrency, expected) => {
+      const startup = snapshot('Current owner', { currency, currency_digits: 2, floating_pnl: 0,
+        equity: 100, used_margin: 10, free_margin: 90, margin_level: 1000 });
+      const rows = [{
+        ticket: 71, symbol: 'TESTFUT', side: 'buy' as const, volume_lots: 2, price_open: 100,
+        price_current: 100, profit: 0, profit_currency: profitCurrency, calc_mode: 'futures',
+        digits: '2', lot_divisor: '2', tick_size: '0.25', tick_value: '1',
+      }];
+      startup.positionsResult = { status: 'fulfilled', value: rows };
+      vi.mocked(loadSessionTradeSnapshot).mockResolvedValue(startup);
+      mountSnapshotRuntime();
+      await flushSnapshot();
+      const { account, positions } = useAppStore.getState();
+      expect(account?.currencyConfirmed).toBe(currency !== undefined);
+      expect(positions[0]).toMatchObject({ profit_currency: profitCurrency, calc_mode: 'futures',
+        digits: 2, lot_divisor: 2, tick_size: 0.25, tick_value: 1 });
+      const source = createLiveAccountMetrics(account, positions);
+      const flushQuote = new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      setLiveQuote({ symbol: 'TESTFUT', bid: 100.5, ask: 100.75, timestamp: Date.now() });
+      await flushQuote;
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      expect(source.getSnapshot().equity).toBe(expected);
+    },
+  );
 
   it('creates the current broker bookmark without overwriting another broker with the same login', async () => {
     const foreign = bookmark('Foreign owner', brokerB.server);

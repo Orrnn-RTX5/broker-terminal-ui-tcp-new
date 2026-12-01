@@ -7,8 +7,6 @@ import { isDesktopBackendTarget } from '../config/backendTarget.js';
 import {
   clearKnownBrokerServerName,
   getKnownBrokerServerName,
-  getCurrentBrokerServerIdentityScope,
-  getKnownBrokerServerNameForOwner,
   recordBrokerServerIdentity,
   resolveServerDisplayLabel,
 } from './brokerServerIdentity';
@@ -64,25 +62,6 @@ describe('broker server identity', () => {
 
   it('ignores a config document published for another broker', () => {
     expect(recordBrokerServerIdentity({ broker_id: 'broker-b', server_name: 'Other Markets' })).toBe('');
-    expect(getKnownBrokerServerName()).toBe('');
-  });
-
-  it.each([
-    ['broker-a', 'https://broker.example/', 'Neutral Markets'],
-    ['Broker-A', 'https://broker.example', ''],
-    ['broker-a', 'https://broker.example/different-path', ''],
-  ])('reads the published display label only for %s at %s', (brokerId, serverUrl, expected) => {
-    recordBrokerServerIdentity({ broker_id: 'broker-a', server_name: 'Neutral Markets' });
-    expect(getKnownBrokerServerNameForOwner(brokerId, serverUrl)).toBe(expected);
-  });
-
-  it('discards a pending config response after a same-owner endpoint switch', () => {
-    setRuntime({ BACKEND_TARGET: 'desktop' });
-    localStorage.setItem('broker_id', 'broker-a');
-    localStorage.setItem('server_url', 'https://broker.example/old');
-    const scope = getCurrentBrokerServerIdentityScope();
-    localStorage.setItem('server_url', 'https://broker.example/new');
-    expect(recordBrokerServerIdentity({ server_name: 'Old Markets' }, [], scope)).toBe('');
     expect(getKnownBrokerServerName()).toBe('');
   });
 

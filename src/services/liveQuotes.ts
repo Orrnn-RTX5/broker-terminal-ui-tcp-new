@@ -10,6 +10,10 @@
 // clock can never switch live P/L off. A backend position write that carries new price/profit
 // data calls invalidateLiveQuote(symbol), so that snapshot wins over the older quote until the
 // next tick for the symbol arrives.
+//
+// Clock: a flush reads the clock once and subscribers see that time through getLiveQuoteFrameTime()
+// while the flush is dispatched; any other reader gets a fresh reading, so a time from an earlier
+// flush is never reused.
 import {
   onCommittedBrokerAccountSessionScopeChange,
   onSessionChange,
@@ -29,8 +33,11 @@ const subs = new Set<() => void>();
 export const LIVE_QUOTES_WATCHDOG_MS = 100;
 let version = 0;
 let quoteSeq = 0;
+// Time of the notification being dispatched; undefined outside a flush.
+let dispatchTime: number | undefined;
 let scheduled = false;
-let scheduledAt = 0;
+let scheduledFrame = 0;
+let lastDispatchTime = -Infinity;
 let rafId: number | null = null;
 let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -52,54 +59,73 @@ const cancelRaf = (): void => {
 
 const cancelPending = (): void => {
   cancelRaf();
+  lastDispatchTime = -Infinity;
   if (watchdogTimer !== null) {
     clearTimeout(watchdogTimer);
     watchdogTimer = null;
   }
 };
 
-const emitNotify = (): void => {
-  version += 1;
-  subs.forEach((fn) => {
-    try {
-      fn();
-    } catch {
-      // Isolate subscriber errors so the remaining live panels stay updated.
-    }
-  });
+// Shared by every flush so notifying subscribers allocates no closure.
+const callSubscriber = (fn: () => void): void => {
+  try {
+    fn();
+  } catch {
+    // Isolate subscriber errors so the remaining live panels stay updated.
+  }
 };
 
-const fire = (): void => {
+const emitNotify = (time?: number): void => {
+  version += 1;
+  const outer = dispatchTime;
+  dispatchTime = time;
+  subs.forEach(callSubscriber);
+  dispatchTime = outer;
+};
+
+// Same clock as the quote timestamps producers stamp (performance.timeOrigin + performance.now()).
+// timeOrigin is read at each call rather than cached at load, so a page-clock change is seen.
+const wallTime = (): number => performance.timeOrigin + performance.now();
+
+const fire = (time: number): void => {
   if (!scheduled) return;
   scheduled = false;
-  // A still-pending rAF is cancelled; an armed watchdog expires harmlessly (scheduled === false).
   cancelRaf();
-  emitNotify();
+  lastDispatchTime = time;
+  emitNotify(time);
 };
 
-const armWatchdog = (delayMs: number): void => {
-  if (watchdogTimer !== null) return;
-  watchdogTimer = setTimeout(onWatchdog, delayMs);
-};
+function onAnimationFrame(): void {
+  if (!scheduled) return;
+  // This frame callback has run, so there is nothing left to cancel.
+  rafId = null;
+  fire(wallTime());
+}
 
 function onWatchdog(): void {
   watchdogTimer = null;
   if (!scheduled) return;
-  const elapsed = Date.now() - scheduledAt;
-  if (elapsed >= LIVE_QUOTES_WATCHDOG_MS) {
-    fire();
-    return;
+  const time = wallTime();
+  const remaining = lastDispatchTime + LIVE_QUOTES_WATCHDOG_MS - time;
+  if (remaining > 0) {
+    // A newer frame was queued after the last dispatch. Its fallback can run
+    // slightly before its own 100 ms mark, but never later because of reuse.
+    watchdogTimer = setTimeout(onWatchdog, Math.ceil(remaining));
+  } else {
+    fire(time);
   }
-  armWatchdog(Math.max(1, LIVE_QUOTES_WATCHDOG_MS - elapsed));
 }
 
 const scheduleFlush = (): void => {
   if (scheduled) return;
   scheduled = true;
-  scheduledAt = Date.now();
-  if (typeof requestAnimationFrame === 'function') rafId = requestAnimationFrame(fire);
-  // Hidden/throttled tabs pause requestAnimationFrame: a single lazy timer still flushes.
-  armWatchdog(LIVE_QUOTES_WATCHDOG_MS);
+  const frame = ++scheduledFrame;
+  // Keep one watchdog across animation frames to avoid rearming on each quote flush.
+  if (watchdogTimer === null) watchdogTimer = setTimeout(onWatchdog, LIVE_QUOTES_WATCHDOG_MS);
+  if (typeof requestAnimationFrame === 'function') {
+    const id = requestAnimationFrame(onAnimationFrame);
+    if (scheduled && frame === scheduledFrame) rafId = id;
+  }
 };
 
 /** O(1): store the latest quote and schedule one coalesced subscriber notification. */
@@ -111,7 +137,7 @@ export const setLiveQuote = (q: {
 }): void => {
   const sym = normalizeSymbol(q.symbol);
   if (!sym) return;
-  bindSessionHooks();
+  if (!sessionHooksBound) bindSessionHooks();
   quotes.set(sym, {
     symbol: sym,
     bid: q.bid,
@@ -119,8 +145,11 @@ export const setLiveQuote = (q: {
     timestamp: q.timestamp ?? 0,
     seq: ++quoteSeq,
   });
-  scheduleFlush();
+  if (!scheduled) scheduleFlush();
 };
+
+/** Read a symbol already normalized by a position aggregate. */
+export const getLiveQuoteForNormalizedSymbol = (symbol: string): LiveQuote | undefined => quotes.get(symbol);
 
 export const getLiveQuote = (symbol: string): LiveQuote | undefined => {
   if (!symbol) return undefined;
@@ -134,7 +163,15 @@ export const invalidateLiveQuote = (symbol: string): void => {
   if (sym) quotes.delete(sym);
 };
 
+export const getLiveQuoteSequence = (): number => quoteSeq;
+
 export const getLiveQuotesVersion = (): number => version;
+
+/**
+ * Time of the flush being dispatched, else a fresh clock reading. A subscriber reading during a
+ * flush gets the flush time without a clock read; any other reader gets the current time.
+ */
+export const getLiveQuoteFrameTime = (): number => dispatchTime ?? wallTime();
 
 export const getLiveQuotesCount = (): number => quotes.size;
 

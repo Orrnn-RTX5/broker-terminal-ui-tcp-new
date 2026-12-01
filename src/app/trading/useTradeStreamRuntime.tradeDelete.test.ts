@@ -52,7 +52,7 @@ describe('useTradeStreamRuntime trade delete handling and history purge coalesci
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.clear();
-    commitBrokerAccountSessionScope({ brokerId: 'test-broker', login: LOGIN });
+    commitBrokerAccountSessionScope({ authenticated: false, brokerId: 'test-broker' });
     useAppStore.getState().reset();
     useNotificationStore.setState({ notifications: [] });
     useAppStore.setState({ accountId: String(LOGIN), isAuthenticated: true });

@@ -1,9 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useAppStore, type Account, type Position } from '../../store/useAppStore';
 
-const accountSignature = (account: Account | null | undefined): string => (
-  account ? JSON.stringify(account) : ''
-);
+import { sameAccountDisplay } from '../../components/BottomDock.trade';
 
 const positionsSignature = (positions: readonly Position[]): string => positions
   .map(position => [
@@ -23,6 +21,18 @@ const positionsSignature = (positions: readonly Position[]): string => positions
   ].join('-'))
   .join('|');
 
+let observedAccount: Account | null = null;
+let selectedAccount: Account | null = null;
+
+function getDockAccount(): Account | null {
+  const account = useAppStore.getState().account;
+  if (account !== observedAccount) {
+    observedAccount = account;
+    if (!sameAccountDisplay(selectedAccount, account)) selectedAccount = account;
+  }
+  return selectedAccount;
+}
+
 /**
  * Isolates the lightweight account/position subscription used by retained
  * dock tabs. Keeping this bridge below DockWorkspace prevents live trade
@@ -32,13 +42,10 @@ export const useBottomDockStoreBridge = (): {
   account: Account | null;
   positions: Position[];
 } => {
-  const [account, setAccount] = useState<Account | null>(
-    () => useAppStore.getState().account ?? null,
-  );
+  const account = useSyncExternalStore(useAppStore.subscribe, getDockAccount, getDockAccount);
   const [positions, setPositions] = useState<Position[]>(
     () => useAppStore.getState().positions,
   );
-  const cachedAccountSignature = useRef('');
   const cachedPositionsSignature = useRef('');
 
   useEffect(() => {
@@ -47,12 +54,7 @@ export const useBottomDockStoreBridge = (): {
 
     const flush = () => {
       const state = useAppStore.getState();
-      const nextAccountSignature = accountSignature(state.account);
       const nextPositionsSignature = positionsSignature(state.positions ?? []);
-      if (nextAccountSignature !== cachedAccountSignature.current) {
-        cachedAccountSignature.current = nextAccountSignature;
-        setAccount(state.account ?? null);
-      }
       if (nextPositionsSignature !== cachedPositionsSignature.current) {
         cachedPositionsSignature.current = nextPositionsSignature;
         setPositions(state.positions);
@@ -60,7 +62,7 @@ export const useBottomDockStoreBridge = (): {
     };
 
     const unsubscribe = useAppStore.subscribe((state, previous) => {
-      if (state.account === previous.account && state.positions === previous.positions) return;
+      if (state.positions === previous.positions) return;
       const now = Date.now();
       const remaining = 50 - (now - lastFired);
       if (remaining <= 0) {

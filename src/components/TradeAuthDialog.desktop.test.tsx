@@ -5,7 +5,6 @@ import { TradeAuthDialog } from './TradeAuthDialog';
 
 const mocks = vi.hoisted(() => ({
   login: vi.fn(),
-  post: vi.fn(),
   persist: vi.fn(),
   loadDirectory: vi.fn(),
   webPolicy: vi.fn(),
@@ -28,7 +27,6 @@ vi.mock('../api/demoRegistration', async (importOriginal) => ({
   loadDemoRegistrationModes: vi.fn().mockResolvedValue({ hedging: null, netting: false }),
 }));
 vi.mock('../api/client', () => ({
-  apiClient: { post: mocks.post },
   setToken: mocks.setToken,
   setRefreshToken: vi.fn(),
   removeToken: vi.fn(),
@@ -39,15 +37,12 @@ vi.mock('../services/savedLogins', async (importOriginal) => ({
   supportsSavedLogins: () => mocks.savedLoginsOn,
   saveLogin: mocks.saveLogin,
 }));
-vi.mock('../services/brokerSession', () => ({
-  getCommittedBrokerAccountSessionScope: () => ({ authenticated: false }),
-  persistBrokerSessionDiscovery: mocks.persist,
-}));
-vi.mock('../services/brokerDirectory', () => ({ subscribeBrokerDirectoryCaptionMetadata: () => () => undefined, loadAppBrokerDirectory: mocks.loadDirectory }));
-vi.mock('../services/brokerPresentation', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../services/brokerPresentation')>(),
+vi.mock('../services/brokerSession', () => ({ persistBrokerSessionDiscovery: mocks.persist }));
+vi.mock('../services/brokerDirectory', () => ({ loadAppBrokerDirectory: mocks.loadDirectory }));
+vi.mock('../services/brokerPresentation', () => ({
   applyBrokerChrome: vi.fn(),
   loadBrokerPresentation: vi.fn().mockResolvedValue(null),
+  mergeBrokerPresentation: (broker: unknown) => broker,
 }));
 vi.mock('../store/useAppStore', () => ({
   useAppStore: {
@@ -83,7 +78,7 @@ vi.mock('./WelcomeTerminal', () => ({
 
 const brokers = [
   { broker_id: 'achiever', broker_name: 'Achiever Financials', server_url: 'https://achiever.test' },
-  { broker_id: 'nexa-routing', broker_name: 'Nexa', server_url: 'https://nexa.test' },
+  { broker_id: 'Nexa', broker_name: 'Nexa', server_url: 'https://nexa.test' },
 ];
 const intent = { source: 'quick-trade', side: 'BUY', symbol: 'BTCUSD', volume: 0.1 } as const;
 const fetchMock = vi.fn();
@@ -93,7 +88,7 @@ describe('desktop trading authentication', () => {
     vi.clearAllMocks();
     localStorage.clear();
     sessionStorage.clear();
-    localStorage.setItem('broker_id', 'nexa-routing');
+    localStorage.setItem('broker_id', 'Nexa');
     mocks.webPolicy.mockReturnValue({
       status: 'error', brokerId: '', displayName: '', locked: true, local: false,
       error: 'The active broker session does not match this terminal deployment URL.',
@@ -112,7 +107,7 @@ describe('desktop trading authentication', () => {
   it('opens the server-selecting desktop login without evaluating the web deployment policy', async () => {
     render(<TradeAuthDialog isOpen initialMode="login" intent={null} onClose={vi.fn()} onAuthenticated={vi.fn()} />);
 
-    expect(await screen.findByRole('dialog', { name: 'Sign in to Nexa' })).toBeVisible();
+    expect(screen.getByRole('dialog', { name: 'Log in to trade' })).toBeVisible();
     expect(screen.queryByText('Account required to trade')).not.toBeInTheDocument();
     expect(screen.queryByText(/terminal deployment URL/)).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('button', { name: 'Log in' })).toBeEnabled());
@@ -120,17 +115,17 @@ describe('desktop trading authentication', () => {
     expect(screen.queryByRole('button', { name: 'Server' })).not.toBeInTheDocument();
     const server = screen.getByRole('combobox', { name: /Server/i });
     expect(server).toBeEnabled();
-    expect(server).toHaveValue('nexa-routing');
+    expect(server).toHaveValue('Nexa');
     expect(screen.getByRole('option', { name: 'Achiever Financials' })).toBeEnabled();
     expect(screen.getByRole('option', { name: 'Nexa' })).toBeEnabled();
     expect(mocks.webPolicy).not.toHaveBeenCalled();
     expect(mocks.loadDirectory).toHaveBeenCalledWith({ forceRefresh: true, desktop: true });
   });
 
-  it('hides the broker IP/port and trade notice in desktop sign-in', async () => {
+  it('hides the broker IP/port and trade notice in desktop Log in to trade', async () => {
     mocks.loadDirectory.mockResolvedValue([
       {
-        broker_id: 'orrnn-routing',
+        broker_id: 'orrnn',
         broker_name: 'Orrnn',
         server_url: 'http://127.0.0.1:18504',
         tcp_addr: '51.195.188.172:4443',
@@ -139,7 +134,7 @@ describe('desktop trading authentication', () => {
     ]);
     render(<TradeAuthDialog isOpen initialMode="login" intent={intent} onClose={vi.fn()} onAuthenticated={vi.fn()} />);
 
-    const dialog = await screen.findByRole('dialog', { name: 'Sign in to Orrnn' });
+    const dialog = screen.getByRole('dialog', { name: 'Log in to trade' });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Log in' })).toBeEnabled());
     expect(screen.getByRole('option', { name: 'Orrnn' })).toBeInTheDocument();
     expect(dialog.textContent).not.toContain('51.195.188.172');
@@ -152,13 +147,13 @@ describe('desktop trading authentication', () => {
     render(<TradeAuthDialog isOpen initialMode="login" intent={intent} onClose={vi.fn()} onAuthenticated={vi.fn()} />);
 
     const server = screen.getByRole('combobox', { name: /Server/i });
-    await waitFor(() => expect(server).toHaveValue('nexa-routing'));
+    await waitFor(() => expect(server).toHaveValue('Nexa'));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Log in' })).toBeEnabled());
 
     // Emit an initial heartbeat matching Nexa, then switch to Achiever Financials.
     act(() => {
       window.dispatchEvent(new CustomEvent('rtx5-tcp-status', {
-        detail: { connected: true, broker_id: 'nexa-routing', target_tcp: '10.0.0.2:4443' },
+        detail: { connected: true, broker_id: 'Nexa', target_tcp: '10.0.0.2:4443' },
       }));
     });
 
@@ -170,7 +165,7 @@ describe('desktop trading authentication', () => {
     // A stale heartbeat from the previous broker must not revert or lock the dropdown.
     act(() => {
       window.dispatchEvent(new CustomEvent('rtx5-tcp-status', {
-        detail: { connected: true, broker_id: 'nexa-routing', target_tcp: '10.0.0.2:4443' },
+        detail: { connected: true, broker_id: 'Nexa', target_tcp: '10.0.0.2:4443' },
       }));
     });
 
@@ -201,7 +196,7 @@ describe('desktop trading authentication', () => {
     );
     expect(mocks.persist).toHaveBeenLastCalledWith(expect.objectContaining({
       broker_id: 'achiever', server_url: 'https://achiever.test', access_token: 'desktop-test-token',
-    }), { notifySessionChange: false, notifyAuthTokenUpdate: false, captionBrokerName: 'Achiever Financials' });
+    }), { notifySessionChange: false, notifyAuthTokenUpdate: false });
     expect(mocks.setAuthenticated).toHaveBeenCalledExactlyOnceWith(
       true, '200001', 'desktop-test-token', undefined, undefined,
       expect.objectContaining({ login: 200001, server: 'Achiever Financials', isLive: true }),
@@ -243,7 +238,7 @@ describe('desktop demo account from the trade login', () => {
   // address and reaches one of them over the TCP link.
   const tcpBrokers = [
     { broker_id: 'achiever', broker_name: 'Achiever Financials', server_url: 'http://127.0.0.1:18504', tcp_addr: '10.0.0.1:4443' },
-    { broker_id: 'nexa-routing', broker_name: 'Nexa', server_url: 'http://127.0.0.1:18504', tcp_addr: '10.0.0.2:4443', ws_url: 'ws://127.0.0.1:18504/ws/v2' },
+    { broker_id: 'Nexa', broker_name: 'Nexa', server_url: 'http://127.0.0.1:18504', tcp_addr: '10.0.0.2:4443', ws_url: 'ws://127.0.0.1:18504/ws/v2' },
   ];
   type TcpStatus = { connected?: boolean; broker_id?: string; target_tcp?: string };
   const tcpWindow = window as unknown as { __RTX5_TCP_STATUS__?: TcpStatus };
@@ -267,7 +262,7 @@ describe('desktop demo account from the trade login', () => {
     vi.clearAllMocks();
     localStorage.clear();
     sessionStorage.clear();
-    liveTcpStatus = { connected: true, broker_id: 'nexa-routing', target_tcp: '10.0.0.2:4443' };
+    liveTcpStatus = { connected: true, broker_id: 'Nexa', target_tcp: '10.0.0.2:4443' };
     tcpWindow.__RTX5_TCP_STATUS__ = { ...liveTcpStatus };
     mocks.loadDirectory.mockResolvedValue(tcpBrokers);
     vi.mocked(loadDemoRegistrationModes).mockResolvedValue({ hedging: true, netting: false });
@@ -291,7 +286,7 @@ describe('desktop demo account from the trade login', () => {
     const demo = screen.getByRole('button', { name: /create demo account/i });
     await waitFor(() => expect(demo).toBeEnabled());
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    await waitFor(() => expect(loadDemoRegistrationModes).toHaveBeenCalledWith('nexa-routing', expect.anything(), { brokerId: 'nexa-routing', serverUrl: 'http://127.0.0.1:18504' }));
+    await waitFor(() => expect(loadDemoRegistrationModes).toHaveBeenCalledWith('Nexa', expect.anything(), { brokerId: 'Nexa', serverUrl: 'http://127.0.0.1:18504' }));
     expect(mocks.webPolicy).not.toHaveBeenCalled();
 
     fireEvent.click(demo);
@@ -299,58 +294,10 @@ describe('desktop demo account from the trade login', () => {
     expect(screen.getByText('Nexa')).toBeVisible();
   });
 
-  it.each([
-    ['nexa-routing', 'Demo sign-in rejected by nexa-routing.'],
-    ['unlisted-routing', "Broker 'unlisted-routing' not found"],
-  ])('hides desktop demo sign-in routing ID %s and keeps the created login in recovery instructions', async (handle, reason) => {
-    const { registerDesktopBrokerDemoAccount: register } =
-      await vi.importActual<typeof import('../api/demoRegistration')>('../api/demoRegistration');
-    const onAuthenticated = vi.fn();
-    vi.mocked(registerDesktopBrokerDemoAccount).mockImplementationOnce(register);
-    mocks.post.mockResolvedValueOnce({ login: 300125 });
-    mocks.login.mockRejectedValueOnce(new Error(reason));
-    render(<TradeAuthDialog isOpen intent={intent} onClose={vi.fn()} onAuthenticated={onAuthenticated} />);
-    await openDemoForm();
-    fireEvent.click(screen.getByRole('button', { name: /create and continue/i }));
-
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(
-      `Demo account 300125 was created, but logging in to it failed. Log in with account 300125 and the password you chose.`,
-    );
-    expect(alert).not.toHaveTextContent(handle);
-    expect(mocks.post).toHaveBeenCalledWith('/public/demo-account', expect.anything(), expect.anything());
-    expect(mocks.login).toHaveBeenCalledWith(
-      expect.objectContaining({ username: '300125', broker_id: 'nexa-routing' }),
-      expect.objectContaining({ persistSession: false }),
-    );
-    expect(onAuthenticated).not.toHaveBeenCalled();
-    expect(mocks.setAuthenticated).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [403, 'Demo account creation is disabled for this server.'],
-    [403, 'Demo registration on nexa-routing is paused; contact support.'],
-  ])('shows only the fixed demo signup message for denial %s (%s) and never the server text or routing ID', async (status, message) => {
-    const { registerDesktopBrokerDemoAccount: register } =
-      await vi.importActual<typeof import('../api/demoRegistration')>('../api/demoRegistration');
-    const onAuthenticated = vi.fn();
-    vi.mocked(registerDesktopBrokerDemoAccount).mockImplementationOnce(register);
-    mocks.post.mockRejectedValueOnce(Object.assign(new Error(message), { status }));
-    render(<TradeAuthDialog isOpen intent={intent} onClose={vi.fn()} onAuthenticated={onAuthenticated} />);
-    await openDemoForm();
-    fireEvent.click(screen.getByRole('button', { name: /create and continue/i }));
-
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('Unable to create the demo account. Please try again.');
-    expect(alert).not.toHaveTextContent('nexa-routing');
-    expect(onAuthenticated).not.toHaveBeenCalled();
-    expect(mocks.setAuthenticated).not.toHaveBeenCalled();
-  });
-
   it('creates the demo account at the connected broker and stores the session like the desktop login', async () => {
     const onAuthenticated = vi.fn();
     vi.mocked(registerDesktopBrokerDemoAccount).mockResolvedValue({
-      access_token: 'demo-token', account_login: 300001, broker_id: 'nexa-routing', name: 'Demo User',
+      access_token: 'demo-token', account_login: 300001, broker_id: 'Nexa', name: 'Demo User',
     });
     render(<TradeAuthDialog isOpen intent={intent} onClose={vi.fn()} onAuthenticated={onAuthenticated} />);
     await openDemoForm();
@@ -359,10 +306,10 @@ describe('desktop demo account from the trade login', () => {
     await waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith('300001'));
     expect(fetchMock).toHaveBeenCalledWith('/api/tcp-client/status', { cache: 'no-store' });
     expect(registerDesktopBrokerDemoAccount).toHaveBeenCalledExactlyOnceWith(
-      { name: 'Demo User', email: 'demo@example.com', password: 'Password1', phone: '+44 20 7946 0000' }, { brokerId: 'nexa-routing', serverUrl: 'http://127.0.0.1:18504', tcpAddr: '10.0.0.2:4443' }, expect.any(AbortSignal),
+      { name: 'Demo User', email: 'demo@example.com', password: 'Password1', phone: '+44 20 7946 0000' }, { brokerId: 'Nexa', serverUrl: 'http://127.0.0.1:18504', tcpAddr: '10.0.0.2:4443' }, expect.any(AbortSignal),
     );
     const routing = {
-      broker_id: 'nexa-routing', broker_name: 'Nexa', tcp_addr: '10.0.0.2:4443',
+      broker_id: 'Nexa', broker_name: 'Nexa', tcp_addr: '10.0.0.2:4443',
       display_server: 'Nexa (10.0.0.2:4443)', broker_server: 'Nexa (10.0.0.2:4443)',
       server_url: 'http://127.0.0.1:18504', backend_url: 'http://127.0.0.1:18504',
       market_api_url: 'http://127.0.0.1:18504', ws_url: 'ws://127.0.0.1:18504/ws/v2',
@@ -375,7 +322,7 @@ describe('desktop demo account from the trade login', () => {
     );
     expect(mocks.setToken).toHaveBeenCalledExactlyOnceWith('demo-token');
     expect(localStorage.getItem('rtx_broker_server')).toBe('Nexa (10.0.0.2:4443)');
-    expect(localStorage.getItem('rtx_last_authenticated_broker_id')).toBe('nexa-routing');
+    expect(localStorage.getItem('rtx_last_authenticated_broker_id')).toBe('Nexa');
     expect(localStorage.getItem('rtx_last_login')).toBe('300001');
     expect(mocks.setAuthenticated).toHaveBeenCalledExactlyOnceWith(
       true, '300001', 'demo-token', undefined, undefined,
@@ -386,24 +333,6 @@ describe('desktop demo account from the trade login', () => {
     expect(mocks.setAuthTokens).not.toHaveBeenCalled();
     expect(mocks.setActiveAccount).not.toHaveBeenCalled();
     expect(mocks.webPolicy).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { broker_name: tcpBrokers[1].broker_id },
-    { broker_name: 'cash-feed', feed_broker_id: 'cash-feed' },
-    { broker_name: 'cash-feed', feedBrokerId: 'cash-feed' },
-  ])('shows the placeholder when the connected broker name is an owned route ($broker_name)', async (branding) => {
-    mocks.loadDirectory.mockResolvedValue([
-      tcpBrokers[0],
-      { ...tcpBrokers[1], ...branding },
-    ]);
-    render(<TradeAuthDialog isOpen intent={intent} onClose={vi.fn()} onAuthenticated={vi.fn()} />);
-    const demo = screen.getByRole('button', { name: /create demo account/i });
-    await waitFor(() => expect(demo).toBeEnabled());
-    fireEvent.click(demo);
-    const dialog = screen.getByRole('dialog', { name: 'Create demo account' });
-    expect(dialog.querySelector('.rtx-auth-broker__value')).toHaveTextContent(/^Broker$/);
-    expect(dialog).not.toHaveTextContent(branding.broker_name);
   });
 
   it('creates nothing when the terminal has moved to another broker server', async () => {
@@ -422,7 +351,7 @@ describe('desktop demo account from the trade login', () => {
   });
 
   it.each([
-    ['is not connected', () => { liveTcpStatus = { connected: false, broker_id: 'nexa-routing' }; }],
+    ['is not connected', () => { liveTcpStatus = { connected: false, broker_id: 'Nexa' }; }],
     ['cannot report its connection', () => { fetchMock.mockRejectedValue(new Error('offline')); }],
   ])('creates nothing when the terminal %s', async (_label, breakLink) => {
     render(<TradeAuthDialog isOpen intent={intent} onClose={vi.fn()} onAuthenticated={vi.fn()} />);
@@ -439,7 +368,7 @@ describe('desktop demo account from the trade login', () => {
     const onAuthenticated = vi.fn();
     vi.mocked(registerDesktopBrokerDemoAccount).mockImplementation(async () => {
       liveTcpStatus = { connected: true, broker_id: 'achiever', target_tcp: '10.0.0.1:4443' };
-      return { access_token: 'demo-token', account_login: 300009, broker_id: 'nexa-routing' };
+      return { access_token: 'demo-token', account_login: 300009, broker_id: 'Nexa' };
     });
     render(<TradeAuthDialog isOpen intent={intent} onClose={vi.fn()} onAuthenticated={onAuthenticated} />);
     await openDemoForm();
@@ -459,7 +388,7 @@ describe('desktop demo account from the trade login', () => {
     mocks.savedLoginsOn = true;
     try {
       const onAuthenticated = vi.fn();
-      vi.mocked(registerDesktopBrokerDemoAccount).mockResolvedValue({ access_token: 'demo-token', account_login: 300010, broker_id: 'nexa-routing' });
+      vi.mocked(registerDesktopBrokerDemoAccount).mockResolvedValue({ access_token: 'demo-token', account_login: 300010, broker_id: 'Nexa' });
       render(<TradeAuthDialog isOpen intent={null} onClose={vi.fn()} onAuthenticated={onAuthenticated} />);
       await openDemoForm();
       fireEvent.click(screen.getByRole('button', { name: /create and continue/i }));
@@ -498,7 +427,7 @@ describe('desktop demo account from the trade login', () => {
   it('offers a netting demo account when the connected broker has one', async () => {
     vi.mocked(loadDemoRegistrationModes).mockResolvedValue({ hedging: true, netting: true });
     vi.mocked(registerDesktopBrokerDemoAccount).mockResolvedValue({
-      access_token: 'netting-token', account_login: 300003, broker_id: 'nexa-routing',
+      access_token: 'netting-token', account_login: 300003, broker_id: 'Nexa',
     });
     const onAuthenticated = vi.fn();
     render(<TradeAuthDialog isOpen intent={null} onClose={vi.fn()} onAuthenticated={onAuthenticated} />);
@@ -508,7 +437,7 @@ describe('desktop demo account from the trade login', () => {
 
     await waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith('300003'));
     expect(registerDesktopBrokerDemoAccount).toHaveBeenCalledExactlyOnceWith(
-      { name: 'Demo User', email: 'demo@example.com', password: 'Password1', phone: '+44 20 7946 0000', accountMode: 'netting' }, { brokerId: 'nexa-routing', serverUrl: 'http://127.0.0.1:18504', tcpAddr: '10.0.0.2:4443' }, expect.any(AbortSignal),
+      { name: 'Demo User', email: 'demo@example.com', password: 'Password1', phone: '+44 20 7946 0000', accountMode: 'netting' }, { brokerId: 'Nexa', serverUrl: 'http://127.0.0.1:18504', tcpAddr: '10.0.0.2:4443' }, expect.any(AbortSignal),
     );
   });
 
@@ -546,7 +475,7 @@ describe('desktop demo account from the trade login', () => {
 
     mocks.loadDirectory.mockResolvedValue(tcpBrokers);
     fireEvent.click(screen.getByRole('button', { name: /log in to real account/i }));
-    expect(await screen.findByRole('dialog', { name: /^(RTX5 Terminal 64-Bit|Sign in to )/ })).toBeVisible();
+    expect(await screen.findByRole('dialog', { name: 'Log in to trade' })).toBeVisible();
   });
 
   it('follows the terminal to the broker server it is switched to', async () => {

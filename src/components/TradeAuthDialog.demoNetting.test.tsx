@@ -20,7 +20,6 @@ import { apiClient } from '../api/client';
 import { UNKNOWN_MARGIN_MODE, useTerminalBrokerInfo } from '../hooks/useTerminalTitle';
 
 vi.mock('../services/brokerDirectory', () => ({
-  subscribeBrokerDirectoryCaptionMetadata: () => () => undefined,
   loadBrokerDirectory: vi.fn(),
   loadAppBrokerDirectory: vi.fn(),
   getCachedBrokerDirectory: vi.fn(),
@@ -209,27 +208,6 @@ describe('demo netting submit', () => {
     fillDemoForm();
     fireEvent.click(screen.getByRole('button', { name: /create and continue/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent(DEMO_NETTING_NOT_CONFIGURED_MESSAGE);
-    expect(onAuthenticated).not.toHaveBeenCalled();
-    expect(useAppStore.getState()).toMatchObject({ isAuthenticated: false, authToken: null });
-  });
-
-  it('shows only the fixed message when the web demo registration endpoint rejects with the lookup alias', async () => {
-    const alias = 'Fixture-TCP-Live';
-    (window as RuntimeWindow).__RTX_RUNTIME_CONFIG__!.BROKER_LOOKUP_ALIAS = alias;
-    const { registerRuntimeBrokerDemoAccount: register } =
-      await vi.importActual<typeof import('../api/demoRegistration')>('../api/demoRegistration');
-    vi.mocked(registerRuntimeBrokerDemoAccount).mockImplementationOnce(register);
-    const post = vi.spyOn(apiClient, 'post').mockRejectedValueOnce(new Error(`Demo registration rejected by ${alias}.`));
-    const onAuthenticated = vi.fn();
-    renderDemo(onAuthenticated);
-    await waitFor(() => expect(loadDemoRegistrationModes).toHaveBeenCalledWith(BROKER, expect.any(AbortSignal)));
-    fillDemoForm();
-    fireEvent.click(screen.getByRole('button', { name: /create and continue/i }));
-
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('Unable to create the demo account. Please try again.');
-    expect(alert).not.toHaveTextContent(alias);
-    expect(post).toHaveBeenCalledWith('/auth/register', expect.objectContaining({ broker_id: BROKER }), expect.anything());
     expect(onAuthenticated).not.toHaveBeenCalled();
     expect(useAppStore.getState()).toMatchObject({ isAuthenticated: false, authToken: null });
   });

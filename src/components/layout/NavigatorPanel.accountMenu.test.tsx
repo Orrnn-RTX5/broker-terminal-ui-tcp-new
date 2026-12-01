@@ -6,7 +6,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n, { i18nReady } from '../../i18n';
 import { NavigatorPanel } from './NavigatorPanel';
 import type { SavedAccount } from '../../store/useAppStore';
-import { commitBrokerAccountSessionScope } from '../../services/brokerSession';
 
 const mocks = vi.hoisted(() => ({
     accountId: '200003',
@@ -58,28 +57,11 @@ describe('Navigator account context menu', () => {
         await i18nReady;
         await i18n.changeLanguage('en');
         vi.clearAllMocks();
-        localStorage.clear();
         mocks.accountId = '200003';
         mocks.isAuthenticated = true;
         mocks.savedAccounts = [{ login: 200003, name: 'demo acc1', server: 'Orrnn', isLive: false }];
         mocks.removeSavedAccount.mockResolvedValue('removed');
         mocks.openWebTrader.mockResolvedValue({ status: 'opened', brokerName: 'Orrnn' });
-    });
-
-    it('shows Broker for an account whose restored server and broker name equal its routing id', () => {
-        const id = 'restored-private-routing';
-        localStorage.setItem('broker_id', id);
-        localStorage.setItem('broker_name', id);
-        mocks.savedAccounts = [{ login: 200003, name: 'demo acc1', server: id, brokerId: id, isLive: false }];
-        commitBrokerAccountSessionScope({ authenticated: true, accountId: '200003', brokerId: id });
-        const { container, unmount } = render(<NavigatorPanel />);
-        try {
-            expect(screen.getByText('Broker')).toBeInTheDocument();
-            expect(container).not.toHaveTextContent(id);
-        } finally {
-            unmount();
-            commitBrokerAccountSessionScope({ authenticated: false, brokerId: '', serverUrl: '' });
-        }
     });
 
     it('opens one account menu from the name/number row, with the reference action order', () => {
@@ -88,13 +70,11 @@ describe('Navigator account context menu', () => {
         expect(screen.getAllByRole('menu')).toHaveLength(1);
         expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual([
             'Open an AccountInsert', 'Login to Trade AccountEnter', 'Login to Web Trader',
-            'Change Password', 'DeleteDelete', 'Deposit',
+            'Login to the community', 'Change Password', 'DeleteDelete', 'Deposit',
             'Withdrawal', 'Add to Favorites',
         ]);
         expect(within(menu).getAllByRole('separator')).toHaveLength(4);
-        // The community link is hidden entirely (no disabled placeholder item in the menu).
-        expect(within(menu).queryByRole('menuitem', { name: 'Login to the community' })).toBeNull();
-        for (const name of ['Deposit', 'Withdrawal']) {
+        for (const name of ['Deposit', 'Withdrawal', 'Login to the community']) {
             expect(within(menu).getByRole('menuitem', { name })).toHaveAttribute('aria-disabled', 'true');
         }
     });
@@ -133,21 +113,6 @@ describe('Navigator account context menu', () => {
         await waitFor(() => expect(mocks.openWebTrader).toHaveBeenCalledOnce());
     });
 
-    it('uses the placeholder in Web Trader feedback when the result carries a routing alias', async () => {
-        mocks.openWebTrader.mockResolvedValue({ status: 'opened', brokerId: 'route-only', brokerName: 'route-only' });
-        const feedback = vi.fn();
-        window.addEventListener('rtx:order-feedback', feedback);
-        try {
-            render(<NavigatorPanel />);
-            fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'Login to Web Trader' }));
-            await waitFor(() => expect(feedback).toHaveBeenCalledWith(expect.objectContaining({
-                detail: { message: 'Opened Broker Web Trader.', type: 'success' },
-            })));
-        } finally {
-            window.removeEventListener('rtx:order-feedback', feedback);
-        }
-    });
-
     it('saves Favorites on the selected account and lets them be removed', () => {
         const { rerender } = render(<NavigatorPanel />);
         fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'Add to Favorites' }));
@@ -156,12 +121,12 @@ describe('Navigator account context menu', () => {
         rerender(<NavigatorPanel />);
         const favorites = screen.getByRole('region', { name: 'Favorites' });
         expect(within(favorites).getByLabelText('Favorite account')).toBeInTheDocument();
-        expect(within(favorites).getByText('200003: demo acc1 · Broker')).toBeInTheDocument();
+        expect(within(favorites).getByText('200003: demo acc1 · Orrnn')).toBeInTheDocument();
         fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'Remove from Favorites' }));
         expect(mocks.addSavedAccount).toHaveBeenLastCalledWith({ ...mocks.savedAccounts[0], isFavorite: false });
         mocks.savedAccounts = [{ ...mocks.savedAccounts[0], isFavorite: false }];
         rerender(<NavigatorPanel />);
-        expect(within(favorites).queryByText('200003: demo acc1 · Broker')).not.toBeInTheDocument();
+        expect(within(favorites).queryByText('200003: demo acc1 · Orrnn')).not.toBeInTheDocument();
         expect(within(favorites).getByText('No favorite accounts yet')).toBeInTheDocument();
     });
 
@@ -170,7 +135,7 @@ describe('Navigator account context menu', () => {
         mocks.savedAccounts = [{ ...mocks.savedAccounts[0], isFavorite: true }];
         render(<NavigatorPanel />);
         const favorites = screen.getByRole('region', { name: 'Favorites' });
-        fireEvent.click(within(favorites).getByText('200003: demo acc1 · Broker'));
+        fireEvent.click(within(favorites).getByText('200003: demo acc1 · Orrnn'));
         expect(await screen.findByRole('dialog', { name: 'Account login' })).toHaveTextContent('200003 Orrnn');
         expect(mocks.logout).not.toHaveBeenCalled();
     });
@@ -178,7 +143,7 @@ describe('Navigator account context menu', () => {
     it('removes a favorite through its own context menu', () => {
         mocks.savedAccounts = [{ ...mocks.savedAccounts[0], isFavorite: true }];
         render(<NavigatorPanel />);
-        fireEvent.contextMenu(within(screen.getByRole('region', { name: 'Favorites' })).getByText('200003: demo acc1 · Broker'));
+        fireEvent.contextMenu(within(screen.getByRole('region', { name: 'Favorites' })).getByText('200003: demo acc1 · Orrnn'));
         fireEvent.click(screen.getByRole('menuitem', { name: 'Remove from Favorites' }));
         expect(mocks.addSavedAccount).toHaveBeenCalledWith({ ...mocks.savedAccounts[0], isFavorite: false });
     });

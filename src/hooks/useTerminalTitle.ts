@@ -1,9 +1,5 @@
-import { BROKER_PLACEHOLDER_NAME, brokerCaptionDisplayName, cleanBrokerName, cleanResolvedBrokerName, getBrokerCaptionFeedIds, getBrokerCaptionRoutingIds, getConfiguredBrokerRoutingAlias, isBrokerName, NEUTRAL_TERMINAL_TITLE, resolveTerminalTitle } from '../services/brokerDisplayName';
-import { cleanVerifiedBrokerNameForEndpoint } from '../services/brokerNames';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { useBrokerRoutingHandleRevision } from './useBrokerRoutingHandleRevision';
-import { useBrokerStorageEpoch } from './useBrokerStorageEpoch';
-import { getSignInCaptionName, isConfiguredBrokerId } from '../services/brokerSignInCaption';
+import { brokerDisplayName, isBrokerName, NEUTRAL_TERMINAL_TITLE, resolveTerminalTitle } from '../services/brokerDisplayName';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { brokerV2Api } from '../api/trade';
 import { configApi } from '../services/api';
@@ -13,7 +9,7 @@ import { API_V2_BASE_URL, RTX5_API_URL, normalizeServerUrl } from '../config/api
 import { apiClient } from '../api/client';
 import { runAfterTerminalReady } from '../startup/runAfterTerminalReady';
 import { setBrokerServerTimeZoneFromConfig } from '../services/brokerServerClock';
-import { getCommittedBrokerAccountSessionScope, getPublishedSignInBrokerCaption, onCommittedBrokerAccountSessionScopeChange, onSessionChange } from '../services/brokerSession';
+import { getCommittedBrokerAccountSessionScope, onSessionChange } from '../services/brokerSession';
 import {
     buildBrokerDirectoryLogoUrl,
     getConfiguredBrokerLogoUrl,
@@ -23,11 +19,10 @@ import {
 } from '../components/BrokerLogoImage';
 import { getRuntimeBrokerConfiguration, isDesktopBackendTarget } from '../config/backendTarget.js';
 import {
-    getCurrentBrokerServerIdentityScope,
     getKnownBrokerServerName,
-    normalizeBrokerIdentityEndpoint,
     recordBrokerServerIdentity,
     resolveServerDisplayLabel,
+    useKnownBrokerServerName,
 } from '../services/brokerServerIdentity';
 import {
     resolveDisplayAccountType,
@@ -39,37 +34,27 @@ import {
 export const WEB_TERMINAL_TITLE = NEUTRAL_TERMINAL_TITLE;
 export const DEFAULT_BROKER_SERVER = WEB_TERMINAL_TITLE;
 
-const getExplicitConfiguredBrokerName = (
-    knownRoutingIds: readonly unknown[] = [],
-    runtimeConfig?: ReturnType<typeof getRuntimeBrokerConfiguration>,
-): string => {
+const getExplicitConfiguredBrokerName = (): string => {
     try {
-        const config = runtimeConfig ?? getRuntimeBrokerConfiguration();
+        const config = getRuntimeBrokerConfiguration() as {
+            explicitBrokerName?: unknown; brokerId?: unknown;
+        } | null;
         const explicitFromConfig = typeof config?.explicitBrokerName === 'string'
             ? config.explicitBrokerName.trim()
             : '';
         const configBrokerId = typeof config?.brokerId === 'string' ? config.brokerId.trim() : '';
-        const configRoutingIds = getBrokerCaptionRoutingIds(configBrokerId, knownRoutingIds, config, config.apiHost);
         if (isDesktopBackendTarget() && typeof window !== 'undefined') {
-            const activeBrokerId = getStoredBrokerId(configBrokerId);
-            const { serverUrl } = getCurrentBrokerServerIdentityScope();
-            const matchesConfigEndpoint = [config.apiHost, config.apiHostExt].map(normalizeBrokerIdentityEndpoint).includes(serverUrl);
-            const matchesConfig = (!activeBrokerId || !configBrokerId || activeBrokerId === configBrokerId) && matchesConfigEndpoint;
-            const configuredName = matchesConfig ? cleanVerifiedBrokerNameForEndpoint(explicitFromConfig, configBrokerId, serverUrl, activeBrokerId, ...configRoutingIds) : '';
-            if (configuredName) return configuredName;
-            // The stored session broker name is a caption source only while signed in: logout keeps it in storage
-            // (saved logins and the remembered broker depend on it), so a logged-out caption must not show it.
-            // The sign-in caption is captured in memory at the sign-in commit, so a foreign tab's broker_name write cannot change it.
-            const sessionName = getCommittedBrokerAccountSessionScope().authenticated
-                ? cleanBrokerName(getSignInCaptionName(), ...getBrokerCaptionRoutingIds(activeBrokerId, knownRoutingIds, config))
-                : '';
+            const activeBrokerId = getStoredBrokerId();
+            if (explicitFromConfig && isBrokerName(explicitFromConfig) && (!activeBrokerId || !configBrokerId || activeBrokerId === configBrokerId)) {
+                return explicitFromConfig;
+            }
+            const sessionName = String(window.localStorage.getItem('broker_name') || '').trim();
             const knownServer = getKnownBrokerServerName();
-            if (sessionName && (!knownServer || sessionName.toLowerCase() !== knownServer.toLowerCase())) {
+            if (isBrokerName(sessionName) && (!knownServer || sessionName.toLowerCase() !== knownServer.toLowerCase())) {
                 return sessionName;
             }
-            if (!matchesConfig) return '';
         }
-        return cleanVerifiedBrokerNameForEndpoint(explicitFromConfig, configBrokerId, config.apiHost, ...configRoutingIds);
+        return explicitFromConfig && isBrokerName(explicitFromConfig) ? explicitFromConfig : '';
     } catch {
         return '';
     }
@@ -79,25 +64,20 @@ const getExplicitConfiguredBrokerName = (
  * White-label terminal title: broker display name from broker config when
  * configured, neutral fallback otherwise. Never a vendor default.
  */
-export const getWebTerminalTitle = (...knownRoutingIds: unknown[]): string => {
+export const getWebTerminalTitle = (): string => {
     try {
-        const config = getRuntimeBrokerConfiguration();
-        const explicit = getExplicitConfiguredBrokerName(knownRoutingIds, config);
+        const explicit = getExplicitConfiguredBrokerName();
         if (explicit) return explicit;
-        const storedBrokerId = getStoredBrokerId(config.brokerId);
-        if (isDesktopBackendTarget() && storedBrokerId && config?.brokerId && storedBrokerId !== config.brokerId) {
-            return NEUTRAL_TERMINAL_TITLE;
-        }
+        const config = getRuntimeBrokerConfiguration() as {
+            brokerName?: unknown; defaultMt5Server?: unknown; brokerId?: unknown;
+        } | null;
         // The build fallback DEFAULT_MT5_SERVER yields to the broker-published
-        // server name once the broker config is available. The routing id is never a title.
-        const fallback = resolveTerminalTitle({
-            brokerId: config?.brokerId,
+        // server name once the broker config is available.
+        return resolveServerDisplayLabel(resolveTerminalTitle({
             displayName: config?.brokerName,
             defaultMt5Server: config?.defaultMt5Server,
-        });
-        const routingIds = getBrokerCaptionRoutingIds(config?.brokerId, [storedBrokerId, ...knownRoutingIds], config);
-        return cleanResolvedBrokerName(fallback, ...routingIds)
-            || (cleanBrokerName(fallback, config?.brokerId, storedBrokerId) ? BROKER_PLACEHOLDER_NAME : NEUTRAL_TERMINAL_TITLE);
+            brokerId: config?.brokerId,
+        }));
     } catch {
         return NEUTRAL_TERMINAL_TITLE;
     }
@@ -117,11 +97,11 @@ const getStoredHeaderValue = (key: string): string => {
     return normalizeHeaderText(localStorage.getItem(key));
 };
 
-const getStoredBrokerId = (configuredBrokerId?: string): string => {
+const getStoredBrokerId = (): string => {
     const stored = getStoredHeaderValue('broker_id') || getStoredHeaderValue('rtx_broker_id');
     if (stored) return stored;
     try {
-        return String(configuredBrokerId ?? getRuntimeBrokerConfiguration().brokerId ?? '').trim();
+        return String(getRuntimeBrokerConfiguration().brokerId || '').trim();
     } catch {
         return '';
     }
@@ -185,8 +165,6 @@ export const getLogoUrl = (url?: string, baseCandidates: string[] = []) => {
 
 type BrokerTitleConfig = {
     name?: string;
-    broker_id?: string;
-    brokerId?: string;
     brokerName?: string;
     broker_name?: string;
     server_name?: string;
@@ -217,58 +195,48 @@ const pickExplicitBrokerName = (
     matchedServer?: BrokerServer,
     brokers: Broker[] = [],
     brokerId = '',
-    captionRoutingIds?: readonly unknown[],
-    captionEndpoint = '',
 ): string => {
     const safeBrokers = Array.isArray(brokers) ? brokers : [];
     const targetBrokerId = matchedServer?.broker_id || brokerId;
     const matchedBroker = targetBrokerId
         ? safeBrokers.find((broker) => String(broker?.broker_id) === String(targetBrokerId))
         : undefined;
-    const rawDirectoryName = matchedServer?.broker_name && (!targetBrokerId || String(matchedServer.broker_name) !== String(targetBrokerId))
+    const directoryName = matchedServer?.broker_name && (!targetBrokerId || String(matchedServer.broker_name) !== String(targetBrokerId))
         ? matchedServer.broker_name
         : matchedBroker?.name;
-    const runtime = getRuntimeBrokerConfiguration();
-    const feedIds = Object.values(getBrokerCaptionFeedIds(targetBrokerId, runtime, captionEndpoint));
-    const configNames = [config?.broker_name, config?.brokerName, config?.name];
-    if (!captionRoutingIds) {
-        return [rawDirectoryName, ...configNames, runtime.explicitBrokerName].map(normalizeHeaderText).find(isBrokerName) || '';
-    }
-    const publishedOwner = normalizeHeaderText(config?.broker_id || config?.brokerId);
-    const published = !publishedOwner || publishedOwner === brokerId
-        ? configNames.map(value => cleanVerifiedBrokerNameForEndpoint(value, brokerId, captionEndpoint, ...feedIds, ...captionRoutingIds)).find(Boolean)
-        : '';
-    return published
-        || cleanVerifiedBrokerNameForEndpoint(rawDirectoryName, targetBrokerId, captionEndpoint, ...feedIds, ...captionRoutingIds);
+    const candidates = [
+        directoryName,
+        config?.broker_name,
+        config?.brokerName,
+        config?.name,
+        getExplicitConfiguredBrokerName(),
+    ];
+    return candidates.map((value) => String(value ?? '').trim()).find(isBrokerName) || '';
 };
 
 const resolveBrokerDisplayName = (
     serverName: string,
-    signedIn: boolean,
     config: BrokerTitleConfig | null,
     matchedServer?: BrokerServer,
     brokers: Broker[] = [],
     brokerId = '',
-    captionRoutingIds: readonly unknown[] = [],
 ): string => {
+    const explicit = pickExplicitBrokerName(config, matchedServer, brokers, brokerId);
+    if (explicit) return explicit;
     const safeBrokers = Array.isArray(brokers) ? brokers : [];
     const targetBrokerId = matchedServer?.broker_id || brokerId;
     const matchedBroker = targetBrokerId
         ? safeBrokers.find((broker) => String(broker?.broker_id) === String(targetBrokerId))
         : undefined;
 
-    // Logged out, a name (directory, config or explicit) is shown only for the deployment's configured broker.
-    const trusted = signedIn || isConfiguredBrokerId(targetBrokerId);
-    const trustedConfig = trusted ? config : null;
-    const directoryName = !trusted ? '' : cleanBrokerName(matchedServer?.broker_name || matchedBroker?.name, targetBrokerId,
-        matchedServer?.feed_broker_id, matchedServer?.feedBrokerId,
-        matchedBroker?.feed_broker_id, matchedBroker?.feedBrokerId, ...captionRoutingIds);
-    return brokerCaptionDisplayName(
+    const directoryName = matchedServer?.broker_name || matchedBroker?.name;
+    return brokerDisplayName(
         serverName,
-        signedIn,
         directoryName,
-        ...[trustedConfig?.broker_name, trustedConfig?.brokerName, trustedConfig?.name, trustedConfig?.server_name]
-            .map(name => cleanBrokerName(name, targetBrokerId, ...captionRoutingIds)),
+        config?.broker_name,
+        config?.brokerName,
+        config?.name,
+        config?.server_name,
     );
 };
 
@@ -284,7 +252,7 @@ const BROKER_METADATA_POLL_INTERVAL_MS = 15_000;
 let brokerMetadataRefreshTick = 0;
 let lastBrokerMetadataRefreshAt = 0;
 let lastObservedTcpStatusIdentity = '';
-let brokerMetadataPollTimer: ReturnType<typeof setInterval> | null = null;
+let brokerMetadataPollTimer: number | null = null;
 const brokerMetadataRefreshListeners = new Set<() => void>();
 let brokerMetadataListenersBound = false;
 
@@ -474,16 +442,10 @@ export interface TerminalBrokerInfo {
     accountTypeLabel?: string;
     serverName: string;
     brokerName: string;
-    explicitBrokerName?: string;
-    captionBrokerId?: string;
-    captionEndpoint?: string;
-    captionRoutingIds?: readonly unknown[];
     marginMode: string;
     logoUrl: string;
     logoBaseCandidates: string[];
 }
-
-const NO_METADATA_CAPTION_ROUTING_IDS: readonly unknown[] = [];
 
 const resolveTerminalAccountType = (
     activeAccount: { accountType?: unknown; isLive?: unknown; name?: unknown; server?: unknown } | undefined,
@@ -521,9 +483,6 @@ const formatAccountTypeLabel = (accountType?: TradingAccountType): string => {
  *   it; the store's selectedSymbol is not kept in sync). Used only for the account-mode read.
  */
 export function useTerminalBrokerInfo(symbol = ''): TerminalBrokerInfo {
-    const routingHandleRevision = useBrokerRoutingHandleRevision();
-    // Storage-backed identity is read once per change of this epoch, never on every render.
-    const storageEpoch = useBrokerStorageEpoch();
     const [sessionRevision, setSessionRevision] = useState(0);
     useEffect(() => onSessionChange(reason => {
         if (reason !== 'token_rotation') setSessionRevision(value => value + 1);
@@ -539,59 +498,37 @@ export function useTerminalBrokerInfo(symbol = ''): TerminalBrokerInfo {
     const savedAccounts = Array.isArray(rawSavedAccounts) ? rawSavedAccounts : [];
     const activeAccount = savedAccounts.find(a => a && String(a.login) === String(accountId));
     const accountName = normalizeHeaderText(activeAccount?.name);
-    const committedScope = useSyncExternalStore(onCommittedBrokerAccountSessionScopeChange,
-        getCommittedBrokerAccountSessionScope, getCommittedBrokerAccountSessionScope);
-    // Signed in, the broker and endpoint are this tab's committed session scope, so another tab's storage write cannot move them.
-    const storedIdentity = useMemo(() => ({
-        server: typeof window !== 'undefined' ? localStorage.getItem('rtx_broker_server') : '',
-        brokerId: committedScope.authenticated && committedScope.brokerId ? committedScope.brokerId : getStoredBrokerId(),
-        endpoint: committedScope.authenticated ? committedScope.serverUrl : getCurrentBrokerServerIdentityScope().serverUrl,
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the epoch and the committed scope mark every change of the stored identity
-    }), [storageEpoch, committedScope, sessionRevision]);
-    const storedServer = storedIdentity.server;
+    const storedServer = typeof window !== 'undefined' ? localStorage.getItem('rtx_broker_server') : '';
     const serverName = storedServer || activeAccount?.server || DEFAULT_BROKER_SERVER;
-    // The caption and title path while signed out never uses the saved-account server (a previous session's broker).
-    // The saved accounts and the login form still use serverName.
-    const captionServerName = useAppStore((s) => s.isAuthenticated) ? serverName : (storedServer || DEFAULT_BROKER_SERVER);
-    const accountType = useMemo(
-        () => resolveTerminalAccountType(activeAccount, storeAccount, serverName, accountId),
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- the stored account type is read again when the epoch moves
-        [activeAccount, storeAccount, serverName, accountId, storageEpoch],
-    );
+    const accountType = resolveTerminalAccountType(activeAccount, storeAccount, serverName, accountId);
     const accountTypeLabel = formatAccountTypeLabel(accountType);
-    const brokerId = storedIdentity.brokerId;
-    const captionEndpoint = storedIdentity.endpoint;
-    const signInPublishedName = useMemo(() => getPublishedSignInBrokerCaption(committedScope, brokerId, captionEndpoint),
-        [committedScope, brokerId, captionEndpoint]);
-    const infoKey = `${brokerId}|${captionEndpoint}|${serverName}|${accountId}|${sessionRevision}`;
+    const brokerId = getStoredBrokerId();
+    const infoKey = `${brokerId}|${serverName}|${accountId}|${sessionRevision}`;
     const detailsFetchKey = `${infoKey}|r${metadataRefreshTick}`;
 
-    const isAuthenticated = useAppStore((s) => s.isAuthenticated);
     const [resolvedKey, setResolvedKey] = useState(infoKey);
-    const [brokerName, setBrokerName] = useState<string>(() => getExplicitConfiguredBrokerName() || brokerCaptionDisplayName(captionServerName, isAuthenticated));
-    const [hasExplicitBroker, setHasExplicitBroker] = useState(false);
+    const [brokerName, setBrokerName] = useState<string>(() => getExplicitConfiguredBrokerName() || brokerDisplayName(serverName));
+    const [hasExplicitBroker, setHasExplicitBroker] = useState<boolean>(() => Boolean(getExplicitConfiguredBrokerName()));
+    const isAuthenticated = useAppStore((s) => s.isAuthenticated);
     const modeSymbol = normalizeHeaderText(symbol);
     const modeKey = `${brokerId}|${serverName}|${accountId}|${isAuthenticated ? 'auth' : 'guest'}|${accountModeSessionEpoch}`;
     const [logoUrl, setLogoUrl] = useState<string>(() => getStoredLogoUrl());
     const [logoBaseCandidates, setLogoBaseCandidates] = useState<string[]>([]);
-    const [metadataCaptionRoutingIds, setMetadataCaptionRoutingIds] = useState(NO_METADATA_CAPTION_ROUTING_IDS);
 
     useEffect(() => {
         const initialExplicit = getExplicitConfiguredBrokerName();
         // eslint-disable-next-line react-hooks/set-state-in-effect -- resets resolved broker title and logo snapshot to immediate fallback when infoKey or serverName changes before async details reload
         setResolvedKey(infoKey);
-        setBrokerName(initialExplicit || brokerCaptionDisplayName(captionServerName, isAuthenticated));
-        setHasExplicitBroker(false);
+        setBrokerName(initialExplicit || brokerDisplayName(serverName));
+        setHasExplicitBroker(Boolean(initialExplicit));
         setLogoUrl(getStoredLogoUrl());
         setLogoBaseCandidates([]);
-        setMetadataCaptionRoutingIds(NO_METADATA_CAPTION_ROUTING_IDS);
-    }, [infoKey, serverName, captionServerName, isAuthenticated]);
+    }, [infoKey, serverName]);
 
     useEffect(() => {
         let active = true;
 
         const fetchDetails = async () => {
-            const identityScope = getCurrentBrokerServerIdentityScope();
             try {
                 const [config, rawServers, brokersData] = await fetchBrokerDetails(detailsFetchKey);
 
@@ -603,17 +540,11 @@ export function useTerminalBrokerInfo(symbol = ''): TerminalBrokerInfo {
                 if (config) setBrokerServerTimeZoneFromConfig(config);
                 // The broker-published server name (config server_name, else the
                 // current broker's /broker/servers entry) replaces the build fallback.
-                recordBrokerServerIdentity(config, servers, identityScope);
+                recordBrokerServerIdentity(config, servers);
 
                 // Find broker ID, broker name, and logo from server matching
                 const matchedServer = servers.find(server => brokerId && String(server?.broker_id) === brokerId)
                     || servers.find((server) => matchesBrokerServer(server, serverName));
-                const captionServer = servers.find(server => {
-                    if (normalizeHeaderText(server?.broker_id) !== brokerId) return false;
-                    const endpoints = [server?.server_url, server?.backend_url, server?.market_api_url]
-                        .map(normalizeBrokerIdentityEndpoint).filter(Boolean);
-                    return identityScope.serverUrl ? endpoints.includes(identityScope.serverUrl) : endpoints.length === 0;
-                });
                 const rawBrokersList = Array.isArray(brokersData)
                     ? brokersData
                     : brokersData?.brokers;
@@ -690,29 +621,17 @@ export function useTerminalBrokerInfo(symbol = ''): TerminalBrokerInfo {
                     }
                 }
 
-                const metadataBrokerId = brokerId || matchedServer?.broker_id;
-                const metadataCaptionIds = metadataBrokerId ? [
-                    captionServer?.feed_broker_id, captionServer?.feedBrokerId, captionServer?.lookup_alias,
-                    matchedBroker?.feed_broker_id, matchedBroker?.feedBrokerId,
-                ] : NO_METADATA_CAPTION_ROUTING_IDS;
-                const captionRoutingIds = getBrokerCaptionRoutingIds(metadataBrokerId, metadataCaptionIds, undefined, identityScope.serverUrl);
-                // Logged out, the public broker lists name only the deployment's configured broker.
-                const signedInNow = isAuthenticated || getCommittedBrokerAccountSessionScope().authenticated;
-                const explicitName = signedInNow || isConfiguredBrokerId(brokerId)
-                    ? pickExplicitBrokerName(config, captionServer, brokersList, brokerId, captionRoutingIds, identityScope.serverUrl)
-                    : '';
-                if (isDesktopBackendTarget() && typeof window !== 'undefined') {
+                const explicitName = pickExplicitBrokerName(config, matchedServer, brokersList, brokerId);
+                if (explicitName && isDesktopBackendTarget() && typeof window !== 'undefined') {
                     const currentStoredBrokerName = getStoredHeaderValue('broker_name');
                     const knownServerName = getKnownBrokerServerName();
                     if (!currentStoredBrokerName || (knownServerName && currentStoredBrokerName.toLowerCase() === knownServerName.toLowerCase())) {
-                        const storageName = pickExplicitBrokerName(config, matchedServer, brokersList, brokerId);
-                        if (storageName) window.localStorage.setItem('broker_name', storageName);
+                        window.localStorage.setItem('broker_name', explicitName);
                     }
                 }
                 setHasExplicitBroker(Boolean(explicitName));
-                setBrokerName(explicitName || resolveBrokerDisplayName(captionServerName, signedInNow, config, matchedServer, brokersList, brokerId, captionRoutingIds));
+                setBrokerName(explicitName || resolveBrokerDisplayName(serverName, config, matchedServer, brokersList, brokerId));
                 setLogoUrl(finalLogoUrl);
-                setMetadataCaptionRoutingIds(metadataCaptionIds);
                 setLogoBaseCandidates((prev) => (
                     prev.length === nextLogoBaseCandidates.length
                     && prev.every((item, idx) => item === nextLogoBaseCandidates[idx])
@@ -723,10 +642,9 @@ export function useTerminalBrokerInfo(symbol = ''): TerminalBrokerInfo {
                 console.error('[TerminalTitle] Error loading dynamic titlebar info:', err);
                 if (!active) return;
                 const fallbackExplicit = getExplicitConfiguredBrokerName();
-                setHasExplicitBroker(false);
-                setBrokerName(fallbackExplicit || brokerCaptionDisplayName(captionServerName, isAuthenticated));
+                setHasExplicitBroker(Boolean(fallbackExplicit));
+                setBrokerName(fallbackExplicit || brokerDisplayName(serverName));
                 setLogoUrl(getStoredLogoUrl());
-                setMetadataCaptionRoutingIds(NO_METADATA_CAPTION_ROUTING_IDS);
                 setLogoBaseCandidates((prev) => (prev.length === 0 ? prev : []));
             }
         };
@@ -736,7 +654,7 @@ export function useTerminalBrokerInfo(symbol = ''): TerminalBrokerInfo {
             active = false;
             cancelScheduledDetails();
         };
-    }, [detailsFetchKey, infoKey, serverName, captionServerName, brokerId, isAuthenticated]);
+    }, [detailsFetchKey, infoKey, serverName, brokerId]);
 
     // Account mode: read once per account/session; unknown until the signed
     // snapshot for this login answers. The read is per symbol and can fail for
@@ -755,66 +673,37 @@ export function useTerminalBrokerInfo(symbol = ''): TerminalBrokerInfo {
         });
     }, [modeKey, accountId, isAuthenticated, modeReadSymbol]);
 
-    // The broker-published server name is part of the storage epoch, so the build
-    // fallback is replaced without waiting for another session change.
+    // Re-render when the broker-published server name becomes known so the
+    // build fallback is replaced without waiting for another session change.
+    useKnownBrokerServerName();
     const currentDetails = resolvedKey === infoKey;
-    const metadataCaptionIds = currentDetails ? metadataCaptionRoutingIds : NO_METADATA_CAPTION_ROUTING_IDS;
-    const freshCaptionRoutingIds = useMemo(() => {
-        const runtimeConfig = getRuntimeBrokerConfiguration();
-        const { configured, stored, selected } = getBrokerCaptionFeedIds(brokerId, runtimeConfig, captionEndpoint);
-        const configuredAlias = getConfiguredBrokerRoutingAlias(runtimeConfig, brokerId, true, captionEndpoint);
-        return [brokerId, configured, stored, selected, configuredAlias, ...metadataCaptionIds];
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the storage reads inside are keyed by the epoch
-    }, [brokerId, captionEndpoint, metadataCaptionIds, storageEpoch, routingHandleRevision]);
-    // Same ids keep the same array, so an effect keyed on it does not run again when only the epoch moved.
-    const captionRoutingIdsKey = freshCaptionRoutingIds.join('\u0001');
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by content
-    const captionRoutingIds = useMemo(() => freshCaptionRoutingIds, [captionRoutingIdsKey]);
-    return useMemo(() => {
-        const runtimeConfig = getRuntimeBrokerConfiguration();
-        const publishedName = (currentDetails && hasExplicitBroker ? brokerName : '') || signInPublishedName;
-        const explicitDisplayBrokerName = cleanVerifiedBrokerNameForEndpoint(publishedName, brokerId, captionEndpoint,
-            ...captionRoutingIds, ...(runtimeConfig.lookupOnlyHandles ?? []))
-            || getExplicitConfiguredBrokerName(metadataCaptionIds, runtimeConfig);
-        const resolvedDisplayBrokerName = explicitDisplayBrokerName
-            || cleanResolvedBrokerName(currentDetails ? brokerName : brokerCaptionDisplayName(captionServerName, isAuthenticated), ...captionRoutingIds)
-            || BROKER_PLACEHOLDER_NAME;
-        return {
-            accountId, accountName, accountType, accountTypeLabel, serverName: resolveServerDisplayLabel(captionServerName), marginMode,
-            brokerName: resolvedDisplayBrokerName,
-            explicitBrokerName: explicitDisplayBrokerName,
-            captionBrokerId: brokerId,
-            captionEndpoint,
-            captionRoutingIds,
-            logoUrl: currentDetails ? logoUrl : getStoredLogoUrl(),
-            logoBaseCandidates: currentDetails ? logoBaseCandidates : [],
-        };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- storage reads inside are keyed by the epoch and the routing handle revision
-    }, [accountId, accountName, accountType, accountTypeLabel, serverName, captionServerName, isAuthenticated, marginMode, brokerId, captionEndpoint, currentDetails,
-        metadataCaptionIds, captionRoutingIds, hasExplicitBroker, brokerName, signInPublishedName, logoUrl, logoBaseCandidates,
-        storageEpoch, routingHandleRevision]);
+    const explicitFallback = getExplicitConfiguredBrokerName();
+    const resolvedDisplayBrokerName = currentDetails
+        ? (hasExplicitBroker ? brokerName : resolveServerDisplayLabel(brokerName))
+        : (explicitFallback || resolveServerDisplayLabel(brokerDisplayName(serverName)));
+    return {
+        accountId, accountName, accountType, accountTypeLabel, serverName: resolveServerDisplayLabel(serverName), marginMode,
+        brokerName: resolvedDisplayBrokerName,
+        logoUrl: currentDetails ? logoUrl : getStoredLogoUrl(),
+        logoBaseCandidates: currentDetails ? logoBaseCandidates : [],
+    };
 }
 
 export function formatTerminalTitle(
-    info: Pick<TerminalBrokerInfo, 'accountId' | 'brokerName' | 'marginMode' | 'explicitBrokerName'>,
+    info: Pick<TerminalBrokerInfo, 'accountId' | 'brokerName' | 'marginMode'>,
     symbol: string,
     timeframe: string,
     marketStatus?: NormalizedMarketStatus & { loading?: boolean },
-    knownRoutingIds: readonly unknown[] = [],
 ): string {
     const marketStatusSuffix = marketStatus?.isTradeBlocked && !marketStatus.loading && marketStatus.status !== 'unknown'
         ? ` - ${marketStatus.label}`
         : '';
-    const webTitle = getWebTerminalTitle(...knownRoutingIds);
+    const webTitle = getWebTerminalTitle();
     const knownServer = getKnownBrokerServerName();
-    const brokerId = getStoredBrokerId() || getRuntimeBrokerConfiguration().brokerId;
-    const displayBrokerName = info.explicitBrokerName === info.brokerName
-        ? info.explicitBrokerName
-        : cleanBrokerName(info.brokerName, ...getBrokerCaptionRoutingIds(brokerId, knownRoutingIds));
     const primaryLabel = (
         knownServer
         && isSameTerminalLabel(webTitle, knownServer)
-        && displayBrokerName
+        && isBrokerName(info.brokerName)
         && !isSameTerminalLabel(info.brokerName, knownServer)
     )
         ? info.brokerName
@@ -822,9 +711,7 @@ export function formatTerminalTitle(
     // Broker display name from discovery/runtime-config, shown once: when it
     // equals the title prefix the broker segment adds nothing, so it is dropped
     // (the server label then appears only once via the remaining segment).
-    const brokerName = displayBrokerName
-        || (brokerId ? BROKER_PLACEHOLDER_NAME : '');
-    const brokerSegment = isSameTerminalLabel(brokerName, primaryLabel) ? '' : brokerName;
+    const brokerSegment = isSameTerminalLabel(info.brokerName, primaryLabel) ? '' : info.brokerName;
     const title = `${primaryLabel} - ${info.accountId}`
         + (brokerSegment ? ` - ${brokerSegment}` : '')
         + ` - ${info.marginMode} - ${symbol},${timeframe.toUpperCase()}${marketStatusSuffix}`;

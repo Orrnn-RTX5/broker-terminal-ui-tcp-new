@@ -21,7 +21,6 @@ vi.mock('../../api/trade', () => ({
 }));
 vi.mock('../../services/api', () => ({ api: { auth: { logout: vi.fn() } } }));
 vi.mock('../../services/brokerDirectory', () => ({
-  subscribeBrokerDirectoryCaptionMetadata: () => () => undefined,
   getCachedBrokerDirectory: () => null,
   loadAppBrokerDirectory: vi.fn().mockResolvedValue([]),
 }));

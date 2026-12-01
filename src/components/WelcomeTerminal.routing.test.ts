@@ -1,8 +1,4 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { brokerDisplayName } from '../services/brokerDisplayName';
-import { extractBrokerDiscoveryList, filterBrokerDirectory } from '../services/brokerDiscovery';
-import { commitBrokerAccountSessionScope } from '../services/brokerSession';
-import { getSavedAccountServerIdentities, isSavedAccountInBrokerSession } from '../services/savedAccountScope';
 import {
   findBrokerForRuntimeDomain,
   findBrokerForWebRuntime,
@@ -32,50 +28,6 @@ describe('WelcomeTerminal broker runtime selection', () => {
     delete runtimeWindow.RUNTIME_CONFIG;
     delete runtimeWindow.__RTX_RUNTIME_CONFIG__;
     localStorage.clear();
-  });
-
-  it('keeps unnamed host aliases searchable and owned by the same session while masking their caption', () => {
-    const alias = 'Legacy Trading-Live';
-    const brokerId = 'desk';
-    const endpoint = 'https://desk.example.test';
-    runtimeWindow.__RTX_RUNTIME_CONFIG__ = {
-      BACKEND_TARGET: 'web', BROKER_ID: brokerId,
-      BROKER_NAME: alias, DEFAULT_MT5_SERVER: alias, BROKER_LOOKUP_ALIAS: alias,
-      API_HOST: endpoint, WS_HOST: 'wss://desk.example.test',
-    };
-    const rows = extractBrokerDiscoveryList({ brokers: [{
-      broker_id: brokerId, broker_name: alias, name: alias, server: alias, lookup_alias: alias,
-      server_url: endpoint, tcp_addr: 'desk.example.test:4443', display_server: 'Broker',
-    }] });
-
-    expect(filterBrokerDirectory(rows, alias, null)).toEqual(rows);
-    expect(filterBrokerDirectory(rows, brokerId, null)).toEqual(rows);
-    expect(filterBrokerDirectory(rows, 'RTX5', null)).toEqual([]);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].server).toBe(alias);
-    expect(buildConfiguredRuntimeBroker()?.server).toBe(alias);
-    expect(brokerDisplayName(endpoint, rows[0].broker_name)).toBe('Broker');
-
-    const other = broker({ broker_id: 'other-desk', server_url: 'https://other.example.test' });
-    const restored = broker({ ...rows[0] });
-    runtimeWindow.__RTX_RUNTIME_CONFIG__.BROKER_ID = other.broker_id;
-    expect(pickDiscoveryBroker([other, restored], {
-      isDesktopBrokerSelection: true, savedBrokerId: alias, lastAuthenticatedBrokerId: alias,
-    })).toBe(restored);
-    runtimeWindow.__RTX_RUNTIME_CONFIG__.BROKER_ID = brokerId;
-
-    const scope = commitBrokerAccountSessionScope({ authenticated: true, accountId: '4242', brokerId, serverUrl: endpoint });
-    try {
-      const identities = getSavedAccountServerIdentities();
-      const bookmark = { login: 4242, name: 'Trader', server: alias };
-      expect(isSavedAccountInBrokerSession(bookmark, scope, identities)).toBe(true);
-      expect(isSavedAccountInBrokerSession({ ...bookmark, server: 'RTX5' }, scope, identities)).toBe(false);
-      expect(isSavedAccountInBrokerSession({ ...bookmark, server: 'Broker' }, scope, identities)).toBe(false);
-      expect(isSavedAccountInBrokerSession({ ...bookmark, server: 'Broker', brokerId, serverUrl: endpoint }, scope, identities)).toBe(true);
-      expect(isSavedAccountInBrokerSession({ ...bookmark, brokerId, serverUrl: 'https://other.example.test' }, scope, identities)).toBe(false);
-    } finally {
-      commitBrokerAccountSessionScope({ authenticated: false, accountId: null, brokerId: '', serverUrl: '' });
-    }
   });
 
   it('matches Achiever from custom webterminal domain identity fields', () => {

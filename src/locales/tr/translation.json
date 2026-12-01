@@ -15,6 +15,7 @@
       "openAccount": "Hesap Aç",
       "loginTrade": "İşlem Hesabına Giriş",
       "loginWeb": "Web Trader'a Giriş",
+      "loginMql5": "Topluluğa giriş",
       "exit": "Çıkış"
     },
     "view": {

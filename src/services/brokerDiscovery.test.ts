@@ -5,22 +5,9 @@ import {
   firstSelectableBroker,
   isBrokerSuspended,
   getDirectoryBrokerServerUrl,
-  getBrokerDirectorySignature,
   isDirectoryBrokerSelectable,
   type BrokerDiscoveryItem,
 } from './brokerDiscovery';
-
-describe('getBrokerDirectorySignature', () => {
-  it.each(['lookup_alias', 'feed_broker_id', 'feedBrokerId'])(
-    'detects newly published caption metadata in %s without changing the login address',
-    field => {
-      const row = { broker_id: 'desk', broker_name: 'Desk Live', server_url: 'https://desk.example.test' };
-      const hydrated = { ...row, [field]: 'Desk Live' };
-      expect(getBrokerDirectorySignature([hydrated])).not.toBe(getBrokerDirectorySignature([row]));
-      expect(getDirectoryBrokerServerUrl(hydrated)).toBe(getDirectoryBrokerServerUrl(row));
-    },
-  );
-});
 
 describe('extractBrokerDiscoveryList', () => {
   it('accepts a raw broker array', () => {
@@ -140,14 +127,6 @@ describe('filterBrokerDirectory', () => {
 
   it('returns nothing when no broker matches the typed query', () => {
     expect(filterBrokerDirectory(directory, 'zzz', selected)).toEqual([]);
-  });
-
-  it.each(['Fixture-Live', 'Fixture-TCP-Live'])('keeps the unselected %s alias-plus-endpoint lookup', alias => {
-    const row = broker({
-      broker_id: 'retained-route', broker_name: alias, lookup_alias: alias, tcp_addr: '192.0.2.10:4443',
-      display_server: `${alias} (192.0.2.10:4443)`,
-    });
-    expect(filterBrokerDirectory([...directory, row], row.display_server!, null)).toEqual([row]);
   });
 
   it('does not insert a selected broker that was removed from the live directory', () => {

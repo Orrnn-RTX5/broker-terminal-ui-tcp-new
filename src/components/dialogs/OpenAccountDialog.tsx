@@ -3,9 +3,6 @@ import { isWebTcpTerminal } from '../../startup/webTerminalSso';
 import { useSavedLogin } from '../../hooks/useSavedLogin';
 import { captureBrokerPasswordRoute } from '../../services/brokerPasswordRoute';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
-import { useBrokerRoutingHandleRevision } from '../../hooks/useBrokerRoutingHandleRevision';
-import { BROKER_PLACEHOLDER_NAME, cleanBrokerName, getBrokerCaptionOwnerRoutingIds, getBrokerCaptionRoutingIds } from '../../services/brokerDisplayName';
-import { getLoginFailureMessage } from '../../services/loginFailureMessage';
 import { getAuthenticatedAccountName } from '../../utils/accountDisplayName';
 import { getBrokerSavedAccountTypes, resolveTradingAccountType, type TradingAccountType } from '../../services/tradingAccountType';
 import React, { useCallback, useState, useEffect, useLayoutEffect, useRef } from 'react';
@@ -73,15 +70,6 @@ const buildOpenAccountBrokerLogoSource = (broker: BrokerServer) => {
     };
 };
 
-const brokerRoutingHandles = (broker?: BrokerServer | null): unknown[] =>
-    getBrokerCaptionRoutingIds(broker?.broker_id, [broker?.feed_broker_id, broker?.feedBrokerId, broker?.lookup_alias]);
-
-const brokerOwnerRoutingHandles = (broker?: BrokerServer | null): unknown[] =>
-    getBrokerCaptionOwnerRoutingIds(broker?.broker_id, [broker?.feed_broker_id, broker?.feedBrokerId, broker?.lookup_alias]);
-
-const brokerLabel = (broker?: BrokerServer | null): string =>
-    cleanBrokerName(broker?.broker_name, ...brokerRoutingHandles(broker)) || BROKER_PLACEHOLDER_NAME;
-
 const BrokerAvatar: React.FC<{ broker: BrokerServer }> = ({ broker }) => (
     <BrokerLogoImage
         broker={buildOpenAccountBrokerLogoSource(broker)}
@@ -90,7 +78,7 @@ const BrokerAvatar: React.FC<{ broker: BrokerServer }> = ({ broker }) => (
         className="rtx-open-account-dialog__logo object-contain"
         fallback={(
             <div className="rtx-open-account-dialog__avatar rtx-open-account-dialog__initials" aria-hidden="true">
-                {initials(brokerLabel(broker))}
+                {initials(broker.broker_name)}
             </div>
         )}
     />
@@ -109,7 +97,7 @@ const DropdownBrokerLogo: React.FC<{ broker: BrokerServer; index: number }> = ({
                 className="rtx-open-account-dialog__avatar w-5 h-5 rounded flex items-center justify-center text-white font-semibold text-[12px] flex-shrink-0"
                 style={{ background: `linear-gradient(135deg, ${grad.from} 0%, ${grad.to} 100%)` }}
             >
-                {initials(brokerLabel(broker))}
+                {initials(broker.broker_name)}
             </div>
         );
     }
@@ -118,7 +106,7 @@ const DropdownBrokerLogo: React.FC<{ broker: BrokerServer; index: number }> = ({
         <div className="w-5 h-5 rounded bg-white flex items-center justify-center overflow-hidden flex-shrink-0 border border-white/10">
             <BrokerLogoImage
                 broker={brokerSource}
-                alt={brokerLabel(broker)}
+                alt={broker.broker_name}
                 appFallbackUrl=""
                 className="w-full h-full object-contain p-0.5"
                 onExhausted={() => setExhaustedKey(logoKey)}
@@ -127,7 +115,7 @@ const DropdownBrokerLogo: React.FC<{ broker: BrokerServer; index: number }> = ({
                         className="rtx-open-account-dialog__avatar w-5 h-5 rounded flex items-center justify-center text-white font-semibold text-[12px] flex-shrink-0"
                         style={{ background: `linear-gradient(135deg, ${grad.from} 0%, ${grad.to} 100%)` }}
                     >
-                        {initials(brokerLabel(broker))}
+                        {initials(broker.broker_name)}
                     </div>
                 )}
             />
@@ -295,7 +283,6 @@ const buildInitialDirectoryState = (preferCurrentBroker: boolean) => {
 };
 
 const DesktopOpenAccountDialog: React.FC<Props> = (props) => {
-    useBrokerRoutingHandleRevision();
     if (!props.isOpen) return null;
     return <OpenDesktopAccountDialog key={String(props.forceDemoCreation ?? false)} {...props} />;
 };
@@ -722,10 +709,7 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                 setIsCreating(true);
                 await connectExistingAccount();
             } catch (err: unknown) {
-                setValidationError(getLoginFailureMessage(err, key => key, {
-                    routingHandles: brokerOwnerRoutingHandles(activeExistingBroker),
-                    brokerName: brokerLabel(activeExistingBroker),
-                }));
+                setValidationError(getErrorMessage(err, 'Authentication failed'));
             } finally {
                 setIsCreating(false);
             }
@@ -867,7 +851,7 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                                 <div className="rtx-open-account-dialog__broker-info">
                                     <div className="rtx-open-account-dialog__broker-heading">
                                         <span className="rtx-open-account-dialog__broker-name truncate">
-                                            {brokerLabel(broker)}
+                                            {broker.broker_name}
                                         </span>
                                         {broker.region && (
                                             <span
@@ -877,6 +861,9 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                                                 {broker.region}
                                             </span>
                                         )}
+                                    </div>
+                                    <div className="rtx-open-account-dialog__broker-id">
+                                        <span className="truncate">{broker.broker_id}</span>
                                     </div>
                                 </div>
 
@@ -892,7 +879,7 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
             {selectedBroker && !isDesktopShell && (
                 <div className="rtx-open-account-dialog__selection" role="status">
                     <span><CheckCircle2 aria-hidden="true" />{tr("Selected broker")}</span>
-                    <strong title={brokerLabel(selectedBroker)}>{brokerLabel(selectedBroker)}</strong>
+                    <strong title={selectedBroker.broker_name}>{selectedBroker.broker_name}</strong>
                 </div>
             )}
         </div>
@@ -924,7 +911,7 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                             <div id="rtx-real-account-unavailable-reason" role="note" className="rtx-open-account-dialog__warning rtx-open-account-dialog__warning--inline">
                                 <Shield className="rtx-open-account-dialog__warning-icon" aria-hidden="true" />
                                 <span className="rtx-open-account-dialog__warning-text">
-                                    {brokerLabel(selectedBroker)} — {tr(realAccountAvailability.reason)}
+                                    {selectedBroker?.broker_name || tr('The selected broker')} — {tr(realAccountAvailability.reason)}
                                 </span>
                             </div>
                         )}
@@ -1050,7 +1037,7 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                                                     <>
                                                         <DropdownBrokerLogo broker={activeExistingBroker} index={0} />
                                                         <span className="truncate text-zinc-300">
-                                                            {brokerLabel(activeExistingBroker)}
+                                                            {activeExistingBroker.broker_name} <span className="font-mono text-[12px] font-normal text-zinc-600">({activeExistingBroker.broker_id})</span>
                                                         </span>
                                                     </>
                                                 ) : (
@@ -1087,7 +1074,8 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                                                         >
                                                             <DropdownBrokerLogo broker={b} index={idx} />
                                                             <div className="flex-1 min-w-0 flex flex-col gap-0.5">
-                                                                <span className="truncate">{brokerLabel(b)}</span>
+                                                                <span className="truncate">{b.broker_name}</span>
+                                                                <span className="truncate font-mono text-[11.5px] font-normal text-zinc-500">{b.broker_id}</span>
                                                             </div>
                                                         </button>
                                                     ))}
@@ -1192,7 +1180,7 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                     </span>
                 </div>
                 <p className="rtx-open-account-dialog__warning-text">
-                    {brokerLabel(selectedBroker)} {tr(" must complete identity checks and approve a live trading agreement before opening a real account.")}
+                    {selectedBroker?.broker_name || 'The selected broker'} {tr(" must complete identity checks and approve a live trading agreement before opening a real account.")}
                 </p>
                 <p className="rtx-open-account-dialog__warning-subtext">
                     {tr("This terminal will not create or fund a real account automatically. Contact the broker through its verified customer-support or onboarding channel.")}
@@ -1309,7 +1297,7 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                         createdAccount.master_password && { label: 'Master Password', value: createdAccount.master_password, mono: true },
                         createdAccount.investor_password && { label: 'Investor Password', value: createdAccount.investor_password, mono: true },
                         createdAccount.api_key && { label: 'API Key', value: createdAccount.api_key, mono: true, small: true },
-                        { label: 'Broker / Server', value: brokerLabel(selectedBroker) },
+                        { label: 'Broker / Server', value: selectedBroker?.broker_name || createdAccount.broker_id || 'Broker' },
                         createdAccount.group && { label: 'Group', value: createdAccount.group },
                         createdAccount.balance !== undefined && { label: 'Balance', value: `${createdAccount.balance} ${createdAccount.currency || formData.currency}` },
                         { label: 'Leverage', value: `1:${createdAccount.leverage || formData.leverage}` },
@@ -1396,9 +1384,9 @@ const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoC
                         )}
                         <div className="min-w-0">
                             <h2 id="rtx-open-account-title" className="rtx-dialog-title break-words text-[20px] leading-7 font-semibold text-white tracking-tight">
-                                {isDesktopShell ? tr(header.title) : step > 0 ? tr("Open an Account: {{value0}}", { value0: brokerLabel(selectedBroker) }) : tr(header.title)}
+                                {isDesktopShell ? tr(header.title) : step > 0 ? tr("Open an Account: {{value0}}", { value0: selectedBroker?.broker_name || tr('Broker') }) : tr(header.title)}
                             </h2>
-                            <p id="rtx-open-account-description" className="mt-0.5 text-[14px] font-normal text-zinc-500">{isDesktopShell && step > 0 ? brokerLabel(selectedBroker) : tr(step > 0 ? header.title : header.sub)}</p>
+                            <p id="rtx-open-account-description" className="mt-0.5 text-[14px] font-normal text-zinc-500">{isDesktopShell && step > 0 ? selectedBroker?.broker_name : tr(step > 0 ? header.title : header.sub)}</p>
                         </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">

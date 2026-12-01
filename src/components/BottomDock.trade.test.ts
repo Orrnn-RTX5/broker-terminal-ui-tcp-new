@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
-
+import { createLiveAccountMetrics } from '../hooks/useLiveAccountMetrics';
 import {
-  applyLivePositionProfit,
   formatPositionProfit,
   resolvePositionProfitDigits,
   calculateLivePositionProfit,
@@ -81,9 +80,12 @@ describe('backend Trade financial values', () => {
       balance: value, credit: value, equity: value, margin: value,
       freeMargin: value, marginLevel: value, unrealizedPL: value,
     });
+    // Owner rule (not HEAD): a margin of 0 has no margin level, so the level is null and reported missing.
+    // A negative used margin is unsupplied, so the server's level is kept, as on HEAD.
     expect(resolved).toMatchObject({
       balance: value, credit: value, equity: value,
-      freeMargin: value, marginLevel: value, unrealizedPL: value, warnings: [],
+      freeMargin: value, marginLevel: value === 0 ? null : value, unrealizedPL: value,
+      warnings: value === 0 ? ['missing_backend_margin_level'] : [],
     });
     // A negative used margin is not a real requirement, so it is reported as
     // unavailable rather than rendered verbatim. This matches
@@ -376,14 +378,15 @@ describe('BottomDock trade helpers', () => {
       marginLevel: 0,
     });
 
+    // Margin 0 has no margin level, even when the server sends a level of 0.
     expect(resolved).toMatchObject({
       equity: -25,
       freeMargin: 0,
-      marginLevel: 0,
+      marginLevel: null,
       equitySource: 'backend',
       freeMarginSource: 'backend',
-      marginLevelSource: 'backend',
-      warnings: [],
+      marginLevelSource: 'unavailable',
+      warnings: ['missing_backend_margin_level'],
     });
   });
 
@@ -440,42 +443,50 @@ describe('BottomDock trade helpers', () => {
     const fresh = resolveTradeAccountMetrics({
       balance: 1000,
       equity: 1010,
+      margin: 100,
       freeMargin: 910,
       marginLevel: 1010,
       metricsStatus: 'valid',
-      metricUpdatedAt: { balance: now, equity: now, freeMargin: now, marginLevel: now },
+      metricUpdatedAt: { balance: now, equity: now, margin: now, freeMargin: now, marginLevel: now },
     }, now);
 
     expect(fresh).toMatchObject({ balance: 1000, equity: 1010, warnings: [] });
+    expect(fresh.envelopeStale).toBeFalsy();
 
     const stale = resolveTradeAccountMetrics({
       balance: 1000,
       equity: 1010,
+      margin: 100,
       freeMargin: 910,
       marginLevel: 1010,
       metricsStatus: 'valid',
-      metricUpdatedAt: { balance: now - 60_000, equity: now - 60_000, freeMargin: now - 60_000, marginLevel: now - 60_000 },
+      metricUpdatedAt: { balance: now - 60_000, equity: now - 60_000, margin: now - 60_000, freeMargin: now - 60_000, marginLevel: now - 60_000 },
     }, now);
 
     // No new publication for a minute (nothing changed): still the last backend values.
-    expect(stale).toMatchObject({ balance: 1000, equity: 1010, freeMargin: 910, marginLevel: 1010 });
+    expect(stale).toMatchObject({ balance: 1000, equity: 1010, margin: 100, freeMargin: 910, marginLevel: 1010 });
 
+    // A stale envelope: the envelope's own figures read as unavailable, as before. The held last valid
+    // figures are not in this resolution (the footer holds them through applyHeldAccountDisplay).
     const marked = resolveTradeAccountMetrics({
       balance: 1000,
       equity: 1010,
+      margin: 100,
       freeMargin: 910,
       marginLevel: 1010,
       metricsStatus: 'stale',
-      metricUpdatedAt: { balance: now, equity: now, freeMargin: now, marginLevel: now },
+      metricUpdatedAt: { balance: now, equity: now, margin: now, freeMargin: now, marginLevel: now },
     }, now);
 
     expect(marked).toMatchObject({
       balance: null,
       equity: null,
+      margin: null,
       freeMargin: null,
       marginLevel: null,
       equitySource: 'unavailable',
     });
+    expect(marked.envelopeStale).toBeFalsy();
 
     const invalidated = resolveTradeAccountMetrics({
       balance: 1000,
@@ -489,11 +500,7 @@ describe('BottomDock trade helpers', () => {
   });
 });
 
-describe('live account metrics between backend snapshots', () => {
-  const metrics = resolveTradeAccountMetrics({
-    balance: 10025.36, credit: 0, equity: 10024.76, margin: 25.08,
-    freeMargin: 9999.68, marginLevel: 39972.53, unrealizedPL: -0.6,
-  });
+describe('Trade row profit display', () => {
   // The three BTCUSD 0.01-lot rows from the Trade tab at 83559.53; the broker
   // row publishes the contract size (1 coin per lot).
   const positions = [
@@ -511,177 +518,6 @@ describe('live account metrics between backend snapshots', () => {
     const { contractSize: _omitted, ...withoutContractSize } = positions[0];
     void _omitted;
     expect(resolveTradeProfit(withoutContractSize).value).toBe(-0.15);
-  });
-
-  it('derives floating P/L, equity, free margin and level from the live rows', () => {
-    const live = applyLivePositionProfit(metrics, positions);
-    expect(live.balance).toBe(10025.36);
-    expect(live.margin).toBe(25.08);
-    expect(live.floatingPnL).toBeCloseTo(-1.1264, 10);
-    expect(live.equity).toBeCloseTo(10024.2336, 10);
-    expect(live.freeMargin).toBeCloseTo(9999.1536, 10);
-    expect(live.marginLevel).toBeCloseTo((10024.2336 / 25.08) * 100, 8);
-  });
-
-  it('adds swap, which backend position profit excludes', () => {
-    const live = applyLivePositionProfit(metrics, [{ ...positions[0], swap: -1, commission: 0 }]);
-    expect(live.floatingPnL).toBeCloseTo(-1.1525, 10);
-  });
-
-  it('does not add the open commission to floating P/L or equity: the backend already debited it from balance', () => {
-    // Entry commission leaves the balance when the position opens; floating = profit + swap only.
-    const open = { symbol: 'BTCUSD', side: 'BUY', volume: 0.01, profit: -0.04, swap: 0, commission: -0.05 };
-    const live = applyLivePositionProfit(metrics, [open]);
-    expect(live.floatingPnL).toBeCloseTo(-0.04, 10);
-    expect(live.equity).toBeCloseTo(10025.36 - 0.04, 10);
-    expect(live.balance).toBe(10025.36);
-  });
-
-  it('keeps backend values when a row has no backend profit or a metric is unavailable', () => {
-    expect(applyLivePositionProfit(metrics, [...positions, { ...positions[0], hasBackendProfit: false }])).toBe(metrics);
-    expect(applyLivePositionProfit(metrics, [])).toEqual({
-      ...metrics,
-      floatingPnL: 0,
-      unrealizedPL: 0,
-    });
-    const partial = applyLivePositionProfit({ ...metrics, freeMargin: null, marginLevel: null }, positions);
-    expect(partial).toMatchObject({ freeMargin: null, marginLevel: null });
-    expect(partial.equity).toBeCloseTo(10024.2336, 10);
-  });
-
-  it('withholds zero margin level while open positions exist and positive used margin has not arrived yet', () => {
-    const preMarginMetrics = resolveTradeAccountMetrics({
-      balance: 10000,
-      credit: 0,
-      equity: 10000,
-      margin: 0,
-      freeMargin: 10000,
-      marginLevel: 0,
-      unrealizedPL: 0,
-    });
-    const liveWhileMarginZero = applyLivePositionProfit(preMarginMetrics, positions);
-    expect(liveWhileMarginZero.marginLevel).toBeNull();
-
-    const liveWithPreviousPositiveLevel = applyLivePositionProfit(
-      { ...preMarginMetrics, marginLevel: 25000 },
-      positions,
-    );
-    expect(liveWithPreviousPositiveLevel.marginLevel).toBe(25000);
-
-    const liveOnceMarginArrives = applyLivePositionProfit(
-      { ...preMarginMetrics, margin: 25.08, marginLevel: 39872.41 },
-      positions,
-    );
-    expect(liveOnceMarginArrives.marginLevel).toBeCloseTo(((10000 - 1.1264) / 25.08) * 100, 8);
-  });
-
-  it('resolves margin, free margin, equity, and margin level from backend position margins when account-level metrics omit used_margin', () => {
-    const partialAccountMetrics = resolveTradeAccountMetrics({
-      balance: 10416.64,
-      credit: 0,
-      hasBackendEquity: false,
-      hasBackendMargin: false,
-      hasBackendFreeMargin: false,
-      hasBackendMarginLevel: false,
-      hasBackendUnrealizedPL: false,
-    });
-    const positionsWithBackendMargin = [
-      {
-        symbol: 'XAUUSD',
-        side: 'BUY',
-        volume: 0.01,
-        openPrice: 3901.3,
-        currentPrice: 3907.07,
-        profit: 5.77,
-        margin: 39.01,
-        margin_available: true,
-        hasBackendMargin: true,
-        hasBackendProfit: true,
-      },
-    ];
-    const resolved = applyLivePositionProfit(partialAccountMetrics, positionsWithBackendMargin);
-    expect(resolved.margin).toBeCloseTo(39.01, 8);
-    expect(resolved.floatingPnL).toBeCloseTo(5.77, 8);
-    expect(resolved.equity).toBeCloseTo(10422.41, 8);
-    expect(resolved.freeMargin).toBeCloseTo(10383.40, 8);
-    expect(resolved.marginLevel).toBeCloseTo((10422.41 / 39.01) * 100, 6);
-    expect(resolved.equitySource).toBe('backend');
-    expect(resolved.freeMarginSource).toBe('backend');
-    expect(resolved.marginLevelSource).toBe('backend');
-    expect(resolved.warnings).toEqual([]);
-  });
-
-  it('resolves margin from backend position margins even while a position awaits live profit', () => {
-    const partialAccountMetrics = resolveTradeAccountMetrics({
-      balance: 10000,
-      credit: 0,
-      hasBackendEquity: false,
-      hasBackendMargin: false,
-      hasBackendFreeMargin: false,
-      hasBackendMarginLevel: false,
-      hasBackendUnrealizedPL: false,
-    });
-    const positionsWithMarginOnly = [
-      {
-        symbol: 'XAUUSD',
-        side: 'BUY',
-        volume: 0.01,
-        openPrice: 3901.3,
-        currentPrice: 0,
-        profit: 0,
-        margin: 39.01,
-        margin_available: true,
-        hasBackendMargin: true,
-        hasBackendProfit: false,
-      },
-    ];
-    const resolved = applyLivePositionProfit(partialAccountMetrics, positionsWithMarginOnly);
-    expect(resolved.margin).toBeCloseTo(39.01, 8);
-    expect(resolved.equity).toBeNull();
-    expect(resolved.marginLevel).toBeNull();
-  });
-
-  it('transitions cleanly when opening the first position on a flat account (pre-trade margin === 0)', () => {
-    const preTradeFlatMetrics = resolveTradeAccountMetrics({
-      balance: 10000,
-      credit: 0,
-      equity: 10000,
-      margin: 0,
-      freeMargin: 10000,
-      marginLevel: 0,
-      unrealizedPL: 0,
-    });
-    const firstPositionWithMargin = [
-      {
-        symbol: 'EURUSD',
-        side: 'BUY',
-        volume: 0.1,
-        openPrice: 1.1000,
-        currentPrice: 1.1005,
-        profit: 5,
-        margin: 110,
-        margin_available: true,
-        hasBackendMargin: true,
-        hasBackendProfit: true,
-      },
-    ];
-
-    const duringTransition = applyLivePositionProfit(preTradeFlatMetrics, firstPositionWithMargin);
-    expect(duringTransition.margin).toBeCloseTo(110, 8);
-    expect(duringTransition.equity).toBeCloseTo(10005, 8);
-    expect(duringTransition.freeMargin).toBeCloseTo(9895, 8);
-    expect(duringTransition.marginLevel).toBeCloseTo((10005 / 110) * 100, 6);
-    expect(duringTransition.freeMarginSource).toBe('backend');
-    expect(duringTransition.marginLevelSource).toBe('backend');
-
-    // Once account-level used_margin > 0 arrives (e.g., hedged margin = 55), account-level margin wins
-    const afterAccountMetricsArrive = applyLivePositionProfit(
-      { ...preTradeFlatMetrics, margin: 55, freeMargin: 9950, marginLevel: (10005 / 55) * 100 },
-      firstPositionWithMargin,
-    );
-    expect(afterAccountMetricsArrive.margin).toBeCloseTo(55, 8);
-    expect(afterAccountMetricsArrive.freeMargin).toBeCloseTo(9950, 8);
-    expect(afterAccountMetricsArrive.marginLevel).toBeCloseTo((10005 / 55) * 100, 6);
   });
 
   it('formats row profit with account-currency digits, not a USD-only heuristic', () => {
@@ -728,13 +564,16 @@ describe('live account metrics between backend snapshots', () => {
     );
   });
 
-  it('includes Credit and updated footer metric hover comments in every locale file', async () => {
+  it('includes Credit, stale status, and allocation labels in every UI locale', async () => {
     const { supportedLanguages } = await import('../config/supportedLanguages');
     const catalogs = import.meta.glob('../locales/*/ui.json', { eager: true, import: 'default' }) as Record<string, Record<string, string>>;
     for (const { code } of supportedLanguages) {
       const catalog = catalogs[`../locales/${code}/ui.json`];
       expect(catalog, `${code}/ui.json exists`).toBeDefined();
-      expect(catalog['Credit']?.trim(), `${code}: Credit`).toBeTruthy();
+      expect(catalog['Credit']?.trim()).toBeTruthy();
+      expect(catalog['Credit:']?.trim()).toBeTruthy();
+      expect(catalog['Stale account metric']?.trim()).toBeTruthy();
+      expect(catalog['Margin allocation']?.trim()).toBeTruthy();
       expect(
         catalog['Credit (bonus) given by the broker; counts in equity and margin, cannot be withdrawn']?.trim(),
         `${code}: Credit hover comment`,
@@ -749,17 +588,18 @@ describe('live account metrics between backend snapshots', () => {
 
 describe('backend Trade values when account margin is unavailable', () => {
   it('keeps margin, free margin and margin level unavailable instead of summing position margin', () => {
-    const metrics = resolveTradeAccountMetrics({
+    const account = {
       balance: 1000, credit: 0, equity: 1000, margin: 0, freeMargin: 0, marginLevel: 0,
       hasBackendMargin: false, hasBackendFreeMargin: false, hasBackendMarginLevel: false,
       metricsMarginUnavailable: true, metricsStatus: 'unavailable',
-    });
+    };
+    const metrics = resolveTradeAccountMetrics(account);
     expect(metrics.margin).toBeNull();
     expect(metrics.freeMargin).toBeNull();
     expect(metrics.marginLevel).toBeNull();
-    const live = applyLivePositionProfit(metrics, [
+    const live = createLiveAccountMetrics(account, [
       { symbol: 'EURUSD', side: 'BUY', volume: 1, profit: 5, margin: 200, hasBackendMargin: true, hasBackendProfit: true },
-    ]);
+    ]).getSnapshot();
     expect(live.margin).toBeNull();
     expect(live.freeMargin).toBeNull();
     expect(live.marginLevel).toBeNull();

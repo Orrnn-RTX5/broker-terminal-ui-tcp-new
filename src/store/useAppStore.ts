@@ -12,9 +12,7 @@ import { createJSONStorage, devtools, persist, type StateStorage } from 'zustand
 import { formatJournalLoginMessage, useSystemJournalStore } from './useSystemJournalStore';
 import { hasTradeHistoryPositionLevelChanges, rememberTradeHistoryPositionLevels } from '../utils/tradeHistoryLevelCache';
 import { isOlderPositionVersion, mergePositionRecord } from '../services/positionStream';
-import { answerOrder } from '../services/accountMetrics';
-import { getSavedAccountCaptionRoutingIds } from '../services/savedAccountServerCaption';
-import { rememberBrokerRoutingMetadata } from '../services/brokerRoutingHandles';
+import { answerOrder, type HeldAccountMetrics } from '../services/accountMetrics';
 import {
   commitBrokerAccountSessionScope,
   createCommittedBrokerAccountSessionScope,
@@ -115,6 +113,13 @@ export interface Position {
   pnl_available?: boolean;
   comment?: string;
   digits?: number;
+  profit_currency?: string;
+  calc_mode?: string;
+  lot_divisor?: number;
+  tick_size?: number;
+  tick_value?: number;
+  /** Computed at snapshot ingestion so display updates can reuse the valuation terms. */
+  valuationTermsKey?: string;
   // Backend wire-format aliases (snake_case). Optional — preserves existing defensive fallback logic.
   open_price?: number;
   price_open?: number;
@@ -303,6 +308,12 @@ export interface Account {
   metricsStatus?: string;
   /** Set when the backend said margin cannot be valued (available:false); margin fields are then unavailable, not 0. */
   metricsMarginUnavailable?: boolean;
+  /** The server's last valid figures, held while the envelope is stale, invalid or margin-unavailable (accountMetrics). */
+  heldMetrics?: HeldAccountMetrics;
+  /** Omitted stream fields that retain fresh figures for display. */
+  metricsCarriedFields?: number;
+  /** Display fields the last valid partial answer explicitly marked unavailable. */
+  metricsUnavailableFields?: number;
   marketClosed?: boolean;
   metricUpdatedAt?: Partial<Record<'balance' | 'equity' | 'margin' | 'freeMargin' | 'unrealizedPL' | 'marginLevel' | 'credit', number>>;
   // Server times (ms) of the values held, present only when the server supplied them.
@@ -313,7 +324,9 @@ export interface Account {
   metricsSentAt?: number;
   // Client clock only: the held value's own client time (request start, or receipt for a frame).
   metricsClientAt?: number;
+  metricsQuoteSequence?: number;
   currency: string;
+  currencyConfirmed?: boolean;
   currencyDigits?: number;
   leverage: number;
 }
@@ -359,7 +372,6 @@ export interface SavedAccount {
   server: string;
   brokerId?: string;
   serverUrl?: string;
-  captionRoutingIds?: string[];
   accountType?: TradingAccountType;
   /** Legacy compatibility only; old logins defaulted this to true. */
   isLive?: boolean;
@@ -399,6 +411,8 @@ interface AppState {
 
   // Account
   account: Account | null;
+  /** A newer metrics publication for the account displays only. */
+  accountDisplayOverride: Account | null;
   savedAccounts: SavedAccount[];
 
   // UI State
@@ -446,7 +460,7 @@ interface AppState {
   setTrades: (trades: Trade[]) => void;
   /** Merges a limited (newest-rows) history refresh into the loaded list; see mergeTradeHistory. */
   mergeTrades: (trades: Trade[], options?: MergeTradeHistoryOptions) => boolean;
-  setAccount: (account: Account | null) => void;
+  setAccount: (account: Account | null, accountDisplayOverride?: Account | null) => void;
   addSavedAccount: (account: SavedAccount) => void;
   removeSavedAccount: (login: number, server?: string, identity?: Pick<SavedAccount, 'brokerId' | 'serverUrl'>) => Promise<'removed' | 'bookmark-only' | undefined>;
   setActiveAccount: (login: number) => void;
@@ -483,6 +497,7 @@ const initialState = {
   orders: [],
   trades: [],
   account: null,
+  accountDisplayOverride: null,
   savedAccounts: [],
   isChartMaximized: false,
   chartType: 'candlestick' as const,
@@ -524,9 +539,6 @@ const sanitizeSavedAccount = (account: SavedAccount | (SavedAccount & { password
   const server = typeof account.server === 'string' ? account.server.trim() : '';
   if (!Number.isSafeInteger(login) || login <= 0 || !server) return null;
   const brokerId = typeof account.brokerId === 'string' ? account.brokerId.trim() : '';
-  const captionRoutingIds = Array.isArray(account.captionRoutingIds)
-    ? account.captionRoutingIds.filter(value => typeof value === 'string').map(value => value.trim()).filter(Boolean)
-    : [];
   const accountType = account.accountType === 'demo' || account.accountType === 'real' || account.accountType === 'contest'
     ? account.accountType : undefined;
   const serverUrl = typeof account.serverUrl === 'string' && account.serverUrl.trim()
@@ -542,7 +554,6 @@ const sanitizeSavedAccount = (account: SavedAccount | (SavedAccount & { password
     server,
     ...(brokerId ? { brokerId } : {}),
     ...(serverUrl ? { serverUrl } : {}),
-    ...(captionRoutingIds.length ? { captionRoutingIds } : {}),
     ...(accountType ? { accountType, isLive: accountType === 'real' }
       : typeof account.isLive === 'boolean' ? { isLive: account.isLive } : {}),
     ...(typeof account.isFavorite === 'boolean' ? { isFavorite: account.isFavorite } : {}),
@@ -552,11 +563,9 @@ const sanitizeSavedAccount = (account: SavedAccount | (SavedAccount & { password
 
 const sanitizeSavedAccounts = (accounts: unknown): SavedAccount[] => {
   if (!Array.isArray(accounts)) return [];
-  const saved = accounts
+  return accounts
     .map((account) => sanitizeSavedAccount(account as SavedAccount & { password?: unknown }))
     .filter((account): account is SavedAccount => account !== null);
-  rememberBrokerRoutingMetadata(...saved);
-  return saved;
 };
 
 export { SAVED_ACCOUNTS_STORAGE_KEY } from '../services/savedAccountBookmarks';
@@ -652,16 +661,7 @@ const upsertSavedAccount = (accounts: unknown, account: SavedAccount): SavedAcco
   const safeAccount = sanitizeSavedAccount(account);
   if (!safeAccount) return retained;
 
-  const captionRoutingIds = [...new Set([
-    ...(safeAccount.captionRoutingIds ?? []),
-    ...getSavedAccountCaptionRoutingIds(safeAccount.brokerId, safeAccount.serverUrl),
-  ])];
-  const nextAccount = {
-    ...safeAccount,
-    ...(captionRoutingIds.length ? { captionRoutingIds } : {}),
-    lastUsed: Date.now(),
-  };
-  rememberBrokerRoutingMetadata(nextAccount);
+  const nextAccount = { ...safeAccount, lastUsed: Date.now() };
   const hasCanonicalOwner = Boolean(safeAccount.brokerId && safeAccount.serverUrl);
   const matchingIndices = retained.flatMap((candidate, index) => {
     if (candidate.login !== safeAccount.login) return [];
@@ -685,15 +685,10 @@ const upsertSavedAccount = (accounts: unknown, account: SavedAccount): SavedAcco
     ?? matchingAccounts.find(account => typeof account.isFavorite === 'boolean')?.isFavorite;
   const accountType = safeAccount.accountType
     ?? matchingAccounts.find(account => account.accountType !== undefined)?.accountType;
-  const mergedCaptionRoutingIds = [...new Set([
-    ...matchingAccounts.flatMap(account => account.captionRoutingIds ?? []),
-    ...captionRoutingIds,
-  ])];
   const merged = {
     ...matchingAccounts[0], ...nextAccount,
     ...(favorite !== undefined ? { isFavorite: favorite } : {}),
     ...(accountType ? { accountType, isLive: accountType === 'real' } : {}),
-    ...(mergedCaptionRoutingIds.length ? { captionRoutingIds: mergedCaptionRoutingIds } : {}),
   };
   const matchingSet = new Set(matchingIndices);
   return retained.flatMap((candidate, index) => (
@@ -1058,6 +1053,7 @@ export const useAppStore: AppStore = create<AppState>()(
               authToken: authToken || null,
               refreshToken: refreshToken || null,
               tokenExpiresAt: expiresAt || null,
+              accountDisplayOverride: !isAuth || authenticatedSessionChanged ? null : state.accountDisplayOverride,
               ...(authenticatedSessionChanged ? {
                 account: null,
                 positions: [],
@@ -1150,7 +1146,10 @@ export const useAppStore: AppStore = create<AppState>()(
             sessionStorage.removeItem('account_login');
           }
           clearLiveQuotes();
-          set({ isAuthenticated: false, accountId: null, authToken: null, refreshToken: null, tokenExpiresAt: null });
+          set({
+            isAuthenticated: false, accountId: null, authToken: null, refreshToken: null, tokenExpiresAt: null,
+            accountDisplayOverride: null,
+          });
           commitBrokerAccountSessionScope({ authenticated: false, accountId: null });
           dispatchAuthTokenUpdated();
           // FIX: ClearAuth is a full session boundary and must invalidate all
@@ -1190,6 +1189,7 @@ export const useAppStore: AppStore = create<AppState>()(
             refreshToken: null,
             tokenExpiresAt: null,
             account: null,
+            accountDisplayOverride: null,
             positions: [],
             orders: [],
             trades: [],
@@ -1503,24 +1503,34 @@ export const useAppStore: AppStore = create<AppState>()(
           return needsFullRead;
         },
 
-        setAccount: (account) => set((state) => {
+        setAccount: (account, accountDisplayOverride) => set((state) => {
           const previous = state.account;
+          const display = state.accountDisplayOverride;
+          const answer = { asOf: account?.metricsAsOf, calculatedAt: account?.metricsCalculatedAt, sentAt: account?.metricsSentAt };
+          let nextDisplay = accountDisplayOverride ?? null;
+          // A REST refresh can replace the display once it overtakes the stream marker.
+          if (accountDisplayOverride === undefined && display && account && account.metricsScope === display.metricsScope
+            && !(account.publicationToken && account.publicationToken > (display.publicationToken ?? ''))
+            && answerOrder(answer, display) !== true) nextDisplay = display;
+          const displayUpdate = nextDisplay === display ? {} : { accountDisplayOverride: nextDisplay };
           if (account && previous?.publicationToken && account.publicationToken === previous.publicationToken
             && account.metricsScope === previous.metricsScope) {
             // A token-less REST answer newer than the held values (see normalizeAccountMetrics) replaces them.
-            if (answerOrder({ asOf: account.metricsAsOf, calculatedAt: account.metricsCalculatedAt, sentAt: account.metricsSentAt }, previous) === true) return { account };
-            if (account.currency === previous.currency && account.leverage === previous.leverage) return state;
-            return { account: { ...previous, currency: account.currency, leverage: account.leverage } };
+            if (answerOrder(answer, previous) === true) return { account, ...displayUpdate };
+            if (account.currency === previous.currency && account.currencyConfirmed === previous.currencyConfirmed
+              && account.currencyDigits === previous.currencyDigits && account.leverage === previous.leverage) return state;
+            return { account: { ...previous, currency: account.currency, currencyConfirmed: account.currencyConfirmed,
+              currencyDigits: account.currencyDigits, leverage: account.leverage } };
           }
           // Unlocked held value: a token-less answer provably older or equal than the held value is dropped.
           // Ordering applies within one metrics scope only; another scope's first value is accepted.
           if (account && previous && !previous.publicationToken && !account.publicationToken
             && (!account.metricsScope || account.metricsScope === previous.metricsScope)
-            && answerOrder({ asOf: account.metricsAsOf, calculatedAt: account.metricsCalculatedAt, sentAt: account.metricsSentAt }, previous) === false) return state;
+            && answerOrder(answer, previous) === false) return state;
           if (account && previous?.publicationToken
             && (!account.metricsScope || account.metricsScope === previous.metricsScope)
             && (!account.publicationToken || account.publicationToken <= previous.publicationToken)) return state;
-          return { account };
+          return { account, ...displayUpdate };
         }),
 
         addSavedAccount: (account) =>
@@ -1553,6 +1563,7 @@ export const useAppStore: AppStore = create<AppState>()(
               accountId: nextAccountId,
               ...(accountChanged ? {
                 account: null,
+                accountDisplayOverride: null,
                 positions: [],
                 orders: [],
                 trades: [],
@@ -1670,6 +1681,8 @@ useAppStore.subscribe((state, previous) => {
   ) resetMarkedClosedPositions();
 });
 onCommittedBrokerAccountSessionScopeChange(resetMarkedClosedPositions);
+
+export const selectAccountForDisplay = (state: AppState) => state.accountDisplayOverride ?? state.account;
 
 // Selector for a single tick
 export const useTick = (symbol: string) => useAppStore((state) => {

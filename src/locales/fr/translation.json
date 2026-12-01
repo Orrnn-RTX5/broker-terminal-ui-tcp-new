@@ -15,6 +15,7 @@
       "openAccount": "Ouvrir un compte",
       "loginTrade": "Connexion au compte de trading",
       "loginWeb": "Connexion Web Trader",
+      "loginMql5": "Connexion à la communauté",
       "exit": "Quitter"
     },
     "view": {

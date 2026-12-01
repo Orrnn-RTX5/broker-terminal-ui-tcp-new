@@ -2,14 +2,10 @@
   if (window.__RTX5_TCP_SECURITY_DRAWER__) return;
   window.__RTX5_TCP_SECURITY_DRAWER__ = true;
 
-  var brokerDisplay = window.__RTX5_BROKER_DISPLAY__;
   var open = false;
   var state = null;
   var localChannel = 'production';
   var localOtaSnap = null;
-  var refreshSequence = 0;
-  var overviewSequence = 0;
-  var statusSequence = 0;
 
   var style = document.createElement('style');
   style.textContent = [
@@ -78,7 +74,7 @@
     try {
       var token = window.localStorage.getItem('rtx5_admin_token');
       return token ? { Authorization: 'Bearer ' + token } : {};
-    } catch {
+    } catch (_) {
       return {};
     }
   }
@@ -98,14 +94,14 @@
     } else if (act === 'lp-disconnect') {
       await apiPost('/api/tcp-security/lp-feed/control', { action: 'disconnect' });
     } else if (act === 'reset-hwid') {
-      if (!confirm('Reset Hardware Lock (HWID + DPAPI Device Key) for ' + brokerLabelForId(brokerId) + ' so it can activate on new server hardware?')) return;
+      if (!confirm('Reset Hardware Lock (HWID + DPAPI Device Key) for ' + brokerId + ' so it can activate on new server hardware?')) return;
       await apiPost('/api/tcp-security/brokers/action', { broker_id: brokerId, action: 'reset_hwid' });
     } else if (act === 'kill') {
       await apiPost('/api/tcp-security/brokers/action', { broker_id: brokerId, action: 'suspend' });
     } else if (act === 'activate') {
       await apiPost('/api/tcp-security/brokers/action', { broker_id: brokerId, action: 'activate' });
     } else if (act === 'update-ip') {
-      var ip = prompt('Enter licensed AllowedServerIP (comma-separated IPs/CIDRs) for ' + brokerLabelForId(brokerId) + ':', '127.0.0.1');
+      var ip = prompt('Enter licensed AllowedServerIP (comma-separated IPs/CIDRs) for ' + brokerId + ':', '127.0.0.1');
       if (!ip) return;
       await apiPost('/api/tcp-security/brokers/action', { broker_id: brokerId, action: 'update_ip', allowed_server_ip: ip });
     } else if (act === 'clear-alerts') {
@@ -144,7 +140,7 @@
           a.click();
         } catch { /* Blob download is best-effort; server-side save-file already persisted the license */ }
         if (saveRes && saveRes.saved_paths && saveRes.saved_paths.length) {
-          alert('Signed broker.lic saved.');
+          alert('Signed broker.lic saved to:\n' + saveRes.saved_paths.join('\n'));
         }
       }
     }
@@ -152,31 +148,28 @@
   };
 
   async function refresh() {
-    var request = ++refreshSequence;
-    fetch('/api/tcp-client/status').then(function (response) {
-      return response.ok ? response.json() : null;
-    }).then(function (status) {
-      if (!status || request < statusSequence) return;
-      statusSequence = request;
-      brokerDisplay.rememberRows([window.__RTX5_RUNTIME_CONFIG__, status], true);
-      if (status.ota) {
-        localOtaSnap = status.ota;
-        if (status.ota.channel) localChannel = status.ota.channel;
-      }
-      updateStatusCaptions();
-    }).catch(function () {});
     try {
+      fetch('/api/tcp-client/status').then(function (cr) {
+        return cr.ok ? cr.json() : null;
+      }).then(function (cs) {
+        if (cs && cs.ota) {
+          localOtaSnap = cs.ota;
+          if (cs.ota.channel) localChannel = cs.ota.channel;
+        }
+      }).catch(function () {});
+
       var r = await fetch('/api/tcp-security/overview', { headers: adminHeaders() });
-      if (!r.ok) throw new Error('Overview unavailable');
-      var overview = await r.json();
-      if (request < overviewSequence) return;
-      overviewSequence = request;
-      state = overview;
-      brokerDisplay.rememberRows(overview.brokers || []);
+      if (!r.ok) {
+        var pill = document.getElementById('rtx5-sec-pill');
+        if (pill) {
+          pill.className = 'rtx5-sbadge err';
+          pill.textContent = 'OFFLINE';
+        }
+        return;
+      }
+      state = await r.json();
       render();
     } catch {
-      if (request < overviewSequence) return;
-      overviewSequence = request;
       var pill2 = document.getElementById('rtx5-sec-pill');
       if (pill2) {
         pill2.className = 'rtx5-sbadge err';
@@ -192,36 +185,6 @@
     var rel = info.release_id || info.id || '';
     if (ver && rel) return ver + ' · ' + rel;
     return rel || ver || 'Active';
-  }
-
-  function brokerDisplayName(broker) {
-    return brokerDisplay.sanitize(broker.broker_name, broker);
-  }
-
-  function brokerLabelForId(value) {
-    var brokerId = String(value || '').trim();
-    var brokers = state && state.brokers || [];
-    var broker = brokerId && brokers.find(function (row) {
-      return String(row.broker_id || '').trim() === brokerId;
-    });
-    return broker ? brokerDisplayName(broker) : 'Broker';
-  }
-
-  function currentOtaChannel() {
-    return String((localOtaSnap && localOtaSnap.channel) || localChannel || 'production').toLowerCase();
-  }
-
-  function updateStatusCaptions() {
-    if (!open) return;
-    drawer.querySelectorAll('[data-broker-caption]').forEach(function (label) {
-      label.textContent = brokerLabelForId(label.getAttribute('data-broker-caption'));
-    });
-    var channel = currentOtaChannel();
-    var channelLabel = drawer.querySelector('#rtx5-sec-local-channel');
-    if (channelLabel) channelLabel.textContent = channel;
-    drawer.querySelectorAll('[data-ota-channel]').forEach(function (button) {
-      button.classList.toggle('pri', button.getAttribute('data-ota-channel') === channel);
-    });
   }
 
   function render() {
@@ -240,16 +203,16 @@
     var lpOk = Boolean(lp.bridge_connected);
     var html = [];
 
-    html.push('<div class="rtx5-scard"><div class="rtx5-srow"><strong>Central LP Feed</strong>');
+    html.push('<div class="rtx5-scard"><div class="rtx5-srow"><strong>Central LP Feed — IC Markets UK cServer (FIX 4.4 / 6157214)</strong>');
     html.push('<span class="rtx5-sbadge ' + (lpOk ? 'ok' : 'off') + '">' + (lpOk ? 'STREAMING LIVE' : 'IDLE') + '</span></div>');
     html.push('<div style="margin-top:6px;color:#94a3b8">Quotes Broadcasted: <strong style="color:#f8fafc">' + esc(lp.quotes_relayed || 0) + '</strong> | Active Symbols: <strong style="color:#f8fafc">' + esc(lp.streaming_symbols || 0) + '</strong> | Last Symbol: <span class="rtx5-smono">' + esc(lp.last_symbol || '-') + '</span></div>');
-    html.push('<div style="margin-top:8px;display:flex;gap:8px"><button class="rtx5-sbtn pri" onclick="__rtx5SecAction(\'lp-connect\')">Connect LP</button><button class="rtx5-sbtn" onclick="__rtx5SecAction(\'lp-disconnect\')">Disconnect LP</button></div></div>');
+    html.push('<div style="margin-top:8px;display:flex;gap:8px"><button class="rtx5-sbtn pri" onclick="__rtx5SecAction(\'lp-connect\')">Connect IC Markets 6157214</button><button class="rtx5-sbtn" onclick="__rtx5SecAction(\'lp-disconnect\')">Disconnect LP</button></div></div>');
 
     var otaChans = state.ota_channels || {};
     var alphaInfo = fmtOtaChan(otaChans.alpha);
     var betaInfo = fmtOtaChan(otaChans.beta);
     var prodInfo = fmtOtaChan(otaChans.production);
-    var curLocalCh = currentOtaChannel();
+    var curLocalCh = String((localOtaSnap && localOtaSnap.channel) || localChannel || 'production').toLowerCase();
 
     html.push('<div class="rtx5-scard"><div class="rtx5-srow"><strong>Multi-Platform OTA Release Pipeline (Alpha → Beta → Production)</strong>');
     html.push('<span class="rtx5-sbadge ok">ED25519 SIGNED</span></div>');
@@ -263,11 +226,11 @@
     html.push('  <button class="rtx5-sbtn pri" style="background:#059669;border-color:#10b981" onclick="__rtx5SecAction(\'ota-promote-prod\')">Promote Beta → Production (All Brokers & Users)</button>');
     html.push('</div>');
     html.push('<div style="margin-top:8px;padding-top:8px;border-top:1px solid #1f2937;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">');
-    html.push('  <span style="color:#94a3b8;font-size:11px">Local Client OTA Channel: <strong id="rtx5-sec-local-channel" style="color:#f8fafc;text-transform:uppercase">' + esc(curLocalCh) + '</strong></span>');
+    html.push('  <span style="color:#94a3b8;font-size:11px">Local Client OTA Channel: <strong style="color:#f8fafc;text-transform:uppercase">' + esc(curLocalCh) + '</strong></span>');
     html.push('  <div style="display:flex;gap:5px">');
-    html.push('    <button class="rtx5-sbtn' + (curLocalCh === 'alpha' ? ' pri' : '') + '" data-ota-channel="alpha" onclick="__rtx5SecAction(\'ota-local-channel\',\'alpha\')">Alpha</button>');
-    html.push('    <button class="rtx5-sbtn' + (curLocalCh === 'beta' ? ' pri' : '') + '" data-ota-channel="beta" onclick="__rtx5SecAction(\'ota-local-channel\',\'beta\')">Beta</button>');
-    html.push('    <button class="rtx5-sbtn' + (curLocalCh === 'production' ? ' pri' : '') + '" data-ota-channel="production" onclick="__rtx5SecAction(\'ota-local-channel\',\'production\')">Production</button>');
+    html.push('    <button class="rtx5-sbtn' + (curLocalCh === 'alpha' ? ' pri' : '') + '" onclick="__rtx5SecAction(\'ota-local-channel\',\'alpha\')">Alpha</button>');
+    html.push('    <button class="rtx5-sbtn' + (curLocalCh === 'beta' ? ' pri' : '') + '" onclick="__rtx5SecAction(\'ota-local-channel\',\'beta\')">Beta</button>');
+    html.push('    <button class="rtx5-sbtn' + (curLocalCh === 'production' ? ' pri' : '') + '" onclick="__rtx5SecAction(\'ota-local-channel\',\'production\')">Production</button>');
     html.push('  </div>');
     html.push('</div></div>');
 
@@ -275,7 +238,8 @@
       html.push('<div class="rtx5-scard alert"><div class="rtx5-srow"><strong style="color:#fca5a5">RED ANTI-CLONE & TAMPER ALERTS (' + alerts.length + ')</strong><button class="rtx5-sbtn" onclick="__rtx5SecAction(\'clear-alerts\')">Clear</button></div>');
       alerts.slice(0, 6).forEach(function (a) {
         html.push('<div style="margin-top:8px;padding-top:8px;border-top:1px solid #450a0a">');
-        html.push('<div class="rtx5-srow"><span class="rtx5-sbadge err">' + esc(a.code) + '</span><span style="color:#fca5a5;font-size:11px">Broker: <span data-broker-caption="' + esc(a.broker_id) + '">' + esc(brokerLabelForId(a.broker_id)) + '</span> | Attempted IP: ' + esc(a.attempted_ip || '-') + '</span></div>');
+        html.push('<div class="rtx5-srow"><span class="rtx5-sbadge err">' + esc(a.code) + '</span><span style="color:#fca5a5;font-size:11px">Broker: ' + esc(a.broker_id) + ' | Attempted IP: ' + esc(a.attempted_ip || '-') + '</span></div>');
+        html.push('<div style="color:#fecaca;margin-top:3px">' + esc(a.message) + '</div>');
         if (a.attempted_hwid) html.push('<div class="rtx5-smono" style="margin-top:2px">Attempted HWID: ' + esc(a.attempted_hwid.slice(0, 32)) + '...</div>');
         html.push('</div>');
       });
@@ -286,9 +250,7 @@
     (state.brokers || []).forEach(function (b) {
       var rem = Math.max(0, (b.lease_expires_unix || 0) - Math.floor(Date.now() / 1000));
       html.push('<div style="padding:10px 0;border-top:1px solid #1f2937">');
-      var brokerId = String(b.broker_id || '').trim();
-      var brokerName = brokerDisplayName(b);
-      html.push('<div class="rtx5-srow"><strong data-broker-caption="' + esc(brokerId) + '">' + esc(brokerName) + '</strong>');
+      html.push('<div class="rtx5-srow"><strong>' + esc(b.broker_name) + ' (' + esc(b.broker_id) + ')</strong>');
       html.push('<span class="rtx5-sbadge ' + (b.online ? 'ok' : (b.status === 'active' ? 'off' : 'err')) + '">' + (b.online ? ('ONLINE · Lease ' + rem + 's') : esc(b.status).toUpperCase()) + '</span></div>');
       html.push('<div style="margin-top:4px;color:#94a3b8">Allowed IP: <span class="rtx5-smono">' + esc(b.allowed_server_ip) + '</span> | Observed IP: <span class="rtx5-smono">' + esc(b.last_observed_ip || '-') + '</span> | Nonce RTT: <strong>' + Number(b.last_nonce_rtt_ms || 0).toFixed(2) + 'ms</strong></div>');
       html.push('<div style="margin-top:3px;color:#94a3b8">Locked HWID: <span class="rtx5-smono">' + esc(b.locked_hwid ? (b.locked_hwid.slice(0, 28) + '...') : 'AWAITING FIRST ACTIVATION') + '</span></div>');
@@ -308,7 +270,7 @@
 
     html.push('<div class="rtx5-scard"><div style="font-weight:700;margin-bottom:8px">Issue Hardware-Locked Signed broker.lic (Zero Domains / Zero SSL)</div>');
     html.push('<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">');
-    html.push('<input id="rtx5-iss-id" class="rtx5-sinp" placeholder="Broker ID" />');
+    html.push('<input id="rtx5-iss-id" class="rtx5-sinp" placeholder="Broker ID (e.g. alpha-fx)" />');
     html.push('<input id="rtx5-iss-name" class="rtx5-sinp" placeholder="Broker Name (e.g. Alpha FX)" />');
     html.push('<input id="rtx5-iss-ip" class="rtx5-sinp" placeholder="Licensed Server IP (e.g. 203.0.113.10)" />');
     html.push('<input id="rtx5-iss-tcp" class="rtx5-sinp" placeholder="Broker Public TCP (e.g. 203.0.113.10:4443)" />');
@@ -319,5 +281,4 @@
   }
 
   mount();
-  window.addEventListener('rtx:broker-routing-handles', updateStatusCaptions);
 })();

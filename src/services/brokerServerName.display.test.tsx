@@ -12,7 +12,6 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { brokerDisplayName } from './brokerDisplayName';
-import { recordBrokerServerIdentity } from './brokerServerIdentity';
 import { useAppStore } from '../store/useAppStore';
 import { formatTerminalTitle, getWebTerminalTitle, useTerminalBrokerInfo } from '../hooks/useTerminalTitle';
 import { brokerV2Api } from '../api/trade';
@@ -92,17 +91,6 @@ afterEach(() => {
 });
 
 describe('server name display comes from the broker API', () => {
-  it('suppresses a published feed ID in the status title after replacing the build label', () => {
-    localStorage.setItem('feed_broker_id', 'example-feed');
-    recordBrokerServerIdentity({ broker_id: BROKER_ID, server_name: 'example-feed' });
-
-    expect(brokerDisplayName(BUILD_FALLBACK)).toBe('Broker');
-    expect(brokerDisplayName('example-feed')).toBe('Broker');
-    expect(getWebTerminalTitle()).toBe('Broker');
-    expect(formatTerminalTitle({ accountId: '100043', brokerName: 'example-feed', marginMode: '—' }, 'EURUSD', 'm15'))
-      .toBe('Broker - 100043 - — - EURUSD,M15');
-  });
-
   it('shows broker config server_name in the status bar and window title, not the build fallback', async () => {
     vi.mocked(configApi.getConfig).mockResolvedValue({
       server_name: 'Example Markets', broker_name: 'Example Markets',
@@ -154,7 +142,7 @@ describe('server name display comes from the broker API', () => {
     expect(brokerDisplayName(API_HOST)).toBe('test');
   });
 
-  it('masks the pinned build routing alias when the broker config is unavailable', async () => {
+  it('keeps the build fallback visible when the broker config is unavailable', async () => {
     vi.mocked(configApi.getConfig).mockRejectedValue(new TypeError('Failed to fetch'));
     vi.mocked(brokerV2Api.getServers).mockRejectedValue(new TypeError('Failed to fetch'));
 
@@ -162,9 +150,9 @@ describe('server name display comes from the broker API', () => {
     await act(async () => {});
     await act(async () => {});
 
-    expect(result.current.brokerName).toBe('Broker');
-    expect(getWebTerminalTitle()).toBe('Broker');
-    expect(brokerDisplayName(BUILD_FALLBACK)).toBe('Broker');
+    expect(result.current.brokerName).toBe(BUILD_FALLBACK);
+    expect(getWebTerminalTitle()).toBe(BUILD_FALLBACK);
+    expect(brokerDisplayName(BUILD_FALLBACK)).toBe(BUILD_FALLBACK);
   });
 
   it('suppresses only the build fallback: every other broker value is shown verbatim', async () => {

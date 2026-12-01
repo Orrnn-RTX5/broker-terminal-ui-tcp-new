@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { api } from '../services/api';
 import { normalizeBrokerOperationalConfig } from '../services/brokerOperationalConfig';
-import { getCurrentBrokerServerIdentityScope, recordBrokerServerIdentity } from '../services/brokerServerIdentity';
+import { recordBrokerServerIdentity } from '../services/brokerServerIdentity';
 import { installSavedAccountServerMigration } from '../services/savedAccountServerMigration';
 import { getReconnectDelayMs, isServerUnreachableError } from '../services/serverReachability';
 
@@ -26,12 +26,11 @@ export function useBrokerConfigWarmup(): void {
     let attempt = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const load = () => {
-      const scope = getCurrentBrokerServerIdentityScope();
       api.config.getConfig()
         .then((config) => {
           if (!active) return;
           normalizeBrokerOperationalConfig(config);
-          recordBrokerServerIdentity(config, [], scope);
+          recordBrokerServerIdentity(config);
         })
         .catch((error: unknown) => {
           if (!active) return;

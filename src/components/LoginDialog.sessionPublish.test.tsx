@@ -15,7 +15,7 @@ const brokerId = 'runtime-broker';
 const runtimeWindow = window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> };
 
 vi.mock('../api/trade', () => ({ authV2Api: { login } }));
-vi.mock('../services/brokerDirectory', () => ({ subscribeBrokerDirectoryCaptionMetadata: () => () => undefined, loadAppBrokerDirectory: async () => [{ broker_id: 'runtime-broker', broker_name: 'Runtime Broker', server_url: 'https://broker.test' }] }));
+vi.mock('../services/brokerDirectory', () => ({ loadAppBrokerDirectory: async () => [{ broker_id: 'runtime-broker', broker_name: 'Runtime Broker', server_url: 'https://broker.test' }] }));
 vi.mock('../hooks/useUiTranslation', () => ({ useUiTranslation: () => (text: string) => text }));
 
 beforeEach(() => {

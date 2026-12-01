@@ -10,7 +10,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DockLayout } from '../../services/dockManager';
 import { activateActiveChartSource, registerActiveChartSource } from '../../services/activeChartSource';
 import { applyBrokerChrome } from '../../services/brokerPresentation';
-import * as brokerDirectory from '../../services/brokerDirectory';
 
 // Repeated jsdom accessibility queries run more slowly on Windows.
 const menuInteractionTimeoutMs = process.platform === 'win32' ? 30000 : 10000;
@@ -35,8 +34,6 @@ vi.mock('../../store/useAppStore', () => {
     };
     const useAppStore = (selector: (value: typeof state) => unknown) => selector(state);
     useAppStore.getState = () => state;
-    // The broker storage epoch subscribes to the store (zustand shape: subscribe returns an unsubscribe).
-    useAppStore.subscribe = () => () => undefined;
     return { useAppStore };
 });
 
@@ -432,7 +429,7 @@ describe('MenuBar hamburger launcher', () => {
         expect(brandHeader).toBeInTheDocument();
         const brandLogo = brandHeader.querySelector('img.rtx-application-menu__brand-logo');
         expect(brandLogo).not.toBeNull();
-        expect(brandLogo).toHaveAttribute('src', expect.stringContaining('brand/terminal-icon.png'));
+        expect(brandLogo).toHaveAttribute('src', expect.stringContaining('brand/rtx5-chart-watermark.png'));
         expect(brandHeader.querySelector('.rtx-application-menu__brand-title')).not.toBeNull();
         for (const label of [
             'Trading accounts',
@@ -496,7 +493,7 @@ describe('MenuBar hamburger launcher', () => {
     });
 
     it('shows the connected broker name and broker logo in the application menu header', () => {
-        localStorage.setItem('broker_id', 'orrnn-routing');
+        localStorage.setItem('broker_id', 'orrnn');
         localStorage.setItem('broker_name', 'Orrnn');
         localStorage.setItem('logo_url', 'https://orrnn.example/logo.svg');
         try {
@@ -511,7 +508,7 @@ describe('MenuBar hamburger launcher', () => {
 
             act(() => {
                 applyBrokerChrome({
-                    brokerId: 'orrnn-routing',
+                    brokerId: 'orrnn',
                     brokerName: 'RTX5-Live',
                     logoUrl: 'https://orrnn.example/chrome-logo.png',
                 });
@@ -525,7 +522,7 @@ describe('MenuBar hamburger launcher', () => {
             view.rerender(<MenuBar />);
             act(() => {
                 applyBrokerChrome({
-                    brokerId: 'acme-routing',
+                    brokerId: 'acme',
                     brokerName: 'Acme',
                     logoUrl: 'https://acme.example/logo.png',
                 });
@@ -538,75 +535,6 @@ describe('MenuBar hamburger launcher', () => {
             applyBrokerChrome({});
         }
     });
-
-    it.each(['account', 'chrome', 'storage', 'directory', 'pinned alias'])(
-        'masks a routing label in the application menu from %s',
-        source => {
-            const brokerId = 'primary-routing';
-            const route = 'distinct-routing';
-            const runtimeWindow = window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> };
-            const previousConfig = runtimeWindow.__RTX_RUNTIME_CONFIG__;
-            runtimeWindow.__RTX_RUNTIME_CONFIG__ = {
-                CONFIG_SOURCE: 'deployment',
-                BACKEND_TARGET: 'web',
-                BROKER_ID: brokerId,
-                API_HOST: 'https://broker.example',
-                WS_HOST: 'wss://broker.example',
-                DEFAULT_MT5_SERVER: source === 'pinned alias' ? route : 'broker-login-route',
-                BROKER_NAME: source === 'pinned alias' ? route : '',
-                lookupOnlyHandles: source === 'pinned alias' ? [route] : [],
-                FEED_BROKER_ID: source === 'account' ? route : brokerId,
-            };
-            localStorage.setItem('broker_id', brokerId);
-            if (source === 'chrome') {
-                localStorage.setItem('feed_broker_id', route);
-                applyBrokerChrome({ brokerId, brokerName: route });
-            }
-            if (source === 'storage') {
-                localStorage.setItem('rtx_broker_caption_feed_id', route);
-                localStorage.setItem('broker_name', route);
-            }
-            if (source === 'directory') {
-                vi.spyOn(brokerDirectory, 'getCachedBrokerDirectory').mockReturnValue([
-                    { broker_id: brokerId, broker_name: route, feedBrokerId: route },
-                ]);
-            }
-            try {
-                render(<MenuBar accountBrokerName={source === 'account' ? route.toUpperCase() : undefined} />);
-                fireEvent.click(screen.getByRole('button', { name: 'Open application menu' }));
-                const brandHeader = screen.getByTestId('application-menu-brand');
-                expect(brandHeader.querySelector('.rtx-application-menu__brand-title')).toHaveTextContent(/^Broker$/);
-                expect(brandHeader).not.toHaveTextContent(new RegExp(route, 'i'));
-            } finally {
-                cleanup();
-                if (previousConfig) runtimeWindow.__RTX_RUNTIME_CONFIG__ = previousConfig;
-                else delete runtimeWindow.__RTX_RUNTIME_CONFIG__;
-                localStorage.removeItem('broker_id');
-                localStorage.removeItem('broker_name');
-                localStorage.removeItem('feed_broker_id');
-                localStorage.removeItem('rtx_broker_caption_feed_id');
-                applyBrokerChrome({});
-            }
-        },
-    );
-
-    it.each(['primary', 'feed'])(
-        'keeps the unsuffixed menu caption when the formatted name equals the %s routing ID',
-        source => {
-            const brokerId = source === 'primary' ? 'alpha-live' : 'primary-routing';
-            localStorage.setItem('broker_id', brokerId);
-            if (source === 'feed') localStorage.setItem('feed_broker_id', 'ALPHA-LIVE');
-            try {
-                render(<MenuBar accountBrokerName="Alpha" />);
-                fireEvent.click(screen.getByRole('button', { name: 'Open application menu' }));
-                const brandHeader = screen.getByTestId('application-menu-brand');
-                expect(brandHeader.querySelector('.rtx-application-menu__brand-title')).toHaveTextContent(/^Alpha$/);
-            } finally {
-                localStorage.removeItem('broker_id');
-                localStorage.removeItem('feed_broker_id');
-            }
-        },
-    );
 
     it('keeps the specialized File menu and closes after a leaf action', () => {
         render(<MenuBar />);

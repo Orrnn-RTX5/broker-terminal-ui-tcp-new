@@ -26,7 +26,6 @@ vi.mock('../../api/trade', () => ({
 }));
 vi.mock('../../services/api', () => ({ api: { auth: { logout: vi.fn() } } }));
 vi.mock('../../services/brokerDirectory', () => ({
-  subscribeBrokerDirectoryCaptionMetadata: () => () => undefined,
   getCachedBrokerDirectory: () => [{
     broker_id: 'alpha-broker',
     broker_name: 'Alpha Markets',
@@ -61,7 +60,7 @@ const configureWebBrokerRuntime = () => {
     API_HOST: SERVER_URL,
     API_HOST_EXT: SERVER_URL,
     WS_HOST: 'wss://alpha.example',
-    DEFAULT_MT5_SERVER: 'alpha-login-route',
+    DEFAULT_MT5_SERVER: BROKER_NAME,
     DISCOVERY_BASE_URL: 'https://directory.example',
   };
   localStorage.setItem('broker_id', BROKER_ID);

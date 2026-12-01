@@ -1,4 +1,3 @@
-import { getRuntimeBrokerConfiguration } from '../../config/backendTarget.js';
 import { useCallback, useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
@@ -11,14 +10,12 @@ import { useAppStore } from '../../store/useAppStore';
 import { NotificationPreferences } from './NotificationPreferences';
 import { ThemeAppearanceSettings } from './ThemeAppearanceSettings';
 import { SettingsField, SettingsNotice, SettingsSection, SettingsToggle } from './OptionsControls';
-import { BROKER_PLACEHOLDER_NAME, cleanBrokerName, cleanVerifiedBrokerNameForEndpoint, getBrokerCaptionRoutingIds } from '../../services/brokerDisplayName';
-import { getCachedBrokerDirectory } from '../../services/brokerDirectory';
+import { NEUTRAL_TERMINAL_TITLE } from '../../services/brokerDisplayName';
 import { useDraggableSheet } from '../../hooks/useDraggableSheet';
-import { useBrokerRoutingHandleRevision } from '../../hooks/useBrokerRoutingHandleRevision';
 import './options-dialog.css';
 
 interface OptionsDialogProps { isOpen: boolean; onClose: () => void; }
-type TabId = 'server' | 'charts' | 'trade' | 'automation' | 'events' | 'notifications' | 'email' | 'ftp' | 'signals';
+type TabId = 'server' | 'charts' | 'trade' | 'automation' | 'events' | 'notifications' | 'email' | 'ftp' | 'community' | 'signals';
 const TABS: { id: TabId; label: string; icon: IconName; title: string; description: string; group?: string; unavailable?: boolean }[] = [
     { id: 'server', label: 'Server', icon: 'server', title: 'Server & connection', description: 'Account details and terminal startup preferences.', group: 'Workspace' },
     { id: 'charts', label: 'Charts', icon: 'candlestick', title: 'Charts', description: 'Display preferences, drawing tools and chart history.' },
@@ -28,6 +25,7 @@ const TABS: { id: TabId; label: string; icon: IconName; title: string; descripti
     { id: 'notifications', label: 'Notifications', icon: 'bell', title: 'Notifications', description: 'Choose which updates you receive and how they reach you.' },
     { id: 'email', label: 'Email', icon: 'mail', title: 'Email', description: 'Email delivery for alerts and terminal updates.', unavailable: true },
     { id: 'ftp', label: 'FTP', icon: 'hard-drive', title: 'Report publishing', description: 'Scheduled report delivery to an FTP server.', unavailable: true },
+    { id: 'community', label: 'Community', icon: 'globe', title: 'RTX5 Community', description: 'Your connection to the community.', group: 'Services', unavailable: true },
     { id: 'signals', label: 'Signals', icon: 'wifi', title: 'RTX5 Signals Hub', description: 'Signal providers and subscription preferences.', unavailable: true },
 ];
 
@@ -136,63 +134,42 @@ function OpenOptionsDialog({ onClose, activeTab, setActiveTab }: {
     );
 }
 
-function getServerCaptionRoutingIds(brokerId: string, ...knownRoutingIds: unknown[]): unknown[] {
-    const owner = brokerId.trim().toLowerCase();
-    const brokers = owner
-        ? getCachedBrokerDirectory()?.filter(row => row.broker_id?.trim().toLowerCase() === owner) ?? []
-        : [];
-    return getBrokerCaptionRoutingIds(brokerId, [
-        ...knownRoutingIds, ...brokers.flatMap(broker => [broker.lookup_alias, broker.feed_broker_id, broker.feedBrokerId]),
-    ]);
-}
-
-function formatAccessServerCaption(name: string, address: string, brokerId: string, ids: unknown[]): string {
-    const shortName = name || BROKER_PLACEHOLDER_NAME;
-    return cleanVerifiedBrokerNameForEndpoint(`${shortName} (${address})`, brokerId, address, ...ids) || shortName;
-}
-
 function resolveDisplayTcpServer(fallbackServerName: string): string {
-    if (typeof window === 'undefined') return cleanBrokerName(fallbackServerName) || BROKER_PLACEHOLDER_NAME;
+    if (typeof window === 'undefined') return fallbackServerName || NEUTRAL_TERMINAL_TITLE;
     const win = window as unknown as {
-        __RTX5_TCP_STATUS__?: { broker_id?: string; broker_name?: string; target_tcp?: string; lookup_alias?: string };
+        __RTX5_TCP_STATUS__?: { broker_name?: string; target_tcp?: string };
         __RTX_RUNTIME_CONFIG__?: Record<string, string>;
         __RTX5_RUNTIME_CONFIG__?: Record<string, string>;
     };
     const tcpStatus = win.__RTX5_TCP_STATUS__;
-    const cfg = win.__RTX5_RUNTIME_CONFIG__ || win.__RTX_RUNTIME_CONFIG__;
-    const storedId = localStorage.getItem('broker_id') || localStorage.getItem('rtx_broker_id');
-    const activeBrokerId = tcpStatus?.broker_id || storedId || cfg?.BROKER_ID || '';
-    const ids = getServerCaptionRoutingIds(activeBrokerId, tcpStatus?.lookup_alias);
-    if (tcpStatus?.target_tcp) {
-        return formatAccessServerCaption(cleanBrokerName(tcpStatus.broker_name, ...ids), tcpStatus.target_tcp, activeBrokerId, ids);
+    if (tcpStatus?.broker_name && tcpStatus?.target_tcp) {
+        return `${tcpStatus.broker_name} (${tcpStatus.target_tcp})`;
     }
-    const stored = cleanBrokerName(localStorage.getItem('rtx_broker_server'), ...ids);
-    if (stored) return stored;
-    const configuredBrokerId = cfg?.BROKER_ID || '';
-    const configuredIds = getServerCaptionRoutingIds(configuredBrokerId, cfg?.FEED_BROKER_ID, cfg?.BROKER_LOOKUP_ALIAS);
-    const configuredName = cleanBrokerName(cfg?.BROKER_NAME, ...configuredIds);
-    if (cfg?.TCP_SERVER_ADDR) return formatAccessServerCaption(configuredName, cfg.TCP_SERVER_ADDR, configuredBrokerId, configuredIds);
-    return cleanBrokerName(cfg?.DISPLAY_SERVER, ...configuredIds) || configuredName
-        || cleanBrokerName(fallbackServerName, ...ids) || BROKER_PLACEHOLDER_NAME;
+    const stored = (localStorage.getItem('rtx_broker_server') || '').trim();
+    if (stored && !stored.startsWith('http://127.0.0.1') && !stored.startsWith('http://localhost') && !/Web\s*Terminal/i.test(stored)) {
+        return stored;
+    }
+    const cfg = win.__RTX5_RUNTIME_CONFIG__ || win.__RTX_RUNTIME_CONFIG__;
+    if (cfg?.DISPLAY_SERVER) return cfg.DISPLAY_SERVER;
+    if (cfg?.BROKER_NAME && cfg?.TCP_SERVER_ADDR) return `${cfg.BROKER_NAME} (${cfg.TCP_SERVER_ADDR})`;
+    if (fallbackServerName && !/Web\s*Terminal/i.test(fallbackServerName) && fallbackServerName !== NEUTRAL_TERMINAL_TITLE) {
+        return fallbackServerName;
+    }
+    return cfg?.BROKER_NAME || NEUTRAL_TERMINAL_TITLE;
 }
 
 function ServerTab() {
     const tr = useUiTranslation();
-    useBrokerRoutingHandleRevision();
     const server = useSettingsStore((state) => state.server);
     const update = useSettingsStore((state) => state.updateServerSettings);
     const accountId = useAppStore((state) => state.accountId);
-    const config = getRuntimeBrokerConfiguration();
-    const brokerId = localStorage.getItem('broker_id') || localStorage.getItem('rtx_broker_id') || config.brokerId;
-    const accountServerName = cleanBrokerName(server.serverName, ...getServerCaptionRoutingIds(brokerId));
-    const displayServer = resolveDisplayTcpServer(server.serverName);
-    const [, setStatusRevision] = useState(0);
+    const [displayServer, setDisplayServer] = useState(() => resolveDisplayTcpServer(server.serverName));
 
     useEffect(() => {
-        const refresh = () => setStatusRevision(revision => revision + 1);
+        const refresh = () => setDisplayServer(resolveDisplayTcpServer(server.serverName));
         window.addEventListener('rtx5-tcp-status', refresh);
         return () => window.removeEventListener('rtx5-tcp-status', refresh);
-    }, []);
+    }, [server.serverName]);
 
     const openTcpDialog = () => {
         (window as unknown as { rtx5OpenTcpEndpointDialog?: () => void }).rtx5OpenTcpEndpointDialog?.();
@@ -201,7 +178,7 @@ function ServerTab() {
     return <div className="options-stack">
         <SettingsSection title="Account details" action={<span className="options-badge">{tr('Read only')}</span>}>
             <div className="options-field-grid">
-                <SettingsField label="Server" htmlFor="options-server"><input id="options-server" className="options-control" value={accountServerName || BROKER_PLACEHOLDER_NAME} readOnly /></SettingsField>
+                <SettingsField label="Server" htmlFor="options-server"><input id="options-server" className="options-control" value={server.serverName || NEUTRAL_TERMINAL_TITLE} readOnly /></SettingsField>
                 <SettingsField label="Login" htmlFor="options-login"><input id="options-login" className="options-control" value={accountId || tr('Guest')} readOnly /></SettingsField>
             </div>
             <div className="options-field"><label htmlFor="options-password">{tr('Password')}</label><div className="options-input-action"><input id="options-password" className="options-control" value="••••••••" readOnly /><button className="options-button options-button--secondary" disabled>{tr('Change')}</button></div><p className="options-field-hint">{tr('Password changes are not available in this window.')}</p></div>
@@ -319,6 +296,7 @@ const UNAVAILABLE_CONTENT: Partial<Record<TabId, { title: string; description: s
     events: { title: 'Event sound profiles', description: 'Custom event sounds are not available in this terminal. You can manage notification sounds in Notifications.', features: ['Connection & system events', 'Custom sound profiles', 'Event playback preferences'] },
     email: { title: 'Email delivery', description: 'Email configuration is not available in this terminal.', features: ['SMTP server configuration', 'Sender & recipient details', 'Email alert delivery'] },
     ftp: { title: 'Automated report publishing', description: 'FTP publishing is not available in this terminal.', features: ['FTP server connection', 'Report destination', 'Publishing schedule'] },
+    community: { title: 'Connect with the community', description: 'Community accounts are not available in this terminal.', features: ['Community account', 'Shared resources', 'Account preferences'] },
     signals: { title: 'Signal subscriptions', description: 'Signal subscriptions are not available in this terminal.', features: ['Signal providers', 'Subscription management', 'Signal preferences'] },
 };
 function UnavailableTab({ tab, icon }: { tab: TabId; icon: IconName }) {

@@ -8,7 +8,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authV2Api } from '../api/trade';
 import { useAppStore } from '../store/useAppStore';
 import { getCommittedBrokerAccountSessionScope, onSessionChange } from '../services/brokerSession';
-import { applyTerminalWindowTitle } from '../services/brokerPresentation';
 import { LoginDialog } from './LoginDialog';
 
 vi.mock('../api/trade', () => ({
@@ -17,7 +16,7 @@ vi.mock('../api/trade', () => ({
 
 describe('LoginDialog', () => {
   beforeEach(() => {
-    (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__ = { CONFIG_SOURCE: 'deployment', API_HOST: 'https://broker.example', WS_HOST: 'wss://broker.example', BROKER_ID: 'runtime-broker', DEFAULT_MT5_SERVER: 'runtime-server', DISCOVERY_BASE_URL: 'https://directory.example' };
+    (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__ = { CONFIG_SOURCE: 'deployment', API_HOST: 'https://broker.example', WS_HOST: 'wss://broker.example', BROKER_ID: 'runtime-broker', DEFAULT_MT5_SERVER: 'Runtime Broker', DISCOVERY_BASE_URL: 'https://directory.example' };
     localStorage.clear();
     sessionStorage.clear();
     useAppStore.getState().reset();
@@ -32,173 +31,6 @@ describe('LoginDialog', () => {
         logo_url: '',
       }]),
     }));
-  });
-
-  it('uses the configured broker heading and initial in the locked web dialog', async () => {
-    const { container } = render(<LoginDialog isOpen onClose={vi.fn()} />);
-    const dialog = await screen.findByRole('dialog', { name: 'Sign in to Runtime Broker' });
-    fireEvent.error(dialog.querySelector('[data-rtx-login-title-brand] img')!);
-    fireEvent.error(dialog.querySelector('img.rtx-login-broker-logo')!);
-    expect(dialog.querySelector('[data-rtx-login-title-brand]')).toHaveTextContent('R');
-    expect(dialog.querySelector('.rtx-login-broker-initial')).toHaveTextContent('R');
-    expect(container).not.toContainElement(dialog);
-  });
-
-  it('keeps the configured heading and initial after loading an unnamed registered broker', async () => {
-    const runtime = window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> };
-    runtime.__RTX_RUNTIME_CONFIG__!.BROKER_NAME = 'Runtime Broker';
-    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => [
-      { broker_id: 'runtime-broker', broker_name: '', server_url: 'https://broker.example' },
-    ] } as Response);
-
-    render(<LoginDialog isOpen onClose={vi.fn()} />);
-    await waitFor(() => expect(screen.getByPlaceholderText(/search broker/i)).toHaveValue('Runtime Broker'));
-    await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalledWith('https://broker.example/api/v2/time', expect.anything()));
-    const dialog = screen.getByRole('dialog', { name: 'Sign in to Runtime Broker' });
-    fireEvent.error(dialog.querySelector('[data-rtx-login-title-brand] img')!);
-    expect(dialog.querySelector('[data-rtx-login-title-brand]')).toHaveTextContent('R');
-  });
-
-  it.each([
-    ['  Published Markets  ', 'Published Markets'],
-    ['runtime-broker', 'Broker'],
-  ])('uses the cleaned login response for the authenticated caption (%s)', async (brokerName, captionName) => {
-    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => [
-      { broker_id: 'runtime-broker', broker_name: '', server_url: 'https://broker.example' },
-    ] } as Response);
-    vi.mocked(authV2Api.login).mockResolvedValue({
-      access_token: 'test-token', account_login: 123456, broker_id: 'runtime-broker', broker_name: brokerName,
-    });
-    render(<LoginDialog isOpen onClose={vi.fn()} />);
-    await waitFor(() => expect(screen.getByPlaceholderText(/search broker/i)).toHaveValue('Broker'));
-    fireEvent.change(screen.getByPlaceholderText('Account ID'), { target: { value: '123456' } });
-    fireEvent.change(screen.getByPlaceholderText('Password'), { target: { value: 'test-password' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
-    await waitFor(() => expect(useAppStore.getState().isAuthenticated).toBe(true));
-
-    const { brokerId } = getCommittedBrokerAccountSessionScope();
-    expect(brokerId).toBe('runtime-broker');
-    expect(localStorage.getItem('rtx_broker_caption_name')).toBe(captionName === 'Broker' ? '' : captionName);
-    applyTerminalWindowTitle({ brokerId, brokerName: localStorage.getItem('rtx_broker_caption_name') || '' });
-    expect(document.title).toBe(`RTX5 Terminal 64-Bit - ${captionName}`);
-  });
-
-  it.each([
-    [[], 'Fixture Markets'],
-    [['Fixture Markets'], 'Broker'],
-  ])('screens the explicit default server name only when listed as lookup-only (%j)', async (lookupOnlyHandles, expected) => {
-    const runtime = window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> };
-    const defaultServer = 'Fixture Markets';
-    Object.assign(runtime.__RTX_RUNTIME_CONFIG__!, { BROKER_NAME: defaultServer, DEFAULT_MT5_SERVER: defaultServer, lookupOnlyHandles });
-    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => [{
-      broker_id: 'runtime-broker',
-      broker_name: defaultServer,
-      server_url: 'https://broker.example',
-    }] } as Response);
-    vi.mocked(authV2Api.login).mockResolvedValue({
-      access_token: 'test-token', account_login: 123456, broker_id: 'runtime-broker', broker_name: defaultServer,
-    });
-
-    render(<LoginDialog isOpen onClose={vi.fn()} />);
-    const submit = screen.getByRole('button', { name: 'Log in' });
-    await waitFor(() => expect(submit).toBeEnabled());
-    expect(screen.getByRole('dialog', { name: `Sign in to ${expected}` })).toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: 'Broker server' })).toHaveValue(expected);
-    fireEvent.change(screen.getByPlaceholderText('Account ID'), { target: { value: '123456' } });
-    fireEvent.change(screen.getByPlaceholderText('Password'), { target: { value: 'test-password' } });
-    fireEvent.click(submit);
-    await waitFor(() => expect(useAppStore.getState().isAuthenticated).toBe(true));
-    const captionName = localStorage.getItem('rtx_broker_caption_name');
-    expect(captionName).toBe(expected === 'Broker' ? '' : expected);
-    expect(applyTerminalWindowTitle({ brokerId: 'runtime-broker', brokerName: captionName || '' }))
-      .toBe(`RTX5 Terminal 64-Bit - ${expected}`);
-  });
-
-  it('uses the deployment logo in the sign-in heading when configured', async () => {
-    const runtime = window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> };
-    const logo = 'https://broker.example/brand/logo.svg';
-    runtime.__RTX_RUNTIME_CONFIG__!.BROKER_NAME = 'Runtime Broker';
-    runtime.__RTX_RUNTIME_CONFIG__!.BROKER_LOGO_URL = logo;
-    render(<LoginDialog isOpen onClose={vi.fn()} />);
-    const dialog = await screen.findByRole('dialog', { name: 'Sign in to Runtime Broker' });
-    expect(dialog.querySelector('[data-rtx-login-title-brand] img')).toHaveAttribute('src', logo);
-  });
-
-  it('uses Broker and B when the selected broker name is a routing alias', async () => {
-    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => [
-      { broker_id: 'runtime-broker', broker_name: 'runtime-broker' },
-    ] } as Response);
-    render(<LoginDialog isOpen onClose={vi.fn()} reason="trade" />);
-    const dialog = await screen.findByRole('dialog', { name: 'Sign in to Broker' });
-    await waitFor(() => expect(dialog.querySelector('img.rtx-login-broker-logo')).toBeInTheDocument());
-    fireEvent.error(dialog.querySelector('[data-rtx-login-title-brand] img')!);
-    fireEvent.error(dialog.querySelector('img.rtx-login-broker-logo')!);
-    expect(dialog.querySelector('[data-rtx-login-title-brand]')).toHaveTextContent('B');
-    expect(dialog.querySelector('.rtx-login-broker-initial')).toHaveTextContent('B');
-  });
-
-  it.each(['runtime-broker', 'runtime-live'])('prefers the hydrated public caption to directory label %s', async lookupLabel => {
-    let resolvePresentation!: (response: Response) => void;
-    const presentation = new Promise<Response>(resolve => {
-      resolvePresentation = resolve;
-    });
-    const presentationUrl = 'https://broker.example/api/v2/broker/config?broker_id=runtime-broker';
-    vi.mocked(fetch).mockImplementation(async url => {
-      if (String(url) === presentationUrl) return presentation;
-      return new Response(JSON.stringify([{
-        broker_id: 'runtime-broker',
-        broker_name: lookupLabel,
-        lookup_alias: lookupLabel,
-        server_url: 'https://broker.example',
-      }]));
-    });
-
-    render(<LoginDialog isOpen onClose={vi.fn()} />);
-    const server = screen.getByRole('textbox', { name: 'Broker server' });
-    await waitFor(() => expect(fetch).toHaveBeenCalledWith(presentationUrl, expect.anything()));
-    expect(server).toHaveAttribute('readonly');
-    expect(server).toHaveValue('Broker');
-
-    await act(async () => {
-      resolvePresentation(new Response(JSON.stringify({ broker_name: 'Hydrated Markets' })));
-    });
-    expect(screen.getByRole('dialog', { name: 'Sign in to Hydrated Markets' })).toBeInTheDocument();
-    expect(server).toHaveValue('Hydrated Markets');
-  });
-
-  it.each(['runtime-broker', 'Runtime-Broker'])('screens a published name by the exact pinned owner (%s)', async publishedOwner => {
-    const runtime = window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> };
-    Object.assign(runtime.__RTX_RUNTIME_CONFIG__!, { BROKER_NAME: 'Fixture Markets', DEFAULT_MT5_SERVER: 'Fixture Markets' });
-    let resolvePresentation!: (response: Response) => void;
-    const presentation = new Promise<Response>(resolve => { resolvePresentation = resolve; });
-    const presentationUrl = 'https://broker.example/api/v2/broker/config?broker_id=runtime-broker';
-    vi.mocked(fetch).mockImplementation(async url => {
-      if (String(url) === presentationUrl) return presentation;
-      return new Response(JSON.stringify([{
-        broker_id: 'runtime-broker', broker_name: 'Directory Markets', server_url: 'https://broker.example',
-      }]));
-    });
-    vi.mocked(authV2Api.login).mockResolvedValue({
-      access_token: 'test-token', account_login: 123456, broker_id: 'runtime-broker',
-    });
-
-    render(<LoginDialog isOpen onClose={vi.fn()} />);
-    const server = screen.getByRole('textbox', { name: 'Broker server' });
-    await waitFor(() => expect(fetch).toHaveBeenCalledWith(presentationUrl, expect.anything()));
-    expect(screen.getByRole('dialog', { name: 'Sign in to Fixture Markets' })).toBeInTheDocument();
-    expect(server).toHaveValue('Fixture Markets');
-
-    await act(async () => {
-      resolvePresentation(new Response(JSON.stringify({ broker_id: publishedOwner, broker_name: 'Alpha Markets' })));
-    });
-    const expected = publishedOwner === 'runtime-broker' ? 'Alpha Markets' : 'Fixture Markets';
-    expect(screen.getByRole('dialog', { name: `Sign in to ${expected}` })).toBeInTheDocument();
-    expect(server).toHaveValue(expected);
-    fireEvent.change(screen.getByPlaceholderText('Account ID'), { target: { value: '123456' } });
-    fireEvent.change(screen.getByPlaceholderText('Password'), { target: { value: 'test-password' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
-    await waitFor(() => expect(useAppStore.getState().isAuthenticated).toBe(true));
-    expect(localStorage.getItem('rtx_broker_caption_name')).toBe(expected);
   });
 
   it.each([

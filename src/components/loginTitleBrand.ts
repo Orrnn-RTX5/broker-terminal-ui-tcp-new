@@ -1,30 +1,27 @@
-import { BROKER_PLACEHOLDER_NAME, PLATFORM_TITLE, cleanResolvedBrokerName } from '../services/brokerDisplayName';
+import { getRuntimeBrokerConfiguration } from '../config/backendTarget.js';
+import { isBrokerName } from '../services/brokerDisplayName';
+import { resolveServerDisplayLabel } from '../services/brokerServerIdentity';
+
+/** Neutral login-title brand when no broker name is known. No vendor string. */
+export const NEUTRAL_LOGIN_TITLE_BRAND = 'Broker';
 
 /**
- * Display name used by the login heading.
- * - No broker selected: the RTX5 platform title. The configured BROKER_NAME is never used here.
- * - Broker selected: the selected broker's display name (from the broker config / directory).
- *   A selected broker with no usable name shows the generic placeholder.
- * Build-fallback server names yield to the broker-published server name, as everywhere else.
+ * Text shown after "Sign in to" when the broker logo is not available: the
+ * selected broker's display name, else the configured deployment broker name,
+ * else the neutral 'Broker'. Build-fallback server names yield to the
+ * broker-published server name, as everywhere else in the terminal.
  */
-export function resolveLoginTitleBrandName(selectedBrokerName: unknown, hasSelectedBroker: boolean, ...routingIds: unknown[]): string {
-  if (!hasSelectedBroker) return PLATFORM_TITLE;
-  return cleanResolvedBrokerName(selectedBrokerName, ...routingIds) || BROKER_PLACEHOLDER_NAME;
-}
-
-export function resolveLoginHeading(selectedBrokerName: unknown, hasSelectedBroker: boolean, ...routingIds: unknown[]): string {
-  return formatScreenedLoginHeading(resolveLoginTitleBrandName(selectedBrokerName, hasSelectedBroker, ...routingIds), hasSelectedBroker);
-}
-
-/** Initial shown when a selected broker has no usable logo. */
-export function resolveLoginTitleBrandFallback(selectedBrokerName: unknown, hasSelectedBroker: boolean, ...routingIds: unknown[]): string {
-  return formatScreenedLoginMark(resolveLoginTitleBrandName(selectedBrokerName, hasSelectedBroker, ...routingIds), hasSelectedBroker);
-}
-
-export function formatScreenedLoginHeading(name: string, hasSelectedBroker: boolean): string {
-  return hasSelectedBroker ? `Sign in to ${name || BROKER_PLACEHOLDER_NAME}` : PLATFORM_TITLE;
-}
-
-export function formatScreenedLoginMark(name: string, hasSelectedBroker: boolean): string {
-  return hasSelectedBroker ? (name || BROKER_PLACEHOLDER_NAME).charAt(0).toUpperCase() : PLATFORM_TITLE;
+export function resolveLoginTitleBrandName(brokerName: unknown): string {
+  const candidates: unknown[] = [brokerName];
+  try {
+    const configuration = getRuntimeBrokerConfiguration();
+    if (configuration.valid) candidates.push(configuration.brokerName);
+  } catch {
+    // Invalid or missing deployment config: fall through to the neutral name.
+  }
+  for (const candidate of candidates) {
+    const label = String(resolveServerDisplayLabel(String(candidate ?? '').trim()) || '').trim();
+    if (isBrokerName(label)) return label;
+  }
+  return NEUTRAL_LOGIN_TITLE_BRAND;
 }

@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../services/api';
 import { useAppStore, type Position } from '../../store/useAppStore';
 import { fetchOrderHistory } from './orderHistoryRefresh';
+import * as positionRuntime from './positionRuntime';
 import { applyOpenPositionSnapshot } from './positionRuntime';
+import { createLiveAccountMetrics } from '../../hooks/useLiveAccountMetrics';
+import { replaceToolboxPositions } from '../../hooks/useToolboxTradeData';
+import { resetLiveQuotesForTests, setLiveQuote } from '../../services/liveQuotes';
+import * as positionStream from '../../services/tradePositionStream';
 import { HISTORY_REFRESH_MIN_INTERVAL_MS, POST_TRADE_REFRESH_COALESCE_MS, POST_TRADE_REFRESH_MAX_WAIT_MS, useTradeRefreshController } from './useTradeRefreshController';
 
 vi.mock('../../services/api', () => ({
@@ -114,7 +119,42 @@ describe('post-trade refresh coalescing', () => {
   });
 
   afterEach(() => {
+    resetLiveQuotesForTests();
     vi.useRealTimers();
+  });
+
+  it.each([false, true])('reprices a futures book after post-trade REST reads (existing ticket: %s)', async (existing) => {
+    const real = await vi.importActual<typeof positionRuntime>('./positionRuntime');
+    const stream = await vi.importActual<typeof positionStream>('../../services/tradePositionStream');
+    vi.mocked(positionStream.decodePositionStreamMessage).mockImplementationOnce(stream.decodePositionStreamMessage);
+    vi.mocked(positionStream.applyPositionStreamUpdate).mockImplementationOnce(stream.applyPositionStreamUpdate);
+    vi.mocked(positionRuntime.normalizePositions).mockImplementationOnce(real.normalizePositions);
+    vi.mocked(positionRuntime.normalizeAccountSummary).mockImplementationOnce(real.normalizeAccountSummary);
+    vi.mocked(applyOpenPositionSnapshot).mockImplementationOnce(real.applyOpenPositionSnapshot);
+    const prior = {
+      ticket: 71, symbol: 'TESTFUT', side: 'SELL', volume: 2, price_open: 100, price_current: 100,
+      profit: 0, digits: 2, lot_divisor: 2,
+    };
+    const initialPositions = existing ? real.normalizePositions([prior]) : [];
+    const initialToolbox = replaceToolboxPositions([], initialPositions);
+    useAppStore.setState({ account: null, positions: initialPositions });
+    vi.mocked(api.positions.getPositions).mockResolvedValueOnce([{
+      ...prior, currency_profit: 'EUR', calc_mode: 'futures',
+      tick_size: 0.25, tick_value: 1,
+    }] as never);
+    vi.mocked(api.account.getAccountMetrics).mockResolvedValueOnce({ currency: 'EUR', currency_digits: 2,
+      equity: 100, balance: 100, floating_pnl: 0, used_margin: 10, free_margin: 90 } as never);
+    const { result } = mountController();
+    completeTrade(result);
+    await advance(POST_TRADE_REFRESH_COALESCE_MS);
+    const { account, positions } = useAppStore.getState();
+    expect(positions[0]).toMatchObject({ profit_currency: 'EUR', calc_mode: 'futures', digits: 2,
+      lot_divisor: 2, tick_size: 0.25, tick_value: 1 });
+    const source = createLiveAccountMetrics(account, replaceToolboxPositions(initialToolbox, positions));
+    setLiveQuote({ symbol: 'TESTFUT', bid: 99.25, ask: 99.5, timestamp: performance.timeOrigin + performance.now() });
+    await advance(100);
+    expect(source.getSnapshot().equity).toBe(102);
+    expect(source.getSnapshot().freeMargin).toBe(92);
   });
 
   it('five trade completions within 100 ms run one positions, orders/history and metrics read each', async () => {

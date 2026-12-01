@@ -10,7 +10,6 @@ import { forgetSavedLoginsForBroker, saveLogin } from '../../services/savedLogin
 import { createWebCredentialDeployment } from '../../services/webCredentialDeployment';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { webcrypto } from 'node:crypto';
-import { recordBrokerServerIdentity } from '../../services/brokerServerIdentity';
 
 const tradeMocks = vi.hoisted(() => ({
   login: vi.fn(),
@@ -22,7 +21,7 @@ vi.mock('../../api/trade', () => ({
   authV2Api: { login: tradeMocks.login },
 }));
 vi.mock('../../services/api', () => ({ api: { auth: { logout: vi.fn() } } }));
-vi.mock('../../services/brokerDirectory', () => ({ subscribeBrokerDirectoryCaptionMetadata: () => () => undefined, getCachedBrokerDirectory: tradeMocks.directory, loadAppBrokerDirectory: vi.fn() }));
+vi.mock('../../services/brokerDirectory', () => ({ getCachedBrokerDirectory: tradeMocks.directory, loadAppBrokerDirectory: vi.fn() }));
 vi.mock('../../startup/runAfterTerminalReady', () => ({ runAfterTerminalReady: () => () => undefined }));
 vi.mock('../../startup/terminalFeatures', () => ({ openAccountFeature: { Component: () => null } }));
 vi.mock('../LoginDialog', () => ({
@@ -134,23 +133,21 @@ describe('Navigator account type icons', () => {
   it('groups demo-created and credential-login accounts under one broker node and styles non-connected accounts in grey', () => {
     const brokerId = 'alpha-broker';
     const serverUrl = 'https://alpha.example';
-    const publicName = 'Alpha Public Markets';
     localStorage.setItem('broker_id', brokerId);
-    localStorage.setItem('broker_name', publicName);
+    localStorage.setItem('broker_name', 'Alpha');
     localStorage.setItem('server_url', serverUrl);
     useAppStore.setState({
       isAuthenticated: true,
       accountId: '200003',
       savedAccounts: [
-        { login: 200003, name: 'demo acc1', server: publicName, brokerId, serverUrl, accountType: 'demo', isLive: false, lastUsed: 2 },
+        { login: 200003, name: 'demo acc1', server: 'Alpha', brokerId, serverUrl, accountType: 'demo', isLive: false, lastUsed: 2 },
         { login: 200091, name: 'Demo Trader', server: 'alpha-broker', brokerId, serverUrl, accountType: 'demo', isLive: false, lastUsed: 1 },
       ],
     });
     commitBrokerAccountSessionScope({ authenticated: true, accountId: '200003', brokerId, serverUrl });
-    recordBrokerServerIdentity({ broker_id: brokerId, server_name: publicName });
     render(<NavigatorPanel />);
 
-    expect(screen.getAllByText(publicName)).toHaveLength(1);
+    expect(screen.getAllByText('Alpha')).toHaveLength(1);
     const activeLabel = screen.getByText('200003: demo acc1');
     const inactiveLabel = screen.getByText('200091: Demo Trader');
     const activeRow = activeLabel.closest('.navigator-tree-item__row')!;

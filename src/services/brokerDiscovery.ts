@@ -1,11 +1,7 @@
-import { BROKER_PLACEHOLDER_NAME, cleanBrokerName } from './brokerNames';
-import { rememberBrokerRoutingMetadata } from './brokerRoutingHandles';
-
 export interface BrokerDiscoveryItem {
   broker_id?: string;
   broker_name?: string;
   display_server?: string;
-  lookup_alias?: string;
   tcp_addr?: string;
   host?: string;
   tcp_port?: number;
@@ -49,10 +45,7 @@ const readAcknowledgedDesktopRoute = async (response: Response) => {
   const tcpAddr = tcp_addr ?? target_tcp;
   if (typeof broker_id !== 'string' || !broker_id || typeof tcpAddr !== 'string' || !tcpAddr
     || !['string', 'number'].includes(typeof route_generation) || !String(route_generation)) return null;
-  return {
-    brokerId: broker_id, tcpAddr, generation: String(route_generation), brokerName: String(broker_name ?? ''),
-    lookupAlias: String(route?.lookup_alias ?? '').trim(), raw: route,
-  };
+  return { brokerId: broker_id, tcpAddr, generation: String(route_generation), brokerName: String(broker_name ?? '') };
 };
 
 export const reconcileDesktopTcpRoute = async (): Promise<DesktopBrokerAcknowledgement | null> => {
@@ -61,7 +54,7 @@ export const reconcileDesktopTcpRoute = async (): Promise<DesktopBrokerAcknowled
       method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000),
     }));
     if (!acknowledged) return null;
-    publishDesktopTcpRoute(acknowledged, acknowledged.brokerName, [acknowledged.raw], acknowledged.lookupAlias);
+    publishDesktopTcpRoute(acknowledged, acknowledged.brokerName);
     return acknowledged;
   } catch {
     return null;
@@ -74,7 +67,6 @@ export const switchDesktopTcpBroker = async (
     broker_name?: unknown;
     name?: unknown;
     tcp_addr?: unknown;
-    lookup_alias?: unknown;
   } | null | undefined,
   generation: string,
 ): Promise<DesktopBrokerAcknowledgement | null> => {
@@ -82,7 +74,6 @@ export const switchDesktopTcpBroker = async (
   const brokerId = String(broker.broker_id ?? '').trim();
   const brokerName = String(broker.broker_name ?? broker.name ?? brokerId).trim();
   const tcpAddr = String(broker.tcp_addr ?? '').trim();
-  const lookupAlias = String(broker.lookup_alias ?? '').trim();
   if (!brokerId || !tcpAddr) return null;
 
   try {
@@ -94,31 +85,22 @@ export const switchDesktopTcpBroker = async (
       signal: AbortSignal.timeout(5000),
     }));
     if (!route || route.brokerId !== brokerId || route.tcpAddr !== tcpAddr) return null;
-    publishDesktopTcpRoute(route, route.brokerName || brokerName, [broker, route.raw], lookupAlias);
+    publishDesktopTcpRoute(route, route.brokerName || brokerName);
     return route;
   } catch {
     return null;
   }
 };
 
-const publishDesktopTcpRoute = (
-  { brokerId, tcpAddr, generation }: DesktopBrokerAcknowledgement,
-  brokerName: string,
-  routingSources: readonly unknown[],
-  lookupAlias: string,
-): void => {
+const publishDesktopTcpRoute = ({ brokerId, tcpAddr, generation }: DesktopBrokerAcknowledgement, brokerName: string): void => {
   if (typeof globalThis !== 'undefined') {
     const win = globalThis as unknown as Record<string, unknown>;
-    rememberBrokerRoutingMetadata(...routingSources, win.__RTX5_TCP_STATUS__, win.__RTX_RUNTIME_CONFIG__);
-    const displayServer = lookupAlias && !cleanBrokerName(brokerName, lookupAlias)
-      ? `${BROKER_PLACEHOLDER_NAME} (${tcpAddr})`
-      : brokerName ? `${brokerName} (${tcpAddr})` : tcpAddr;
+    const displayServer = brokerName ? `${brokerName} (${tcpAddr})` : tcpAddr;
     for (const key of ['__RTX5_RUNTIME_CONFIG__', '__RTX_RUNTIME_CONFIG__', 'RUNTIME_CONFIG', '__RUNTIME_CONFIG__']) {
       const cfg = win[key];
       if (cfg && typeof cfg === 'object') {
         const record = cfg as Record<string, unknown>;
         if (brokerId) {
-          if (record.BROKER_ID !== brokerId || lookupAlias) record.BROKER_LOOKUP_ALIAS = lookupAlias;
           record.BROKER_ID = brokerId;
           record.FEED_BROKER_ID = brokerId;
         }
@@ -134,10 +116,7 @@ const publishDesktopTcpRoute = (
     const tcpStatus = win.__RTX5_TCP_STATUS__;
     if (tcpStatus && typeof tcpStatus === 'object') {
       const statusRecord = tcpStatus as Record<string, unknown>;
-      if (brokerId) {
-        if (statusRecord.broker_id !== brokerId || lookupAlias) statusRecord.lookup_alias = lookupAlias;
-        statusRecord.broker_id = brokerId;
-      }
+      if (brokerId) statusRecord.broker_id = brokerId;
       if (brokerName) statusRecord.broker_name = brokerName;
       statusRecord.target_tcp = tcpAddr;
       statusRecord.route_generation = generation;
@@ -232,9 +211,6 @@ export const getBrokerDirectorySignature = (brokers: readonly BrokerDiscoveryIte
     getDirectoryBrokerServerUrl(broker),
     String(broker.tcp_addr ?? '').trim(),
     isDirectoryBrokerSelectable(broker),
-    String(broker.lookup_alias ?? '').trim(),
-    String(broker.feed_broker_id ?? '').trim(),
-    String(broker.feedBrokerId ?? '').trim(),
   ]));
 
 export const firstSelectableBroker = <T extends BrokerDiscoveryItem>(

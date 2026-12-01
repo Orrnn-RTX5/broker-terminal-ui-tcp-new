@@ -2,13 +2,10 @@ import { useGuestMarketData } from './hooks/useGuestMarketData';
 import { useBrokerAccountSessionScope } from './hooks/useBrokerAccountSessionScope';
 import { useGuestChartLoginContinuity } from './hooks/useGuestChartLoginContinuity';
 import { getChartMarketSourceIdentity } from './utils/chartLoginTransition';
-import { getLogoUrl, getWebTerminalTitle, useTerminalBrokerInfo } from './hooks/useTerminalTitle';
+import { getLogoUrl, getWebTerminalTitle, isSameTerminalLabel, useTerminalBrokerInfo } from './hooks/useTerminalTitle';
 import { buildBrokerDirectoryLogoUrl } from './components/BrokerLogoImage';
 import { brokerDisplayName } from './services/brokerDisplayName';
-import { applyBrokerChrome, applyGuestBrokerChrome } from './services/brokerPresentation';
-import { BROKER_PLACEHOLDER_NAME, PLATFORM_TITLE } from './services/brokerNames';
-import { buildSignedInWindowTitle, getBrokerChrome, keepsVerifiedBrokerName, setTerminalWindowTitle } from './services/brokerChrome';
-import { normalizeBrokerIdentityEndpoint } from './services/brokerServerIdentity';
+import { applyBrokerChrome } from './services/brokerPresentation';
 import { getBackendTarget, getRuntimeBrokerConfiguration } from './config/backendTarget.js';
 import { ChartSymbolDropdown } from './components/ChartSymbolDropdown';
 import { translateUi } from './hooks/useUiTranslation';
@@ -249,7 +246,7 @@ interface AppProps {
   onSessionEnded?: () => void;
 }
 
-function App({ initialSessionHandoff = null, onSessionEnded = applyGuestBrokerChrome }: AppProps = {}) {
+function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
   // Public quotes and charts before login, in the browser and in RTX5-Terminal64.exe alike.
   const guestMarketAccess = true;
   const drawingSidebarVisible = useDrawingSidebarStore((state) => state.visible);
@@ -321,9 +318,7 @@ function App({ initialSessionHandoff = null, onSessionEnded = applyGuestBrokerCh
   const activeAccountDataRef = useRef<number | null>(null);
   const accountIdRef = useRef(accountId);
   const isAuthenticatedRef = useRef(isAuthenticated);
-  // Read once on mount: a useRef argument is evaluated on every render, so it is not passed directly.
-  const [initialAuthToken] = useState(getStoredAuthToken);
-  const lastObservedAuthTokenRef = useRef<string | null>(initialAuthToken);
+  const lastObservedAuthTokenRef = useRef<string | null>(getStoredAuthToken());
   const sessionRestoreStartedRef = useRef(false);
   const authSessionGenerationRef = useRef(0);
   const lastTradeWsMessageAtRef = useRef(0);
@@ -1985,39 +1980,8 @@ function App({ initialSessionHandoff = null, onSessionEnded = applyGuestBrokerCh
 
   const terminalBrokerInfo = useTerminalBrokerInfo(desktopToolbarSymbol);
 
-  // MT5-style title for a signed-in session, the HEAD shape: account, server, margin mode, broker, symbol and timeframe.
-  // Logout resets the title through applyGuestBrokerChrome (the platform title), so this effect does nothing when signed out.
   useEffect(() => {
-    if (!isAuthenticated || !accountId) return;
-    // The broker segment falls back to the placeholder, never to the platform title.
-    const webTitle = getWebTerminalTitle();
-    const broker = webTitle && webTitle !== PLATFORM_TITLE ? webTitle : BROKER_PLACEHOLDER_NAME;
     const server = brokerDisplayName(terminalBrokerInfo.serverName, terminalBrokerInfo.brokerName);
-    const accountName = window.electron?.window ? terminalBrokerInfo.accountName : '';
-    setTerminalWindowTitle(buildSignedInWindowTitle({
-      accountLabel: accountName ? `${accountId} - ${accountName}` : accountId,
-      serverName: server,
-      marginMode: terminalBrokerInfo.marginMode,
-      broker,
-      symbol: desktopToolbarSymbol,
-      timeframe,
-    }));
-  }, [isAuthenticated, accountId, desktopToolbarSymbol, timeframe, terminalBrokerInfo]);
-
-  // Chrome inputs are compared by content, so the sync below runs when one of them changes, not on every App pass.
-  const chromeRoutingIdsKey = useMemo(
-    () => (terminalBrokerInfo.captionRoutingIds ?? []).join('\u0001'),
-    [terminalBrokerInfo.captionRoutingIds],
-  );
-  const chromeLogoBaseKey = useMemo(
-    () => (terminalBrokerInfo.logoBaseCandidates ?? []).join('\u0001'),
-    [terminalBrokerInfo.logoBaseCandidates],
-  );
-
-  useEffect(() => {
-    // Guest boot paints the stored theme colour, broker id and logo as HEAD did; the name follows the logged-out rule.
-    // The in-memory committed scope of this tab: a storage change from another tab does not move it.
-    const committed = getCommittedBrokerAccountSessionScope();
     const resolvedLogoUrl = getLogoUrl(terminalBrokerInfo.logoUrl, terminalBrokerInfo.logoBaseCandidates);
     const runtimeBrokerId = (() => {
       try {
@@ -2026,15 +1990,9 @@ function App({ initialSessionHandoff = null, onSessionEnded = applyGuestBrokerCh
         return '';
       }
     })();
-    // Signed in, the broker id is this tab's committed scope; a guest reads the stored selection.
-    const activeBrokerId = committed.authenticated && committed.brokerId
-      ? committed.brokerId
-      : typeof window === 'undefined'
-        ? runtimeBrokerId
-        : String(window.localStorage.getItem('broker_id') || window.localStorage.getItem('rtx_broker_id') || runtimeBrokerId || '').trim();
-    const brokerName = terminalBrokerInfo.captionBrokerId === activeBrokerId
-      && terminalBrokerInfo.captionEndpoint === normalizeBrokerIdentityEndpoint(committed.serverUrl)
-      ? terminalBrokerInfo.explicitBrokerName : '';
+    const activeBrokerId = typeof window === 'undefined'
+      ? runtimeBrokerId
+      : String(window.localStorage.getItem('broker_id') || window.localStorage.getItem('rtx_broker_id') || runtimeBrokerId || '').trim();
     const effectiveChromeLogoUrl = resolvedLogoUrl
       || (activeBrokerId
         ? (buildBrokerDirectoryLogoUrl(activeBrokerId) || buildBrokerDirectoryLogoUrl(activeBrokerId, getBackendTarget()))
@@ -2043,19 +2001,37 @@ function App({ initialSessionHandoff = null, onSessionEnded = applyGuestBrokerCh
       ? ''
       : String(window.localStorage.getItem('broker_theme_color') || '');
 
-    // An unresolved name keeps the verified name already shown for this broker; the logo and theme still apply.
-    const keepName = keepsVerifiedBrokerName(activeBrokerId, brokerName);
-    applyBrokerChrome({
-      brokerId: activeBrokerId,
-      brokerName: keepName ? getBrokerChrome().brokerName : brokerName,
-      verifiedName: keepName || Boolean(brokerName),
-      serverUrl: terminalBrokerInfo.captionEndpoint,
-      routingIds: terminalBrokerInfo.captionRoutingIds,
-      logoUrl: effectiveChromeLogoUrl,
-      themeColor: activeThemeColor,
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the array inputs are read through their content keys above
-  }, [isAuthenticated, chartSessionScope, terminalBrokerInfo.explicitBrokerName, terminalBrokerInfo.captionBrokerId, terminalBrokerInfo.captionEndpoint, chromeRoutingIdsKey, terminalBrokerInfo.logoUrl, chromeLogoBaseKey]);
+    if (isAuthenticated && accountId) {
+      const tfLabel: Record<string, string> = {
+        '1m': 'M1', '5m': 'M5', '15m': 'M15', '30m': 'M30',
+        '1h': 'H1', '4h': 'H4', '1d': 'D1',
+      };
+      const accountName = window.electron?.window ? terminalBrokerInfo.accountName : '';
+      const accountLabel = accountName ? `${accountId} - ${accountName}` : accountId;
+      const marginMode = terminalBrokerInfo.marginMode;
+      const broker = getWebTerminalTitle();
+      const tf         = tfLabel[timeframe] ?? timeframe.toUpperCase();
+      // FIX: Browser/Electron chrome follows the rendered active dock tab, not a
+      // stale Market Watch or pre-restore selection.
+      // Broker display name (discovery/runtime-config) renders once: the server
+      // segment drops out only when it repeats the displayed broker name, so an
+      // unconfigured broker still shows its server label exactly once.
+      const showServer = server && !isSameTerminalLabel(server, broker);
+      const title      = `${accountLabel} - ${showServer ? `${server} - ` : ''}${marginMode} - ${broker} - ${desktopToolbarSymbol},${tf}`;
+
+      document.title = title;
+      window.electron?.window?.setTitle(title);
+    }
+
+    if (isAuthenticated || activeBrokerId || effectiveChromeLogoUrl) {
+      applyBrokerChrome({
+        brokerId: activeBrokerId,
+        brokerName: server,
+        logoUrl: effectiveChromeLogoUrl,
+        themeColor: activeThemeColor,
+      });
+    }
+  }, [isAuthenticated, accountId, desktopToolbarSymbol, timeframe, terminalBrokerInfo.accountName, terminalBrokerInfo.serverName, terminalBrokerInfo.brokerName, terminalBrokerInfo.logoUrl, terminalBrokerInfo.logoBaseCandidates, terminalBrokerInfo.marginMode]);
 
   // TODO: Replace with API call to /api/notifications
   // Fetch real notifications from backend

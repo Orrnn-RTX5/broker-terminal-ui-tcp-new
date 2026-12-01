@@ -27,7 +27,6 @@ const makeController = (overrides: {
     prevTimeframeRef: { current: 'M1' },
     refreshCurrentIndicators: noop,
     setCtxAutoScroll: noop,
-    setCtxChartShift: noop,
     setCtxMenu: setCtxMenu as never,
     setCtxShowTradeHistory: noop,
     setCtxShowTradeHistoryLine: noop,

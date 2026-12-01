@@ -33,15 +33,6 @@ import (
 	rtx5tcp "rtx5-tcp-protocol"
 )
 
-const placeholderBrokerName = "Broker"
-
-// Legacy routing defaults retained from the previous release. They are only used as the
-// fallback identity and are also screened as lookup-only handles; a separate ticket removes them.
-const (
-	legacyDefaultBrokerID   = "fxtrust-tcp"
-	legacyDefaultBrokerName = "FXTrust-TCP-Live"
-)
-
 //go:embed all:dist
 var embeddedDist embed.FS
 
@@ -50,9 +41,6 @@ var tcpToolbarJS []byte
 
 //go:embed security_drawer.js
 var securityDrawerJS []byte
-
-//go:embed broker_display_name.js
-var brokerDisplayNameJS []byte
 
 //go:embed authority-pub.json
 var embeddedAuthorityPubJSON []byte
@@ -320,7 +308,7 @@ func main() {
 		defaultTargetTCP = "127.0.0.1:4443"
 	}
 
-	defaultBrokerID := envOrDefault("BROKER_ID", envOrDefault("VITE_BROKER_ID", legacyDefaultBrokerID))
+	defaultBrokerID := envOrDefault("BROKER_ID", envOrDefault("VITE_BROKER_ID", "fxtrust-tcp"))
 	defaultBrokerName := envOrDefault("BROKER_NAME", defaultBrokerID)
 
 	listenFlag := flag.String("listen", envOrDefault("WEB_TERMINAL_LISTEN", "0.0.0.0:8443"), "HTTP/HTTPS & Binary WebSocket listen address")
@@ -995,77 +983,13 @@ func (c *WebTerminalServer) refreshBrokerDirectory(initial bool) {
 			break
 		}
 	}
-	if !matched && (id == "" || id == legacyDefaultBrokerID) {
+	if !matched && (id == "" || id == "fxtrust-tcp") {
 		t := strings.TrimSpace(list[0].TCPAddr)
 		if t == "" {
 			t = target
 		}
 		c.setDefaultBroker(list[0].BrokerID, list[0].BrokerName, t)
 	}
-}
-
-func brokerLookupAlias(id, name string) string {
-	trimmed := strings.TrimSpace(name)
-	if strings.EqualFold(trimmed, id) || strings.EqualFold(trimmed, legacyDefaultBrokerName) {
-		return name
-	}
-	return ""
-}
-
-// brokerLookupOnlyHandles returns the routing handles that must never be shown as a broker
-// name. They come from the runtime: the active id and alias, the default link identity, the
-// discovered broker directory, plus the legacy fallback defaults.
-func (c *WebTerminalServer) brokerLookupOnlyHandles(id, lookupAlias string) []string {
-	defID, defName, _ := c.linkIdentity(c.defaultLink())
-	c.mu.RLock()
-	runtime := make([]string, 0, 4+2*len(c.cachedBrokers))
-	runtime = append(runtime, id, lookupAlias, defID, brokerLookupAlias(defID, defName))
-	for _, b := range c.cachedBrokers {
-		runtime = append(runtime, b.BrokerID, brokerLookupAlias(b.BrokerID, b.BrokerName))
-	}
-	c.mu.RUnlock()
-	return lookupOnlyHandleSet(runtime...)
-}
-
-func lookupOnlyHandleSet(runtime ...string) []string {
-	handles := make([]string, 0, len(runtime))
-	for _, value := range runtime {
-		value = strings.TrimSpace(value)
-		if value != "" && !isBrokerLookupHandle(value, handles) {
-			handles = append(handles, value)
-		}
-	}
-	return handles
-}
-
-func isBrokerLookupHandle(name string, handles []string) bool {
-	for _, handle := range handles {
-		match := func(value string) bool {
-			return strings.EqualFold(strings.TrimRight(strings.TrimSpace(value), "/"), strings.TrimRight(strings.TrimSpace(handle), "/"))
-		}
-		if match(name) {
-			return true
-		}
-		for i := range name {
-			if name[i] == '(' && match(name[:i]) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-type brokerDirectoryRow struct {
-	DiscoveredBroker
-	LookupAlias string `json:"lookup_alias,omitempty"`
-}
-
-func brokerDirectoryLookupRows(brokers []DiscoveredBroker) []brokerDirectoryRow {
-	rows := make([]brokerDirectoryRow, 0, len(brokers))
-	for _, b := range brokers {
-		rows = append(rows, brokerDirectoryRow{DiscoveredBroker: b, LookupAlias: brokerLookupAlias(b.BrokerID, b.BrokerName)})
-	}
-	return rows
 }
 
 func (c *WebTerminalServer) getCachedBrokerDirectory(link *brokerLink) []DiscoveredBroker {
@@ -1079,10 +1003,10 @@ func (c *WebTerminalServer) getCachedBrokerDirectory(link *brokerLink) []Discove
 	c.mu.RUnlock()
 	curID, curName, curTCP := c.linkIdentity(link)
 	if curID == "" {
-		curID = legacyDefaultBrokerID
+		curID = "fxtrust-tcp"
 	}
 	if curName == "" {
-		curName = legacyDefaultBrokerName
+		curName = "FXTrust-TCP-Live"
 	}
 	return []DiscoveredBroker{{
 		BrokerID:   curID,
@@ -1277,14 +1201,12 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/rtx5-tcp-toolbar.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(brokerDisplayNameJS)
 		_, _ = w.Write(tcpToolbarJS)
 		return
 
 	case "/tcp-security-drawer.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(brokerDisplayNameJS)
 		_, _ = w.Write(securityDrawerJS)
 		return
 
@@ -1327,7 +1249,6 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if appKind == "superadmin" {
 			marketFeed = "superadmin-hub"
 		}
-		lookupAlias := brokerLookupAlias(bid, bnm)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"market_feed":       marketFeed,
 			"app":               appKindToStatusAppName(appKind),
@@ -1340,8 +1261,6 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			"fast_order_ws_url": wsOrigin + "/__rtx5_binary_order_ws",
 			"broker_id":         bid,
 			"broker_name":       bnm,
-			"lookup_alias":      lookupAlias,
-			"lookupOnlyHandles": c.brokerLookupOnlyHandles(bid, lookupAlias),
 			"rtt_ms":            rttMs,
 			"avg_rtt_ms":        avgRttMs,
 			"dll_verified":      true,
@@ -1418,7 +1337,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case "/api/tcp-client/brokers":
 		c.maybeRefreshBrokerDirectoryOnRequest()
-		writeJSON(w, http.StatusOK, brokerDirectoryLookupRows(c.getCachedBrokerDirectory(link)))
+		writeJSON(w, http.StatusOK, c.getCachedBrokerDirectory(link))
 		return
 
 	case "/api/tcp-client/switch-broker":
@@ -1466,12 +1385,11 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		activeID, activeName, activeTCP := c.linkIdentity(switched)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":           true,
-			"broker_id":    activeID,
-			"broker_name":  activeName,
-			"lookup_alias": brokerLookupAlias(activeID, activeName),
-			"tcp_addr":     activeTCP,
-			"target_tcp":   activeTCP,
+			"ok":          true,
+			"broker_id":   activeID,
+			"broker_name": activeName,
+			"tcp_addr":    activeTCP,
+			"target_tcp":  activeTCP,
 		})
 		return
 
@@ -1534,7 +1452,6 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				"tcp_connected": err == nil && sess != nil,
 				"broker_id":     bid,
 				"broker_name":   bnm,
-				"lookup_alias":  brokerLookupAlias(bid, bnm),
 				"target_tcp":    tAddr,
 			})
 			return
@@ -1578,19 +1495,14 @@ func (c *WebTerminalServer) serveBrokerRuntimeConfigJS(w http.ResponseWriter, r 
 	httpOrigin, wsOrigin, _, _ := c.requestOrigin(r)
 	bid, bnm, target := c.linkIdentity(c.linkForRequest(r))
 	if bid == "" {
-		bid = legacyDefaultBrokerID
+		bid = "fxtrust-tcp"
 	}
 	if bnm == "" {
-		bnm = legacyDefaultBrokerName
+		bnm = "FXTrust-TCP-Live"
 	}
-	lookupAlias := brokerLookupAlias(bid, bnm)
-	lookupOnlyHandles := c.brokerLookupOnlyHandles(bid, lookupAlias)
-	displayServer := strings.TrimSpace(bnm)
-	if displayServer == "" || isBrokerLookupHandle(displayServer, lookupOnlyHandles) {
-		displayServer = placeholderBrokerName
-	}
+	displayServer := bnm
 	if target != "" {
-		displayServer = fmt.Sprintf("%s (%s)", displayServer, target)
+		displayServer = fmt.Sprintf("%s (%s)", bnm, target)
 	}
 
 	cfgMap := map[string]any{
@@ -1612,8 +1524,6 @@ func (c *WebTerminalServer) serveBrokerRuntimeConfigJS(w http.ResponseWriter, r 
 		"BROKER_ID":                 bid,
 		"FEED_BROKER_ID":            bid,
 		"BROKER_NAME":               bnm,
-		"BROKER_LOOKUP_ALIAS":       lookupAlias,
-		"lookupOnlyHandles":         lookupOnlyHandles,
 		"DEFAULT_MT5_SERVER":        bnm,
 		"TCP_SERVER_ADDR":           target,
 		"DISPLAY_SERVER":            displayServer,
@@ -1688,7 +1598,6 @@ func (c *WebTerminalServer) serveBrokerDirectoryPayload(w http.ResponseWriter, r
 			"broker_name":           b.BrokerName,
 			"name":                  b.BrokerName,
 			"server":                b.BrokerName,
-			"lookup_alias":          brokerLookupAlias(b.BrokerID, b.BrokerName),
 			"server_name":           displayServer,
 			"display_server":        displayServer,
 			"server_display":        displayServer,

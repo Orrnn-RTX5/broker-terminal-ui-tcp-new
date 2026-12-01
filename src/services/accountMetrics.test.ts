@@ -315,3 +315,101 @@ describe('server-timed locked value and a time-less REST answer (client clock or
   });
 });
 
+
+describe('held figures stay out of the order path', () => {
+  const frame = (overrides: Record<string, unknown>) => ({
+    balance: 1000, equity: 1000, used_margin: 5000, free_margin: 994, margin_level: 20, ...overrides,
+  });
+
+  it('a stale answer keeps its own raw fields; the last valid figures are held beside them', () => {
+    const valid = normalizeAccountMetrics(frame({ publication_token: older }), null, { now, scope: 'acct-1' });
+    const stale = normalizeAccountMetrics(
+      frame({ publication_token: newer, status: 'stale', used_margin: 0, free_margin: 0, margin_level: 0 }),
+      valid,
+      { now, scope: 'acct-1' },
+    );
+    expect(stale.heldMetrics).toMatchObject({ margin: 5000, freeMargin: 994, marginLevel: 20 });
+    // Order validation reads these fields: the stale answer's own values, never the held ones, and no provided margin.
+    expect(stale.margin).toBe(0);
+    expect(stale.freeMargin).toBe(0);
+    expect(stale.hasBackendMargin).toBe(false);
+    expect(accountMetricProvided(stale, 'margin')).toBeNull();
+    expect(accountMetricProvided(stale, 'freeMargin')).toBeNull();
+  });
+
+  it('an unavailable answer exposes no margin figure to order validation', () => {
+    const valid = normalizeAccountMetrics(frame({ publication_token: older }), null, { now, scope: 'acct-1' });
+    const unavailable = normalizeAccountMetrics(
+      frame({ publication_token: newer, available: false, reason: 'margin_unavailable' }),
+      valid,
+      { now, scope: 'acct-1' },
+    );
+    expect(unavailable.metricsStatus).toBe('unavailable');
+    expect(accountMetricProvided(unavailable, 'margin')).toBeNull();
+    expect(accountMetricProvided(unavailable, 'freeMargin')).toBeNull();
+    expect(accountMetricProvided(unavailable, 'marginLevel')).toBeNull();
+    expect(unavailable.heldMetrics?.margin).toBe(5000);
+  });
+});
+
+describe('held figures: only supplied figures are held, and only within one scope', () => {
+  const frame = (overrides: Record<string, unknown>) => ({
+    balance: 1000, equity: 1000, used_margin: 5000, free_margin: 994, margin_level: 20, ...overrides,
+  });
+
+  it('a fresh answer replaces the figures it supplies and keeps the rest from the same scope', () => {
+    const valid = normalizeAccountMetrics(frame({ publication_token: older }), null, { now, scope: 'acct-1' });
+    // The fresh answer omits free margin and level: those keep the held values, margin is replaced.
+    const partial = normalizeAccountMetrics(
+      { balance: 1000, equity: 1000, used_margin: 6000, publication_token: newer },
+      valid,
+      { now, scope: 'acct-1', partial: true },
+    );
+    expect(partial.heldMetrics).toMatchObject({ margin: 6000, freeMargin: 994, marginLevel: 20 });
+  });
+
+  it('an unscoped previous answer never contributes held figures to a scoped account', () => {
+    const unscoped = normalizeAccountMetrics(frame({ publication_token: older }), null, { now });
+    const stale = normalizeAccountMetrics(frame({ publication_token: newer, status: 'stale' }), unscoped, { now, scope: 'acct-1' });
+    expect(stale.heldMetrics?.margin).toBeUndefined();
+    expect(stale.heldMetrics?.freeMargin).toBeUndefined();
+    expect(stale.heldMetrics?.marginLevel).toBeUndefined();
+  });
+
+  it('does not inherit balance or margin when the first scoped answer is partial', () => {
+    const previous = normalizeAccountMetrics(frame({ publication_token: older }), null, { now });
+    const first = normalizeAccountMetrics({ equity: 88, publication_token: newer }, previous, {
+      now, scope: 'acct-1', partial: true,
+    });
+    expect(first).toMatchObject({ metricsScope: 'acct-1', equity: 88 });
+    expect(accountMetricProvided(first, 'balance')).toBeNull();
+    expect(accountMetricProvided(first, 'margin')).toBeNull();
+    expect(first.heldMetrics).toEqual({ equity: 88 });
+  });
+
+  it('accepts a lower-token first frame when its predecessor was unscoped', () => {
+    const previous = normalizeAccountMetrics(frame({ publication_token: newer }), null, { now });
+    const first = normalizeAccountMetrics({ balance: 22, publication_token: older }, previous, {
+      now, scope: 'acct-1', partial: true,
+    });
+    expect(first).toMatchObject({ metricsScope: 'acct-1', publicationToken: older, balance: 22 });
+  });
+
+  it('treats an explicitly negative used margin as unavailable', () => {
+    const valid = normalizeAccountMetrics(frame({ publication_token: older }), null, { now, scope: 'acct-1' });
+    const negative = normalizeAccountMetrics(frame({ publication_token: newer, used_margin: -3 }), valid, { now, scope: 'acct-1' });
+    expect(negative.heldMetrics?.margin).toBeUndefined();
+  });
+
+  it('holds credit with the other figures on a stale answer', () => {
+    const valid = normalizeAccountMetrics(frame({ publication_token: older, credit: 2 }), null, { now, scope: 'acct-1' });
+    const stale = normalizeAccountMetrics(frame({ publication_token: newer, status: 'stale', credit: 0 }), valid, { now, scope: 'acct-1' });
+    expect(stale.heldMetrics?.credit).toBe(2);
+  });
+
+  it('reuses the held record when a fresh answer changes none of the held figures', () => {
+    const valid = normalizeAccountMetrics(frame({ publication_token: older }), null, { now, scope: 'acct-1' });
+    const again = normalizeAccountMetrics(frame({ publication_token: newer }), valid, { now, scope: 'acct-1' });
+    expect(again.heldMetrics).toBe(valid.heldMetrics);
+  });
+});

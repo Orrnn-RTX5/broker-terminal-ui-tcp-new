@@ -27,7 +27,8 @@ describe('white-label terminal title (ds-16)', () => {
     expect(getWebTerminalTitle()).toBe('Acme Trading');
 
     delete (window as RuntimeWindow).__RTX_RUNTIME_CONFIG__;
-    expect(getWebTerminalTitle()).toBe('RTX5 Terminal 64-Bit');
+    expect(getWebTerminalTitle()).toBe('Web Terminal');
+    expect(getWebTerminalTitle()).not.toMatch(/RTX/);
   });
 
   it('shows each label once: broker name used, server label never repeated', () => {
@@ -48,14 +49,14 @@ describe('white-label terminal title (ds-16)', () => {
       'EURUSD',
       'm15',
     );
-    expect(fallback).toBe('RTX5 Terminal 64-Bit - 100043 - local-dev - Hedge - EURUSD,M15');
+    expect(fallback).toBe('Web Terminal - 100043 - local-dev - Hedge - EURUSD,M15');
     expect(fallback.match(/local-dev/g)).toHaveLength(1);
-    expect(fallback).toMatch(/^RTX5 Terminal 64-Bit - /);
+    expect(fallback).not.toMatch(/RTX/);
   });
 
-  it('keeps an explicit name mirrored into DEFAULT_MT5_SERVER by the embedded TCP host', () => {
+  it('prefers explicit BROKER_NAME over recorded server_name even when DEFAULT_MT5_SERVER matches BROKER_NAME', () => {
     (window as RuntimeWindow).__RTX_RUNTIME_CONFIG__ = {
-      BACKEND_TARGET: 'desktop',
+      BACKEND_TARGET: 'web',
       BROKER_ID: 'acme',
       BROKER_NAME: 'Acme Broker',
       DEFAULT_MT5_SERVER: 'Acme Broker',
@@ -69,31 +70,5 @@ describe('white-label terminal title (ds-16)', () => {
       'm1',
     );
     expect(title).toBe('Acme Broker - 200010 - Hedge - EURUSD,M1');
-  });
-
-  it('masks the owning pinned alias in the status title and formatter', () => {
-    (window as RuntimeWindow).__RTX_RUNTIME_CONFIG__ = {
-      CONFIG_SOURCE: 'deployment',
-      BACKEND_TARGET: 'web',
-      BROKER_ID: 'primary-routing',
-      BROKER_NAME: 'pinned-routing',
-      DEFAULT_MT5_SERVER: 'pinned-routing',
-      lookupOnlyHandles: ['pinned-routing'],
-      API_HOST: 'https://broker.example',
-      WS_HOST: 'wss://broker.example',
-    };
-    expect(getWebTerminalTitle()).toBe('Broker');
-    expect(formatTerminalTitle({ accountId: '200010', brokerName: 'PINNED-routing', marginMode: 'Hedge' }, 'EURUSD', 'm1'))
-      .toBe('Broker - 200010 - Hedge - EURUSD,M1');
-  });
-
-  it('treats the unnamed TCP host fallback as platform branding', () => {
-    (window as RuntimeWindow).__RTX_RUNTIME_CONFIG__ = {
-      BACKEND_TARGET: 'desktop',
-      BROKER_ID: 'primary-routing',
-      BROKER_NAME: '',
-      DEFAULT_MT5_SERVER: 'RTX5',
-    };
-    expect(getWebTerminalTitle()).toBe('RTX5 Terminal 64-Bit');
   });
 });

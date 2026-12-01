@@ -265,7 +265,7 @@ describe('chartVolumeSeries', () => {
       const fakeSeries = {
         priceScale: () => ({ applyOptions: applyScaleOptions }),
       };
-      const addCustomSeries = vi.fn(() => fakeSeries);
+      const addCustomSeries = vi.fn<(...args: unknown[]) => unknown>(() => fakeSeries);
       return {
         applyScaleOptions,
         fakeSeries,

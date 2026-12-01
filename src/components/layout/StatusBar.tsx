@@ -1,8 +1,7 @@
-import { useMemo } from 'react';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
-import { useBrokerStorageEpoch } from '../../hooks/useBrokerStorageEpoch';
 import { ConnectionStatus } from '../ConnectionStatus';
-import { APP_FALLBACK_LOGO_SRC, BrokerLogoImage } from '../BrokerLogoImage';
+import { BrokerLogoImage } from '../BrokerLogoImage';
+import { toPublicAssetPath } from '../welcomeHeroAssets';
 import { useActiveBrokerBrand } from '../../hooks/useActiveBrokerBrand';
 import { useDesktopUpdater } from '../../hooks/useDesktopUpdater';
 import { useTerminalBarsStore } from '../../store/useTerminalBarsStore';
@@ -27,30 +26,17 @@ export function StatusBar({ wsRef, reconnectCallback, symbol, timeframe, marketS
     const visible = useTerminalBarsStore(state => state.statusBarVisible);
     const activeBrand = useActiveBrokerBrand({ symbol: symbol ?? '' });
     const brokerInfo = activeBrand.brokerInfo;
+    const statusBarFallbackLogoSrc = toPublicAssetPath('favicon.png');
     const resolvedBrokerLogoUrl = activeBrand.logoUrl;
     const activeBrokerId = activeBrand.brokerId;
-    const brokerName = activeBrand.brokerName;
-    // The title helpers read browser storage: compute them once per input or storage-epoch change.
-    const storageEpoch = useBrokerStorageEpoch();
-    const { captionRoutingIds, verifiedBrokerName } = activeBrand;
-    const tradeBlocked = marketStatus?.isTradeBlocked;
-    const marketStatusKind = marketStatus?.status;
-    const marketStatusLabel = marketStatus?.label;
-    const marketStatusLoading = marketStatus?.loading;
-    const terminalTitle = useMemo(() => {
-        const webTerminalTitle = symbol && timeframe ? '' : getWebTerminalTitle(...captionRoutingIds);
-        return symbol && timeframe
-            ? formatTerminalTitle({ ...brokerInfo, brokerName, explicitBrokerName: verifiedBrokerName }, symbol, timeframe,
-                marketStatus, captionRoutingIds)
-            : (brokerInfo.accountId && brokerInfo.accountId !== '---'
-                ? `${webTerminalTitle} - ${brokerInfo.accountId}`
-                    + (!brokerName || isSameTerminalLabel(brokerName, webTerminalTitle) ? '' : ` - ${brokerName}`)
-                    + ` - ${brokerInfo.marginMode}`
-                : webTerminalTitle);
-    // marketStatus is read through its fields so a new object with the same values does not recompute.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [symbol, timeframe, brokerInfo, brokerName, verifiedBrokerName, captionRoutingIds, tradeBlocked, marketStatusKind,
-        marketStatusLabel, marketStatusLoading, storageEpoch]);
+
+    const terminalTitle = symbol && timeframe
+        ? formatTerminalTitle(brokerInfo, symbol, timeframe, marketStatus)
+        : (brokerInfo.accountId && brokerInfo.accountId !== '---'
+            ? `${getWebTerminalTitle()} - ${brokerInfo.accountId}`
+                + (isSameTerminalLabel(brokerInfo.brokerName, getWebTerminalTitle()) ? '' : ` - ${brokerInfo.brokerName}`)
+                + ` - ${brokerInfo.marginMode}`
+            : getWebTerminalTitle());
 
     const hasUpdater = Boolean(window.electron?.updater?.isSupported);
     const { updatePhase, updateLabel, updateButtonDisabled, handleUpdateClick } = useDesktopUpdater();
@@ -65,19 +51,13 @@ export function StatusBar({ wsRef, reconnectCallback, symbol, timeframe, marketS
                     <BrokerLogoImage
                         broker={resolvedBrokerLogoUrl || activeBrokerId ? {
                             broker_id: activeBrokerId,
-                            broker_name: brokerName,
+                            broker_name: activeBrand.brokerName || brokerInfo.brokerName,
                             logo_url: resolvedBrokerLogoUrl,
                             server_url: activeBrand.serverUrl || brokerInfo.logoBaseCandidates?.[0],
                         } : null}
-                        alt={`${brokerName} Logo`}
+                        alt={`${activeBrand.brokerName || brokerInfo.brokerName} Logo`}
                         className="rtx-status-bar__logo h-4 w-4 shrink-0 rounded-sm object-contain"
-                        // Broker slot: no platform art, the initial renders instead. No broker: the RTX5 app icon.
-                        appFallbackUrl={resolvedBrokerLogoUrl || activeBrokerId ? '' : APP_FALLBACK_LOGO_SRC}
-                        fallback={(
-                            <span aria-hidden="true">
-                                {String(brokerName || '').trim().slice(0, 1).toUpperCase()}
-                            </span>
-                        )}
+                        appFallbackUrl={statusBarFallbackLogoSrc}
                     />
                     <div className="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap">
                         <span className="rtx-status-bar__metric rtx-status-bar__title truncate whitespace-nowrap font-normal" title={tr(terminalTitle)}>{tr(terminalTitle)}</span>

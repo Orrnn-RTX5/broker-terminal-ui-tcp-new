@@ -1,16 +1,12 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import AppShell, { hasStoredSessionCandidate, preloadAuthenticatedTerminal } from './AppShell';
-import { getBrokerConfigurationError, getRuntimeBrokerConfiguration, isElectronRuntime } from './config/backendTarget.js';
+import { getBrokerConfigurationError, isElectronRuntime } from './config/backendTarget.js';
 import { DesktopWindowShell } from './components/layout/DesktopWindowShell';
 import { ThemeProvider } from './contexts/ThemeContext';
-import { applyTerminalWindowTitle } from './services/brokerChrome';
-import { rememberCurrentBrokerRoutingMetadata } from './services/brokerRoutingHandles';
 import { initRootTheme } from './utils/advancedViewRootClasses';
 
 export const mountApp = () => {
-  rememberCurrentBrokerRoutingMetadata(getRuntimeBrokerConfiguration());
-  applyTerminalWindowTitle();
   initRootTheme();
   const configurationError = getBrokerConfigurationError();
   if (configurationError) {

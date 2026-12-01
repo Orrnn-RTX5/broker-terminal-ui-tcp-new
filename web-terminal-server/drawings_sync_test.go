@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -240,11 +243,11 @@ func TestDrawingSyncPersistenceOutOfOrderCompletionNewestWins(t *testing.T) {
 		if _, rev, err := hub.upsertDrawing(auth, "d-2", "trendline", "EURUSD", "M1", json.RawMessage(`{"color":"#222222"}`)); err != nil || rev != 2 {
 			t.Fatalf("upsert d-2: rev=%d err=%v", rev, err)
 		}
-		if deleted, rev := hub.deleteDrawing(auth, "d-1"); !deleted || rev != 3 {
-			t.Fatalf("delete d-1: deleted=%v rev=%d", deleted, rev)
+		if deleted, rev, err := hub.deleteDrawing(auth, "d-1"); err != nil || !deleted || rev != 3 {
+			t.Fatalf("delete d-1: deleted=%v rev=%d err=%v", deleted, rev, err)
 		}
-		if rev, _ := hub.setVisibility(auth, "EURUSD", "M1", true); rev != 4 {
-			t.Fatalf("setVisibility true: rev=%d, want 4", rev)
+		if rev, _, err := hub.setVisibility(auth, "EURUSD", "M1", true); err != nil || rev != 4 {
+			t.Fatalf("setVisibility true: rev=%d err=%v, want 4", rev, err)
 		}
 
 		// Allow stalled rev 1 to finish after revisions 2..4 were already submitted.
@@ -274,11 +277,11 @@ func TestDrawingSyncPersistenceOutOfOrderCompletionNewestWins(t *testing.T) {
 			t.Fatal("timed out waiting for rev 5 write to enter hook")
 		}
 
-		if deletedCount, rev := hub.clearDrawings(auth, "EURUSD", "M1"); deletedCount != 2 || rev != 6 {
-			t.Fatalf("clearDrawings: deleted=%d rev=%d", deletedCount, rev)
+		if deletedCount, rev, err := hub.clearDrawings(auth, "EURUSD", "M1"); err != nil || deletedCount != 2 || rev != 6 {
+			t.Fatalf("clearDrawings: deleted=%d rev=%d err=%v", deletedCount, rev, err)
 		}
-		if rev, _ := hub.setVisibility(auth, "EURUSD", "M1", false); rev != 7 {
-			t.Fatalf("setVisibility false: rev=%d, want 7", rev)
+		if rev, _, err := hub.setVisibility(auth, "EURUSD", "M1", false); err != nil || rev != 7 {
+			t.Fatalf("setVisibility false: rev=%d err=%v, want 7", rev, err)
 		}
 
 		releaseRev5Fn()
@@ -969,10 +972,10 @@ func TestDrawingSyncConcurrentBroadcastAndSubscriberClose(t *testing.T) {
 		accountKey := normalizeDrawingAccountKey("orrnn", 200010)
 
 		const (
-			rounds         = 12
-			subsPerRound   = 24
-			broadcasters   = 6
-			msgsPerWorker  = 40
+			rounds        = 12
+			subsPerRound  = 24
+			broadcasters  = 6
+			msgsPerWorker = 40
 		)
 		for round := 0; round < rounds; round++ {
 			subs := make([]*drawingWSSub, subsPerRound)
@@ -1052,7 +1055,7 @@ func TestDrawingSyncConcurrentBroadcastAndSubscriberClose(t *testing.T) {
 					id := fmt.Sprintf("race-drw-%d-%d", wid, i)
 					_, _, _ = hub.upsertDrawing(auth, id, "hline", "EURUSD", "M1", json.RawMessage(`{}`))
 					if i%5 == 0 {
-						_, _ = hub.setVisibility(auth, "EURUSD", "M1", i%2 == 0)
+						_, _, _ = hub.setVisibility(auth, "EURUSD", "M1", i%2 == 0)
 					}
 				}
 			}(w)
@@ -1425,10 +1428,10 @@ func TestDrawingSyncCanonicalAccountKeyAnd1218Compat(t *testing.T) {
 
 type stopReadPeerListener struct {
 	net.Listener
-	mu          sync.Mutex
-	conns       []*stopReadPeerConn
-	connReady   chan *stopReadPeerConn
-	blockFirst  atomic.Bool
+	mu         sync.Mutex
+	conns      []*stopReadPeerConn
+	connReady  chan *stopReadPeerConn
+	blockFirst atomic.Bool
 }
 
 func (l *stopReadPeerListener) Accept() (net.Conn, error) {
@@ -1672,4 +1675,1350 @@ func TestDrawingSyncWSWriteErrorPeerStopsReading(t *testing.T) {
 		t.Fatalf("waitForPersisted failed: %v", err)
 	}
 	assertNoTempDrawingFiles(t, filepath.Join(storageDir, "orrnn"))
+}
+
+// --- b19-gs: corrupt-file preservation, lock-free cache-miss load, revision-ordered broadcast ---
+
+type drawingSyncLogCapture struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *drawingSyncLogCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.Write(p)
+}
+
+func (c *drawingSyncLogCapture) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
+func captureDrawingSyncLog(t *testing.T) *drawingSyncLogCapture {
+	t.Helper()
+	capture := &drawingSyncLogCapture{}
+	prev := log.Writer()
+	log.SetOutput(capture)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	return capture
+}
+
+func drawingTestAuth(brokerID string, login int64, clientID string) drawingAuthContext {
+	return drawingAuthContext{
+		BrokerID:     brokerID,
+		AccountLogin: login,
+		AccountKey:   normalizeDrawingAccountKey(brokerID, login),
+		ClientID:     clientID,
+	}
+}
+
+func drawingTestProps(id string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"id":%q,"price":1.1}`, id))
+}
+
+// drawingCorruptSideFiles lists "<account file>.corrupt-*" siblings of fp.
+func drawingCorruptSideFiles(t *testing.T, fp string) []string {
+	t.Helper()
+	dir := filepath.Dir(fp)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		t.Fatalf("ReadDir(%s): %v", dir, err)
+	}
+	prefix := filepath.Base(fp) + ".corrupt-"
+	var out []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			out = append(out, filepath.Join(dir, entry.Name()))
+		}
+	}
+	return out
+}
+
+func waitDrawingTestChan(t *testing.T, ch <-chan struct{}, timeout time.Duration, msg string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(timeout):
+		t.Fatal(msg)
+	}
+}
+
+func TestDrawingSyncCorruptAccountFileMovedAsideNotOverwritten(t *testing.T) {
+	storageDir := t.TempDir()
+	hub := newDrawingSyncHub(storageDir)
+	fp := hub.accountFilePath("test-broker", 200010)
+	if err := os.MkdirAll(filepath.Dir(fp), 0700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	corrupt := []byte(`{"brokerId":"test-broker","accountLogin":200010,"revision":`)
+	if err := os.WriteFile(fp, corrupt, 0600); err != nil {
+		t.Fatalf("write corrupt account file: %v", err)
+	}
+	logs := captureDrawingSyncLog(t)
+
+	rev, list, _, _ := hub.snapshotFor("test-broker", 200010, "", "")
+	if rev != 0 || len(list) != 0 {
+		t.Fatalf("corrupt account file must load as an empty revision 0 document: rev=%d count=%d", rev, len(list))
+	}
+	if _, err := os.Stat(fp); !os.IsNotExist(err) {
+		t.Fatalf("corrupt account file must be moved away from its live name: err=%v", err)
+	}
+	side := drawingCorruptSideFiles(t, fp)
+	if len(side) != 1 {
+		t.Fatalf("expected exactly one moved-aside file, got %d", len(side))
+	}
+	if got, err := os.ReadFile(side[0]); err != nil || !bytes.Equal(got, corrupt) {
+		t.Fatalf("moved-aside file must keep the original bytes: err=%v", err)
+	}
+
+	// A second load of the same account is a cache hit and must not log or move anything again.
+	hub.snapshotFor("test-broker", 200010, "", "")
+
+	auth := drawingTestAuth("test-broker", 200010, "writer")
+	if _, rev, err := hub.upsertDrawing(auth, "", "trendline", "EURUSD", "M1", drawingTestProps("d1")); err != nil || rev != 1 {
+		t.Fatalf("upsert on fresh document: rev=%d err=%v", rev, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := hub.waitForPersisted(ctx, "test-broker", 200010); err != nil {
+		t.Fatalf("waitForPersisted: %v", err)
+	}
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		t.Fatalf("read rewritten account file: %v", err)
+	}
+	var doc AccountDrawingsDocument
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("rewritten account file is not valid JSON: %v", err)
+	}
+	if doc.Revision != 1 || len(doc.Drawings) != 1 {
+		t.Fatalf("rewritten document: revision=%d drawings=%d", doc.Revision, len(doc.Drawings))
+	}
+	if got, err := os.ReadFile(side[0]); err != nil || !bytes.Equal(got, corrupt) {
+		t.Fatalf("moved-aside file changed after rewrite: err=%v", err)
+	}
+	logged := logs.String()
+	if n := strings.Count(logged, "moved aside"); n != 1 {
+		t.Fatalf("corrupt file must be logged exactly once, logged %d times: %q", n, logged)
+	}
+	if !strings.Contains(logged, "200010.json") {
+		t.Fatalf("log must name the account file: %q", logged)
+	}
+	if strings.Contains(logged, storageDir) {
+		t.Fatalf("log must not contain a full storage path: %q", logged)
+	}
+}
+
+// transientDrawingReadErrno is a read error that isRetryablePersistErr treats as transient on this platform.
+func transientDrawingReadErrno() syscall.Errno {
+	if runtime.GOOS == "windows" {
+		return syscall.Errno(32) // ERROR_SHARING_VIOLATION
+	}
+	return syscall.EAGAIN
+}
+
+// writeDrawingTestAccountFile writes raw as the account file of (test-broker, 200010) and returns its path.
+func writeDrawingTestAccountFile(t *testing.T, hub *drawingSyncHub, raw []byte) string {
+	t.Helper()
+	fp := hub.accountFilePath("test-broker", 200010)
+	if err := os.MkdirAll(filepath.Dir(fp), 0700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(fp, raw, 0600); err != nil {
+		t.Fatalf("write account file: %v", err)
+	}
+	return fp
+}
+
+// savedDrawingTestDocument is a valid saved account document at revision 7 with one drawing.
+func savedDrawingTestDocument(t *testing.T) []byte {
+	t.Helper()
+	saved := AccountDrawingsDocument{
+		BrokerID:       "test-broker",
+		AccountLogin:   200010,
+		Revision:       7,
+		Drawings:       map[string]*SyncedDrawing{"d1": {ID: "d1", Type: "trendline", Symbol: "EURUSD", Properties: json.RawMessage(`{"id":"d1"}`)}},
+		DrawingsHidden: map[string]bool{},
+		UpdatedAt:      "2026-11-20T10:00:00Z",
+	}
+	raw, err := json.Marshal(&saved)
+	if err != nil {
+		t.Fatalf("marshal saved doc: %v", err)
+	}
+	return raw
+}
+
+func TestDrawingSyncTransientAccountReadErrorRetriesThenLoads(t *testing.T) {
+	hub := newDrawingSyncHub(t.TempDir())
+	raw := savedDrawingTestDocument(t)
+	fp := writeDrawingTestAccountFile(t, hub, raw)
+	var reads atomic.Int32
+	hub.readFileFn = func(p string) ([]byte, error) {
+		if p == fp && reads.Add(1) <= 2 {
+			return nil, &os.PathError{Op: "open", Path: p, Err: transientDrawingReadErrno()}
+		}
+		return os.ReadFile(p)
+	}
+	logs := captureDrawingSyncLog(t)
+
+	rev, list, _, _ := hub.snapshotFor("test-broker", 200010, "", "")
+	if rev != 7 || len(list) != 1 {
+		t.Fatalf("file that reads after transient errors must load its saved state: rev=%d count=%d", rev, len(list))
+	}
+	if n := reads.Load(); n != 3 {
+		t.Fatalf("expected two transient failures then one successful read (3 reads), got %d", n)
+	}
+	if side := drawingCorruptSideFiles(t, fp); len(side) != 0 {
+		t.Fatalf("transient read error must never move a valid file aside, got %d side files", len(side))
+	}
+	if got, err := os.ReadFile(fp); err != nil || !bytes.Equal(got, raw) {
+		t.Fatalf("valid account file must be untouched: err=%v", err)
+	}
+	if hub.persistBlocked(normalizeDrawingAccountKey("test-broker", 200010)) {
+		t.Fatal("account must not be blocked after a successful retry")
+	}
+	if logged := logs.String(); strings.Contains(logged, "moved aside") || strings.Contains(logged, "unreadable") {
+		t.Fatalf("transient read error must not be logged as a corrupt or unreadable file: %q", logged)
+	}
+}
+
+func TestDrawingSyncUnreadableAccountFileBlockedWithoutRename(t *testing.T) {
+	auth := drawingTestAuth("test-broker", 200010, "writer")
+	cases := []struct {
+		name      string
+		readErr   func(p string) error
+		wantReads int32
+	}{
+		{
+			name:      "non_retryable_read_error_fails_at_once",
+			readErr:   func(p string) error { return &os.PathError{Op: "open", Path: p, Err: errors.New("access denied")} },
+			wantReads: 1,
+		},
+		{
+			name:      "transient_read_error_retries_then_blocks",
+			readErr:   func(p string) error { return &os.PathError{Op: "open", Path: p, Err: transientDrawingReadErrno()} },
+			wantReads: int32(len(drawingPersistBackoffs) + 1),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newDrawingSyncHub(t.TempDir())
+			raw := savedDrawingTestDocument(t)
+			fp := writeDrawingTestAccountFile(t, hub, raw)
+			var reads, renames atomic.Int32
+			hub.readFileFn = func(p string) ([]byte, error) {
+				if p == fp {
+					reads.Add(1)
+					return nil, tc.readErr(p)
+				}
+				return os.ReadFile(p)
+			}
+			hub.renameQuarantineFn = func(src, dst string) error {
+				renames.Add(1)
+				return os.Rename(src, dst)
+			}
+			logs := captureDrawingSyncLog(t)
+
+			rev, list, _, _ := hub.snapshotFor("test-broker", 200010, "", "")
+			if rev != 0 || len(list) != 0 {
+				t.Fatalf("unreadable account file must not load as saved state: rev=%d count=%d", rev, len(list))
+			}
+			if n := reads.Load(); n != tc.wantReads {
+				t.Fatalf("read attempts: want %d, got %d", tc.wantReads, n)
+			}
+			if n := renames.Load(); n != 0 {
+				t.Fatalf("unreadable account file must never be renamed, got %d rename attempts", n)
+			}
+			if side := drawingCorruptSideFiles(t, fp); len(side) != 0 {
+				t.Fatalf("unreadable account file must not get a moved-aside sibling, got %d", len(side))
+			}
+			if got, err := os.ReadFile(fp); err != nil || !bytes.Equal(got, raw) {
+				t.Fatalf("unreadable account file must keep its saved bytes in place: err=%v", err)
+			}
+			if !hub.persistBlocked(normalizeDrawingAccountKey("test-broker", 200010)) {
+				t.Fatal("unreadable account must be blocked")
+			}
+			if _, _, err := hub.upsertDrawing(auth, "", "trendline", "EURUSD", "M1", drawingTestProps("d1")); !errors.Is(err, errDrawingPersistBlocked) {
+				t.Fatalf("mutation on unreadable account: want errDrawingPersistBlocked, got %v", err)
+			}
+			if got, err := os.ReadFile(fp); err != nil || !bytes.Equal(got, raw) {
+				t.Fatalf("rejected mutation must not touch the account file: err=%v", err)
+			}
+			if !strings.Contains(logs.String(), "200010.json") {
+				t.Fatalf("log must name the account file: %q", logs.String())
+			}
+		})
+	}
+}
+
+func TestDrawingSyncTransientQuarantineRenameRetriedThenMoved(t *testing.T) {
+	hub := newDrawingSyncHub(t.TempDir())
+	fp := writeDrawingTestAccountFile(t, hub, []byte(`{"brokerId":"test-broker","accountLogin":200010,"revision":`))
+	var attempts atomic.Int32
+	hub.renameQuarantineFn = func(src, dst string) error {
+		if attempts.Add(1) <= 2 {
+			return &os.LinkError{Op: "rename", Old: src, New: dst, Err: transientDrawingReadErrno()}
+		}
+		return os.Rename(src, dst)
+	}
+
+	rev, list, _, _ := hub.snapshotFor("test-broker", 200010, "", "")
+	if rev != 0 || len(list) != 0 {
+		t.Fatalf("corrupt file must load as an empty document: rev=%d count=%d", rev, len(list))
+	}
+	if n := attempts.Load(); n != 3 {
+		t.Fatalf("quarantine rename attempts: want 3 (two transient failures then success), got %d", n)
+	}
+	if side := drawingCorruptSideFiles(t, fp); len(side) != 1 {
+		t.Fatalf("expected exactly one moved-aside file after the retried move, got %d", len(side))
+	}
+	if hub.persistBlocked(normalizeDrawingAccountKey("test-broker", 200010)) {
+		t.Fatal("a retried move that succeeds must not block the account")
+	}
+	auth := drawingTestAuth("test-broker", 200010, "writer")
+	if _, rev, err := hub.upsertDrawing(auth, "", "trendline", "EURUSD", "M1", drawingTestProps("d1")); err != nil || rev != 1 {
+		t.Fatalf("upsert after retried quarantine: rev=%d err=%v", rev, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := hub.waitForPersisted(ctx, "test-broker", 200010); err != nil {
+		t.Fatalf("waitForPersisted: %v", err)
+	}
+}
+
+func TestDrawingSyncQuarantineRetainsExistingDestination(t *testing.T) {
+	hub := newDrawingSyncHub(t.TempDir())
+	current := []byte("unusable drawing document")
+	fp := writeDrawingTestAccountFile(t, hub, current)
+	candidate := fp + ".corrupt-123"
+	prior := []byte("earlier quarantined document")
+	if err := os.WriteFile(candidate, prior, 0600); err != nil {
+		t.Fatal(err)
+	}
+	side, op, err := hub.moveAccountFileAside(fp, candidate)
+	if err != nil || side == candidate {
+		t.Fatalf("move to a new quarantine failed: operation=%q err=%v", op, err)
+	}
+	if got, err := os.ReadFile(candidate); err != nil || !bytes.Equal(got, prior) {
+		t.Fatalf("earlier quarantine was changed: err=%v", err)
+	}
+	if got, err := os.ReadFile(side); err != nil || !bytes.Equal(got, current) {
+		t.Fatalf("new quarantine did not preserve the source: err=%v", err)
+	}
+}
+
+func TestDrawingSyncFileFailureLogsOmitPaths(t *testing.T) {
+	for _, operation := range []string{"mkdir", "rename snapshot", "read"} {
+		t.Run(operation, func(t *testing.T) {
+			dir := t.TempDir()
+			otherPath := filepath.Join(t.TempDir(), "sensitive-path")
+			hub := newDrawingSyncHub(dir)
+			auth := drawingTestAuth("test-broker", 200010, "writer")
+			fp := hub.accountFilePath(auth.BrokerID, auth.AccountLogin)
+			logs := captureDrawingSyncLog(t)
+			switch operation {
+			case "mkdir":
+				if err := os.WriteFile(filepath.Dir(fp), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "rename snapshot":
+				hub.setPersistHooks(nil, func(src, dst string) error {
+					return &os.LinkError{Op: "rename", Old: src, New: dst, Err: errors.New(otherPath)}
+				})
+			case "read":
+				hub.readFileFn = func(src string) ([]byte, error) {
+					return nil, &os.PathError{Op: "read", Path: src, Err: errors.New(otherPath)}
+				}
+			}
+			if operation == "read" {
+				hub.snapshotFor(auth.BrokerID, auth.AccountLogin, "", "")
+			} else {
+				doc := newAccountDrawingsDocument(auth.BrokerID, auth.AccountLogin)
+				doc.Revision = 1
+				if err := hub.enqueuePersist(*doc); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := hub.waitForPersisted(ctx, auth.BrokerID, auth.AccountLogin); err == nil || errors.Is(err, context.DeadlineExceeded) {
+					t.Fatal("expected the persistence failure before the deadline")
+				}
+			}
+			logged := logs.String()
+			if !strings.Contains(logged, filepath.Base(fp)) || !strings.Contains(logged, operation) {
+				t.Fatal("failure log omitted its basename or operation")
+			}
+			for _, path := range []string{dir, filepath.ToSlash(dir), otherPath, filepath.ToSlash(otherPath), ".tmp."} {
+				if strings.Contains(logged, path) {
+					t.Fatal("failure log contains a storage path or temporary filename")
+				}
+			}
+		})
+	}
+}
+
+func TestDrawingSyncEmptyAndWrongTypeAccountFilesQuarantined(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  []byte
+	}{
+		// A 0-byte file used to load as missing. It is now moved aside, so its bytes are never overwritten.
+		{name: "zero_byte_file", raw: []byte{}},
+		{name: "top_level_null", raw: []byte("null")},
+		{name: "well_formed_json_wrong_type", raw: []byte(`{"brokerId":"test-broker","accountLogin":"not-a-number","revision":1}`)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newDrawingSyncHub(t.TempDir())
+			fp := writeDrawingTestAccountFile(t, hub, tc.raw)
+			logs := captureDrawingSyncLog(t)
+
+			rev, list, _, _ := hub.snapshotFor("test-broker", 200010, "", "")
+			if rev != 0 || len(list) != 0 {
+				t.Fatalf("quarantined account file must load as an empty document: rev=%d count=%d", rev, len(list))
+			}
+			if _, err := os.Stat(fp); !os.IsNotExist(err) {
+				t.Fatalf("quarantined file must leave its live name: err=%v", err)
+			}
+			side := drawingCorruptSideFiles(t, fp)
+			if len(side) != 1 {
+				t.Fatalf("expected exactly one moved-aside file, got %d", len(side))
+			}
+			if got, err := os.ReadFile(side[0]); err != nil || !bytes.Equal(got, tc.raw) {
+				t.Fatalf("moved-aside file must keep the original bytes: err=%v", err)
+			}
+			if n := strings.Count(logs.String(), "moved aside"); n != 1 {
+				t.Fatalf("quarantine must be logged exactly once, logged %d times", n)
+			}
+
+			auth := drawingTestAuth("test-broker", 200010, "writer")
+			if _, rev, err := hub.upsertDrawing(auth, "", "trendline", "EURUSD", "M1", drawingTestProps("d1")); err != nil || rev != 1 {
+				t.Fatalf("upsert after quarantine: rev=%d err=%v", rev, err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := hub.waitForPersisted(ctx, "test-broker", 200010); err != nil {
+				t.Fatalf("waitForPersisted: %v", err)
+			}
+			if got, err := os.ReadFile(side[0]); err != nil || !bytes.Equal(got, tc.raw) {
+				t.Fatalf("moved-aside file changed after rewrite: err=%v", err)
+			}
+		})
+	}
+}
+
+func TestDrawingSyncUnmovableAccountFileDisablesPersistenceNoOverwrite(t *testing.T) {
+	hub := newDrawingSyncHub(t.TempDir())
+	// A present file with truncated JSON is quarantined, but the move fails, so the account is blocked.
+	corrupt := []byte(`{"brokerId":"test-broker","accountLogin":200010,"revision":`)
+	fp := writeDrawingTestAccountFile(t, hub, corrupt)
+	var moveAttempts atomic.Int32
+	hub.renameQuarantineFn = func(src, dst string) error {
+		moveAttempts.Add(1)
+		// Simulated move failure: the file stays exactly where it is.
+		return &os.LinkError{Op: "rename", Old: src, New: dst, Err: errors.New("simulated move failure")}
+	}
+	logs := captureDrawingSyncLog(t)
+	key := normalizeDrawingAccountKey("test-broker", 200010)
+	auth := drawingTestAuth("test-broker", 200010, "writer")
+
+	rev, list, _, _ := hub.snapshotFor("test-broker", 200010, "", "")
+	if rev != 0 || len(list) != 0 {
+		t.Fatalf("blocked account must load as an empty document: rev=%d count=%d", rev, len(list))
+	}
+	if n := moveAttempts.Load(); n != 1 {
+		t.Fatalf("a permanent move failure must be attempted once, got %d", n)
+	}
+	if !hub.persistBlocked(key) {
+		t.Fatal("failed quarantine must block the account")
+	}
+
+	if _, _, err := hub.upsertDrawing(auth, "", "trendline", "EURUSD", "M1", drawingTestProps("d1")); !errors.Is(err, errDrawingPersistBlocked) {
+		t.Fatalf("upsert on blocked account: want errDrawingPersistBlocked, got %v", err)
+	}
+	if _, _, err := hub.deleteDrawing(auth, "d1"); !errors.Is(err, errDrawingPersistBlocked) {
+		t.Fatalf("deleteDrawing on blocked account: want errDrawingPersistBlocked, got %v", err)
+	}
+	if _, _, err := hub.clearDrawings(auth, "", ""); !errors.Is(err, errDrawingPersistBlocked) {
+		t.Fatalf("clearDrawings on blocked account: want errDrawingPersistBlocked, got %v", err)
+	}
+	if _, _, err := hub.setVisibility(auth, "EURUSD", "M1", true); !errors.Is(err, errDrawingPersistBlocked) {
+		t.Fatalf("setVisibility on blocked account: want errDrawingPersistBlocked, got %v", err)
+	}
+	// Refused mutations must leave the in-memory revision alone.
+	if rev, list, _, _ := hub.snapshotFor("test-broker", 200010, "", ""); rev != 0 || len(list) != 0 {
+		t.Fatalf("refused mutations changed the blocked document: rev=%d count=%d", rev, len(list))
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := hub.waitForPersisted(ctx, "test-broker", 200010); !errors.Is(err, errDrawingPersistBlocked) {
+		t.Fatalf("waitForPersisted with blocked account: want errDrawingPersistBlocked, got %v", err)
+	}
+	if err := hub.persistDocumentSnapshot(AccountDrawingsDocument{BrokerID: "test-broker", AccountLogin: 200010, Revision: 2}); !errors.Is(err, errDrawingPersistBlocked) {
+		t.Fatalf("persistDocumentSnapshot with blocked account: want errDrawingPersistBlocked, got %v", err)
+	}
+	if got, err := os.ReadFile(fp); err != nil || !bytes.Equal(got, corrupt) {
+		t.Fatalf("blocked account must keep the original bytes in place: err=%v", err)
+	}
+	if side := drawingCorruptSideFiles(t, fp); len(side) != 0 {
+		t.Fatalf("failed move must not leave a moved-aside sibling, got %d", len(side))
+	}
+	if !strings.Contains(logs.String(), "could not be moved aside") {
+		t.Fatalf("failed move must be logged: %q", logs.String())
+	}
+}
+
+func TestDrawingSyncBlockedAccountFailsClosedOverHTTPAndWS(t *testing.T) {
+	srv, _ := newTestDrawingServer(t, "test-broker")
+	hub := srv.ensureDrawingHub()
+	saved := []byte("saved account bytes")
+	fp := writeDrawingTestAccountFile(t, hub, saved)
+	hub.readFileFn = func(path string) ([]byte, error) {
+		return nil, &os.PathError{Op: "read", Path: path, Err: transientDrawingReadErrno()}
+	}
+	ts := httptest.NewServer(http.HandlerFunc(srv.serveHTTP))
+	defer ts.Close()
+	tok := makeTestDrawingJWT("test-broker", 200010, time.Hour)
+	base := ts.URL + "/api/fix/drawings"
+
+	drawingBody := `{"type":"hline","symbol":"EURUSD","timeframe":"M1","properties":{"id":"d1"}}`
+	requests := []struct {
+		name   string
+		method string
+		url    string
+		body   string
+	}{
+		{"get_drawings", http.MethodGet, base + "?symbol=EURUSD&timeframe=M1", ""},
+		{"get_visibility", http.MethodGet, base + "/visibility?symbol=EURUSD&timeframe=M1", ""},
+		{"post_drawing", http.MethodPost, base, drawingBody},
+		{"put_drawing", http.MethodPut, base + "/d1", drawingBody},
+		{"delete_drawing", http.MethodDelete, base + "/d1", ""},
+		{"delete_collection", http.MethodDelete, base + "?symbol=EURUSD&timeframe=M1", ""},
+		{"put_visibility", http.MethodPut, base + "/visibility", `{"symbol":"EURUSD","timeframe":"M1","drawingsHidden":true}`},
+	}
+	for _, m := range requests {
+		status, body := doDrawingTestRequest(t, m.method, m.url, tok, m.body)
+		if status != http.StatusServiceUnavailable || body["code"] != drawingPersistBlockedCode || body["success"] != false || body["persistenceBlocked"] != true {
+			t.Fatalf("%s on blocked account: want 503 with code %q, got status=%d body=%v", m.name, drawingPersistBlockedCode, status, body)
+		}
+		if _, hasDrawings := body["drawings"]; hasDrawings {
+			t.Fatalf("%s error contains drawings: %v", m.name, body)
+		}
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/__rtx5_drawing_ws?token=" + tok
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal("dial drawing WebSocket failed")
+	}
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"initial", "sync", "snapshot"} {
+		if action != "initial" {
+			if err := conn.WriteJSON(map[string]string{"action": action}); err != nil {
+				t.Fatalf("request %s: %v", action, err)
+			}
+		}
+		var frame map[string]any
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Fatalf("read %s frame: %v", action, err)
+		}
+		if frame["type"] != "error" || frame["code"] != drawingPersistBlockedCode || frame["persistenceBlocked"] != true {
+			t.Fatalf("%s sent an unexpected frame: %v", action, frame)
+		}
+		if _, hasDrawings := frame["drawings"]; hasDrawings {
+			t.Fatalf("%s error contains drawings: %v", action, frame)
+		}
+	}
+
+	if got, err := os.ReadFile(fp); err != nil || !bytes.Equal(got, saved) {
+		t.Fatalf("rejected HTTP mutations must not touch the account file: err=%v", err)
+	}
+	if side := drawingCorruptSideFiles(t, fp); len(side) != 0 {
+		t.Fatalf("failed read must not leave a moved-aside sibling, got %d", len(side))
+	}
+	rev, drawings, hidden, hiddenMap := hub.snapshotFor("test-broker", 200010, "EURUSD", "M1")
+	if rev != 0 || len(drawings) != 0 || hidden || len(hiddenMap) != 0 {
+		t.Fatal("rejected mutations changed the cached document")
+	}
+}
+
+// doDrawingTestRequest sends one authenticated drawings request and decodes the JSON body.
+func doDrawingTestRequest(t *testing.T, method, url, token, body string) (int, map[string]any) {
+	t.Helper()
+	req, err := http.NewRequest(method, url, bytes.NewBufferString(body))
+	if err != nil {
+		t.Fatalf("NewRequest %s: %v", method, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	if derr := json.NewDecoder(resp.Body).Decode(&out); derr != nil {
+		t.Fatalf("decode %s %s response: %v", method, url, derr)
+	}
+	return resp.StatusCode, out
+}
+
+func TestDrawingSyncLoaderPanicDoesNotWedgeAccount(t *testing.T) {
+	hub := newDrawingSyncHub(t.TempDir())
+	key := normalizeDrawingAccountKey("test-broker", 200010)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var reads atomic.Int32
+	hub.readFileFn = func(p string) ([]byte, error) {
+		if reads.Add(1) == 1 {
+			close(entered)
+			<-release
+			panic("simulated loader panic")
+		}
+		return os.ReadFile(p)
+	}
+
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	recovered := make(chan any, 1)
+	go func() {
+		defer func() { recovered <- recover() }()
+		hub.snapshotFor("test-broker", 200010, "", "")
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("loader did not enter the read")
+	}
+
+	done := make(chan int64, 1)
+	go func() {
+		rev, _, _, _ := hub.snapshotFor("test-broker", 200010, "", "")
+		done <- rev
+	}()
+	waitDrawingLoadWaiters(t, hub, key, 1)
+	close(release)
+	released = true
+	select {
+	case r := <-recovered:
+		if r == nil {
+			t.Fatal("loader panic must propagate to the caller")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first caller did not recover from the loader panic")
+	}
+	select {
+	case rev := <-done:
+		if rev != 0 {
+			t.Fatalf("account after loader panic: want revision 0, got %d", rev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("account wedged after a loader panic")
+	}
+	hub.mu.Lock()
+	_, stillLoading := hub.loading[key]
+	hub.mu.Unlock()
+	if stillLoading {
+		t.Fatal("loader panic must clear the in-flight load entry")
+	}
+}
+
+func TestDrawingSyncMissingAccountFileStartsEmptyWithoutSideFile(t *testing.T) {
+	storageDir := t.TempDir()
+	hub := newDrawingSyncHub(storageDir)
+	fp := hub.accountFilePath("test-broker", 200010)
+	logs := captureDrawingSyncLog(t)
+
+	rev, list, _, _ := hub.snapshotFor("test-broker", 200010, "", "")
+	if rev != 0 || len(list) != 0 {
+		t.Fatalf("missing account file must start empty: rev=%d count=%d", rev, len(list))
+	}
+	if side := drawingCorruptSideFiles(t, fp); len(side) != 0 {
+		t.Fatalf("missing account file must not create a moved-aside file, got %d", len(side))
+	}
+	if strings.Contains(logs.String(), "moved aside") {
+		t.Fatalf("missing account file must not be logged as corrupt: %q", logs.String())
+	}
+
+	auth := drawingTestAuth("test-broker", 200010, "writer")
+	if _, rev, err := hub.upsertDrawing(auth, "", "trendline", "EURUSD", "M1", drawingTestProps("d1")); err != nil || rev != 1 {
+		t.Fatalf("upsert on missing account: rev=%d err=%v", rev, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := hub.waitForPersisted(ctx, "test-broker", 200010); err != nil {
+		t.Fatalf("waitForPersisted: %v", err)
+	}
+	if side := drawingCorruptSideFiles(t, fp); len(side) != 0 {
+		t.Fatalf("mutation must not create a moved-aside file, got %d", len(side))
+	}
+}
+
+// waitDrawingLoadWaiters blocks until the in-flight load of key has exactly want parked callers. It is a
+// condition wait on the hub's load condition variable. A 5 s watchdog fails the test instead of hanging.
+func waitDrawingLoadWaiters(t *testing.T, h *drawingSyncHub, key string, want int) {
+	t.Helper()
+	var timedOut bool
+	timer := time.AfterFunc(5*time.Second, func() {
+		h.mu.Lock()
+		timedOut = true
+		h.loadCondLocked().Broadcast()
+		h.mu.Unlock()
+	})
+	defer timer.Stop()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for {
+		if call := h.loading[key]; call != nil && call.waiters == want {
+			return
+		}
+		if timedOut {
+			t.Fatalf("load of %s never reached %d parked callers", key, want)
+		}
+		h.loadCondLocked().Wait()
+	}
+}
+
+func TestDrawingSyncSlowAccountLoadDoesNotBlockOtherAccounts(t *testing.T) {
+	storageDir := t.TempDir()
+	hub := newDrawingSyncHub(storageDir)
+	slowFile := hub.accountFilePath("test-broker", 200010)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseSlow := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseSlow()
+	slowStarted := make(chan struct{})
+	var slowReads atomic.Int32
+	hub.readFileFn = func(p string) ([]byte, error) {
+		if p == slowFile {
+			if slowReads.Add(1) == 1 {
+				close(slowStarted)
+			}
+			<-release
+		}
+		return os.ReadFile(p)
+	}
+
+	// Two loads of account A: one disk read must serve both.
+	slowDone := make(chan int64, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			rev, _, _, _ := hub.snapshotFor("test-broker", 200010, "", "")
+			slowDone <- rev
+		}()
+	}
+	waitDrawingTestChan(t, slowStarted, 5*time.Second, "slow account load never started")
+	// Hold the read open until the second caller is parked on the in-flight load. Only then does the
+	// single-read assertion below prove singleflight, rather than a lucky ordering.
+	waitDrawingLoadWaiters(t, hub, normalizeDrawingAccountKey("test-broker", 200010), 1)
+
+	// Account B must be served while the load of account A is still held open.
+	otherDone := make(chan int64, 1)
+	go func() {
+		rev, _, _, _ := hub.snapshotFor("test-broker", 200011, "", "")
+		otherDone <- rev
+	}()
+	select {
+	case rev := <-otherDone:
+		if rev != 0 {
+			t.Fatalf("account B revision: want 0, got %d", rev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("account B was blocked behind a slow disk load of account A")
+	}
+
+	releaseSlow()
+	for i := 0; i < 2; i++ {
+		select {
+		case rev := <-slowDone:
+			if rev != 0 {
+				t.Fatalf("account A revision: want 0, got %d", rev)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("slow account load never completed")
+		}
+	}
+	if n := slowReads.Load(); n != 1 {
+		t.Fatalf("concurrent loads of one account must share one disk read, got %d", n)
+	}
+}
+
+func TestDrawingSyncBroadcastRevisionOrderPerAccount(t *testing.T) {
+	// In-memory hub: ordering does not depend on disk, and this keeps the stress run fast.
+	hub := newDrawingSyncHub("")
+	auth := drawingTestAuth("test-broker", 200010, "writer")
+	const writers, perWriter = 8, 60
+	// Every iteration queues exactly five frames: upsert, delete, visibility, clear and a snapshot.
+	// Each mutation bumps the revision once and every snapshot is queued in between.
+	const framesPerIteration = 5
+	const total = writers * perWriter * framesPerIteration
+
+	sub := newDrawingWSSub(auth.AccountKey, "reader")
+	// Capacity above the frame count, so drop-oldest never fires and every frame is observed.
+	sub.sendCh = make(chan []byte, total+8)
+	hub.registerSub(sub)
+
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < perWriter; i++ {
+				id := fmt.Sprintf("w%d-%d", w, i)
+				if _, _, err := hub.upsertDrawing(auth, "", "trendline", "EURUSD", "M1", drawingTestProps(id)); err != nil {
+					t.Errorf("upsertDrawing(%s): %v", id, err)
+					return
+				}
+				if deleted, _, err := hub.deleteDrawing(auth, id); err != nil || !deleted {
+					t.Errorf("deleteDrawing(%s): deleted=%v err=%v", id, deleted, err)
+					return
+				}
+				if _, _, err := hub.setVisibility(auth, "EURUSD", "M1", i%2 == 0); err != nil {
+					t.Errorf("setVisibility: %v", err)
+					return
+				}
+				// Clears a timeframe that holds no drawings. The revision still moves and a frame still goes out.
+				if _, _, err := hub.clearDrawings(auth, "EURUSD", "M2"); err != nil {
+					t.Errorf("clearDrawings: %v", err)
+					return
+				}
+				hub.enqueueSnapshot(sub, auth.BrokerID, auth.AccountLogin)
+			}
+		}(w)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("concurrent drawing mutations did not complete")
+	}
+	defer hub.unregisterSub(sub)
+
+	// Every mutation broadcasts before it returns, and every snapshot is queued before it returns, so all
+	// frames are already queued here.
+	finalRev, _, _, _ := hub.snapshotFor("test-broker", 200010, "", "")
+	var last int64
+	snapshots := 0
+	for n := 0; n < total; n++ {
+		select {
+		case payload := <-sub.sendCh:
+			var msg struct {
+				Type     string `json:"type"`
+				Revision int64  `json:"revision"`
+			}
+			if err := json.Unmarshal(payload, &msg); err != nil {
+				t.Fatalf("decode frame %d: %v", n, err)
+			}
+			if msg.Type == "drawing_snapshot" {
+				// A snapshot is captured at the newest committed revision, so it carries the revision of the
+				// frame queued just before it. An older snapshot after a newer broadcast is an ordering bug.
+				if msg.Revision != last {
+					t.Fatalf("snapshot at revision %d arrived after revision %d; a snapshot must never be older than the newest broadcast", msg.Revision, last)
+				}
+				snapshots++
+				continue
+			}
+			if msg.Revision != last+1 {
+				t.Fatalf("subscriber saw revision %d after %d; broadcasts must go out in revision order", msg.Revision, last)
+			}
+			last = msg.Revision
+		default:
+			t.Fatalf("expected %d frames, got %d", total, n)
+		}
+	}
+	if snapshots != writers*perWriter {
+		t.Fatalf("snapshot frames: want %d, got %d", writers*perWriter, snapshots)
+	}
+	if last != finalRev {
+		t.Fatalf("final frame revision: want %d, got %d", finalRev, last)
+	}
+	if n := len(sub.sendCh); n != 0 {
+		t.Fatalf("%d unexpected frames queued after the expected count", n)
+	}
+}
+
+// broadcast sends a synthetic event for the subscriber-close stress test.
+func (h *drawingSyncHub) broadcast(accountKey string, event any) {
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+	h.mu.Lock()
+	targets := h.subs[accountKey]
+	h.mu.Unlock()
+	deliverDrawingFrame(targets, payload)
+}
+
+func TestDrawingSyncMutationFramePreservesNestedRevisionAndEscapedText(t *testing.T) {
+	hub := newDrawingSyncHub("")
+	auth := drawingTestAuth("test-broker", 200010, "writer")
+	sub := newDrawingWSSub(auth.AccountKey, "reader")
+	hub.registerSub(sub)
+	defer hub.unregisterSub(sub)
+
+	props := json.RawMessage(`{"id":"quoted","revision":71,"text":"a quote: \"revision\":9223372036854775807","nested":{"revision":99}}`)
+	_, rev, err := hub.upsertDrawing(auth, "", "trendline", "EURUSD", "M1", props)
+	if err != nil || rev != 1 {
+		t.Fatalf("upsert: rev=%d err=%v", rev, err)
+	}
+
+	select {
+	case payload := <-sub.sendCh:
+		var frame struct {
+			Revision int64         `json:"revision"`
+			Drawing  SyncedDrawing `json:"drawing"`
+		}
+		if err := json.Unmarshal(payload, &frame); err != nil {
+			t.Fatalf("decode upsert: %v", err)
+		}
+		if frame.Revision != rev || !bytes.Equal(frame.Drawing.Properties, props) {
+			t.Fatalf("upsert revision or client properties changed: %s", payload)
+		}
+	default:
+		t.Fatal("upsert did not queue a frame")
+	}
+}
+
+func TestDrawingSyncSnapshotRechecksRevision(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		mutations    int
+		wantRechecks int
+	}{
+		{name: "retry", mutations: 1, wantRechecks: 2},
+		{name: "locked fallback", mutations: 3, wantRechecks: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newDrawingSyncHub("")
+			auth := drawingTestAuth("test-broker", 200010, "writer")
+			sub := newDrawingWSSub(auth.AccountKey, "reader")
+			rechecks := 0
+			hub.beforeSnapshotRecheck = func() {
+				rechecks++
+				if rechecks <= tc.mutations {
+					id := fmt.Sprintf("drawing-%d", rechecks)
+					if _, _, err := hub.upsertDrawing(auth, id, "trendline", "EURUSD", "M1", nil); err != nil {
+						t.Fatalf("upsertDrawing: %v", err)
+					}
+				}
+			}
+			hub.enqueueSnapshot(sub, auth.BrokerID, auth.AccountLogin)
+			if rechecks != tc.wantRechecks {
+				t.Fatalf("snapshot rechecks = %d, want %d", rechecks, tc.wantRechecks)
+			}
+			select {
+			case payload := <-sub.sendCh:
+				var frame struct {
+					Type     string           `json:"type"`
+					Revision int64            `json:"revision"`
+					Drawings []*SyncedDrawing `json:"drawings"`
+				}
+				if err := json.Unmarshal(payload, &frame); err != nil {
+					t.Fatalf("decode snapshot: %v", err)
+				}
+				if frame.Type != "drawing_snapshot" || frame.Revision != int64(tc.mutations) || len(frame.Drawings) != tc.mutations {
+					t.Fatalf("snapshot type=%q revision=%d drawings=%d, want snapshot revision=%d drawings=%d",
+						frame.Type, frame.Revision, len(frame.Drawings), tc.mutations, tc.mutations)
+				}
+			default:
+				t.Fatal("snapshot was not queued")
+			}
+		})
+	}
+}
+
+func TestDrawingSyncDeleteNullDrawingFromDisk(t *testing.T) {
+	hub := newDrawingSyncHub(t.TempDir())
+	auth := drawingTestAuth("test-broker", 200010, "writer")
+	writeDrawingTestAccountFile(t, hub, []byte(`{"revision":7,"drawings":{"null-drawing":null}}`))
+
+	deleted, rev, err := hub.deleteDrawing(auth, "null-drawing")
+	if deleted || rev != 7 || err != nil {
+		t.Fatalf("deleteDrawing = (%t, %d, %v), want (false, 7, nil)", deleted, rev, err)
+	}
+}
+
+func TestDrawingSyncRetryableFileDescriptorExhaustion(t *testing.T) {
+	errnos := []syscall.Errno{syscall.EMFILE, syscall.ENFILE}
+	if runtime.GOOS == "windows" {
+		errnos = []syscall.Errno{4} // ERROR_TOO_MANY_OPEN_FILES
+	}
+	for _, errno := range errnos {
+		err := &os.PathError{Op: "open", Path: "drawings.json", Err: errno}
+		if !isRetryablePersistErr(err) {
+			t.Errorf("isRetryablePersistErr(%v) = false, want true", err)
+		}
+	}
+}
+
+func TestDrawingSyncBlockedPersistRefusesBroadcastAndSignalsWaiters(t *testing.T) {
+	hub := newDrawingSyncHub(t.TempDir())
+	auth := drawingTestAuth("test-broker", 200010, "writer")
+	st := hub.primeAccountDoc(auth.AccountKey, auth.BrokerID, auth.AccountLogin)
+	sub := newDrawingWSSub(auth.AccountKey, "reader")
+	hub.registerSub(sub)
+	defer hub.unregisterSub(sub)
+
+	st.mu.Lock()
+	wait := st.waitChLocked()
+	st.mu.Unlock()
+	hub.setAccountBlocked(auth.AccountKey)
+	select {
+	case <-wait:
+	default:
+		t.Fatal("persist waiters were not signaled")
+	}
+
+	st.mutationMu.Lock()
+	defer st.mutationMu.Unlock()
+	doc := hub.lockAccountDoc(auth.AccountKey, auth.BrokerID, auth.AccountLogin)
+	snap := cloneAccountDocument(doc)
+	hub.mu.Unlock()
+	snap.Revision++
+	if err := hub.enqueuePersist(snap); !errors.Is(err, errDrawingPersistBlocked) {
+		t.Fatalf("enqueuePersist = %v, want errDrawingPersistBlocked", err)
+	}
+	payload := []byte(`{"type":"drawings_clear","revision":1}`)
+	if err := hub.persistAndBroadcast(st, doc, snap, auth.AccountKey, auth.AccountKey, payload); !errors.Is(err, errDrawingPersistBlocked) {
+		t.Fatalf("persistAndBroadcast = %v, want errDrawingPersistBlocked", err)
+	}
+	if rev := hub.cachedRevision(auth.AccountKey); rev != 0 {
+		t.Errorf("blocked mutation published revision %d, want 0", rev)
+	}
+	select {
+	case <-sub.sendCh:
+		t.Fatal("blocked mutation was broadcast")
+	default:
+	}
+}
+
+func TestDrawingMutationContentionFallsBack(t *testing.T) {
+	for _, tc := range []struct {
+		name, frameType string
+		run             func(*drawingSyncHub, drawingAuthContext) (int64, error)
+	}{
+		{"upsert", "drawing_upsert", func(h *drawingSyncHub, auth drawingAuthContext) (int64, error) {
+			_, rev, err := h.upsertDrawing(auth, "drawing", "trendline", "EURUSD", "M1", nil)
+			return rev, err
+		}},
+		{"delete", "drawing_delete", func(h *drawingSyncHub, auth drawingAuthContext) (int64, error) {
+			_, rev, err := h.deleteDrawing(auth, "drawing")
+			return rev, err
+		}},
+		{"visibility", "drawing_visibility", func(h *drawingSyncHub, auth drawingAuthContext) (int64, error) {
+			rev, _, err := h.setVisibility(auth, "EURUSD", "M1", true)
+			return rev, err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newDrawingSyncHub("")
+			auth := drawingTestAuth("test-broker", 200010, "writer")
+			if _, rev, err := hub.upsertDrawing(auth, "drawing", "trendline", "EURUSD", "M1", nil); err != nil || rev != 1 {
+				t.Fatalf("seed: revision=%d err=%v", rev, err)
+			}
+			if _, rev, err := hub.upsertDrawing(auth, "other", "trendline", "OTHER", "M1", nil); err != nil || rev != 2 {
+				t.Fatalf("seed competing drawing: revision=%d err=%v", rev, err)
+			}
+			sub := newDrawingWSSub(auth.AccountKey, "reader")
+			hub.registerSub(sub)
+			defer hub.unregisterSub(sub)
+
+			rechecks := 0
+			hub.beforeMutationRecheck = func() {
+				rechecks++
+				if rechecks > 3 {
+					t.Fatal("mutation exceeded three optimistic preparations")
+				}
+				st := hub.getOrCreatePersistState(auth.AccountKey)
+				if !st.mutationMu.TryLock() {
+					t.Fatal("optimistic preparation held mutationMu")
+				}
+				st.mutationMu.Unlock()
+				if !st.broadcastMu.TryLock() {
+					t.Fatal("optimistic preparation held broadcastMu")
+				}
+				st.broadcastMu.Unlock()
+				if !hub.mu.TryLock() {
+					t.Fatal("optimistic preparation held the hub lock")
+				}
+				hub.mu.Unlock()
+				// This same-account commit invalidates the prepared revision before its lock.
+				wantDeleted := 0
+				if rechecks == 1 {
+					wantDeleted = 1
+				}
+				if n, rev, err := hub.clearDrawings(auth, "OTHER", ""); err != nil || n != wantDeleted || rev != int64(rechecks+2) {
+					t.Fatalf("competing clear: deleted=%d revision=%d err=%v", n, rev, err)
+				}
+			}
+			if rev, err := tc.run(hub, auth); err != nil || rev != 6 || rechecks != 3 {
+				t.Fatalf("mutation: revision=%d rechecks=%d err=%v", rev, rechecks, err)
+			}
+			for rev := int64(3); rev <= 6; rev++ {
+				wantType := "drawings_clear"
+				if rev == 6 {
+					wantType = tc.frameType
+				}
+				select {
+				case payload := <-sub.sendCh:
+					var frame drawingMutationFrame
+					if err := json.Unmarshal(payload, &frame); err != nil || frame.Revision != rev || frame.Type != wantType {
+						t.Fatalf("frame = %s, want %s revision %d (decode err=%v)", payload, wantType, rev, err)
+					}
+				default:
+					t.Fatalf("missing frame for revision %d", rev)
+				}
+			}
+			if n := len(sub.sendCh); n != 0 {
+				t.Fatalf("unexpected additional broadcasts: %d", n)
+			}
+			_, doc := hub.drawingMutationBase(auth.AccountKey)
+			if doc.Drawings["other"] != nil {
+				t.Fatal("fallback resurrected the drawing removed by a competing commit")
+			}
+			if (doc.Drawings["drawing"] == nil) != (tc.name == "delete") || doc.DrawingsHidden["*"] != (tc.name == "visibility") {
+				t.Fatalf("final state disagrees with %s mutation", tc.name)
+			}
+		})
+	}
+}
+
+func TestDrawingRevisionBoundarySurvivesRestart(t *testing.T) {
+	const broker = "test-broker"
+	const login = 200010
+	const path = "/api/fix/drawings"
+	srv, storageDir := newTestDrawingServer(t, broker)
+	token := makeTestDrawingJWT(broker, login, time.Hour)
+	request := func(method, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.serveHTTP(rec, req)
+		return rec
+	}
+	var saved AccountDrawingsDocument
+	if err := json.Unmarshal(savedDrawingTestDocument(t), &saved); err != nil {
+		t.Fatal(err)
+	}
+	saved.Revision = math.MaxInt64 - 2
+	raw, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDrawingTestAccountFile(t, srv.drawingHub, raw)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	body := `{"id":"boundary","type":"trendline","symbol":"EURUSD","timeframe":"M1"}`
+	for _, wantRev := range []int64{math.MaxInt64 - 1, math.MaxInt64} {
+		rec := request(http.MethodPost, body)
+		var write struct {
+			Revision int64 `json:"revision"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &write); err != nil || rec.Code != http.StatusOK || write.Revision != wantRev {
+			t.Fatalf("POST at revision %d = %d %s (decode err=%v)", wantRev, rec.Code, rec.Body, err)
+		}
+		if err := srv.drawingHub.waitForPersisted(ctx, broker, login); err != nil {
+			t.Fatalf("persist revision %d: %v", wantRev, err)
+		}
+		reloaded := newDrawingSyncHub(storageDir)
+		reloaded.verifyTokenFn = srv.drawingHub.verifyTokenFn
+		srv.drawingHub = reloaded
+
+		rec = request(http.MethodGet, "")
+		var read struct {
+			Revision int64           `json:"revision"`
+			Drawings []SyncedDrawing `json:"drawings"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &read); err != nil || rec.Code != http.StatusOK || read.Revision != wantRev {
+			t.Fatalf("GET after restart at revision %d = %d %s (decode err=%v)", wantRev, rec.Code, rec.Body, err)
+		}
+		if len(read.Drawings) != 2 || read.Drawings[0].ID != "d1" || read.Drawings[1].ID != "boundary" {
+			t.Fatalf("GET after restart at revision %d returned drawings %+v", wantRev, read.Drawings)
+		}
+	}
+
+	before := request(http.MethodGet, "")
+	rec := request(http.MethodPost, body)
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &refusal); err != nil || rec.Code != http.StatusBadRequest || refusal.Error != errDrawingRevisionExhausted.Error() {
+		t.Fatalf("POST beyond maximum revision = %d %s (decode err=%v)", rec.Code, rec.Body, err)
+	}
+	if after := request(http.MethodGet, ""); after.Code != http.StatusOK || after.Body.String() != before.Body.String() {
+		t.Fatalf("GET after refused POST = %d %s, want %d %s", after.Code, after.Body, before.Code, before.Body)
+	}
+}
+
+func TestDrawingRevisionExhaustion(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		onLoad bool
+	}{
+		{"loaded maximum", true},
+		{"cached maximum", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newDrawingSyncHub(t.TempDir())
+			auth := drawingTestAuth("test-broker", 200010, "writer")
+			var saved AccountDrawingsDocument
+			if err := json.Unmarshal(savedDrawingTestDocument(t), &saved); err != nil {
+				t.Fatal(err)
+			}
+			if tc.onLoad {
+				saved.Revision = math.MaxInt64
+			}
+			raw, err := json.Marshal(saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fp := writeDrawingTestAccountFile(t, hub, raw)
+			st := hub.primeAccountDoc(auth.AccountKey, auth.BrokerID, auth.AccountLogin)
+			if st.isBlocked() {
+				t.Fatal("persistence unexpectedly blocked")
+			}
+			if !tc.onLoad {
+				// Exercise the increment guard for a document already in memory.
+				doc := hub.lockAccountDoc(auth.AccountKey, auth.BrokerID, auth.AccountLogin)
+				doc.Revision = math.MaxInt64
+				hub.mu.Unlock()
+			}
+			_, prior := hub.drawingMutationBase(auth.AccountKey)
+			before := cloneAccountDocument(&prior)
+			sub := newDrawingWSSub(auth.AccountKey, "reader")
+			hub.registerSub(sub)
+			defer hub.unregisterSub(sub)
+
+			_, _, upsertErr := hub.upsertDrawing(auth, "d2", "trendline", "EURUSD", "M1", nil)
+			_, _, deleteErr := hub.deleteDrawing(auth, "d1")
+			_, _, clearErr := hub.clearDrawings(auth, "", "")
+			_, _, visibilityErr := hub.setVisibility(auth, "EURUSD", "M1", true)
+			for _, result := range []struct {
+				name string
+				err  error
+			}{{"upsert", upsertErr}, {"delete", deleteErr}, {"clear", clearErr}, {"visibility", visibilityErr}} {
+				if !errors.Is(result.err, errDrawingRevisionExhausted) {
+					t.Errorf("%s error = %v, want %v", result.name, result.err, errDrawingRevisionExhausted)
+				}
+			}
+			_, after := hub.drawingMutationBase(auth.AccountKey)
+			if before.Revision != math.MaxInt64 || !reflect.DeepEqual(before, after) {
+				t.Error("exhausted mutation changed the cached document")
+			}
+			st.mu.Lock()
+			enqueued := st.pending != nil || st.writing || st.highestSeen != saved.Revision
+			st.mu.Unlock()
+			if enqueued {
+				t.Error("exhausted mutation enqueued persistence")
+			}
+			if n := len(sub.sendCh); n != 0 {
+				t.Errorf("exhausted mutations broadcast %d frames", n)
+			}
+			if retained, err := os.ReadFile(fp); err != nil || !bytes.Equal(retained, raw) {
+				t.Fatalf("saved file changed: err=%v", err)
+			}
+		})
+	}
+}
+
+func TestDrawingQuarantineReservationRetriesDescriptorExhaustion(t *testing.T) {
+	hub := newDrawingSyncHub(t.TempDir())
+	auth := drawingTestAuth("test-broker", 200010, "writer")
+	raw := []byte("{\n\"drawings\":")
+	fp := writeDrawingTestAccountFile(t, hub, raw)
+	var paths []string
+	hub.openQuarantineFn = func(path string, flags int, mode os.FileMode) (*os.File, error) {
+		paths = append(paths, path)
+		if len(paths) == 1 {
+			err := syscall.EMFILE
+			if runtime.GOOS == "windows" {
+				err = syscall.Errno(4)
+			}
+			return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		}
+		return os.OpenFile(path, flags, mode)
+	}
+	st := hub.primeAccountDoc(auth.AccountKey, auth.BrokerID, auth.AccountLogin)
+	if len(paths) != 2 || paths[0] != paths[1] || st.isBlocked() {
+		t.Fatalf("reservation: attempts=%d blocked=%t", len(paths), st.isBlocked())
+	}
+	if _, err := os.Stat(fp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("source must leave the live path: %v", err)
+	}
+	if retained, err := os.ReadFile(paths[1]); err != nil || !bytes.Equal(retained, raw) {
+		t.Fatalf("quarantined file did not preserve source bytes: err=%v", err)
+	}
+}
+
+func TestDrawingSubscriberSlicesAndBroadcastBuffer(t *testing.T) {
+	hub := newDrawingSyncHub("")
+	auth := drawingTestAuth("test-broker", 200010, "writer")
+	first := newDrawingWSSub(auth.AccountKey, "first")
+	second := newDrawingWSSub(auth.AccountKey, "second")
+	third := newDrawingWSSub(auth.AccountKey, "third")
+	hub.registerSub(first)
+	hub.registerSub(second)
+	hub.registerSub(second)
+	hub.mu.RLock()
+	old := hub.subs[auth.AccountKey]
+	hub.mu.RUnlock()
+
+	hub.unregisterSub(first)
+	hub.registerSub(third)
+	defer hub.unregisterSub(second)
+	defer hub.unregisterSub(third)
+	if len(old) != 2 || old[0] != first || old[1] != second {
+		t.Fatal("register or unregister modified a published slice")
+	}
+	if _, _, err := hub.upsertDrawing(auth, "drawing", "trendline", "EURUSD", "M1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.sendCh) != 0 || len(second.sendCh) != 1 || len(third.sendCh) != 1 {
+		t.Fatal("broadcast did not reach exactly the current subscribers")
+	}
+	left, right := <-second.sendCh, <-third.sendCh
+	if len(left) == 0 || len(right) == 0 || &left[0] != &right[0] {
+		t.Fatal("broadcast did not share one encoded buffer")
+	}
+}
+
+func BenchmarkDrawingMutationBroadcast(b *testing.B) {
+	for _, count := range []int{1, 64} {
+		b.Run(fmt.Sprintf("subscribers-%d", count), func(b *testing.B) {
+			hub := newDrawingSyncHub("")
+			auth := drawingTestAuth("test-broker", 200010, "writer")
+			hub.primeAccountDoc(auth.AccountKey, auth.BrokerID, auth.AccountLogin)
+			for range count {
+				hub.registerSub(newDrawingWSSub(auth.AccountKey, "reader"))
+			}
+			properties := json.RawMessage(`{"id":"drawing","points":[1,2]}`)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if _, _, err := hub.upsertDrawing(auth, "drawing", "trendline", "EURUSD", "M1", properties); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }

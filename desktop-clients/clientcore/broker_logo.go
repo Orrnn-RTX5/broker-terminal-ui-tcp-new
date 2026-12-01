@@ -544,10 +544,5 @@ func (c *DesktopClient) serveDynamicBrokerLogo(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	if q.Get("fallback") == "none" {
-		w.Header().Set("Cache-Control", "no-store")
-		http.NotFound(w, r)
-		return
-	}
 	c.serveEmbeddedBrokerLogo(w, r)
 }

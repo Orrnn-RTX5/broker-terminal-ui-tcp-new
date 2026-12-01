@@ -17,7 +17,6 @@ import { useAppStore } from '../../store/useAppStore';
 import type { PayloadFor } from '../../types/commands';
 import { STAMP_OPTIONS } from './stampOptions';
 import { openWebTrader } from '../../services/webTrader';
-import { BROKER_PLACEHOLDER_NAME, cleanBrokerName } from '../../services/brokerNames';
 import { getActiveChartCommandTarget, getPanelIdFromChartContextId } from '../../services/chartCommandTarget';
 import { getChartPanelCount, MAX_CHART_PANELS } from '../../services/dockManager';
 import { useDrawingSidebarStore } from '../../store/useDrawingSidebarStore';
@@ -29,7 +28,8 @@ import { changeInterfaceLanguage } from '../../i18n';
 import { getTerminalShortcutHint, runTerminalShortcutAction } from '../../services/shortcutCatalog';
 import { getAppVersion } from '../../config/appVersion';
 import { canCheckTerminalUpdates, checkTerminalReleaseChannel } from '../../services/terminalUpdateChannel';
-import { APP_FALLBACK_LOGO_SRC, BrokerLogoImage } from '../BrokerLogoImage';
+import { BrokerLogoImage } from '../BrokerLogoImage';
+import { toPublicAssetPath } from '../welcomeHeroAssets';
 import { useActiveBrokerBrand } from '../../hooks/useActiveBrokerBrand';
 import { useThemeAppearanceStore } from '../../store/useThemeAppearanceStore';
 import { DARK_THEME_PRESETS, LIGHT_THEME_PRESETS } from '../../utils/themePresets';
@@ -138,6 +138,7 @@ export const MenuBar = ({
     const isElectronDesktop = typeof window !== 'undefined' && Boolean(window.electron?.window);
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const [activeMenu, setActiveMenu] = useState<string | null>(null);
+    const applicationMenuFallbackLogoSrc = toPublicAssetPath('brand/rtx5-chart-watermark.png');
     const activeBrand = useActiveBrokerBrand({
         symbol: chartSymbol ?? '',
         accountBrokerName,
@@ -1080,7 +1081,7 @@ export const MenuBar = ({
                 const result = await openWebTrader();
                 window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
                     detail: result.status === 'opened'
-                        ? { message: `Opened ${cleanBrokerName(result.brokerName, result.brokerId) || BROKER_PLACEHOLDER_NAME} Web Trader.`, type: 'success' }
+                        ? { message: `Opened ${result.brokerName} Web Trader.`, type: 'success' }
                         : { message: result.message, type: 'error' },
                 }));
             }}
@@ -1445,13 +1446,7 @@ export const MenuBar = ({
                             }
                             alt={`${applicationMenuBrandTitle} Logo`}
                             className="rtx-application-menu__brand-logo"
-                            // Broker slot: no platform art, the initial renders instead. No broker: the RTX5 app icon.
-                            appFallbackUrl={applicationMenuLogoUrl || applicationMenuBrokerId ? '' : APP_FALLBACK_LOGO_SRC}
-                            fallback={(
-                                <span aria-hidden="true">
-                                    {String(applicationMenuBrokerName || '').trim().slice(0, 1).toUpperCase()}
-                                </span>
-                            )}
+                            appFallbackUrl={applicationMenuFallbackLogoSrc}
                         />
                         <span
                             dir="auto"

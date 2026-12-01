@@ -6,7 +6,6 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSettingsStore } from '../../store/useSettingsStore';
-import * as brokerDirectory from '../../services/brokerDirectory';
 
 vi.mock('../../hooks/useUiTranslation', () => {
     const translate = <T,>(value: T) => value;
@@ -39,88 +38,11 @@ beforeEach(() => {
 
 afterEach(() => {
     cleanup();
-    localStorage.removeItem('broker_id');
-    localStorage.removeItem('rtx_broker_server');
     useSettingsStore.getState().resetToDefaults();
     vi.restoreAllMocks();
-    vi.unstubAllGlobals();
 });
 
 describe('OptionsDialog settings changes', () => {
-    it('replaces restored routing ids in both read-only server fields', () => {
-        const id = 'private-routing-id';
-        localStorage.setItem('broker_id', id);
-        localStorage.setItem('rtx_broker_server', id);
-        useSettingsStore.getState().updateServerSettings({ serverName: id });
-        openOptions();
-        expect(screen.getByLabelText('Server', { selector: 'input' })).toHaveValue('Broker');
-        expect(screen.getByLabelText('Access Server', { selector: 'input' })).toHaveValue('Broker');
-    });
-
-    it('screens the owned feed label and the lookup alias published in native status', () => {
-        localStorage.setItem('broker_id', 'fixture-route');
-        vi.stubGlobal('__RTX_RUNTIME_CONFIG__', {
-            BACKEND_TARGET: 'desktop', BROKER_ID: 'fixture-route', FEED_BROKER_ID: 'fixture-feed',
-        });
-        vi.stubGlobal('__RTX5_TCP_STATUS__', {
-            broker_id: 'fixture-route', broker_name: 'Legacy Alias', lookup_alias: 'Legacy Alias',
-            target_tcp: 'desk.example.test:4443',
-        });
-        useSettingsStore.getState().updateServerSettings({ serverName: 'fixture-feed' });
-        openOptions();
-        expect(screen.getByLabelText('Server', { selector: 'input' })).toHaveValue('Broker');
-        expect(screen.getByLabelText('Access Server', { selector: 'input' })).toHaveValue('Broker (desk.example.test:4443)');
-        expect(useSettingsStore.getState().server.serverName).toBe('fixture-feed');
-    });
-
-    it.each(['TCP status', 'injected runtime config'])('screens a composed Access Server alias from %s', (source) => {
-        const brokerId = 'blue-route';
-        const name = 'Blue Markets';
-        const address = 'example.test:4443';
-        const caption = `${name} (${address})`;
-        const status = { broker_id: brokerId, broker_name: name, target_tcp: address };
-        const runtime = { BROKER_ID: brokerId, BROKER_NAME: name, TCP_SERVER_ADDR: address };
-        const fromStatus = source === 'TCP status';
-        vi.stubGlobal('__RTX5_TCP_STATUS__', fromStatus ? status : undefined);
-        vi.stubGlobal('__RTX5_RUNTIME_CONFIG__', fromStatus ? undefined : runtime);
-        localStorage.setItem('broker_id', brokerId);
-        vi.spyOn(brokerDirectory, 'getCachedBrokerDirectory').mockReturnValue([
-            { broker_id: brokerId, broker_name: name, lookup_alias: caption },
-        ]);
-        useSettingsStore.getState().updateServerSettings({ serverName: caption });
-        const openTcpDialog = vi.fn();
-        vi.stubGlobal('rtx5OpenTcpEndpointDialog', openTcpDialog);
-
-        openOptions();
-
-        expect(screen.getByLabelText('Access Server', { selector: 'input' })).toHaveValue(name);
-        fireEvent.click(screen.getByRole('button', { name: 'Access Server...' }));
-        expect(openTcpDialog).toHaveBeenCalledOnce();
-        if (fromStatus) expect(status.target_tcp).toBe(address);
-        else expect(runtime.TCP_SERVER_ADDR).toBe(address);
-        expect(useSettingsStore.getState().server.serverName).toBe(caption);
-        expect(localStorage.getItem('broker_id')).toBe(brokerId);
-    });
-
-    it.each([
-        ['desk-feed', 'Broker'],
-        ['Desk Markets', 'Desk Markets'],
-    ])('renders %s as %s with a case-different directory owner', (serverName, caption) => {
-        localStorage.setItem('broker_id', 'DESK');
-        localStorage.setItem('rtx_broker_server', serverName);
-        vi.spyOn(brokerDirectory, 'getCachedBrokerDirectory').mockReturnValue([
-            { broker_id: 'desk', broker_name: 'Desk Markets', feedBrokerId: 'desk-feed' },
-        ]);
-        useSettingsStore.getState().updateServerSettings({ serverName });
-
-        openOptions();
-
-        expect(screen.getByLabelText('Server', { selector: 'input' })).toHaveValue(caption);
-        expect(screen.getByLabelText('Access Server', { selector: 'input' })).toHaveValue(caption);
-        expect(useSettingsStore.getState().server.serverName).toBe(serverName);
-        expect(localStorage.getItem('broker_id')).toBe('DESK');
-    });
-
     it('applies settings without closing and keeps the applied values on a subsequent Cancel', () => {
         openOptions();
         const news = screen.getByLabelText('Enable news');
@@ -187,10 +109,9 @@ describe('OptionsDialog settings changes', () => {
 });
 
 describe('OptionsDialog navigation and accessibility', () => {
-    it('exposes all nine sections as labelled tabs with an associated selected panel (no Community tab)', () => {
+    it('exposes all ten sections as labelled tabs with an associated selected panel', () => {
         openOptions();
-        const tabNames = ['Server', 'Charts', 'Trade', 'Automation & Bots', 'Events', 'Notifications', 'Email', 'FTP', 'Signals'];
-        expect(screen.queryByRole('tab', { name: 'Community' })).toBeNull();
+        const tabNames = ['Server', 'Charts', 'Trade', 'Automation & Bots', 'Events', 'Notifications', 'Email', 'FTP', 'Community', 'Signals'];
         const tabs = within(screen.getByRole('tablist')).getAllByRole('tab');
         expect(tabs).toHaveLength(tabNames.length);
 

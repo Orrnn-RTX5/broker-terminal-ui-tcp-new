@@ -513,10 +513,5 @@ func (c *WebTerminalServer) serveDynamicBrokerLogo(w http.ResponseWriter, r *htt
 		return
 	}
 
-	if q.Get("fallback") == "none" {
-		w.Header().Set("Cache-Control", "no-store")
-		http.NotFound(w, r)
-		return
-	}
 	c.serveEmbeddedBrokerLogo(w, r)
 }

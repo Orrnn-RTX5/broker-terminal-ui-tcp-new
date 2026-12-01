@@ -5,7 +5,6 @@ import type { BrokerDiscoveryItem } from '../services/brokerDiscovery';
 import { useBrokerLoginPolicy } from './useBrokerLoginPolicy';
 
 vi.mock('../services/brokerDirectory', () => ({
-  subscribeBrokerDirectoryCaptionMetadata: () => () => undefined,
   getCachedBrokerDirectory: vi.fn(), loadBrokerDirectory: vi.fn(),
 }));
 

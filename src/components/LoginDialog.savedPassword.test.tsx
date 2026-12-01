@@ -26,7 +26,7 @@ vi.mock('../services/brokerSession', async importOriginal => ({
   ...await importOriginal<typeof import('../services/brokerSession')>(),
   persistBrokerSessionDiscovery: vi.fn(),
 }));
-vi.mock('../services/brokerDirectory', () => ({ subscribeBrokerDirectoryCaptionMetadata: () => () => undefined, loadAppBrokerDirectory: async () => [{ broker_id: 'runtime-broker', broker_name: 'Runtime Broker', server_url: 'https://broker.test' }] }));
+vi.mock('../services/brokerDirectory', () => ({ loadAppBrokerDirectory: async () => [{ broker_id: 'runtime-broker', broker_name: 'Runtime Broker', server_url: 'https://broker.test' }] }));
 vi.mock('../hooks/useUiTranslation', () => ({ useUiTranslation: () => (text: string) => text }));
 vi.mock('../config/backendTarget.js', async importOriginal => ({
   ...await importOriginal<typeof import('../config/backendTarget.js')>(),
@@ -267,7 +267,7 @@ it('keeps every 1.2.20 row after rejected manual sign-in', async () => {
   enterCredentials();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Save password' }));
   fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
-  await screen.findByText('Authentication failed');
+  await screen.findByText('Invalid login');
   expect(runtime.login).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ password: 'fixture-password' }), expect.any(Object));
   expect(await readVaultKeys()).toEqual(originalKeys);
 });
@@ -405,7 +405,7 @@ it('does not save passwords from unchecked or rejected logins', async () => {
   await ready();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Save password' }));
   fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
-  await screen.findByText('Authentication failed');
+  await screen.findByText('Invalid login');
   unvault2();
   expect(await loadSavedLogin(currentScope(), '12345')).toBeNull();
 });

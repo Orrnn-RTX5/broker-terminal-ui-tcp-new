@@ -5,9 +5,9 @@ import { useUiTranslation } from '../hooks/useUiTranslation';
  */
 
 import { Icon } from './ui/Icon';
-import React, { useState, useEffect, useId, useMemo, useReducer, useRef } from 'react';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import { useAppStore } from '../store/useAppStore';
-import { accountMetricProvided } from '../services/accountMetrics';
+import { isAccountMetricStale, resolveAccountDisplay } from './BottomDock.trade';
 import { METRIC_UNAVAILABLE } from '../features/bottom-dock/trade/tradeTabModel';
 import { useOneClickTrading, useSettingsStore } from '../store/useSettingsStore';
 import { useOneClickDisclaimerStore } from '../store/useOneClickDisclaimerStore';
@@ -15,12 +15,7 @@ import { OneClickDisclaimerDialog } from './ui/OneClickDisclaimerDialog';
 import { getStoredAccountLogin, tradeGatewayApi } from '../api/tradeGateway';
 import { ChangePasswordDialog } from './ChangePasswordDialog';
 import { openBottomDockTab } from '../services/bottomDockNavigation';
-import { subscribeBrokerDirectoryCaptionMetadata } from '../services/brokerDirectory';
-import { getCommittedBrokerAccountSessionScope, onCommittedBrokerAccountSessionScopeChange } from '../services/brokerSession';
-import { getSavedAccountServerCaption } from '../services/savedAccountServerCaption';
-import { getSavedAccountServerIdentities, isSavedAccountInBrokerSession } from '../services/savedAccountScope';
-import { subscribeKnownBrokerServerName } from '../services/brokerServerIdentity';
-import { useBrokerRoutingHandleRevision } from '../hooks/useBrokerRoutingHandleRevision';
+import { resolveServerDisplayLabel } from '../services/brokerServerIdentity';
 
 interface AccountPanelProps {
   onClose: () => void;
@@ -39,9 +34,7 @@ interface Transaction {
 export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
   const tr = useUiTranslation();
   const disclaimerOwnerId = useId();
-  const account = useAppStore(state => state.account);
-  const accountId = useAppStore(state => state.accountId);
-  const savedAccounts = useAppStore(state => state.savedAccounts);
+  const { account, accountDisplayOverride, accountId, savedAccounts } = useAppStore();
   const oneClickTradingSetting = useOneClickTrading();
   const acceptedInSession = useOneClickDisclaimerStore((state) => state.acceptedInSession);
   const oneClickTrading = oneClickTradingSetting && acceptedInSession;
@@ -52,30 +45,8 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
   const [leverage, setLeverage] = useState<number>(account?.leverage || 100);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
 
-  const [captionRevision, refreshCaption] = useReducer((revision: number) => revision + 1, 0);
-  const routingRevision = useBrokerRoutingHandleRevision();
-  useEffect(() => {
-    const unsubscribe = [
-      subscribeBrokerDirectoryCaptionMetadata(refreshCaption),
-      onCommittedBrokerAccountSessionScopeChange(refreshCaption),
-      subscribeKnownBrokerServerName(refreshCaption),
-    ];
-    return () => unsubscribe.forEach(remove => remove());
-  }, []);
-  const { activeLogin, savedAccountMeta, serverLabel } = useMemo(() => {
-    const login = Number.parseInt(accountId || '', 10) || getStoredAccountLogin() || 0;
-    const scope = getCommittedBrokerAccountSessionScope();
-    const matching = savedAccounts.filter(item => item.login === login);
-    let meta: (typeof matching)[number] | undefined = matching[0];
-    if (scope.authenticated && matching.length) {
-      const identities = getSavedAccountServerIdentities();
-      meta = matching.find(item => item.brokerId && item.serverUrl && isSavedAccountInBrokerSession(item, scope, identities))
-        ?? matching.find(item => isSavedAccountInBrokerSession(item, scope, identities));
-    }
-    return { activeLogin: login, savedAccountMeta: meta, serverLabel: getSavedAccountServerCaption(meta) };
-  // Caption metadata can change independently of the account record.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountId, savedAccounts, captionRevision, routingRevision]);
+  const activeLogin = Number.parseInt(accountId || '', 10) || getStoredAccountLogin() || 0;
+  const savedAccountMeta = savedAccounts.find((item) => item.login === activeLogin);
   const resolvedAccountType = savedAccountMeta?.accountType === 'real' || savedAccountMeta?.isLive
     ? 'Live'
     : savedAccountMeta?.accountType === 'demo'
@@ -143,6 +114,9 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
   const handleViewAllHistory = () => {
     openBottomDockTab('History');
   };
+
+  const metrics = resolveAccountDisplay(accountDisplayOverride ?? account);
+  const marginLevelValue = metrics.marginLevel;
 
   return (
     <>
@@ -222,7 +196,7 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
                   {accountInfo.accountNumber}
                 </span>
               </div>
-              {serverLabel && (
+              {savedAccountMeta?.server && (
                 <div className="flex items-center justify-between">
                   <span
                     className="text-[14px] leading-[21px] font-normal"
@@ -233,9 +207,9 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
                   <span
                     className="text-[13px] leading-[19.5px] font-normal truncate max-w-[160px]"
                     style={{ color: 'var(--text-primary, #e2e2e8)' }}
-                    title={serverLabel}
+                    title={resolveServerDisplayLabel(savedAccountMeta.server)}
                   >
-                    {serverLabel}
+                    {resolveServerDisplayLabel(savedAccountMeta.server)}
                   </span>
                 </div>
               )}
@@ -259,30 +233,35 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
             <div className="space-y-1">
               <BalanceRow
                 label={tr("Balance")}
-                value={account?.balance || 0}
+                value={metrics.balance}
+                stale={isAccountMetricStale(metrics, 'balance')}
                 currency={account?.currency || 'USD'}
               />
               <BalanceRow
                 label={tr("Equity")}
-                value={accountMetricProvided(account, 'equity')}
+                value={metrics.equity}
+                stale={isAccountMetricStale(metrics, 'equity')}
                 currency={account?.currency || 'USD'}
                 valueColor="text-emerald-400"
               />
               <BalanceRow
                 label={tr("Margin")}
-                value={accountMetricProvided(account, 'margin')}
+                value={metrics.margin}
+                stale={isAccountMetricStale(metrics, 'margin')}
                 currency={account?.currency || 'USD'}
               />
               <BalanceRow
                 label={tr("Free Margin")}
-                value={accountMetricProvided(account, 'freeMargin')}
+                value={metrics.freeMargin}
+                stale={isAccountMetricStale(metrics, 'freeMargin')}
                 currency={account?.currency || 'USD'}
               />
               <BalanceRow
                 label={tr("Margin Level")}
-                value={accountMetricProvided(account, 'marginLevel')}
+                value={marginLevelValue}
+                stale={isAccountMetricStale(metrics, 'marginLevel')}
                 suffix="%"
-                valueColor={getMarginLevelColor(accountMetricProvided(account, 'marginLevel') ?? 0)}
+                valueColor={getMarginLevelColor(marginLevelValue ?? 0)}
               />
             </div>
           </div>
@@ -449,6 +428,7 @@ export const AccountPanel: React.FC<AccountPanelProps> = ({ onClose }) => {
  * Balance Row Component
  */
 interface BalanceRowProps {
+  stale?: boolean;
   label: string;
   /** null when the backend did not value the figure: rendered as the unavailable placeholder. */
   value: number | null;
@@ -457,9 +437,10 @@ interface BalanceRowProps {
   valueColor?: string;
 }
 
-const BalanceRow: React.FC<BalanceRowProps> = ({ label, value, currency, suffix, valueColor = '' }) => {
+const BalanceRow: React.FC<BalanceRowProps> = ({ label, value, currency, suffix, stale, valueColor = '' }) => {
   const tr = useUiTranslation();
   const prevRef = useRef<number | null>(value);
+  const staleLabel = stale ? tr('Stale account metric') : undefined;
   const [flashClass, setFlashClass] = useState('');
 
   useEffect(() => {
@@ -493,8 +474,11 @@ const BalanceRow: React.FC<BalanceRowProps> = ({ label, value, currency, suffix,
         {tr(label)}
       </span>
       <span
-        className={`text-[14px] leading-[21px] font-semibold font-mono tabular-nums px-1 rounded-sm inline-block ${valueColor} ${flashClass}`}
-        style={!valueColor ? { color: 'var(--text-primary, #e2e2e8)' } : undefined}
+        className={`text-[14px] leading-[21px] font-semibold font-mono tabular-nums px-1 rounded-sm inline-block ${stale ? 'text-zinc-500 italic' : valueColor + ' ' + flashClass}`}
+        data-metrics-stale={stale ? 'true' : undefined}
+        title={staleLabel}
+        aria-description={staleLabel}
+        style={!stale && !valueColor ? { color: 'var(--text-primary, #e2e2e8)' } : undefined}
       >
         {value === null ? METRIC_UNAVAILABLE : (
           <>

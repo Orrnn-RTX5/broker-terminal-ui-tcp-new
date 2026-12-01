@@ -13,12 +13,15 @@ vi.mock('../../../hooks/useUiTranslation', () => ({
 }));
 vi.mock('../../../components/ui/Icon', () => ({ Icon: () => null }));
 
-const makePosition = (ticket: number): ToolboxTradePosition => ({
+const makePosition = (ticket: number): ToolboxTradePosition & Record<string, unknown> => ({
   id: ticket, ticket, symbol: 'EURUSD', side: 'BUY', volume: 0.01,
   price_open: 1.08, openPrice: 1.08, price_current: 1.08, currentPrice: 1.08,
-  profit: 0, hasBackendProfit: true, hasBackendCurrentPrice: true, contractSize: 100000,
-  price_sl: 0, price_tp: 0, sl: 0, tp: 0, time_create: '2026-10-09T10:00:00Z',
-} as ToolboxTradePosition);
+  profit: 0, unrealizedPnL: 0, swap: 0, commission: 0,
+  hasBackendProfit: true, hasBackendCurrentPrice: true, contractSize: 100000,
+  digits: 5, calc_mode: 'forex', profit_currency: 'USD', lot_divisor: 1,
+  price_sl: 0, price_tp: 0, sl: 0, tp: 0,
+  openTime: '2026-10-09T10:00:00Z', time_create: '2026-10-09T10:00:00Z',
+});
 
 // Newest ticket first, like the Trade tab.
 const makeList = (count: number): ToolboxTradePosition[] => (
@@ -30,7 +33,6 @@ const createProps = (positions: ToolboxTradePosition[]): ComponentProps<typeof T
   columnWidths: DEFAULT_TRADE_COLUMN_WIDTHS,
   displayedLivePositions: positions,
   metricsPositions: positions,
-  metricsNow: 0,
   totalSwap: 0,
   totalCommission: 0,
   openCount: positions.length,
@@ -80,7 +82,7 @@ const scrollTo = (container: HTMLElement, top: number) => {
 
 describe('TradeTable row windowing', () => {
   beforeEach(() => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
     resetLiveQuotesForTests();
   });
   afterEach(() => {
@@ -176,12 +178,13 @@ describe('TradeTable row windowing', () => {
 
   it('keeps the live footer equal to the sum of all positions, including those outside the window', () => {
     const props = createProps(makeList(400));
+    props.account = { ...props.account, currencyConfirmed: true, currencyDigits: 2 };
     const view = render(<TradeTable {...props} />);
     act(() => {
-      setLiveQuote({ symbol: 'EURUSD', bid: 1.0801, ask: 1.0803 });
+      setLiveQuote({ symbol: 'EURUSD', bid: 1.0801, ask: 1.0803, timestamp: Date.now() });
       vi.advanceTimersByTime(150);
     });
-    // 400 trades x 0.01 lot x 100000 x 0.0001 = 40.00 (exact, not per-row rounded)
+    // Each of the 400 trades contributes 0.10 in account currency.
     expect(view.container.querySelector('.rtx-trade-footer-floating')).toHaveTextContent('40.00USD');
   });
 

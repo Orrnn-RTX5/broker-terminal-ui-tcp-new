@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApiV2WsUrl, normalizeWsUrl } from '../config/api';
-import { getBrokerCaptionFeedIds } from './brokerDisplayName';
 import {
   buildBrokerApiV2,
   buildBrokerWsFeedUri,
@@ -60,18 +59,6 @@ describe('broker websocket URL builder', () => {
     expect(localStorage.getItem('logo_url')).toBe('https://broker-a.example/logo.svg');
     persistBrokerSessionDiscovery({ broker_id: 'broker-b', server_url: 'https://broker-b.example' });
     expect(localStorage.getItem('logo_url')).toBeNull();
-  });
-
-  it('keeps the selected feed ID as caption metadata when login omits the feed ID', () => {
-    persistBrokerSessionDiscovery({ broker_id: 'broker-a', server_url: 'https://broker-a.example' }, {
-      captionBrokerName: '', captionFeedBrokerId: 'broker-a-quotes',
-    });
-    expect(getBrokerCaptionFeedIds('broker-a').selected).toBe('broker-a-quotes');
-    expect(getBrokerCaptionFeedIds('broker-b').selected).toBeFalsy();
-    expect(localStorage.getItem('feed_broker_id')).toBeNull();
-
-    persistBrokerSessionDiscovery({ broker_id: 'broker-b', server_url: 'https://broker-b.example' });
-    expect(getBrokerCaptionFeedIds('broker-b').selected).toBeFalsy();
   });
 
   it('keeps the logo on same-broker credential updates and replaces it for another broker', () => {
