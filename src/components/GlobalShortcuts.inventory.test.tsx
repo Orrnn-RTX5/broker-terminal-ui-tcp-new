@@ -106,4 +106,29 @@ describe('complete terminal shortcut inventory', () => {
     act(() => { window.dispatchEvent(new CustomEvent('open-shortcut-help')); });
     expect(getByTestId('shortcut-help')).toBeTruthy();
   });
+
+  it('formats all catalog hints and local help entries for macOS without leaking Windows modifiers', () => {
+    vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    render(<GlobalShortcuts {...props()} />);
+    const registered = keyboardShortcutManager.getShortcuts();
+    const help = getShortcutHelpEntries(registered);
+
+    for (const entry of TERMINAL_SHORTCUTS) {
+      const actual = registered.find(shortcut => shortcut.id === entry.id);
+      expect(actual, entry.id).toBeDefined();
+      const hint = getTerminalShortcutHint(entry.id);
+      expect(keyboardShortcutManager.formatShortcut(actual!)).toBe(hint);
+      expect(hint).not.toMatch(/\b(Ctrl|Alt|Shift)\b/);
+    }
+
+    const printPreviewRows = help.filter(row => row.id === 'local.print-preview');
+    expect(printPreviewRows).toHaveLength(1);
+    expect(printPreviewRows[0]).toMatchObject({ meta: true });
+    expect(printPreviewRows[0].ctrl).toBeUndefined();
+
+    const saveAnnotationRows = help.filter(row => row.id === 'local.save-annotation');
+    expect(saveAnnotationRows).toHaveLength(1);
+    expect(saveAnnotationRows[0]).toMatchObject({ meta: true });
+    expect(saveAnnotationRows[0].ctrl).toBeUndefined();
+  });
 });

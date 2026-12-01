@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { useDraggableSheet } from '../../hooks/useDraggableSheet';
 import { downloadMarketWatchCsv, type MarketWatchExportResult } from '../../utils/marketWatchExport';
+import { isMacPlatform } from '../../utils/platformShortcut';
 import { Icon } from '../ui/Icon';
 import '../../styles/market-watch-export-sheet.css';
 
@@ -24,7 +25,7 @@ export function MarketWatchExportSheet({ result, onDismiss }: MarketWatchExportS
   const copied = destination === 'clipboard';
   const failed = destination === 'failed';
   const title = failed ? tr('Export needs attention') : copied ? tr('Copied to clipboard') : tr('CSV download started');
-  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+  const isMac = isMacPlatform();
   const { dragStyle, dragHandleProps } = useDraggableSheet({ elementRef: dialogRef });
 
   useEffect(() => {

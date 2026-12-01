@@ -761,8 +761,8 @@ export const NavigatorPanel: React.FC = () => {
     };
 
     return (
-        <div className="navigator-panel flex flex-col h-full bg-[#131316] text-zinc-100 select-none border-r border-zinc-700">
-            <div className="navigator-panel__body flex-1 overflow-y-auto p-1 scrollbar-thin scrollbar-thumb-zinc-700">
+        <div className="navigator-panel flex flex-col h-full min-w-0 min-h-0 overflow-hidden bg-[#131316] text-zinc-100 select-none border-r border-zinc-700">
+            <div className="navigator-panel__body flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden p-1 scrollbar-thin scrollbar-thumb-zinc-700">
                 {/* Accounts */}
                 <ContextMenu key={`${sessionScope}:${isAuthenticated}:${accountId}`} items={getGeneralAccountContextMenuItems()} variant="theme">
                     <TreeItem label={tr("Accounts")} icon={<Icon name="user" size="sm" />} defaultOpen>
@@ -1098,7 +1098,7 @@ function TreeItem({
     const isInactiveAccount = accountActive === false;
 
     return (
-        <div className="navigator-tree-item relative" style={{ paddingLeft: 12 }}>
+        <div className="navigator-tree-item relative min-w-0" style={{ paddingLeft: 12 }}>
             {/* Vertical solid line connecting siblings - hidden for last item */}
             {!isLast && (
                 <div
@@ -1131,7 +1131,7 @@ function TreeItem({
             />
 
             <div
-                className={`navigator-tree-item__row flex min-h-[30px] items-center gap-1.5 px-1 rounded-sm select-none ${disabled
+                className={`navigator-tree-item__row flex min-h-[30px] min-w-0 overflow-hidden items-center gap-1.5 px-1 rounded-sm select-none ${disabled
                     ? 'navigator-tree-item__row--disabled cursor-not-allowed text-zinc-600'
                     : isInactiveAccount
                         ? 'navigator-tree-item__row--inactive group cursor-pointer hover:bg-[#222226]'
@@ -1141,7 +1141,7 @@ function TreeItem({
                 aria-disabled={disabled || undefined}
                 onContextMenu={disabled ? undefined : onContextMenu}
                 aria-label={disabled ? tr("{{value0}}, currently unavailable", { value0: label }) : undefined}
-                title={disabled ? tr("{{value0}} is currently unavailable", { value0: label }) : tooltip}
+                title={disabled ? tr("{{value0}} is currently unavailable", { value0: label }) : (tooltip ?? (hint ? `${label} (${hint})` : label))}
                 onClick={disabled ? undefined : () => {
                     if (hasChildren) {
                         setSectionOpen(!isOpen);
@@ -1167,10 +1167,10 @@ function TreeItem({
                         {isOpen ? <Icon name="chevron-down" size="xs" /> : <Icon name="chevron-right" size="xs" />}
                     </span>
                 )}
-                {!isExpandable && <span className="w-3 flex-shrink-0" />}
+                {!isExpandable && <span className="navigator-tree-item__leaf-spacer w-3 flex-shrink-0" />}
                 <span className={`navigator-tree-item__icon flex-shrink-0 ${disabled ? 'text-zinc-600' : isInactiveAccount ? 'text-zinc-500 group-hover:text-zinc-400' : 'text-zinc-300 group-hover:text-zinc-100'}`}>{icon}</span>
                 <span
-                    className={`navigator-tree-item__label min-w-0 truncate text-[14px] font-normal ${disabled
+                    className={`navigator-tree-item__label flex-1 min-w-0 truncate text-[14px] font-normal ${disabled
                         ? 'text-zinc-500'
                         : isInactiveAccount
                             ? 'navigator-tree-item__label--inactive text-zinc-500 group-hover:text-zinc-400'

@@ -266,6 +266,25 @@ describe('FileMenu Component', () => {
             expect(screen.getByText('Ctrl+P')).toBeInTheDocument();
         });
 
+        it('displays only Mac shortcuts when running on macOS', () => {
+            const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+            try {
+                render(<FileMenu {...mockHandlers} />);
+
+                expect(screen.getByText('⌘+S')).toBeInTheDocument();
+                expect(screen.getByText('⌘+P')).toBeInTheDocument();
+                expect(screen.getByText('⌥+⇧+Q')).toBeInTheDocument();
+                expect(screen.getByText('⇧+⌘+P')).toBeInTheDocument();
+                expect(screen.getByText('⇧+F5')).toBeInTheDocument();
+                expect(screen.getByText('⌃+F5')).toBeInTheDocument();
+                expect(screen.queryByText('Ctrl+S')).not.toBeInTheDocument();
+                expect(screen.queryByText('Ctrl+P')).not.toBeInTheDocument();
+                expect(screen.queryByText('Shift+Alt+Q')).not.toBeInTheDocument();
+            } finally {
+                platformSpy.mockRestore();
+            }
+        });
+
         it.each([
             ['Close', 'file.close-chart', 'Shift+Alt+Q'],
             ['Print Preview', 'file.print-preview', 'Ctrl+Shift+P'],

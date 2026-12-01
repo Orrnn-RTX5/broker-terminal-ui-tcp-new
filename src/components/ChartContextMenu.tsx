@@ -15,6 +15,7 @@ import { useTemplates, useTemplateStore } from '../store/useTemplateStore';
 import type { ChartTemplate } from '../store/useTemplateStore';
 import type { ChartGridLineStyle, ChartGridType } from '../store/useChartSettingsStore';
 import { stripFloatPrecisionNoise } from '../utils/symbolUtils';
+import { formatShortcutString } from '../utils/platformShortcut';
 import { isReplayLiveTradingBlocked, REPLAY_TRADING_DISABLED_TOOLTIP } from '../features/bar-replay/liveOrderGuard';
 import {
     CandlestickChart, BarChart2, LineChart, AreaChart, Search,
@@ -243,7 +244,7 @@ const Shortcut = ({ keys }: { keys: string }) => (
         flexShrink: 0,
         opacity: 0.85,
     }}>
-        {keys}
+        {formatShortcutString(keys)}
     </span>
 );
 

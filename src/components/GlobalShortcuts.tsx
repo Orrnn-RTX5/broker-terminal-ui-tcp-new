@@ -15,6 +15,7 @@ import { getPanelIdFromChartContextId } from '../services/chartCommandTarget';
 import { useAppStore } from '../store/useAppStore';
 import { useChartSettingsStore } from '../store/useChartSettingsStore';
 import { resolveExactBrokerSymbolValue } from '../utils/exactBrokerSymbol';
+import { formatShortcutInTooltip } from '../utils/platformShortcut';
 import { isReplayLiveTradingBlocked, REPLAY_TRADING_DISABLED_TOOLTIP } from '../features/bar-replay/liveOrderGuard';
 
 interface GlobalShortcutsProps {
@@ -88,7 +89,7 @@ export function GlobalShortcuts({
   }, []);
 
   const showFeedback = (text: string | null) => {
-    setFeedbackText(text);
+    setFeedbackText(text ? formatShortcutInTooltip(text) : text);
   };
 
   // Get the tick for the command target, which may differ from Market Watch.

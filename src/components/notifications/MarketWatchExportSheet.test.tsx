@@ -166,4 +166,22 @@ describe('MarketWatchExportSheet', () => {
     expect(screen.getByRole('dialog', { name: 'CSV download started' })).toHaveAttribute('data-outcome', 'success');
     expect(screen.getByRole('region', { name: 'Destination' })).toHaveTextContent('Browser downloads');
   });
+
+  it('shows only Ctrl+V on Windows and only ⌘+V on macOS', () => {
+    const platformSpy = vi.spyOn(window.navigator, 'platform', 'get');
+    try {
+      platformSpy.mockReturnValue('Win32');
+      const view = render(<MarketWatchExportSheet result={result} onDismiss={vi.fn()} />);
+      expect(screen.getByRole('dialog')).toHaveTextContent('Ctrl+V');
+      expect(screen.getByRole('dialog')).not.toHaveTextContent('⌘+V');
+      view.unmount();
+
+      platformSpy.mockReturnValue('MacIntel');
+      render(<MarketWatchExportSheet result={result} onDismiss={vi.fn()} />);
+      expect(screen.getByRole('dialog')).toHaveTextContent('⌘+V');
+      expect(screen.getByRole('dialog')).not.toHaveTextContent('Ctrl+V');
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
 });

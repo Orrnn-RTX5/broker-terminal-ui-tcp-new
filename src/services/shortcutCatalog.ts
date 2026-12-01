@@ -1,4 +1,5 @@
 import { keyboardShortcutManager, type ShortcutDefinition } from './keyboardShortcutManager';
+import { getShortcutPlatform, type ShortcutPlatform } from '../utils/platformShortcut';
 import { commandBus } from './commandBus';
 import { getActiveChartSource } from './activeChartSource';
 import { getPanelIdFromChartContextId } from './chartCommandTarget';
@@ -75,9 +76,9 @@ export const TERMINAL_SHORTCUTS: ShortcutHelpEntry[] = [
   { id: 'navigation.close-modal', key: 'Escape', description: 'Close Modal', category: 'Navigation' },
 ];
 
-export const getTerminalShortcutHint = (id: string): string => {
+export const getTerminalShortcutHint = (id: string, platform?: ShortcutPlatform): string => {
   const shortcut = TERMINAL_SHORTCUTS.find(entry => entry.id === id);
-  return shortcut ? keyboardShortcutManager.formatShortcut(shortcut as ShortcutDefinition) : '';
+  return shortcut ? keyboardShortcutManager.formatShortcut(shortcut as ShortcutDefinition, platform) : '';
 };
 
 export const runTerminalShortcutAction = (id: string): void => {
@@ -172,15 +173,19 @@ export const runTerminalShortcutAction = (id: string): void => {
   }
 };
 
+type LocalShortcutHelpEntry = ShortcutHelpEntry & { platform?: ShortcutPlatform };
+
 // Gestures and locally scoped interactions cannot be global key registrations.
 // Their scope is displayed so a chart gesture is never mistaken for a global action.
-const LOCAL_SHORTCUTS: ShortcutHelpEntry[] = [
-  { id: 'local.print-preview', key: 'p', ctrl: true, description: 'Print', category: 'File', scope: 'In Print Preview' },
-  { id: 'local.print-preview', key: 'p', meta: true, description: 'Print', category: 'File', scope: 'In Print Preview' },
+// Platform-specific entries are filtered at read time so Windows shows only
+// Windows shortcuts and macOS shows only Mac shortcuts.
+const LOCAL_SHORTCUTS: LocalShortcutHelpEntry[] = [
+  { id: 'local.print-preview', key: 'p', ctrl: true, platform: 'windows', description: 'Print', category: 'File', scope: 'In Print Preview' },
+  { id: 'local.print-preview', key: 'p', meta: true, platform: 'mac', description: 'Print', category: 'File', scope: 'In Print Preview' },
   { id: 'local.measure', key: 'Shift', displayKeys: ['Shift', 'Drag'], description: 'Measure', category: 'Charts', scope: 'On the chart' },
   { id: 'local.finish-drawing', key: 'Enter', description: 'Finish drawing', category: 'Drawing tools', scope: 'While drawing a path or ghost feed' },
-  { id: 'local.save-annotation', key: 'Enter', ctrl: true, description: 'Save annotation', category: 'Drawing tools', scope: 'While editing an annotation' },
-  { id: 'local.save-annotation', key: 'Enter', meta: true, description: 'Save annotation', category: 'Drawing tools', scope: 'While editing an annotation' },
+  { id: 'local.save-annotation', key: 'Enter', ctrl: true, platform: 'windows', description: 'Save annotation', category: 'Drawing tools', scope: 'While editing an annotation' },
+  { id: 'local.save-annotation', key: 'Enter', meta: true, platform: 'mac', description: 'Save annotation', category: 'Drawing tools', scope: 'While editing an annotation' },
   { id: 'local.save-table-cell', key: 'Enter', description: 'Save cell', category: 'Drawing tools', scope: 'While editing a table cell' },
   { id: 'local.next-table-cell', key: 'Tab', description: 'Save and move to next cell', category: 'Drawing tools', scope: 'While editing a table cell' },
   { id: 'local.previous-table-cell', key: 'Tab', shift: true, description: 'Save and move to previous cell', category: 'Drawing tools', scope: 'While editing a table cell' },
@@ -189,7 +194,10 @@ const LOCAL_SHORTCUTS: ShortcutHelpEntry[] = [
   { id: 'local.quick-close', key: 'x', shift: true, description: 'Close positions', category: 'Trading', scope: 'While Last Symbol is open' },
 ];
 
-export const getShortcutHelpEntries = (registered: ShortcutDefinition[]): ShortcutHelpEntry[] => {
+export const getShortcutHelpEntries = (
+  registered: ShortcutDefinition[],
+  platform: ShortcutPlatform = getShortcutPlatform(),
+): ShortcutHelpEntry[] => {
   const entries = registered.map((shortcut): ShortcutHelpEntry => {
     const metadata = TERMINAL_SHORTCUTS.find(entry => entry.id === shortcut.id);
     if (shortcut.id.startsWith('timeframe.')) return { ...shortcut, description: shortcut.id.slice(10).toUpperCase(), category: 'Timeframes' };
@@ -199,14 +207,21 @@ export const getShortcutHelpEntries = (registered: ShortcutDefinition[]): Shortc
   const globalTradingCombos = new Set(
     entries
       .filter(entry => entry.category === 'Trading' && !entry.displayKeys?.length)
-      .map(entry => keyboardShortcutManager.formatShortcut(entry as ShortcutDefinition)),
+      .map(entry => keyboardShortcutManager.formatShortcut(entry as ShortcutDefinition, platform)),
   );
-  const localEntries = LOCAL_SHORTCUTS.filter(
-    entry => entry.category !== 'Trading' || !globalTradingCombos.has(keyboardShortcutManager.formatShortcut(entry as ShortcutDefinition)),
-  );
+  const localEntries: ShortcutHelpEntry[] = LOCAL_SHORTCUTS
+    .filter(entry => !entry.platform || entry.platform === platform)
+    .map((entry): ShortcutHelpEntry => {
+      const normalizedEntry = { ...entry };
+      delete normalizedEntry.platform;
+      return normalizedEntry;
+    })
+    .filter(
+      entry => entry.category !== 'Trading' || !globalTradingCombos.has(keyboardShortcutManager.formatShortcut(entry as ShortcutDefinition, platform)),
+    );
   const seen = new Set<string>();
   return [...entries, ...localEntries].filter(entry => {
-    const key = `${entry.id}:${keyboardShortcutManager.formatShortcut(entry as ShortcutDefinition)}:${entry.scope || ''}`;
+    const key = `${entry.id}:${keyboardShortcutManager.formatShortcut(entry as ShortcutDefinition, platform)}:${entry.scope || ''}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

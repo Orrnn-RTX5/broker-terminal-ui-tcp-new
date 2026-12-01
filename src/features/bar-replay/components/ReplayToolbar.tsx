@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
+import { formatShortcutInTooltip } from '../../../utils/platformShortcut';
 import type { Timeframe } from '../../../types/chart';
 import {
   formatUpdateIntervalLabel,
@@ -305,7 +306,7 @@ export const ReplayToolbar: React.FC<ReplayToolbarProps> = ({
           aria-label={isPlaying ? tr('Pause') : tr('Play')}
           aria-pressed={isPlaying}
           aria-busy={isBuffering || undefined}
-          title={tr('Play / Pause (Shift+↓)')}
+          title={formatShortcutInTooltip(tr('Play / Pause (Shift+↓)'))}
           disabled={playbackDisabled}
           onClick={() => {
             if (!playbackDisabled) {
@@ -340,7 +341,7 @@ export const ReplayToolbar: React.FC<ReplayToolbarProps> = ({
           type="button"
           data-testid="bar-replay-forward"
           aria-label={tr('Forward')}
-          title={tr('Forward (Shift+→)')}
+          title={formatShortcutInTooltip(tr('Forward (Shift+→)'))}
           disabled={playbackDisabled}
           onClick={() => {
             if (!playbackDisabled) {

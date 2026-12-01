@@ -1,4 +1,5 @@
 import { useUiTranslation } from '../hooks/useUiTranslation';
+import { formatShortcutString } from '../utils/platformShortcut';
 /**
  * ============================================================================
  * 🚫 AI FENCE: ISOLATED SYSTEM COMPONENT
@@ -587,7 +588,7 @@ const MenuItem: React.FC<MenuItemProps> = ({ icon, label, shortcut, onClick, dan
         </span>
         {shortcut && (
             <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--text-secondary)', marginLeft: 16, whiteSpace: 'nowrap' }}>
-                {shortcut}
+                {formatShortcutString(shortcut)}
             </span>
         )}
     </div>

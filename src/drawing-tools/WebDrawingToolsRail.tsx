@@ -1,5 +1,6 @@
 import { useUiTranslation } from '../hooks/useUiTranslation';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcut';
+import { formatShortcutString } from '../utils/platformShortcut';
 import { useDrawingSidebarStore } from '../store/useDrawingSidebarStore';
 import { CHART_PATTERN_GROUPS, CHART_PATTERN_TOOLS } from './chartPatternToolCatalog';
 import { ChartPatternToolIcon } from './ChartPatternToolIcon';
@@ -748,7 +749,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
               >
                 <ToolIcon aria-hidden="true" size={19} strokeWidth={1.35} />
                 <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
-                {tool.shortcut ? <kbd>{tool.shortcut}</kbd> : null}
+                {tool.shortcut ? <kbd>{formatShortcutString(tool.shortcut)}</kbd> : null}
               </button>
             );
           })}
@@ -786,7 +787,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
               >
                 <GannFibonacciToolIcon id={tool.id} size={20} />
                 <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
-                {tool.shortcut ? <kbd>{tool.shortcut}</kbd> : null}
+                {tool.shortcut ? <kbd>{formatShortcutString(tool.shortcut)}</kbd> : null}
               </button>
             );
           })}
