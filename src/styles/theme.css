@@ -663,7 +663,6 @@ html:is(.rtx-skin-untitled-light, .theme-light) .rtx-toolbar-brand__logo {
   outline-offset: -2px;
 }
 
-.rtx-trade-history-overlay-button[aria-expanded='true'],
 .rtx-toolbar-icon-button[aria-checked='true'] {
   background: var(--color-info-dim);
   border-color: var(--border-tertiary);
@@ -682,6 +681,7 @@ html:is(.rtx-skin-untitled-light, .theme-light) .rtx-toolbar-brand__logo {
 
 .rtx-toolbar-icon-button[aria-pressed='true'],
 .rtx-period-separator-toggle[aria-pressed='true'],
+.rtx-trade-history-overlay-button[aria-expanded='true'],
 html.rtx-desktop-shell-active .rtx-period-separator-toggle[aria-pressed='true'] {
   background: rgb(59 130 246 / 0.15);
   border-color: rgb(59 130 246 / 0.5);

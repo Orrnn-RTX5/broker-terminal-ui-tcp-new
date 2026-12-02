@@ -132,7 +132,7 @@ export const DockPanel: React.FC<DockPanelProps> = ({
       {showHeader && (
         <div
           className={cn(
-            'dock-panel__header flex items-center h-[26px] select-none flex-shrink-0',
+            'dock-panel__header flex items-center gap-1 min-w-0 overflow-hidden h-[26px] select-none flex-shrink-0',
             isChart && chartsBarVisible ? 'pl-0 pr-1.5' : 'px-1.5',
             // Make cursor a pointer when minimized (click to restore)
             minimized ? 'cursor-pointer' : 'cursor-default',

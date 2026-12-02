@@ -871,6 +871,12 @@ describe('SimulatedReplayBroker', () => {
       expect(summary.maxDrawdown).toBe(110);
       expect(summary.maxDrawdownPercent).toBe(1.08);
       expect(summary.openPositionsAtExit).toBe(1);
+      expect(summary.realizedPnL).toBe(235);
+      expect(summary.floatingPnL).toBe(50);
+      expect(summary.grossProfit).toBe(340);
+      expect(summary.grossLoss).toBe(105);
+      expect(summary.profitFactor).toBe(3.24);
+      expect(summary.totalCommission).toBe(20);
     });
   });
 

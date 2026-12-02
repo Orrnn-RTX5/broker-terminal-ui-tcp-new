@@ -120,6 +120,41 @@
   outline-offset: 2px;
 }
 
+/* Shared Bar Replay solid primary button (Resume / Date Picker / Settings) */
+.rtx-replay-primary-btn {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--drawing-tool-accent, #2962ff);
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  transition: filter 120ms ease, opacity 120ms ease;
+}
+
+.rtx-replay-primary-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.rtx-replay-primary-btn:active:not(:disabled) {
+  filter: brightness(0.95);
+}
+
+.rtx-replay-primary-btn:focus-visible {
+  outline: 2px solid var(--drawing-tool-accent, #2962ff);
+  outline-offset: 2px;
+}
+
+/* Bar Replay toolbar Play/Pause icon — clean icon-only toggle without background box */
+.rtx-replay-toolbar-play-btn,
+.rtx-replay-toolbar-play-btn:hover:not(:disabled),
+.rtx-replay-toolbar-play-btn:active:not(:disabled) {
+  background: transparent !important;
+  background-color: transparent !important;
+  border-color: transparent !important;
+}
+
+.rtx-replay-toolbar-play-btn:hover:not(:disabled) {
+  opacity: 0.78;
+}
+
 .rtx-replay-launch__feedback {
   font-size: 11px;
   color: var(--color-loss, #ff4d4f);
@@ -181,6 +216,23 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
 
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-launch__desc {
   color: #475569;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) :is(.rtx-replay-launch__cta, .rtx-replay-primary-btn) {
+  background: var(--drawing-tool-accent, #2962ff) !important;
+  border-color: transparent !important;
+  color: #ffffff !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.14);
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) :is(.rtx-replay-launch__cta, .rtx-replay-primary-btn):is(:hover, :active, :focus):not(:disabled) {
+  background: var(--drawing-tool-accent, #2962ff) !important;
+  border-color: transparent !important;
+  color: #ffffff !important;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) :is(.rtx-replay-launch__cta, .rtx-replay-primary-btn) :is(svg, span) {
+  color: inherit !important;
 }
 
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-launch__footer {

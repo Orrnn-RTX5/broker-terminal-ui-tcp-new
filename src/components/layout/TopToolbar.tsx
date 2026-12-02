@@ -8,6 +8,7 @@ import {
 import { useToolbarState } from '../../hooks/useToolbarState';
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcut';
 import { SHORTCUT_CATEGORIES } from '../../services/keyboardShortcutManager';
+import { formatShortcutInTooltip } from '../../utils/platformShortcut';
 import { useCommandBus } from '../../hooks/useCommandBus';
 import type { Command } from '../../types/commands';
 import { useAppStore } from '../../store/useAppStore';
@@ -960,10 +961,10 @@ const MainToolbar = ({
                             <button
                                 type="button"
                                 className="rtx-toolbar-action rtx-toolbar-action--last-symbol text-[13px] font-normal font-segoe"
-                                title="Last Symbol Trader Panel (Shift+B/S/X)"
-                                aria-label={lastSymbol
+                                title={formatShortcutInTooltip('Last Symbol Trader Panel (Shift+B/S/X)')}
+                                aria-label={formatShortcutInTooltip(lastSymbol
                                     ? `Last Symbol ${lastSymbol} — Trader Panel (Shift+B/S/X)`
-                                    : 'Last Symbol Trader Panel (Shift+B/S/X)'}
+                                    : 'Last Symbol Trader Panel (Shift+B/S/X)')}
                                 aria-pressed={lastSymbolPanelVisible}
                                 onPointerEnter={() => { void lastSymbolFeature.preload().catch(() => undefined); }}
                                 onFocus={() => { void lastSymbolFeature.preload().catch(() => undefined); }}

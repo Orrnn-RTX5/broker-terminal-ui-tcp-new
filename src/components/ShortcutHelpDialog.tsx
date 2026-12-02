@@ -5,6 +5,12 @@ import { useKeyboardShortcutContext } from '../contexts/KeyboardShortcutContext'
 import { useUiTranslation } from '../hooks/useUiTranslation';
 import { keyboardShortcutManager, SHORTCUT_CATEGORIES } from '../services/keyboardShortcutManager';
 import { getShortcutHelpEntries, type ShortcutHelpEntry } from '../services/shortcutCatalog';
+import {
+  formatShortcutDisplayKey,
+  getSearchableShortcutAliases,
+  getShortcutPlatform,
+  type ShortcutPlatform,
+} from '../utils/platformShortcut';
 import { useDraggableSheet } from '../hooks/useDraggableSheet';
 import './ShortcutHelpDialog.css';
 
@@ -16,13 +22,13 @@ interface ShortcutHelpDialogProps {
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().trim().replace(/\s*\+\s*/g, '+').replace(/\s+/g, ' ');
 const noAction = () => undefined;
 
-function shortcutKeys(entry: ShortcutHelpEntry): string[] {
+function shortcutKeys(entry: ShortcutHelpEntry, platform: ShortcutPlatform): string[] {
   if (Array.isArray(entry.displayKeys) && entry.displayKeys.length > 0
     && entry.displayKeys.every(key => typeof key === 'string' && key.trim().length > 0)) {
-    return entry.displayKeys;
+    return entry.displayKeys.map(key => formatShortcutDisplayKey(key, platform));
   }
   // The final '+' can itself be a key; splitting every plus loses Zoom In.
-  return keyboardShortcutManager.formatShortcut({ ...entry, handler: noAction }).split(/\+(?!$)/);
+  return keyboardShortcutManager.formatShortcut({ ...entry, handler: noAction }, platform).split(/\+(?!$)/);
 }
 
 export function ShortcutHelpDialog({ isOpen, onClose }: ShortcutHelpDialogProps) {
@@ -43,7 +49,8 @@ export function ShortcutHelpDialog({ isOpen, onClose }: ShortcutHelpDialogProps)
   const { dragStyle, dragHandleProps } = useDraggableSheet({ isOpen, elementRef: dialogRef });
   const categoryRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
-  const entries = useMemo(() => getShortcutHelpEntries(shortcuts), [shortcuts]);
+  const platform = getShortcutPlatform();
+  const entries = useMemo(() => getShortcutHelpEntries(shortcuts, platform), [shortcuts, platform]);
   const categories = useMemo(() => {
     const present = new Set(entries.map(entry => entry.category || 'Tools'));
     return [...Object.values(SHORTCUT_CATEGORIES), ...present].filter((category, index, all) =>
@@ -56,16 +63,18 @@ export function ShortcutHelpDialog({ isOpen, onClose }: ShortcutHelpDialogProps)
     const matches = entries.filter(entry => {
       if ((entry.category || 'Tools') !== category) return false;
       if (!query) return true;
-      const keys = shortcutKeys(entry);
+      const keys = shortcutKeys(entry, platform);
       const translatedKeys = keys.map(key => tr(key));
-      const namedKeys = [entry.ctrl && 'Ctrl', entry.shift && 'Shift', entry.alt && 'Alt', entry.meta && 'Cmd', entry.key].filter(Boolean);
+      const platformAliases = entry.displayKeys?.length
+        ? [entry.displayKeys.join('+'), entry.displayKeys.join(' ')]
+        : getSearchableShortcutAliases(entry, platform);
       const searchable = [entry.description, tr(entry.description), category, tr(category),
         entry.scope || '', tr(entry.scope || ''), entry.key,
-        keys.join('+'), keys.join(' '), translatedKeys.join('+'), translatedKeys.join(' '), namedKeys.join('+'), namedKeys.join(' ')];
+        keys.join('+'), keys.join(' '), translatedKeys.join('+'), translatedKeys.join(' '), ...platformAliases];
       return searchable.some(value => normalizeSearch(value).includes(query));
     });
     return matches.length ? [{ category, entries: matches }] : [];
-  }), [categories, currentCategory, entries, query, tr]);
+  }), [categories, currentCategory, entries, platform, query, tr]);
   const resultCount = groups.reduce((count, group) => count + group.entries.length, 0);
 
   useEffect(() => {
@@ -150,7 +159,7 @@ export function ShortcutHelpDialog({ isOpen, onClose }: ShortcutHelpDialogProps)
               <h3>{tr(category)}</h3>
               <dl>
                 {matches.map((entry, index) => {
-                  const keys = shortcutKeys(entry);
+                  const keys = shortcutKeys(entry, platform);
                   const rowId = [entry.id, entry.ctrl, entry.shift, entry.alt, entry.meta, entry.key, entry.scope, index].join(':');
                   return <div key={rowId} className="rtx-shortcut-dialog__row">
                     <dt>

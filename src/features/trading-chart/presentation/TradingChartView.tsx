@@ -17,6 +17,7 @@ import { commandBus } from '../../../services/commandBus';
 import { drawingManager } from '../../../services/drawingManager';
 import type { IndicatorConfig } from '../../../services/indicatorManager';
 import { activateActiveChartSource, getActiveChartSourceId } from '../../../services/activeChartSource';
+import { formatShortcutString } from '../../../utils/platformShortcut';
 import {
   getShortcutEventTarget,
   isShortcutInput,
@@ -517,7 +518,7 @@ return (
               className="rtx-chart-hud__quick-btn"
               data-testid="chart-hud-dom-toggle"
               aria-label={tr('Depth of Market')}
-              title={`${tr('Depth of Market')} (Alt+B)`}
+              title={`${tr('Depth of Market')} (${formatShortcutString('Alt+B')})`}
               onPointerDown={(event) => event.stopPropagation()}
               onMouseDown={(event) => event.stopPropagation()}
               onClick={(event) => {
@@ -549,7 +550,7 @@ return (
               data-testid="chart-hud-one-click-toggle"
               aria-label={tr('One-Click Trading')}
               aria-pressed={showOneClick}
-              title={`${tr('One-Click Trading')} (Alt+T)`}
+              title={`${tr('One-Click Trading')} (${formatShortcutString('Alt+T')})`}
               onPointerDown={(event) => event.stopPropagation()}
               onMouseDown={(event) => event.stopPropagation()}
               onClick={(event) => {

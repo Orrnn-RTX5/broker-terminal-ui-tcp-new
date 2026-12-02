@@ -787,6 +787,21 @@ export class SimulatedReplayBroker {
     const winRatePercent = totalTrades > 0
       ? roundMoney((winningTrades / totalTrades) * 100)
       : 0;
+    const grossProfit = roundMoney(
+      this.closedTrades.reduce((sum, trade) => sum + (trade.realizedPnL > 0 ? trade.realizedPnL : 0), 0),
+    );
+    const grossLoss = roundMoney(
+      this.closedTrades.reduce((sum, trade) => sum + (trade.realizedPnL < 0 ? Math.abs(trade.realizedPnL) : 0), 0),
+    );
+    const profitFactor = grossLoss > 0
+      ? roundMoney(grossProfit / grossLoss)
+      : grossProfit > 0
+        ? Number.POSITIVE_INFINITY
+        : null;
+    const totalCommission = roundMoney(
+      this.closedTrades.reduce((sum, trade) => sum + (Number.isFinite(trade.commission) ? trade.commission : 0), 0)
+      + this.positions.reduce((sum, pos) => sum + (Number.isFinite(pos.commission) ? pos.commission : 0), 0),
+    );
     const netPnL = roundMoney(metrics.equity - metrics.initialBalance);
 
     return {
@@ -800,6 +815,12 @@ export class SimulatedReplayBroker {
       losingTrades,
       winRatePercent,
       netPnL,
+      realizedPnL: metrics.realizedPnL,
+      floatingPnL: metrics.floatingPnL,
+      grossProfit,
+      grossLoss,
+      profitFactor,
+      totalCommission,
       maxDrawdown: metrics.maxDrawdown,
       maxDrawdownPercent: metrics.maxDrawdownPercent,
       openPositionsAtExit: this.positions.length,

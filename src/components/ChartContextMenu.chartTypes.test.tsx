@@ -115,6 +115,25 @@ describe('ChartContextMenu chart types', () => {
     expect(barChart.compareDocumentPosition(lineChart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(lineChart.compareDocumentPosition(areaChart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
+
+  it('displays only Mac shortcut labels in ChartContextMenu on macOS', () => {
+    const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    try {
+      renderMenu('line');
+
+      expect(screen.getByText('Bar Chart').parentElement).toHaveTextContent('⌥+1');
+      expect(screen.getByText('Candlesticks').parentElement).toHaveTextContent('⌥+2');
+      expect(screen.getByText('Line Chart').parentElement).toHaveTextContent('⌥+3');
+      expect(screen.getByText('Area Chart').parentElement).toHaveTextContent('⌥+4');
+      expect(screen.getByRole('menuitemcheckbox', { name: 'Grid' })).toHaveTextContent('⌘+G');
+      expect(screen.getByRole('menuitemcheckbox', { name: 'Volumes' })).toHaveTextContent('⌘+K');
+      expect(screen.getByRole('menuitemcheckbox', { name: 'Show OHLC' })).toHaveTextContent('⌥+⇧+L');
+      expect(screen.queryByText('Alt+1')).not.toBeInTheDocument();
+      expect(screen.queryByText('Ctrl+G')).not.toBeInTheDocument();
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
 });
 
 describe('ChartContextMenu grid choices', () => {

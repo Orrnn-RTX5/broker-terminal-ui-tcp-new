@@ -5,6 +5,7 @@ import { useUiTranslation } from '../../../hooks/useUiTranslation';
 import type { Timeframe } from '../../../types/chart';
 import { formatUpdateIntervalLabel } from '../aggregation';
 import type { ReplaySavedSession } from '../types';
+import './replay-trading-tab.css';
 
 export interface ReplayResumeModalProps {
   session: ReplaySavedSession | null;
@@ -101,9 +102,9 @@ const ReplayResumeDialogContent: React.FC<{
         <div className="mb-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md"
+              className="inline-flex shrink-0 items-center justify-center"
               style={{
-                backgroundColor: 'color-mix(in srgb, var(--drawing-tool-accent) 16%, transparent)',
+                backgroundColor: 'transparent',
                 color: 'var(--drawing-tool-accent)',
               }}
             >
@@ -211,11 +212,7 @@ const ReplayResumeDialogContent: React.FC<{
             type="button"
             data-testid="bar-replay-resume-continue"
             onClick={onContinue}
-            className="h-8 cursor-pointer rounded-md px-4 text-xs font-semibold transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--drawing-tool-accent)]"
-            style={{
-              backgroundColor: 'var(--drawing-tool-accent)',
-              color: '#ffffff',
-            }}
+            className="rtx-replay-primary-btn h-8 cursor-pointer rounded-md px-4 text-xs font-semibold"
           >
             {tr('Continue')}
           </button>

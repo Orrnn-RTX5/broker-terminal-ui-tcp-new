@@ -62,6 +62,12 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch__vie
   border-top: 0 !important;
   background: var(--rtx-toolbox-tabs) !important;
   box-sizing: border-box !important;
+  overflow: hidden;
+}
+
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs:is([data-overflow-left='true'], [data-overflow-right='true']),
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch__view-tabs:is([data-overflow-left='true'], [data-overflow-right='true']) {
+  padding-right: 0 !important;
 }
 
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs::before,
@@ -80,6 +86,8 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch__vie
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs button,
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch__view-tabs button {
   position: relative;
+  flex-shrink: 0;
+  white-space: nowrap;
   height: 100% !important;
   min-height: 0 !important;
   line-height: 1 !important;
@@ -90,12 +98,29 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch__vie
   box-sizing: border-box !important;
 }
 
-html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch__view-tabs button:first-child {
-  padding-left: 4px !important;
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch__view-tabs button[role='tab']:first-child {
+  padding-left: 6px !important;
 }
 
-html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs button:not([aria-selected='true']):not(:has(+ button[aria-selected='true']))::after,
-html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch__view-tabs button:not([aria-selected='true']):not(:has(+ button[aria-selected='true']))::after {
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs > button.rtx-market-watch__view-tabs-nav,
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch__view-tabs > button.rtx-market-watch__view-tabs-nav {
+  width: 18px !important;
+  min-width: 18px !important;
+  flex: 0 0 18px !important;
+  padding: 0 !important;
+  background: var(--rtx-toolbox-tabs) !important;
+  color: #c6c6cc !important;
+  z-index: 0;
+}
+
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs > button.rtx-market-watch__view-tabs-nav:hover,
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch__view-tabs > button.rtx-market-watch__view-tabs-nav:hover {
+  background: var(--bg-quaternary) !important;
+  color: #ffffff !important;
+}
+
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs button:not([aria-selected='true']):not(.rtx-market-watch__view-tabs-nav):not(:has(+ button[aria-selected='true']))::after,
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch__view-tabs button:not([aria-selected='true']):not(.rtx-market-watch__view-tabs-nav):not(:has(+ button[aria-selected='true']))::after {
   content: '';
   position: absolute;
   right: 0;

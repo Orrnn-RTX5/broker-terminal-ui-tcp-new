@@ -1145,6 +1145,24 @@ describe('WebDrawingToolsRail', () => {
 
     document.removeEventListener('keydown', documentCapture, { capture: true });
   });
+
+  it('displays Option (⌥) shortcuts in the drawing tool flyout on macOS', () => {
+    const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    try {
+      render(<WebDrawingToolsRail selectedSymbol="XAUUSD" />);
+
+      fireEvent.click(screen.getByRole('button', { name: /Trend Line Tools/i }));
+      expect(screen.getByText('⌥ + T')).toBeInTheDocument();
+      expect(screen.getByText('⌥ + H')).toBeInTheDocument();
+      expect(screen.queryByText('Alt + T')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Gann and Fibonacci Tools/i }));
+      expect(screen.getByText('⌥ + F')).toBeInTheDocument();
+      expect(screen.queryByText('Alt + F')).not.toBeInTheDocument();
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
 });
 
 

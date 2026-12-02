@@ -208,3 +208,67 @@ describe('registration ownership and lifetime', () => {
     secondDispose(); keyDown('p'); expect(handler).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('platform-aware Windows vs macOS execution and formatting', () => {
+  it('executes safe Ctrl bindings via Command (metaKey) on macOS while keeping Control for reserved keys', () => {
+    vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const save = register('s', { id: 'file.save', ctrl: true });
+    const marketWatch = register('m', { id: 'view.market-watch', ctrl: true });
+    const addChart = register('n', { id: 'window.add-chart', ctrl: true, alt: true });
+
+    expect(keyboardShortcutManager.formatShortcut(keyboardShortcutManager.findShortcut('file.save')!)).toBe('⌘+S');
+    expect(keyboardShortcutManager.formatShortcut(keyboardShortcutManager.findShortcut('view.market-watch')!)).toBe('⌃+M');
+    expect(keyboardShortcutManager.formatShortcut(keyboardShortcutManager.findShortcut('window.add-chart')!)).toBe('⌥+⌘+N');
+
+    expect(keyDown('s', { metaKey: true }).defaultPrevented).toBe(true);
+    expect(save.handler).toHaveBeenCalledOnce();
+
+    // Cmd+M is macOS Minimize Window and must not be hijacked; Control+M triggers Market Watch.
+    expect(keyDown('m', { metaKey: true }).defaultPrevented).toBe(false);
+    expect(marketWatch.handler).not.toHaveBeenCalled();
+    expect(keyDown('m', { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(marketWatch.handler).toHaveBeenCalledOnce();
+
+    expect(keyDown('n', { metaKey: true, altKey: true, code: 'KeyN' }).defaultPrevented).toBe(true);
+    expect(addChart.handler).toHaveBeenCalledOnce();
+  });
+
+  it('does not trigger Ctrl shortcuts with Windows/Meta key on Windows and formats Windows keys', () => {
+    vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('Win32');
+    const save = register('s', { id: 'file.save', ctrl: true });
+    const dom = register('b', { id: 'view.depth-of-market', alt: true });
+
+    expect(keyboardShortcutManager.formatShortcut(keyboardShortcutManager.findShortcut('file.save')!)).toBe('Ctrl+S');
+    expect(keyboardShortcutManager.formatShortcut(keyboardShortcutManager.findShortcut('view.depth-of-market')!)).toBe('Alt+B');
+
+    expect(keyDown('s', { metaKey: true }).defaultPrevented).toBe(false);
+    expect(save.handler).not.toHaveBeenCalled();
+    expect(keyDown('s', { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(save.handler).toHaveBeenCalledOnce();
+
+    expect(keyDown('b', { altKey: true }).defaultPrevented).toBe(true);
+    expect(dom.handler).toHaveBeenCalledOnce();
+  });
+
+  it('handles macOS Option+U / Option+E dead keys outside inputs while preserving accent composition inside inputs', () => {
+    vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const symbols = register('u', { id: 'view.symbols', alt: true });
+    const emojis = register('e', { id: 'drawing.emojis', alt: true });
+
+    expect(keyDown('Dead', { altKey: true, code: 'KeyU' }).defaultPrevented).toBe(true);
+    expect(keyDown('Dead', { altKey: true, code: 'KeyE' }).defaultPrevented).toBe(true);
+    expect(symbols.handler).toHaveBeenCalledOnce();
+    expect(emojis.handler).toHaveBeenCalledOnce();
+
+    // Typing Option+E in an input must stay untouched for native accent composition.
+    const input = document.createElement('input');
+    document.body.append(input);
+    expect(keyDown('Dead', { altKey: true, code: 'KeyE' }, input).defaultPrevented).toBe(false);
+    expect(emojis.handler).toHaveBeenCalledOnce();
+
+    // Non-Alt dead keys stay ignored.
+    const plainU = register('u', { id: 'plain-u' });
+    expect(keyDown('Dead', { code: 'KeyU' }).defaultPrevented).toBe(false);
+    expect(plainU.handler).not.toHaveBeenCalled();
+  });
+});

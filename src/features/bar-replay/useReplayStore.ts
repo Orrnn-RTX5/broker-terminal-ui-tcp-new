@@ -836,7 +836,10 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
           || activeBroker.getPositions().length > 0
         );
         if (hasActivity) {
-          summary = activeBroker.buildSessionSummary();
+          const baseSummary = activeBroker.buildSessionSummary();
+          summary = state.timeframe
+            ? { ...baseSummary, timeframe: state.timeframe }
+            : baseSummary;
         }
       }
 

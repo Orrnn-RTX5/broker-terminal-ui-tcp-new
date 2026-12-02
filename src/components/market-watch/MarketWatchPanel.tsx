@@ -725,7 +725,7 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
           e.preventDefault();
           setPopupPricesOpen(true);
         }
-        if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === 'b') {
+        if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && (e.key.toLowerCase() === 'b' || e.code === 'KeyB')) {
           e.preventDefault();
           if (actionableSymbolSet.has(shortcutSymbol)) {
             window.dispatchEvent(new CustomEvent('openDepthOfMarket', { detail: { symbol: shortcutSymbol } }));
@@ -888,6 +888,7 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
             display: 'flex',
             flexDirection: 'column',
             height: '100%',
+            minWidth: 0,
             background: 'var(--bg-secondary)',
             color: 'var(--text-primary)',
             fontFamily: 'Segoe UI, Tahoma, Arial, sans-serif',
@@ -900,7 +901,7 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
           {showHeader && (
             <div
               className="rtx-market-watch__header"
-              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0, height: 20, padding: '0 5px', borderBottom: '1px solid var(--border-primary)' }}
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, flexShrink: 0, minWidth: 0, height: 20, padding: '0 5px', overflow: 'hidden', borderBottom: '1px solid var(--border-primary)' }}
               onDoubleClick={(e) => {
                 if ((e.target as HTMLElement).closest('button')) return;
                 e.preventDefault();
