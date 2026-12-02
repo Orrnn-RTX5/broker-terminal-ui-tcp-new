@@ -232,7 +232,9 @@
   -moz-appearance: textfield;
 }
 .rtx-dom-stepper__input--volume {
-  width: 44px;
+  width: calc(var(--rtx-dom-vol-ch, 4) * 1ch + 10px);
+  min-width: 48px;
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
   color: var(--text-primary, #e2e2e8);
 }
@@ -480,7 +482,8 @@
   }
 
   .rtx-dom-stepper__input--volume {
-    width: 42px;
+    width: calc(var(--rtx-dom-vol-ch, 4) * 1ch + 10px);
+    min-width: 46px;
   }
 
   .rtx-dom-exec-footer {
@@ -602,7 +605,8 @@
   }
 
   .rtx-dom-stepper__input--volume {
-    width: 40px;
+    width: calc(var(--rtx-dom-vol-ch, 4) * 1ch + 10px);
+    min-width: 44px;
   }
 
   .rtx-dom-exec-footer {

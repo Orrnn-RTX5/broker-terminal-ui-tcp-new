@@ -62,7 +62,16 @@ describe('ReplayQuickTradeOverlay', () => {
 
     // Increase lot size from 0.01 to 0.02 via center chevron button
     fireEvent.click(screen.getByLabelText('Increase lot size'));
-    expect((screen.getByTestId('replay-quick-vol-input') as HTMLInputElement).value).toBe('0.02');
+    const volInput = screen.getByTestId('replay-quick-vol-input') as HTMLInputElement;
+    const volControl = screen.getByTestId('one-click-volume-control');
+    expect(volInput.value).toBe('0.02');
+    expect(volControl.style.getPropertyValue('--rtx-oct-lot-ch')).toBe('4');
+
+    // Multi-digit lot values (e.g. 20.00) expand --rtx-oct-lot-ch so digits never clip
+    fireEvent.change(volInput, { target: { value: '20.00' } });
+    expect(volControl.style.getPropertyValue('--rtx-oct-lot-ch')).toBe('5');
+    fireEvent.change(volInput, { target: { value: '0.02' } });
+    expect(volControl.style.getPropertyValue('--rtx-oct-lot-ch')).toBe('4');
 
     // Click SELL and BUY -> calls simulated market order handler only
     fireEvent.click(sellBtn);

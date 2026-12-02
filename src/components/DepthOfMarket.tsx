@@ -15,6 +15,7 @@ import {
   isTradeVolumeValid,
   normalizeTradeVolume,
   parseTradeVolumeDraft,
+  resolveLotInputChars,
   resolveTradeVolumeConstraints,
 } from '../utils/tradeVolume';
 import { isOneClickTradingAccepted } from '../store/useOneClickDisclaimerStore';
@@ -1423,7 +1424,10 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
                 }
               }}
               className="rtx-dom-stepper__input rtx-dom-stepper__input--volume"
-              style={{ fontFamily: MONO }}
+              style={{
+                '--rtx-dom-vol-ch': String(resolveLotInputChars(volumeInput, 4, 10)),
+                fontFamily: MONO,
+              } as React.CSSProperties}
               aria-label={tr("Order volume in lots")}
             />
             <button type="button" className="rtx-dom-stepper__btn" onClick={() => adjustDomVolume(1)} aria-label={tr("Increase volume")}>+</button>

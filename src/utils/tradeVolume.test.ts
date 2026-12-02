@@ -3,6 +3,7 @@ import {
   formatTradeVolume,
   isTradeVolumeValid,
   normalizeTradeVolume,
+  resolveLotInputChars,
   resolveTradeVolumeConstraints,
 } from './tradeVolume';
 
@@ -40,5 +41,14 @@ describe('trade volume constraints', () => {
     expect(normalizeTradeVolume(1.26, constraints)).toBe(1.3);
     expect(isTradeVolumeValid(1.26, constraints)).toBe(false);
     expect(formatTradeVolume(1.26, constraints)).toBe('1.3');
+  });
+
+  it('computes dynamic lot input character width within safe bounds', () => {
+    expect(resolveLotInputChars('')).toBe(4);
+    expect(resolveLotInputChars('0.01')).toBe(4);
+    expect(resolveLotInputChars('20.00')).toBe(5);
+    expect(resolveLotInputChars('100.00')).toBe(6);
+    expect(resolveLotInputChars('1000.00')).toBe(7);
+    expect(resolveLotInputChars('123456789012345')).toBe(12);
   });
 });
