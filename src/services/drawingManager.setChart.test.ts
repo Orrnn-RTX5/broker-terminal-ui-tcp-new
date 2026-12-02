@@ -399,4 +399,79 @@ describe('DrawingManager.setChart', () => {
     expect(manager.getDrawings('chart-owner').filter(drawing => drawing.selected).map(drawing => drawing.id))
       .toEqual([third.id]);
   });
+
+  it('skips redundant SVG rebuilds on unchanged live ticks when skipIfUnchanged is set, and rebuilds when projection changes', async () => {
+    let priceOffset = 0;
+    const dynamicSeries = {
+      ...interactiveSeries,
+      priceToCoordinate: (price: number) => 220 - (price - 2000) + priceOffset,
+    } as unknown as ISeriesApi<'Candlestick'>;
+
+    const manager = new DrawingManager();
+    const container = document.createElement('div');
+    Object.defineProperties(container, { clientWidth: { value: 600 }, clientHeight: { value: 400 } });
+    document.body.appendChild(container);
+    manager.setChart(interactiveChart, dynamicSeries, 'BTCUSD', 1, container, 'M1', 'chart-skip', 'account-1');
+    await vi.waitFor(() => expect(loadDrawings).toHaveBeenCalledTimes(1));
+
+    manager.startDrawing('trendline');
+    manager.addPoint(1_700_000_000, 2000, undefined, 'chart-skip');
+    manager.addPoint(1_700_000_600, 2020, undefined, 'chart-skip');
+
+    const groupBefore = container.querySelector('g[data-id]');
+    expect(groupBefore).not.toBeNull();
+
+    manager.renderContext(container, { skipIfUnchanged: true });
+    expect(container.querySelector('g[data-id]')).toBe(groupBefore);
+
+    priceOffset = 15;
+    manager.renderContext(container, { skipIfUnchanged: true });
+    const groupAfter = container.querySelector('g[data-id]');
+    expect(groupAfter).not.toBeNull();
+    expect(groupAfter).not.toBe(groupBefore);
+  });
+
+  it('releases scroll lock on pointercancel and window blur and dispatches updated selection after dragging a trendline', async () => {
+    const manager = new DrawingManager();
+    const container = document.createElement('div');
+    Object.defineProperties(container, { clientWidth: { value: 600 }, clientHeight: { value: 400 } });
+    document.body.appendChild(container);
+    manager.setChart(interactiveChart, interactiveSeries, 'BTCUSD', 1, container, 'M1', 'chart-drag', 'account-1');
+    await vi.waitFor(() => expect(loadDrawings).toHaveBeenCalledTimes(1));
+
+    const lock = vi.fn();
+    const unlock = vi.fn();
+    manager.setScrollLockCallbacks('chart-drag', lock, unlock);
+
+    manager.startDrawing('trendline');
+    manager.addPoint(1_700_000_000, 2000, undefined, 'chart-drag');
+    manager.addPoint(1_700_000_600, 2020, undefined, 'chart-drag');
+    const drawing = manager.getDrawings('chart-drag')[0];
+
+    const getHit = () => container.querySelector(`[data-id="${drawing.id}"] line[stroke="transparent"]`)!;
+    getHit().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 100, clientY: 120 }));
+    expect(lock).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new MouseEvent('pointercancel'));
+    expect(unlock).toHaveBeenCalledTimes(1);
+
+    getHit().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 100, clientY: 120 }));
+    expect(lock).toHaveBeenCalledTimes(2);
+    window.dispatchEvent(new Event('blur'));
+    expect(unlock).toHaveBeenCalledTimes(2);
+
+    const selectedEvents: CustomEvent[] = [];
+    const onSelected = (event: Event) => selectedEvents.push(event as CustomEvent);
+    window.addEventListener('drawing:selected', onSelected);
+    try {
+      getHit().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 100, clientY: 120 }));
+      selectedEvents.length = 0;
+      window.dispatchEvent(new MouseEvent('pointermove', { buttons: 1, clientX: 130, clientY: 140 }));
+      window.dispatchEvent(new MouseEvent('pointerup', { button: 0 }));
+      expect(unlock).toHaveBeenCalledTimes(3);
+      expect(selectedEvents).toHaveLength(1);
+      expect(selectedEvents[0].detail?.drawingId).toBe(drawing.id);
+    } finally {
+      window.removeEventListener('drawing:selected', onSelected);
+    }
+  });
 });

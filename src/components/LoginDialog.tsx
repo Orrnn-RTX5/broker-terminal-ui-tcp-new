@@ -34,11 +34,19 @@ import { loadAppBrokerDirectory } from '../services/brokerDirectory';
 import { persistBrokerSessionDiscovery } from '../services/brokerSession';
 import {
     applyBrokerChrome,
+    getBrokerChrome,
     loadBrokerPresentation,
     mergeBrokerPresentation,
+    type BrokerChromeState,
 } from '../services/brokerPresentation';
 import { pickDiscoveryBroker, type BrokerServerItem } from './WelcomeTerminal';
-import { BrokerLogoImage } from './BrokerLogoImage';
+import {
+    BrokerLogoImage,
+    appendBrokerLogoVersionParam,
+    buildBrokerLogoCandidates,
+    isPlaceholderBrokerLogoUrl,
+    normalizeSameOriginHttpsUrl,
+} from './BrokerLogoImage';
 import { User, X, ChevronDown, LockKeyhole, Eye, EyeOff, Copy, Check, LoaderCircle, Server, AlertCircle } from 'lucide-react';
 import '../styles/login-dialog.css';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
@@ -92,6 +100,25 @@ const buildLockedRuntimeBroker = (brokerId: string, displayName?: string): Broke
         server_url: backendUrl,
         logo_url: '',
     }) as BrokerServerItem;
+};
+
+const buildLoginBrokerLogoSource = (broker: BrokerServerItem): BrokerServerItem => {
+    const versionHint = (broker as { logo_version?: string; logo_updated_at?: string }).logo_version
+        || (broker as { logo_updated_at?: string }).logo_updated_at;
+    const versionedLogo = appendBrokerLogoVersionParam(broker.logo_url, versionHint);
+    const normalizedLogo = versionedLogo && !isPlaceholderBrokerLogoUrl(versionedLogo)
+        ? toLocalDevProxyUrl(normalizeSameOriginHttpsUrl(versionedLogo))
+        : '';
+    return {
+        ...broker,
+        logo_url: normalizedLogo,
+    };
+};
+
+const resolveLoginBrokerChromeLogoUrl = (broker: BrokerServerItem): string => {
+    const source = buildLoginBrokerLogoSource(broker);
+    const primaryCandidate = buildBrokerLogoCandidates(source, undefined, '')[0] || '';
+    return primaryCandidate ? toLocalDevProxyUrl(primaryCandidate) : '';
 };
 
 export function LoginDialog({
@@ -151,6 +178,9 @@ export function LoginDialog({
     const healthCheckUrlRef = useRef<string | null>(null);
     const healthAbortRef = useRef<AbortController | null>(null);
     const presentationAbortRef = useRef<AbortController | null>(null);
+    const chromeBeforeOpenRef = useRef<BrokerChromeState | null>(null);
+    const didPreviewChromeRef = useRef(false);
+    const authenticatedDuringOpenRef = useRef(false);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const loginInputRef = useRef<HTMLInputElement>(null);
@@ -162,7 +192,25 @@ export function LoginDialog({
     useEffect(() => {
         if (!isOpen) return;
         const previousFocus = document.activeElement as HTMLElement | null;
-        return () => { previousFocus?.focus(); };
+        if (chromeBeforeOpenRef.current === null && typeof getBrokerChrome === 'function') {
+            chromeBeforeOpenRef.current = { ...getBrokerChrome() };
+        }
+        didPreviewChromeRef.current = false;
+        authenticatedDuringOpenRef.current = false;
+        return () => {
+            previousFocus?.focus();
+            const previousChrome = chromeBeforeOpenRef.current;
+            const shouldRestore = didPreviewChromeRef.current
+                && !authenticatedDuringOpenRef.current
+                && Boolean(previousChrome)
+                && (typeof getBrokerChrome !== 'function' || getBrokerChrome().brokerId !== previousChrome?.brokerId);
+            chromeBeforeOpenRef.current = null;
+            didPreviewChromeRef.current = false;
+            authenticatedDuringOpenRef.current = false;
+            if (shouldRestore && previousChrome) {
+                applyBrokerChrome(previousChrome);
+            }
+        };
     }, [isOpen]);
 
     useEffect(() => {
@@ -337,10 +385,11 @@ export function LoginDialog({
         setSearchQuery(item.broker_name);
         setDropdownOpen(false);
 
+        didPreviewChromeRef.current = true;
         applyBrokerChrome({
             brokerId: nextBroker.broker_id,
             brokerName: nextBroker.broker_name,
-            logoUrl: nextBroker.logo_url,
+            logoUrl: resolveLoginBrokerChromeLogoUrl(nextBroker),
             themeColor: nextBroker.theme_color,
         });
         presentationAbortRef.current?.abort();
@@ -361,10 +410,11 @@ export function LoginDialog({
                     selectedBrokerRef.current = presentationBroker;
                     return presentationBroker;
                 });
+                didPreviewChromeRef.current = true;
                 applyBrokerChrome({
                     brokerId: presentationBroker.broker_id,
                     brokerName: presentationBroker.broker_name,
-                    logoUrl: presentationBroker.logo_url,
+                    logoUrl: resolveLoginBrokerChromeLogoUrl(presentationBroker),
                     themeColor: presentationBroker.theme_color,
                 });
             }).catch(() => undefined);
@@ -714,6 +764,18 @@ export function LoginDialog({
                 window.dispatchEvent(new Event('auth:token-updated'));
                 markPostAuthenticationPhase('auth-store-commit');
 
+                authenticatedDuringOpenRef.current = true;
+                applyBrokerChrome({
+                    brokerId: submitBroker.broker_id,
+                    brokerName: selectedBroker.broker_name || submitBroker.broker_name,
+                    logoUrl: resolveLoginBrokerChromeLogoUrl({
+                        ...selectedBroker,
+                        ...submitBroker,
+                        logo_url: data.logo_url?.trim() || selectedBroker.logo_url || submitBroker.logo_url,
+                        server_url: brokerServerUrl,
+                    }),
+                    themeColor: submitBroker.theme_color,
+                });
                 onClose();
                 if (onLoginSuccess) {
                     onLoginSuccess(String(accountId));
@@ -805,7 +867,17 @@ export function LoginDialog({
                         <div className="rtx-login-field">
                             <label htmlFor={`${dialogId}-server`} className="rtx-login-label text-[14px] leading-5 font-medium">{tr("Broker Server")}</label>
                             <div className="rtx-login-control">
-                                <Server size={17} className="rtx-login-field-icon" aria-hidden="true" />
+                                {selectedBroker ? (
+                                    <BrokerLogoImage
+                                        broker={buildLoginBrokerLogoSource(selectedBroker)}
+                                        alt=""
+                                        className="rtx-login-broker-logo"
+                                        appFallbackUrl=""
+                                        fallback={<Server size={17} className="rtx-login-field-icon" aria-hidden="true" />}
+                                    />
+                                ) : (
+                                    <Server size={17} className="rtx-login-field-icon" aria-hidden="true" />
+                                )}
                                 <select
                                     id={`${dialogId}-server`}
                                     value={selectedBroker?.broker_id || ''}
@@ -957,7 +1029,7 @@ export function LoginDialog({
                             <div className="rtx-login-control">
                                 {selectedBroker ? (
                                     <BrokerLogoImage
-                                        broker={selectedBroker}
+                                        broker={buildLoginBrokerLogoSource(selectedBroker)}
                                         alt=""
                                         className="rtx-login-broker-logo"
                                         appFallbackUrl=""
@@ -1002,7 +1074,7 @@ export function LoginDialog({
                                             >
                                                 <div className="flex items-center gap-2 truncate">
                                                     <BrokerLogoImage
-                                                        broker={item}
+                                                        broker={buildLoginBrokerLogoSource(item)}
                                                         alt=""
                                                         className="w-[16px] h-[16px] rounded object-contain flex-shrink-0"
                                                         appFallbackUrl=""

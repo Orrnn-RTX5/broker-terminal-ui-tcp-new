@@ -12,6 +12,8 @@ export interface BrokerLogoSource {
   broker_id?: string | number;
   broker_name?: string;
   logo_url?: string;
+  logo_version?: string;
+  logo_updated_at?: string;
   server_url?: string;
   backend_url?: string;
   market_api_url?: string;
@@ -163,7 +165,8 @@ export const buildBrokerLogoCandidates = (
 
   const configuredLogoUrl = normalizeSameOriginHttpsUrl(getConfiguredBrokerLogoUrl(broker.broker_id));
   const explicitUrls: string[] = [];
-  const rawLogoUrl = String(broker.logo_url || '').trim();
+  const logoVersionHint = String(broker.logo_version || broker.logo_updated_at || '').trim();
+  const rawLogoUrl = appendBrokerLogoVersionParam(broker.logo_url, logoVersionHint);
   const hasUsableLogoUrl = Boolean(rawLogoUrl) && !isPlaceholderBrokerLogoUrl(rawLogoUrl);
 
   const baseCandidates = [
@@ -211,7 +214,10 @@ export const buildBrokerLogoCandidates = (
   }
 
   const directoryLogoUrl = normalizeSameOriginHttpsUrl(
-    buildBrokerDirectoryLogoUrl(broker.broker_id, discoveryBaseUrl),
+    appendBrokerLogoVersionParam(
+      buildBrokerDirectoryLogoUrl(broker.broker_id, discoveryBaseUrl),
+      logoVersionHint,
+    ),
   );
   appendUnique(candidates, directoryLogoUrl);
   if (!directoryLogoUrl && String(broker.broker_id || '').trim()) {
@@ -219,7 +225,12 @@ export const buildBrokerLogoCandidates = (
     for (const baseValue of baseCandidates) {
       const baseUrl = normalizeLogoBaseUrl(baseValue);
       if (!baseUrl) continue;
-      appendUnique(candidates, normalizeSameOriginHttpsUrl(`${baseUrl}/api/v1/brokers/${encodedId}/logo`));
+      appendUnique(
+        candidates,
+        normalizeSameOriginHttpsUrl(
+          appendBrokerLogoVersionParam(`${baseUrl}/api/v1/brokers/${encodedId}/logo`, logoVersionHint),
+        ),
+      );
     }
     if (
       candidates.length === 0
@@ -227,7 +238,10 @@ export const buildBrokerLogoCandidates = (
       && window.location?.origin
       && /^https?:/i.test(window.location.protocol)
     ) {
-      appendUnique(candidates, `${window.location.origin}/api/v1/brokers/${encodedId}/logo`);
+      appendUnique(
+        candidates,
+        appendBrokerLogoVersionParam(`${window.location.origin}/api/v1/brokers/${encodedId}/logo`, logoVersionHint),
+      );
     }
   }
 

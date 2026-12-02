@@ -2,7 +2,6 @@
 import './startup/webTerminalSsoEarly';
 import './startup/webTcpRoutingReconcileEarly';
 import { mountApp } from './bootstrap';
-import { mountRtx5VersionBadge } from './components/mountRtx5VersionBadge';
 import { reconcileFreshAppLaunch } from './services/sessionViewState';
 import { installBrowserContextMenuGuard } from './utils/browserContextMenuGuard';
 
@@ -134,6 +133,3 @@ if ('serviceWorker' in navigator) {
     .then((registrations) => Promise.all(registrations.map((registration) => registration.unregister())))
     .catch(() => undefined);
 }
-
-// One place for "what is running": bottom-right badge, same as every RTX5 app.
-mountRtx5VersionBadge('/api/v2/version');

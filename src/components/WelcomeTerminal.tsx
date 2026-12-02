@@ -59,6 +59,7 @@ import {
 import {
     BrokerLogoImage,
     buildBrokerDirectoryLogoUrl,
+    buildBrokerLogoCandidates,
     isPlaceholderBrokerLogoUrl,
     normalizeSameOriginHttpsUrl,
 } from './BrokerLogoImage';
@@ -966,10 +967,13 @@ export function WelcomeTerminal({
 
     useEffect(() => {
         if (!isDesktopBrokerSelection && !selectedBroker) return;
+        const resolvedLogoUrl = selectedBroker
+            ? (buildBrokerLogoCandidates(selectedBroker, undefined, '')[0] || selectedBroker.logo_url)
+            : '';
         applyBrokerChrome({
             brokerId: selectedBroker?.broker_id,
             brokerName: selectedBroker?.broker_name,
-            logoUrl: selectedBroker?.logo_url,
+            logoUrl: resolvedLogoUrl,
             themeColor: normalizeBrokerThemeColor(selectedBroker?.theme_color),
             updateLoginTitle: isDesktopBrokerSelection,
         });

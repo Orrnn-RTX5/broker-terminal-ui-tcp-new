@@ -9,7 +9,8 @@ import {
   type Time,
 } from 'lightweight-charts';
 import { getAnnotationTool } from '../../../drawing-tools/annotationToolCatalog';
-import { usesDirectDrawingPointerInput } from '../../../drawing-tools/drawingInteractionPriority';
+import { applyChartCursorMode } from '../../../drawing-tools/chartCursorInteractions';
+import { setTrendDrawingInputActive, usesDirectDrawingPointerInput } from '../../../drawing-tools/drawingInteractionPriority';
 import { projectDrawingTimeAtLogical } from '../../../drawing-tools/geometry/drawingTimeProjection';
 import {
   getTimeframeSeconds,
@@ -137,6 +138,28 @@ export const useTradingChartReconfiguration = (options: UseTradingChartReconfigu
   const reconfigure = () => {
     if (isDisposedRef.current || !chartRef.current) return;
 
+    const releaseArmedDrawingTool = () => {
+      const hasArmedTool = Boolean(activeToolRef?.current)
+        || drawingCommandTargetRef?.current === activeChartSourceId
+        || Boolean(drawingManager.ownsActiveDrawing?.(activeChartSourceId));
+      if (!hasArmedTool) return;
+      drawingManager.cancelDrawing?.(activeChartSourceId);
+      if (activeToolRef) activeToolRef.current = null;
+      if (drawingCommandTargetRef && drawingCommandTargetRef.current === activeChartSourceId) {
+        drawingCommandTargetRef.current = null;
+      }
+      setTrendDrawingInputActive(containerRef?.current ?? null, false);
+      if (containerRef?.current) containerRef.current.style.touchAction = '';
+      setTextInputOverlay?.(null);
+      try {
+        chartRef.current?.applyOptions?.({
+          handleScroll: TRADING_VIEW_HANDLE_SCROLL,
+          handleScale: TRADING_VIEW_HANDLE_SCALE,
+        });
+      } catch { /* chart may be disposed */ }
+      applyChartCursorMode(containerRef?.current?.closest<HTMLElement>('.rtx-chart-wrapper') ?? null);
+    };
+
     // Check what changed
     const typeChanged = prevChartTypeRef.current !== chartType;
     const symbolChanged = prevSymbolRef.current !== symbol;
@@ -155,6 +178,7 @@ export const useTradingChartReconfiguration = (options: UseTradingChartReconfigu
         // ONLY timeframe changed — clear old data and reload for new timeframe
         console.log(`[TradingChart] Timeframe changed to ${timeframe}, clearing old data and reloading`);
 
+        releaseArmedDrawingTool();
         clearLocalChartPointerStateRef.current();
         isChartUserInteractingRef.current = false;
         isChartInteractionActiveRef.current = false;
@@ -204,6 +228,7 @@ export const useTradingChartReconfiguration = (options: UseTradingChartReconfigu
         // ONLY symbol changed. Do NOT destroy the series! (Prevents Lightweight Charts disposal bug)
         console.log(`[TradingChart] Symbol changed to ${symbol}, updating existing series format`);
 
+        releaseArmedDrawingTool();
         cancelQueuedChartRender();
         candlesRef.current = [];
         currentCandleRef.current = null;
@@ -253,6 +278,7 @@ export const useTradingChartReconfiguration = (options: UseTradingChartReconfigu
     }
 
     // If we're here, chart type changed or it's the very first time. Rebuild required.
+    releaseArmedDrawingTool();
     prevChartTypeRef.current = chartType;
     prevSymbolRef.current = symbol;
     prevTimeframeRef.current = timeframe;
@@ -344,6 +370,9 @@ export const useTradingChartReconfiguration = (options: UseTradingChartReconfigu
     // Now that seriesRef.current points to the new series, it is safe to resume ticks.
     isRebuildingRef.current = false;
     console.log('[TradingChart] Series ready — tick polling resumed');
+
+    // Clean up any previous drawing listeners before re-attaching on full rebuild
+    (chart as ChartWithDrawingCleanup)._cleanupDrawings?.();
 
     // Register scroll lock callbacks so drag on a drawing doesn't pan the chart
     const unregisterDrawingScrollLock = drawingManager.setScrollLockCallbacks(
@@ -608,8 +637,23 @@ export const useTradingChartReconfiguration = (options: UseTradingChartReconfigu
       }
       continuousDrawingId = null;
     };
+    const handleWindowBlur = () => {
+      if (!isDrawingContinuous) return;
+      const pointerId = continuousPointerId;
+      isDrawingContinuous = false;
+      continuousPointerId = null;
+      if (pointerId !== null) {
+        try { containerRef.current?.releasePointerCapture(pointerId); } catch { /* Already released. */ }
+      }
+      const contextId = drawingRuntimeContextRef.current.contextId;
+      if (drawingManager.getActiveDrawing(contextId)?.id === continuousDrawingId) {
+        drawingManager.cancelDrawing(contextId);
+      }
+      continuousDrawingId = null;
+    };
     window.addEventListener('pointerup', handlePointerUp);
     window.addEventListener('pointercancel', handlePointerCancel);
+    window.addEventListener('blur', handleWindowBlur);
 
     const crosshairHandler = (param: ChartMouseParam) => {
       const drawingContext = drawingRuntimeContextRef.current;
@@ -790,7 +834,7 @@ export const useTradingChartReconfiguration = (options: UseTradingChartReconfigu
       if (drawingRenderFrame !== null) return;
       drawingRenderFrame = window.requestAnimationFrame(() => {
         drawingRenderFrame = null;
-        drawingManager.renderContext(drawingOverlayContainer);
+        drawingManager.renderContext(drawingOverlayContainer, { skipIfUnchanged: true });
       });
     };
 
@@ -812,6 +856,7 @@ export const useTradingChartReconfiguration = (options: UseTradingChartReconfigu
       }
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerCancel);
+      window.removeEventListener('blur', handleWindowBlur);
       document.removeEventListener('keydown', handleDrawingShiftChange);
       document.removeEventListener('keyup', handleDrawingShiftChange);
     };

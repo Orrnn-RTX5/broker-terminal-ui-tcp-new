@@ -55,6 +55,9 @@ const svgText = (
 };
 
 export class DrawingAxisOverlayRenderer {
+  private themeTokenCacheKey = '';
+  private readonly themeTokenCache = new Map<string, string>();
+
   constructor(private readonly options: DrawingAxisOverlayRendererOptions) {}
 
   getSeriesPriceFormat(): { precision: number; minMove: number } {
@@ -125,8 +128,20 @@ export class DrawingAxisOverlayRenderer {
 
   getThemeToken(name: string, fallback: string): string {
     const host = this.options.getOverlayContainer() || document.documentElement;
+    const root = document.documentElement;
+    const bodyClass = document.body?.className ?? '';
+    const cacheKey = `${root.className}|${root.style.cssText}|${bodyClass}|${host.className}|${host.style.cssText}`;
+    if (cacheKey !== this.themeTokenCacheKey) {
+      this.themeTokenCacheKey = cacheKey;
+      this.themeTokenCache.clear();
+    }
+    const cached = this.themeTokenCache.get(name);
+    if (cached !== undefined) {
+      return cached || fallback;
+    }
     const value = window.getComputedStyle(host).getPropertyValue(name).trim()
-      || window.getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      || window.getComputedStyle(root).getPropertyValue(name).trim();
+    this.themeTokenCache.set(name, value);
     return value || fallback;
   }
 

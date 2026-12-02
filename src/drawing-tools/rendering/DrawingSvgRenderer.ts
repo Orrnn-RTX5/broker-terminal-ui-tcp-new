@@ -181,6 +181,7 @@ export class DrawingSvgRenderer {
         clip.appendChild(bounds);
         g.appendChild(clip);
         path.setAttribute('clip-path', `url(#${clip.id})`);
+        const hasFill = tool.background ? Boolean(d.fillColor) : !isLine;
         path.setAttribute('fill', tool.background ? d.fillColor || 'none' : isLine ? 'none' : color);
         if (tool.background) path.setAttribute('fill-opacity', String(d.fillOpacity ?? .2));
         path.setAttribute('stroke', color);
@@ -202,7 +203,9 @@ export class DrawingSvgRenderer {
             hit.addEventListener('pointerdown', event => this.options.beginDrag(event, d.id, null));
             g.appendChild(hit);
           }
-          path.setAttribute('pointer-events', 'all');
+          // Unfilled line/shape paths must not intercept pointer events across
+          // their empty interior, or dragging the chart through them gets stuck.
+          path.setAttribute('pointer-events', isLine ? (hasFill ? 'visiblePainted' : 'stroke') : 'all');
           path.style.cursor = d.locked ? 'default' : 'move';
           path.addEventListener('pointerdown', event => this.options.beginDrag(event, d.id, null));
           path.addEventListener('contextmenu', event => this.options.onContextMenu(event, d.id));

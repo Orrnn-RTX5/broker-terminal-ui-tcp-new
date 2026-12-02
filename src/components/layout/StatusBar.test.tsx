@@ -9,6 +9,8 @@ import { StatusBar } from './StatusBar';
 import { useTerminalBrokerInfo } from '../../hooks/useTerminalTitle';
 
 const originalElectronDescriptor = Object.getOwnPropertyDescriptor(window, 'electron');
+const originalRtx5ElectronDescriptor = Object.getOwnPropertyDescriptor(window, 'rtx5Electron');
+const originalElectronApiDescriptor = Object.getOwnPropertyDescriptor(window, 'electronAPI');
 const originalAppActiveDescriptor = Object.getOwnPropertyDescriptor(window, '__RTX_APP_ACTIVE__');
 
 vi.mock('../../hooks/useUiTranslation', () => ({
@@ -74,6 +76,16 @@ afterEach(() => {
   } else {
     Reflect.deleteProperty(window, 'electron');
   }
+  if (originalRtx5ElectronDescriptor) {
+    Object.defineProperty(window, 'rtx5Electron', originalRtx5ElectronDescriptor);
+  } else {
+    Reflect.deleteProperty(window, 'rtx5Electron');
+  }
+  if (originalElectronApiDescriptor) {
+    Object.defineProperty(window, 'electronAPI', originalElectronApiDescriptor);
+  } else {
+    Reflect.deleteProperty(window, 'electronAPI');
+  }
   if (originalAppActiveDescriptor) {
     Object.defineProperty(window, '__RTX_APP_ACTIVE__', originalAppActiveDescriptor);
   } else {
@@ -99,14 +111,19 @@ describe.each(['web', 'packaged desktop'] as const)('StatusBar in %s', (runtime)
     expect(vi.mocked(useTerminalBrokerInfo)).toHaveBeenCalledWith('WIRESYM');
   });
 
-  it('offers the RTX5 version badge a slot and has no desktop download shortcut', () => {
+  it('shows Download Desktop only on web and removes the UI/Backend version slot', () => {
     const { container } = render(<StatusBar wsRef={{ current: null }} />);
-    const download = screen.queryByRole('button', { name: 'Desktop App' });
-    expect(download).toBeNull();
-    // The version is shown only by Rtx5VersionBadge, which docks into this slot.
-    const slot = container.querySelector('[data-rtx5-version-slot]');
-    expect(slot).not.toBeNull();
-    expect(slot?.textContent).toBe('');
+    const download = screen.queryByRole('link', { name: 'Download Desktop' });
+    if (runtime === 'web') {
+      expect(download).toBeInTheDocument();
+      expect(download).toHaveAttribute('href', 'https://rtx5.orrnn.com/');
+      expect(download).toHaveAttribute('target', '_blank');
+      expect(download).toHaveAttribute('rel', 'noopener noreferrer');
+    } else {
+      expect(download).toBeNull();
+      expect(container.querySelector('.rtx-status-bar__version-group')).toBeNull();
+    }
+    expect(container.querySelector('[data-rtx5-version-slot]')).toBeNull();
     expect(screen.queryByText(runtime === 'web' ? 'v1.0.0' : 'v1.0.25')).toBeNull();
   });
 
@@ -262,5 +279,53 @@ describe.each(['web', 'packaged desktop'] as const)('StatusBar in %s', (runtime)
     } finally {
       window.removeEventListener('rtx:openLoginDialog', appLoginHandler);
     }
+  });
+});
+
+describe('StatusBar web-tcp vs native desktop clientcore runtime', () => {
+  it('shows Download Desktop in the web-tcp browser terminal bridge', () => {
+    Object.defineProperty(window, 'rtx5Electron', {
+      configurable: true,
+      writable: true,
+      value: { isDesktop: true, platform: 'web-tcp' },
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: { isDesktop: true, platform: 'web-tcp' },
+    });
+    Object.defineProperty(window, 'electron', {
+      configurable: true,
+      writable: true,
+      value: { app: { quit: vi.fn() } },
+    });
+
+    render(<StatusBar wsRef={{ current: null }} />);
+    const download = screen.getByRole('link', { name: 'Download Desktop' });
+    expect(download).toHaveAttribute('href', 'https://rtx5.orrnn.com/');
+    expect(download).toHaveAttribute('target', '_blank');
+    expect(download).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('hides Download Desktop in the native clientcore desktop app', () => {
+    Object.defineProperty(window, 'rtx5Electron', {
+      configurable: true,
+      writable: true,
+      value: { isDesktop: true, platform: 'win32' },
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: { isDesktop: true, platform: 'win32' },
+    });
+    Object.defineProperty(window, 'electron', {
+      configurable: true,
+      writable: true,
+      value: { app: { quit: vi.fn() } },
+    });
+
+    const { container } = render(<StatusBar wsRef={{ current: null }} />);
+    expect(screen.queryByRole('link', { name: 'Download Desktop' })).toBeNull();
+    expect(container.querySelector('.rtx-status-bar__version-group')).toBeNull();
   });
 });

@@ -1,1 +1,0 @@
-import"./rolldown-runtime-DoHqwKmD.js";import{i as e,t}from"./react-vendor-DIDNX9px.js";import{t as n}from"./ClientTagChips-u95erBJU.js";e();var r=t(),i=({tags:e=[]})=>!Array.isArray(e)||e.length===0?null:(0,r.jsx)(n,{tags:e.slice(0,3),canEdit:!1});export{i as default};

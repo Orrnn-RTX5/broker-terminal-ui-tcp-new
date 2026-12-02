@@ -558,6 +558,7 @@ export function GlobalShortcuts({
       description: 'Scroll Chart Left',
       category: SHORTCUT_CATEGORIES.CHARTS,
       priority: 80,
+      allowRepeat: true,
       handler: () => {
         window.dispatchEvent(new CustomEvent('chart-scroll', { detail: { direction: 'left', targetContextId: getActiveChartSource()?.id } }));
       }
@@ -568,6 +569,7 @@ export function GlobalShortcuts({
       description: 'Scroll Chart Right',
       category: SHORTCUT_CATEGORIES.CHARTS,
       priority: 80,
+      allowRepeat: true,
       handler: () => {
         window.dispatchEvent(new CustomEvent('chart-scroll', { detail: { direction: 'right', targetContextId: getActiveChartSource()?.id } }));
       }

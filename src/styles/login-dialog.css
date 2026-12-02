@@ -293,8 +293,10 @@
   }
 
   .rtx-login-broker-logo {
-    width: 16px;
-    height: 16px;
+    inset-inline-start: 10px;
+    display: block;
+    width: 18px;
+    height: 18px;
     object-fit: contain;
     border-radius: 3px;
   }

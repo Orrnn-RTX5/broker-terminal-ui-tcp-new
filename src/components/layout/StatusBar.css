@@ -96,9 +96,30 @@ html:root .rtx-status-bar .rtx-status-bar__connection:hover {
     color: var(--text-primary);
 }
 
-html:root .rtx-status-bar :is(.rtx-status-bar__connection, .rtx-status-bar__action):focus-visible {
+html:root .rtx-status-bar :is(.rtx-status-bar__connection, .rtx-status-bar__action, .rtx-status-bar__download):focus-visible {
     outline: 1px solid var(--color-primary);
     outline-offset: 1px;
+}
+
+html:root .rtx-status-bar .rtx-status-bar__download {
+    height: 20px;
+    min-height: 20px;
+    flex-shrink: 0;
+    padding: 0 6px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    color: var(--rtx-status-muted);
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+html:root .rtx-status-bar .rtx-status-bar__download:hover {
+    background-color: var(--bg-quaternary);
+    color: var(--text-primary);
+}
+
+html:root .rtx-status-bar .rtx-status-bar__download-icon {
+    flex-shrink: 0;
 }
 
 html:root .rtx-status-bar .rtx-status-bar__connection[data-connection-state='connected'] {

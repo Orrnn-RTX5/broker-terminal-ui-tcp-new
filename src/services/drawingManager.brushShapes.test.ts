@@ -134,4 +134,31 @@ describe('Brush and shape axis intervals through the drawing manager', () => {
     expectRange(before.map((p, i) => i === index ? { x: p.x + 25, y: p.y + 40 } : p));
     expect(container.querySelector(`[data-geometry-role="shape-anchor-${index + 1}-price"]`)).toBeNull();
   });
+
+  it('uses stroke pointer-events on unfilled line/shape paths so empty interiors do not block chart panning', async () => {
+    const { manager, container } = await harness();
+
+    manager.startDrawing('shapes', '#2962ff', { subtype: 'arrow' });
+    manager.addPoint(150, 70);
+    manager.addPoint(290, 130);
+    expect(container.querySelector('[data-geometry-role="arrow"]')?.getAttribute('pointer-events')).toBe('stroke');
+
+    manager.startDrawing('shapes', '#2962ff', { subtype: 'curve' });
+    manager.addPoint(150, 70);
+    manager.addPoint(290, 130);
+    expect(container.querySelector('[data-geometry-role="curve"]')?.getAttribute('pointer-events')).toBe('stroke');
+
+    manager.startDrawing('shapes', '#2962ff', { subtype: 'rectangle' });
+    manager.addPoint(150, 70);
+    manager.addPoint(290, 130);
+    const rectDrawing = manager.getDrawings().find(d => d.subtype === 'rectangle')!;
+    expect(container.querySelector('[data-geometry-role="rectangle"]')?.getAttribute('pointer-events')).toBe('visiblePainted');
+
+    manager.updateDrawingProperties(rectDrawing.id, { fillColor: '' });
+    expect(container.querySelector('[data-geometry-role="rectangle"]')?.getAttribute('pointer-events')).toBe('stroke');
+
+    manager.startDrawing('shapes', '#00aa00', { subtype: 'arrow_mark_up' });
+    manager.addPoint(180, 90);
+    expect(container.querySelector('[data-geometry-role="arrow_mark_up"]')?.getAttribute('pointer-events')).toBe('all');
+  });
 });

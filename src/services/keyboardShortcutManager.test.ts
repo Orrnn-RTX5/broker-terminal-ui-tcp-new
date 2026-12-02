@@ -66,6 +66,20 @@ describe('focused control keyboard ownership', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it('allows held auto-repeat only for shortcuts opting into allowRepeat', () => {
+    const scrollLeft = register('ArrowLeft', { allowRepeat: true });
+    const singleShot = register('ArrowUp');
+
+    keyDown('ArrowLeft', { repeat: false });
+    keyDown('ArrowLeft', { repeat: true });
+    keyDown('ArrowLeft', { repeat: true });
+    expect(scrollLeft.handler).toHaveBeenCalledTimes(3);
+
+    keyDown('ArrowUp', { repeat: false });
+    keyDown('ArrowUp', { repeat: true });
+    expect(singleShot.handler).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['dialog', 'alertdialog', 'menu', 'menubar', 'listbox', 'tablist', 'tree', 'grid', 'slider'])('preserves navigation in %s controls', (role) => {
     const arrow = register('ArrowRight');
     const typeahead = register('c');

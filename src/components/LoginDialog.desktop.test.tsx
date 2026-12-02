@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { applyBrokerChrome } from '../services/brokerPresentation';
 import { LoginDialog } from './LoginDialog';
 
 const runtime = vi.hoisted(() => ({ login: vi.fn(), persist: vi.fn() }));
@@ -28,8 +29,8 @@ vi.mock('../config/backendTarget.js', async importOriginal => ({
 vi.mock('./WelcomeTerminal', () => ({ pickDiscoveryBroker: (rows: unknown[]) => rows[0] }));
 
 const brokers = [
-  { broker_id: 'achiever', broker_name: 'Achiever Financials', server_url: 'https://achiever.test' },
-  { broker_id: 'Nexa', broker_name: 'Nexa', server_url: 'https://nexa.test' },
+  { broker_id: 'achiever', broker_name: 'Achiever Financials', server_url: 'https://achiever.test', logo_url: 'https://achiever.test/api/v1/brokers/achiever/logo?v=ach1' },
+  { broker_id: 'Nexa', broker_name: 'Nexa', server_url: 'https://nexa.test', logo_url: 'https://nexa.test/api/v1/brokers/Nexa/logo?v=nex1' },
   { broker_id: 'disabled', broker_name: 'Disabled Broker', server_url: 'https://disabled.test', enabled: false },
 ];
 const fetchMock = vi.fn();
@@ -42,6 +43,7 @@ beforeEach(() => {
   runtime.login.mockRejectedValue(new Error('Test authentication rejected'));
 });
 afterEach(() => {
+  applyBrokerChrome({});
   delete (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__;
   vi.unstubAllGlobals();
 });
@@ -118,4 +120,46 @@ it('blocks credentials and login when the selected server is offline', async () 
   fireEvent.submit(screen.getByRole('button', { name: 'Log in' }).closest('form')!);
   expect(await screen.findByRole('alert')).toHaveTextContent('Select an available broker server and wait for the server check.');
   expect(runtime.login).not.toHaveBeenCalled();
+});
+
+it('shows the selected broker logo in the Broker Server control, syncs favicon, falls back on image error, and restores previous chrome on cancel', async () => {
+  document.querySelectorAll('link[rel~="icon"]').forEach(link => link.remove());
+  const icon = document.createElement('link');
+  icon.rel = 'icon';
+  icon.type = 'image/png';
+  icon.setAttribute('href', '/favicon.png');
+  document.head.appendChild(icon);
+  applyBrokerChrome({
+    brokerId: 'orrnn',
+    brokerName: 'Orrnn',
+    logoUrl: 'https://orrnn.test/api/v1/brokers/orrnn/logo?v=orig',
+  });
+
+  try {
+    const { rerender } = render(<LoginDialog isOpen onClose={vi.fn()} reason="trade" />);
+    const server = screen.getByRole('combobox', { name: 'Broker Server' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Log in' })).toBeEnabled());
+
+    const getBrokerLogo = () => server.parentElement?.querySelector<HTMLImageElement>('img.rtx-login-broker-logo');
+    expect(getBrokerLogo()).toHaveAttribute('src', 'https://achiever.test/api/v1/brokers/achiever/logo?v=ach1');
+    expect(icon).toHaveAttribute('href', 'https://achiever.test/api/v1/brokers/achiever/logo?v=ach1');
+
+    // Switching broker in the dropdown immediately updates the Broker Server logo and favicon.
+    fireEvent.change(server, { target: { value: 'Nexa' } });
+    await waitFor(() => expect(getBrokerLogo()).toHaveAttribute('src', 'https://nexa.test/api/v1/brokers/Nexa/logo?v=nex1'));
+    expect(icon).toHaveAttribute('href', 'https://nexa.test/api/v1/brokers/Nexa/logo?v=nex1');
+
+    // Exhausting all logo candidates falls back to the Server icon cleanly.
+    while (getBrokerLogo()) {
+      fireEvent.error(getBrokerLogo()!);
+    }
+    expect(server.parentElement?.querySelector('svg.rtx-login-field-icon')).not.toBeNull();
+
+    // Closing without logging in restores the active broker's favicon and chrome.
+    rerender(<LoginDialog isOpen={false} onClose={vi.fn()} reason="trade" />);
+    expect(icon).toHaveAttribute('href', 'https://orrnn.test/api/v1/brokers/orrnn/logo?v=orig');
+  } finally {
+    applyBrokerChrome({});
+    icon.remove();
+  }
 });

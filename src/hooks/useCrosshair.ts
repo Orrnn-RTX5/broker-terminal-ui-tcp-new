@@ -273,7 +273,32 @@ export function useCrosshair<TSeriesType extends SeriesType = SeriesType>({
       : new ResizeObserver(onChartSizeChanged);
     resizeObserver?.observe(container);
 
+    const pointerHost = container.closest<HTMLElement>('.rtx-chart-wrapper') ?? container;
+    const obscuringChromeSelector = [
+      '.rtx-chart-hud',
+      '.rtx-oct',
+      '.rtx-chart-text-input-popover',
+      '[data-rtx-chart-loading]',
+      '[role="menu"]',
+      '[role="dialog"]',
+      '[role="toolbar"]',
+      '[role="group"]',
+    ].join(', ');
+
     const onPointerMove = (event: PointerEvent) => {
+      if (
+        pointerHost !== container
+        && event.target instanceof Element
+        && !container.contains(event.target)
+        && !event.target.closest('.chart-drawing-overlay')
+        && Boolean(event.target.closest(obscuringChromeSelector))
+      ) {
+        if (cursorRef.current.visible) {
+          cursorRef.current = { ...cursorRef.current, visible: false };
+          scheduleRender();
+        }
+        return;
+      }
       cursorRef.current = {
         x: event.clientX - rect.left,
         y: event.clientY - rect.top,
@@ -286,8 +311,8 @@ export function useCrosshair<TSeriesType extends SeriesType = SeriesType>({
       scheduleRender();
     };
 
-    container.addEventListener('pointermove', onPointerMove, { passive: true });
-    container.addEventListener('pointerleave', onPointerLeave);
+    pointerHost.addEventListener('pointermove', onPointerMove, { passive: true });
+    pointerHost.addEventListener('pointerleave', onPointerLeave);
     scheduleRender();
 
     return () => {
@@ -298,8 +323,8 @@ export function useCrosshair<TSeriesType extends SeriesType = SeriesType>({
       rafIdRef.current = null;
       unsubscribeFromChart();
       resizeObserver?.disconnect();
-      container.removeEventListener('pointermove', onPointerMove);
-      container.removeEventListener('pointerleave', onPointerLeave);
+      pointerHost.removeEventListener('pointermove', onPointerMove);
+      pointerHost.removeEventListener('pointerleave', onPointerLeave);
       window.removeEventListener('resize', onViewportChanged);
       window.removeEventListener('scroll', onViewportChanged, true);
       cursorRef.current = { ...cursorRef.current, visible: false };

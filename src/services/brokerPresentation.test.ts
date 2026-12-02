@@ -168,19 +168,36 @@ describe('broker presentation', () => {
     }
   });
 
-  it('keeps the RTX5 browser tab favicon across all brokers in local and deployment', () => {
+  it('updates the browser tab favicon to match the active broker logo and restores the default fallback', () => {
     document.querySelectorAll('link[rel~="icon"]').forEach(link => link.remove());
     const icon = document.createElement('link');
     icon.rel = 'icon';
     icon.type = 'image/png';
     icon.setAttribute('href', '/favicon.png');
     document.head.appendChild(icon);
+
     applyBrokerChrome({ brokerId: 'broker-a', logoUrl: 'https://broker-a.example/logo.svg' });
-    expect(icon).toHaveAttribute('href', '/favicon.png');
-    expect(icon).toHaveAttribute('type', 'image/png');
+    expect(icon).toHaveAttribute('href', 'https://broker-a.example/logo.svg');
+    expect(icon).toHaveAttribute('type', 'image/svg+xml');
+
     applyBrokerChrome({ brokerId: 'broker-b', logoUrl: 'https://broker-b.example/logo.ico' });
+    expect(icon).toHaveAttribute('href', 'https://broker-b.example/logo.ico');
+    expect(icon).toHaveAttribute('type', 'image/x-icon');
+
+    // Extensionless dynamic broker logo routes omit `type` so the browser uses the server Content-Type header.
+    applyBrokerChrome({ brokerId: 'orrnn', logoUrl: 'https://tcp-terminal.orrnn.com/api/v1/brokers/orrnn/logo?v=abc123' });
+    expect(icon).toHaveAttribute('href', 'https://tcp-terminal.orrnn.com/api/v1/brokers/orrnn/logo?v=abc123');
+    expect(icon).not.toHaveAttribute('type');
+
+    // Placeholder and unsafe URLs restore the default fallback favicon instead of breaking tab branding.
+    applyBrokerChrome({ brokerId: 'placeholder', logoUrl: '/assets/logo.png' });
     expect(icon).toHaveAttribute('href', '/favicon.png');
     expect(icon).toHaveAttribute('type', 'image/png');
+
+    applyBrokerChrome({ brokerId: 'unsafe', logoUrl: 'javascript:alert(1)' });
+    expect(icon).toHaveAttribute('href', '/favicon.png');
+    expect(icon).toHaveAttribute('type', 'image/png');
+
     applyBrokerChrome({});
     expect(icon).toHaveAttribute('href', '/favicon.png');
     expect(icon).toHaveAttribute('type', 'image/png');

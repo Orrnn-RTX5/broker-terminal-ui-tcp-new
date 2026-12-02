@@ -41,6 +41,7 @@ vi.mock('../services/brokerSession', () => ({ persistBrokerSessionDiscovery: moc
 vi.mock('../services/brokerDirectory', () => ({ loadAppBrokerDirectory: mocks.loadDirectory }));
 vi.mock('../services/brokerPresentation', () => ({
   applyBrokerChrome: vi.fn(),
+  getBrokerChrome: vi.fn(() => ({ brokerId: '', brokerName: '', logoUrl: '', themeColor: '' })),
   loadBrokerPresentation: vi.fn().mockResolvedValue(null),
   mergeBrokerPresentation: (broker: unknown) => broker,
 }));

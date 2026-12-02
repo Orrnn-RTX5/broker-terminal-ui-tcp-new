@@ -35,23 +35,143 @@ const ABSOLUTE_ASSET_URL = /^(?:https?:|data:|blob:)/i;
 /** Neutral login/desktop title. No vendor string; prefer getLoginTitle(). */
 export const DEFAULT_LOGIN_TITLE = NEUTRAL_TERMINAL_TITLE;
 const originalFavicons = new WeakMap<HTMLLinkElement, { href: string; type: string | null }>();
+let faviconUpdateSeq = 0;
 
-const updateBrokerFavicon = (): void => {
-  let favicon = document.querySelector<HTMLLinkElement>('link[rel~="icon"]');
-  if (!favicon) {
-    favicon = document.createElement('link');
+export const isPlaceholderBrokerLogoUrl = (value: unknown): boolean =>
+  /(?:^|\/)(?:assets\/logo\.png|brand\/terminal-icon\.png|brand\/rtx5-app-icon\.png)(?:[?#].*)?$/i.test(String(value || '').trim());
+
+const upgradeSameOriginHttps = (value: string): string => {
+  const trimmed = String(value || '').trim();
+  if (!trimmed || typeof window === 'undefined' || window.location?.protocol !== 'https:') {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' && parsed.host === window.location.host) {
+      parsed.protocol = 'https:';
+      return parsed.toString();
+    }
+  } catch {
+    // Keep non-URL values unchanged.
+  }
+  return trimmed;
+};
+
+const inferFaviconMimeType = (href: string): string | null => {
+  const trimmed = String(href || '').trim();
+  if (!trimmed) return null;
+  const dataMime = /^data:(image\/[a-z0-9.+-]+)[;,]/i.exec(trimmed);
+  if (dataMime) return dataMime[1].toLowerCase();
+  let pathname: string;
+  try {
+    const base = typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://broker.local';
+    pathname = new URL(trimmed, base).pathname;
+  } catch {
+    pathname = trimmed.split(/[?#]/, 1)[0];
+  }
+  const ext = /\.([a-z0-9]+)$/i.exec(pathname)?.[1]?.toLowerCase();
+  switch (ext) {
+    case 'svg': return 'image/svg+xml';
+    case 'ico': return 'image/x-icon';
+    case 'png': return 'image/png';
+    case 'webp': return 'image/webp';
+    case 'jpg':
+    case 'jpeg': return 'image/jpeg';
+    case 'gif': return 'image/gif';
+    case 'avif': return 'image/avif';
+    default: return null;
+  }
+};
+
+const normalizeFaviconLogoUrl = (rawLogoUrl: string): string => {
+  const trimmed = String(rawLogoUrl || '').trim();
+  if (!trimmed || isPlaceholderBrokerLogoUrl(trimmed)) return '';
+  if (/^data:image\//i.test(trimmed) || /^blob:/i.test(trimmed)) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    return toLocalDevProxyUrl(upgradeSameOriginHttps(trimmed));
+  }
+  if (trimmed.startsWith('//')) {
+    const proto = typeof window !== 'undefined' && window.location?.protocol === 'http:' ? 'http:' : 'https:';
+    return toLocalDevProxyUrl(`${proto}${trimmed}`);
+  }
+  if (trimmed.startsWith('/') || trimmed.startsWith('./')) {
+    return trimmed;
+  }
+  return '';
+};
+
+const restoreOriginalFaviconLinks = (links: HTMLLinkElement[]): void => {
+  for (const favicon of links) {
+    const original = originalFavicons.get(favicon);
+    if (!original) continue;
+    if (favicon.getAttribute('href') !== original.href) favicon.setAttribute('href', original.href);
+    if (original.type === null) favicon.removeAttribute('type');
+    else favicon.setAttribute('type', original.type);
+  }
+};
+
+const updateBrokerFavicon = (logoUrl: string): void => {
+  if (typeof document === 'undefined' || !document.head) return;
+  let links = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]'));
+  if (links.length === 0) {
+    const favicon = document.createElement('link');
     favicon.rel = 'icon';
     favicon.setAttribute('href', './favicon.png');
     favicon.type = 'image/png';
     document.head.appendChild(favicon);
+    links = [favicon];
   }
-  if (!originalFavicons.has(favicon)) {
-    originalFavicons.set(favicon, { href: favicon.getAttribute('href') || './favicon.png', type: favicon.getAttribute('type') });
+  for (const favicon of links) {
+    if (!originalFavicons.has(favicon)) {
+      originalFavicons.set(favicon, {
+        href: favicon.getAttribute('href') || './favicon.png',
+        type: favicon.getAttribute('type'),
+      });
+    }
   }
-  const original = originalFavicons.get(favicon)!;
-  if (favicon.getAttribute('href') !== original.href) favicon.setAttribute('href', original.href);
-  if (original.type === null) favicon.removeAttribute('type');
-  else favicon.setAttribute('type', original.type);
+
+  const nextHref = normalizeFaviconLogoUrl(logoUrl);
+  if (!nextHref) {
+    faviconUpdateSeq += 1;
+    restoreOriginalFaviconLinks(links);
+    return;
+  }
+
+  const nextType = inferFaviconMimeType(nextHref);
+  let changed = false;
+  for (const favicon of links) {
+    if (favicon.getAttribute('href') !== nextHref) {
+      favicon.setAttribute('href', nextHref);
+      changed = true;
+    }
+    const currentType = favicon.getAttribute('type');
+    if (nextType === null) {
+      if (currentType !== null) {
+        favicon.removeAttribute('type');
+        changed = true;
+      }
+    } else if (currentType !== nextType) {
+      favicon.setAttribute('type', nextType);
+      changed = true;
+    }
+  }
+
+  if (!changed) return;
+  const updateSeq = ++faviconUpdateSeq;
+  if (
+    import.meta.env?.MODE !== 'test'
+    && typeof Image !== 'undefined'
+    && !/^data:image\//i.test(nextHref)
+  ) {
+    const probe = new Image();
+    probe.onerror = () => {
+      if (faviconUpdateSeq !== updateSeq) return;
+      restoreOriginalFaviconLinks(links);
+    };
+    probe.src = nextHref;
+  }
 };
 
 let currentChrome: BrokerChromeState = {
@@ -99,26 +219,6 @@ export const buildBrokerPresentationUrl = (
   } catch {
     return '';
   }
-};
-
-export const isPlaceholderBrokerLogoUrl = (value: unknown): boolean =>
-  /(?:^|\/)(?:assets\/logo\.png|brand\/terminal-icon\.png|brand\/rtx5-app-icon\.png)(?:[?#].*)?$/i.test(String(value || '').trim());
-
-const upgradeSameOriginHttps = (value: string): string => {
-  const trimmed = String(value || '').trim();
-  if (!trimmed || typeof window === 'undefined' || window.location?.protocol !== 'https:') {
-    return trimmed;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' && parsed.host === window.location.host) {
-      parsed.protocol = 'https:';
-      return parsed.toString();
-    }
-  } catch {
-    // Keep non-URL values unchanged.
-  }
-  return trimmed;
 };
 
 const appendPresentationLogoVersion = (url: string, versionHint: unknown): string => {
@@ -252,7 +352,7 @@ export const applyBrokerChrome = (
   };
 
   if (typeof document === 'undefined') return currentChrome;
-  updateBrokerFavicon();
+  updateBrokerFavicon(currentChrome.logoUrl);
 
   const root = document.documentElement;
   if (currentChrome.brokerId) root.setAttribute('data-broker-id', currentChrome.brokerId);

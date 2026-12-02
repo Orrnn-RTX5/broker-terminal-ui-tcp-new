@@ -420,4 +420,76 @@ describe('useCrosshair dirty rendering', () => {
 
     expect(view.getByTestId('time-label').textContent).toBe('26 Nov 2026 10:44');
   });
+
+  it('tracks pointer movement over sibling drawing and trade overlays inside .rtx-chart-wrapper while hiding over HUD chrome', () => {
+    const fixture = createChart();
+    const chartRef = { current: fixture.chart as unknown as IChartApi };
+    const seriesRef = {
+      current: { coordinateToPrice: vi.fn((y: number) => 100 + y / 100) } as unknown as TestSeries,
+    };
+
+    function WrappedHarness() {
+      const containerRef = useRef<HTMLDivElement>(null);
+      const { vertLineRef, horizLineRef, centerRef, timeLabelRef, priceLabelRef } = useCrosshair({
+        chartRef,
+        seriesRef,
+        containerRef,
+        enabled: true,
+        digits: 2,
+        timeframe: 'M1',
+      });
+      return (
+        <div className="rtx-chart-wrapper" data-testid="wrapper">
+          <div className="rtx-chart-hud">
+            <button type="button" data-testid="hud-btn">DOM</button>
+          </div>
+          <div className="rtx-oct" data-testid="oct-panel">Buy</div>
+          <div ref={containerRef} data-testid="container" />
+          <div className="chart-drawing-overlay" data-testid="drawing-overlay">
+            <svg><path data-testid="drawing-path" /></svg>
+            <div className="rtx-trade-marker-hover-target" data-testid="trade-marker" />
+          </div>
+          <div ref={vertLineRef} data-testid="vertical" />
+          <div ref={horizLineRef} data-testid="horizontal" />
+          <div ref={centerRef} data-testid="center" />
+          <div ref={timeLabelRef} data-testid="time-label" />
+          <div ref={priceLabelRef} data-testid="price-label" />
+        </div>
+      );
+    }
+
+    const view = render(<WrappedHarness />);
+    flushFrames();
+
+    fireEvent.pointerMove(view.getByTestId('drawing-path'), { clientX: 60, clientY: 80 });
+    flushFrames();
+    expect(view.getByTestId('vertical').style.opacity).toBe('1');
+    expect(view.getByTestId('vertical').style.transform).toBe('translate3d(50px, 0px, 0px)');
+    expect(view.getByTestId('horizontal').style.transform).toBe('translate3d(0px, 60px, 0px)');
+
+    fireEvent.pointerMove(view.getByTestId('trade-marker'), { clientX: 90, clientY: 110 });
+    flushFrames();
+    expect(view.getByTestId('vertical').style.opacity).toBe('1');
+    expect(view.getByTestId('vertical').style.transform).toBe('translate3d(80px, 0px, 0px)');
+
+    fireEvent.pointerMove(view.getByTestId('oct-panel'), { clientX: 95, clientY: 115 });
+    flushFrames();
+    expect(view.getByTestId('vertical').style.opacity).toBe('0');
+
+    fireEvent.pointerMove(view.getByTestId('container'), { clientX: 70, clientY: 90 });
+    flushFrames();
+    expect(view.getByTestId('vertical').style.opacity).toBe('1');
+
+    fireEvent.pointerMove(view.getByTestId('hud-btn'), { clientX: 20, clientY: 25 });
+    flushFrames();
+    expect(view.getByTestId('vertical').style.opacity).toBe('0');
+
+    fireEvent.pointerMove(view.getByTestId('container'), { clientX: 75, clientY: 95 });
+    flushFrames();
+    expect(view.getByTestId('vertical').style.opacity).toBe('1');
+
+    fireEvent.pointerLeave(view.getByTestId('wrapper'));
+    flushFrames();
+    expect(view.getByTestId('vertical').style.opacity).toBe('0');
+  });
 });

@@ -1,1 +1,0 @@
-import{r as t}from"./index-C_0KGMLO.js";const r=()=>{let e=null;return{next(){return e?.abort(),e=new AbortController,e.signal},cancel(){e?.abort(),e=null}}},o=()=>{const[e]=t.useState(r);return t.useEffect(()=>()=>e.cancel(),[e]),e};export{o as u};

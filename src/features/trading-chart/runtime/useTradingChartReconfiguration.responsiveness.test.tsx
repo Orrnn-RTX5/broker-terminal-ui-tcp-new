@@ -3,9 +3,14 @@ import { cleanup, renderHook } from '@testing-library/react';
 import { StrictMode, useEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useTradingChartReconfiguration } from './useTradingChartReconfiguration';
+import { TRADING_VIEW_HANDLE_SCALE, TRADING_VIEW_HANDLE_SCROLL } from './chartInteractionOptions';
+import { drawingManager } from '../../../services/drawingManager';
 
 vi.mock('../../../services/drawingManager', () => ({ drawingManager: {
-  setChart: vi.fn(), setScrollLockCallbacks: vi.fn(() => () => {}),
+  setChart: vi.fn(),
+  setScrollLockCallbacks: vi.fn(() => () => {}),
+  ownsActiveDrawing: vi.fn(() => false),
+  cancelDrawing: vi.fn(),
 } }));
 
 afterEach(cleanup);
@@ -87,5 +92,36 @@ describe('chart command prop catch-up', () => {
     renderHook(() => useTradingChartReconfiguration(runtime));
     expect(runtime.applyChartTypeInPlace).toHaveBeenCalledExactlyOnceWith('area');
     expect(runtime.updateChartData).not.toHaveBeenCalled();
+  });
+
+  it('cancels an armed drawing tool and restores chart scrolling when timeframe changes', () => {
+    const { runtime, chart, series } = mountedOptions();
+    const applyOptions = vi.fn();
+    Object.assign(chart, { applyOptions });
+    const wrapper = document.createElement('div');
+    wrapper.className = 'rtx-chart-wrapper';
+    wrapper.dataset.trendDrawingActive = 'true';
+    const container = document.createElement('div');
+    container.style.touchAction = 'none';
+    wrapper.appendChild(container);
+    runtime.containerRef = { current: container };
+    runtime.chartRef.current = chart as never;
+    runtime.seriesRef.current = series as never;
+    runtime.timeframe = 'M5';
+    runtime.activeToolRef = { current: 'trendline' };
+    runtime.drawingCommandTargetRef = { current: 'chart-a' };
+    runtime.setTextInputOverlay = vi.fn();
+
+    renderHook(() => useTradingChartReconfiguration(runtime));
+
+    expect(drawingManager.cancelDrawing).toHaveBeenCalledWith('chart-a');
+    expect(runtime.activeToolRef.current).toBeNull();
+    expect(runtime.drawingCommandTargetRef.current).toBeNull();
+    expect(wrapper.dataset.trendDrawingActive).toBeUndefined();
+    expect(container.style.touchAction).toBe('');
+    expect(applyOptions).toHaveBeenCalledWith({
+      handleScroll: TRADING_VIEW_HANDLE_SCROLL,
+      handleScale: TRADING_VIEW_HANDLE_SCALE,
+    });
   });
 });

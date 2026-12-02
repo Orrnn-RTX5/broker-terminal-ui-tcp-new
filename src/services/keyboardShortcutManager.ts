@@ -31,6 +31,7 @@ export interface ShortcutDefinition {
   enabled?: boolean;
   priority?: number; // Higher priority shortcuts take precedence
   allowInInput?: boolean; // Allow shortcut even when input is focused
+  allowRepeat?: boolean; // Allow held key auto-repeat (e.g. continuous chart arrow scrolling)
 }
 
 export interface ShortcutHint {
@@ -54,7 +55,7 @@ export const getShortcutEventTarget = (event: KeyboardEvent): Element | null => 
 
 const ALT_CODE_FALLBACK_PATTERN = /^(?:Key[A-Z]|Digit[0-9]|Equal|Minus|BracketLeft|BracketRight|Semicolon|Quote|Backslash|Comma|Period|Slash)$/;
 
-export const shouldIgnoreShortcutEvent = (event: KeyboardEvent): boolean => {
+const shouldIgnoreShortcutBase = (event: KeyboardEvent): boolean => {
   // On macOS, Option+U and Option+E (and similar accented Option combos)
   // report `event.key === 'Dead'` with a standard physical `event.code`.
   // Allow them through when Alt/Option is held without AltGraph so
@@ -67,12 +68,16 @@ export const shouldIgnoreShortcutEvent = (event: KeyboardEvent): boolean => {
     && ALT_CODE_FALLBACK_PATTERN.test(event.code || '');
 
   return (
-    !event.key || event.defaultPrevented || event.repeat || event.isComposing
+    !event.key || event.defaultPrevented || event.isComposing
     || event.keyCode === 229 || event.key === 'Process'
     || (event.key === 'Dead' && !hasMacAltDeadKeyFallback)
     || event.getModifierState('AltGraph')
   );
 };
+
+export const shouldIgnoreShortcutEvent = (event: KeyboardEvent): boolean => (
+  event.repeat || shouldIgnoreShortcutBase(event)
+);
 
 export const isShortcutInput = (event: KeyboardEvent): boolean => {
   const target = getShortcutEventTarget(event);
@@ -175,7 +180,7 @@ class KeyboardShortcutManager {
     this.initializationCount += 1;
     if (!this.removeKeyboardListener) {
       const handleKeyDown = (event: KeyboardEvent) => {
-        if (!this.isEnabled || shouldIgnoreShortcutEvent(event)) return;
+        if (!this.isEnabled || shouldIgnoreShortcutBase(event)) return;
         // A print preview owns Ctrl+P, zoom and close while it has focus.
         if (isShortcutLocalScope(event)) return;
         const target = getShortcutEventTarget(event);
@@ -189,6 +194,7 @@ class KeyboardShortcutManager {
         if (inControls && (navigationKey || typeaheadKey)) return;
 
         const shortcut = this.resolveShortcutForEvent(event);
+        if (event.repeat && !shortcut?.allowRepeat) return;
         if (isShortcutInput(event) && !shortcut?.allowInInput && event.key !== 'Escape' && !isFunctionKey(event.key)) return;
 
         if (shortcut && shortcut.enabled !== false) {

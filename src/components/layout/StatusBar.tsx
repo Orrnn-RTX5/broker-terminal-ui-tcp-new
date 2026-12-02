@@ -1,3 +1,4 @@
+import { Download } from 'lucide-react';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { ConnectionStatus } from '../ConnectionStatus';
 import { BrokerLogoImage } from '../BrokerLogoImage';
@@ -5,6 +6,7 @@ import { toPublicAssetPath } from '../welcomeHeroAssets';
 import { useActiveBrokerBrand } from '../../hooks/useActiveBrokerBrand';
 import { useDesktopUpdater } from '../../hooks/useDesktopUpdater';
 import { useTerminalBarsStore } from '../../store/useTerminalBarsStore';
+import { isWebTcpTerminal } from '../../startup/webTerminalSso';
 import {
     formatTerminalTitle,
     getWebTerminalTitle,
@@ -12,6 +14,29 @@ import {
 } from '../../hooks/useTerminalTitle';
 import type { NormalizedMarketStatus } from '../../utils/marketStatus';
 import './StatusBar.css';
+
+const DESKTOP_DOWNLOAD_URL = 'https://rtx5.orrnn.com/';
+
+function isWebTerminalRuntime(): boolean {
+    if (typeof window === 'undefined') return false;
+    if (isWebTcpTerminal()) return true;
+    const runtimeWindow = window as Window & {
+        rtx5Electron?: { platform?: unknown };
+        electronAPI?: { platform?: unknown };
+    };
+    const electronApiPlatform = runtimeWindow.electronAPI?.platform;
+    if (typeof electronApiPlatform === 'string' && electronApiPlatform.trim().toLowerCase() === 'web-tcp') {
+        return true;
+    }
+    const isNativeDesktop = Boolean(
+        runtimeWindow.rtx5Electron
+        || runtimeWindow.electronAPI
+        || runtimeWindow.electron
+        || window.location?.protocol === 'file:'
+        || (typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron'))
+    );
+    return !isNativeDesktop;
+}
 
 interface StatusBarProps {
     wsRef?: React.RefObject<WebSocket | null>;
@@ -40,6 +65,8 @@ export function StatusBar({ wsRef, reconnectCallback, symbol, timeframe, marketS
 
     const hasUpdater = Boolean(window.electron?.updater?.isSupported);
     const { updatePhase, updateLabel, updateButtonDisabled, handleUpdateClick } = useDesktopUpdater();
+    const showUpdateButton = Boolean(hasUpdater && updateLabel);
+    const showDownloadDesktop = isWebTerminalRuntime();
 
     return (
         // Keep ConnectionStatus mounted: it also handles login requests outside the bar.
@@ -81,23 +108,35 @@ export function StatusBar({ wsRef, reconnectCallback, symbol, timeframe, marketS
                 {wsRef && (
                     <ConnectionStatus wsRef={wsRef} reconnectCallback={reconnectCallback} />
                 )}
-                {/* Version & Update Status */}
-                <div className="rtx-status-bar__version-group flex items-center gap-2 border-l pl-3">
-                    {hasUpdater && updateLabel && (
-                        <button
-                            type="button"
-                            onClick={handleUpdateClick}
-                            disabled={updateButtonDisabled}
-                            className="rtx-status-bar__action h-[18px] rounded border px-1.5 text-[12px] font-normal leading-none transition-colors disabled:cursor-default disabled:opacity-70"
-                            data-update-phase={updatePhase}
-                            title={tr("Check for desktop app updates")}
-                        >
-                            {tr(updateLabel)}
-                        </button>
-                    )}
-                    {/* The RTX5 version badge docks here (UI + backend build), so it never covers status bar text. */}
-                    <span data-rtx5-version-slot className="rtx-status-bar__metric rtx-status-bar__version whitespace-nowrap font-normal" />
-                </div>
+                {/* Update Status (Desktop) / Download Desktop (Web only) */}
+                {(showUpdateButton || showDownloadDesktop) && (
+                    <div className="rtx-status-bar__version-group flex items-center gap-2 border-l pl-3">
+                        {showUpdateButton && (
+                            <button
+                                type="button"
+                                onClick={handleUpdateClick}
+                                disabled={updateButtonDisabled}
+                                className="rtx-status-bar__action h-[18px] rounded border px-1.5 text-[12px] font-normal leading-none transition-colors disabled:cursor-default disabled:opacity-70"
+                                data-update-phase={updatePhase}
+                                title={tr("Check for desktop app updates")}
+                            >
+                                {tr(updateLabel)}
+                            </button>
+                        )}
+                        {showDownloadDesktop && (
+                            <a
+                                href={DESKTOP_DOWNLOAD_URL}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="rtx-status-bar__download flex items-center gap-1.5 rounded transition-colors"
+                                title={tr("Download Desktop")}
+                            >
+                                <Download size={12} className="rtx-status-bar__download-icon" aria-hidden="true" />
+                                <span className="rtx-status-bar__metric font-normal text-[13px] leading-[19.5px]">{tr("Download Desktop")}</span>
+                            </a>
+                        )}
+                    </div>
+                )}
             </div>
         </div>
     );

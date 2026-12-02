@@ -1744,7 +1744,7 @@ export const TradingChart = React.memo(function TradingChart({
 
   const scheduleDrawingRenderAfterChartData = useCallback((activeSymbol: string, activeTf: Timeframe) => {
     if (typeof window === 'undefined') {
-      drawingManager.renderContext(overlayRef.current);
+      drawingManager.renderContext(overlayRef.current, { skipIfUnchanged: true });
       return;
     }
 
@@ -1766,7 +1766,7 @@ export const TradingChart = React.memo(function TradingChart({
           drawingRuntimeContextRef.current.accountScope,
           getDrawingSeriesData,
         );
-        drawingManager.renderContext(overlayRef.current);
+        drawingManager.renderContext(overlayRef.current, { skipIfUnchanged: true });
       });
     });
   }, [cancelScheduledDrawingRender]);

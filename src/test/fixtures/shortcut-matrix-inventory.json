@@ -274,6 +274,7 @@
     "description": "Scroll Chart Left",
     "category": "Charts",
     "priority": 80,
+    "allowRepeat": true,
     "enabled": true,
     "verification": "Mounted key to scoped event; consumer tested separately"
   },
@@ -283,6 +284,7 @@
     "description": "Scroll Chart Right",
     "category": "Charts",
     "priority": 80,
+    "allowRepeat": true,
     "enabled": true,
     "verification": "Mounted key to scoped event; consumer tested separately"
   },

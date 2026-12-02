@@ -152,4 +152,19 @@ describe('BrokerLogoImage', () => {
       Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
     }
   });
+
+  it('appends logo_version to explicit and directory logo candidates when present', () => {
+    expect(buildBrokerLogoCandidates(
+      {
+        broker_id: 'orrnn',
+        server_url: 'https://tcp-terminal.orrnn.com',
+        logo_url: '/api/v1/brokers/orrnn/logo',
+        logo_version: 'ver999',
+      },
+      'https://tcp-terminal.orrnn.com',
+      '',
+    )).toEqual([
+      'https://tcp-terminal.orrnn.com/api/v1/brokers/orrnn/logo?v=ver999',
+    ]);
+  });
 });

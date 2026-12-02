@@ -20,7 +20,7 @@
  * - Dragging updates individual points and re-renders
  */
 
-import { type IChartApi, type ISeriesApi, type SeriesType } from 'lightweight-charts';
+import { type IChartApi, type ISeriesApi, type SeriesType, type Time } from 'lightweight-charts';
 import {
   buildDrawingContextKey,
   type DrawingContextIdentity,
@@ -155,6 +155,8 @@ export class DrawingManager {
   private hiddenDrawingContexts: Set<string> = new Set();
 
   private readonly chartContexts = new DrawingContextRegistry();
+  private readonly lastRenderSignatureByContainer = new WeakMap<HTMLElement, string>();
+  private renderEpoch = 0;
   private activeContainer: HTMLElement | null = null;
 
   private chart: IChartApi | null = null;
@@ -471,6 +473,8 @@ export class DrawingManager {
   private draggingId: string | null = null;
   private draggingOwner: DrawingContextIdentity | null = null;
   private draggingNodeIndex: number | null = null; // null = whole drawing
+  private draggingPointerId: number | null = null;
+  private draggingCaptureTarget: Element | null = null;
   private dragStartX = 0;
   private dragStartY = 0;
   private dragInitialPoints: DrawingPoint[] = [];
@@ -544,6 +548,7 @@ export class DrawingManager {
         context.svgOverlay.remove();
       }
       this.chartContexts.delete(overlayContainer);
+      this.lastRenderSignatureByContainer.delete(overlayContainer);
       if (context) {
         this.scrollLockCallbacksByContext.delete(context.contextId);
         if (this.activeDrawingOwner?.contextId === context.contextId) {
@@ -1638,10 +1643,20 @@ export class DrawingManager {
   }
 
   /** Re-render one chart panel after its own viewport changes. */
-  renderContext(overlayContainer?: HTMLElement | null): void {
+  renderContext(
+    overlayContainer?: HTMLElement | null,
+    options?: { skipIfUnchanged?: boolean },
+  ): void {
     if (!overlayContainer || !this.hasRenderableContent(overlayContainer)) return;
     const context = this.chartContexts.get(overlayContainer);
     if (!context) return;
+    if (
+      options?.skipIfUnchanged
+      && this.draggingId !== null
+      && this.draggingOwner?.contextId === context.contextId
+    ) {
+      return;
+    }
 
     const origChart = this.chart;
     const origSeries = this.series;
@@ -1651,6 +1666,18 @@ export class DrawingManager {
     const origAccountScope = this.currentAccountScope;
 
     try {
+      if (options?.skipIfUnchanged && context.svgOverlay?.parentElement === overlayContainer) {
+        this.chart = context.chart;
+        this.series = context.series;
+        this.currentContextId = context.contextId;
+        this.currentSymbol = context.symbol;
+        this.currentTimeframe = context.timeframe;
+        this.currentAccountScope = context.accountScope;
+        const signature = this.computeContextRenderSignature(overlayContainer, context);
+        if (signature !== null && this.lastRenderSignatureByContainer.get(overlayContainer) === signature) {
+          return;
+        }
+      }
       this.renderContextContents(overlayContainer, context);
     } finally {
       this.chart = origChart;
@@ -1660,6 +1687,106 @@ export class DrawingManager {
       this.currentTimeframe = origTimeframe;
       this.currentAccountScope = origAccountScope;
     }
+  }
+
+  private computeContextRenderSignature(container: HTMLElement, context: ChartContext): string | null {
+    if (this.contextOwnsActiveDrawing(context)) return null;
+    if (!context.chart || !context.series) return null;
+    if (this.hiddenDrawingContexts.has(context.contextId)) {
+      return `hidden:${this.renderEpoch}`;
+    }
+
+    const width = container.clientWidth || 2000;
+    const height = container.clientHeight || 1200;
+    const priceScaleWidth = typeof context.chart.priceScale === 'function'
+      ? (context.chart.priceScale('right')?.width?.() ?? 0)
+      : 0;
+    const timeScaleHeight = typeof context.chart.timeScale === 'function'
+      ? (context.chart.timeScale()?.height?.() ?? 0)
+      : 0;
+    const root = typeof document !== 'undefined' ? document.documentElement : null;
+    const themeKey = root ? `${root.className}|${root.style.cssText}` : '';
+    const symbolDrawings = this.documents.peek(
+      buildDrawingContextKey(this.identityForContext(context)),
+    ) || [];
+
+    const quantize = (value: number | null | undefined): string => (
+      value === null || value === undefined || !Number.isFinite(value)
+        ? 'n'
+        : String(Math.round(value * 100))
+    );
+
+    const parts: string[] = [
+      String(this.renderEpoch),
+      `${width}x${height}:${quantize(priceScaleWidth)}x${quantize(timeScaleHeight)}`,
+      themeKey,
+    ];
+    let needsLiveCandleData = false;
+
+    for (const drawing of symbolDrawings) {
+      parts.push(`${drawing.id}:${drawing.type}:${drawing.subtype ?? ''}:${drawing.selected ? 1 : 0}:${drawing.locked ? 1 : 0}`);
+      if (
+        drawing.subtype === 'regression_trend'
+        || drawing.subtype === 'anchored_vwap'
+        || drawing.subtype === 'long_position'
+        || drawing.subtype === 'short_position'
+        || drawing.subtype === 'fixed_range_volume_profile'
+        || drawing.subtype === 'anchored_volume_profile'
+        || drawing.subtype === 'position_forecast'
+        || drawing.subtype === 'date_range'
+        || drawing.subtype === 'date_and_price_range'
+        || (drawing.subtype === 'bars_pattern' && drawing.seriesSnapshot === undefined)
+      ) {
+        needsLiveCandleData = true;
+      }
+
+      const points = drawing.points;
+      const sampleIndices = drawing.type === 'freehand' && points.length > 3
+        ? [0, Math.floor(points.length / 2), points.length - 1]
+        : points.map((_, index) => index);
+
+      for (const index of sampleIndices) {
+        const pt = points[index];
+        if (!pt) continue;
+        if (drawing.type === 'freehand') {
+          const projected = projectFreehandPoint(context.chart, context.series, pt);
+          parts.push(projected ? `${quantize(projected.x)},${quantize(projected.y)}` : 'null');
+        } else if (pt.pixelXOffset !== undefined) {
+          const barX = context.chart.timeScale().timeToCoordinate(pt.time as Time);
+          const py = context.series.priceToCoordinate(pt.price);
+          parts.push(`${quantize(barX === null ? null : Number(barX) + pt.pixelXOffset)},${quantize(py)}`);
+        } else {
+          const projected = this.px(pt);
+          if (projected) {
+            parts.push(`${quantize(projected.x)},${quantize(projected.y)}`);
+          } else {
+            const py = context.series.priceToCoordinate(pt.price);
+            parts.push(`n,${quantize(py)}`);
+          }
+        }
+      }
+
+      if (drawing.type === 'channel' && drawing.points[0] && drawing.channelOffset !== undefined) {
+        parts.push(`co:${quantize(context.series.priceToCoordinate(drawing.points[0].price + drawing.channelOffset))}`);
+      }
+      if (drawing.type === 'measure' && (drawing.subtype === 'long_position' || drawing.subtype === 'short_position')) {
+        parts.push(
+          `tp:${quantize(drawing.positionTargetPrice !== undefined ? context.series.priceToCoordinate(drawing.positionTargetPrice) : null)}`,
+          `sl:${quantize(drawing.positionStopPrice !== undefined ? context.series.priceToCoordinate(drawing.positionStopPrice) : null)}`,
+          `ex:${quantize(this.positionEndX(drawing))}`,
+        );
+      }
+    }
+
+    if (needsLiveCandleData) {
+      const data = this.getSeriesDataForActiveContext();
+      const latest = data.at(-1);
+      parts.push(
+        `bars:${data.length}:${latest ? `${latest.time},${latest.open},${latest.high},${latest.low},${latest.close},${latest.volume ?? 0}` : 'empty'}`,
+      );
+    }
+
+    return parts.join('|');
   }
 
   private renderContextContents(container: HTMLElement, context: ChartContext): void {
@@ -1917,6 +2044,12 @@ export class DrawingManager {
         element.style.pointerEvents = 'none';
       });
     }
+    const renderedSignature = this.computeContextRenderSignature(container, context);
+    if (renderedSignature !== null) {
+      this.lastRenderSignatureByContainer.set(container, renderedSignature);
+    } else {
+      this.lastRenderSignatureByContainer.delete(container);
+    }
     this.renderSeriesDataCache = null;
   }
 
@@ -1977,6 +2110,7 @@ export class DrawingManager {
   }
 
   renderAll(): void {
+    this.renderEpoch += 1;
     const origChart = this.chart;
     const origSeries = this.series;
     const origContextId = this.currentContextId;
@@ -2067,10 +2201,18 @@ export class DrawingManager {
       }
     }
 
+    if (this.draggingScrollLockCallbacks) {
+      this.releaseDragPointerCapture();
+      const previousScrollLock = this.draggingScrollLockCallbacks;
+      this.resetDragState();
+      previousScrollLock.unlock();
+    }
+
     this.selectDrawing(id);
     this.draggingId = id;
     this.draggingOwner = context ? this.identityForContext(context) : this.currentContextIdentity;
     this.draggingNodeIndex = nodeIndex;
+    this.draggingPointerId = typeof e.pointerId === 'number' ? e.pointerId : null;
     this.dragStartX = e.clientX;
     this.dragStartY = e.clientY;
     this.dragInitialPoints = JSON.parse(JSON.stringify(drawing.points));
@@ -2080,8 +2222,28 @@ export class DrawingManager {
       : null;
 
     this.draggingScrollLockCallbacks?.lock();
-    try { (e.target as Element).setPointerCapture(e.pointerId); } catch {
-      // Pointer capture is optional for synthetic and detached event targets.
+    // Capture on the stable SVG root rather than e.target, which selectDrawing()
+    // just replaced when re-rendering selection handles.
+    const captureTarget = this.svgOverlay ?? (e.target instanceof Element ? e.target : null);
+    this.draggingCaptureTarget = captureTarget;
+    if (captureTarget && this.draggingPointerId !== null) {
+      try { captureTarget.setPointerCapture(this.draggingPointerId); } catch {
+        // Pointer capture is optional for synthetic and detached event targets.
+      }
+    }
+  }
+
+  private releaseDragPointerCapture(): void {
+    const captureTarget = this.draggingCaptureTarget;
+    const pointerId = this.draggingPointerId;
+    this.draggingCaptureTarget = null;
+    if (!captureTarget || pointerId === null) return;
+    try {
+      if (typeof captureTarget.hasPointerCapture !== 'function' || captureTarget.hasPointerCapture(pointerId)) {
+        captureTarget.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // Capture may already have ended or be synthetic.
     }
   }
 
@@ -2089,12 +2251,27 @@ export class DrawingManager {
     this.draggingId = null;
     this.draggingOwner = null;
     this.draggingNodeIndex = null;
+    this.draggingPointerId = null;
+    this.draggingCaptureTarget = null;
     this.dragInitialPoints = [];
     this.dragInitialDrawingCopy = null;
     this.draggingScrollLockCallbacks = null;
   }
 
   private onGlobalPointerMove = (event: PointerEvent): void => {
+    if (!this.draggingId) return;
+    if (
+      this.draggingPointerId !== null
+      && typeof event.pointerId === 'number'
+      && event.pointerId !== this.draggingPointerId
+    ) {
+      return;
+    }
+    if (event.isTrusted && event.pointerType === 'mouse' && event.buttons === 0) {
+      // Recover immediately if a mouse button was released outside the window.
+      this.onGlobalPointerUp();
+      return;
+    }
     this.activateDrawingOwner(this.draggingOwner);
     if (!this.draggingId || !this.chart || !this.series) return;
     const drawing = this.drawings.find(candidate => candidate.id === this.draggingId);
@@ -2137,8 +2314,18 @@ export class DrawingManager {
     });
     this.renderAll();
   };
-  private onGlobalPointerUp = (): void => {
+  private onGlobalPointerUp = (event?: PointerEvent): void => {
+    if (!this.draggingId && !this.draggingScrollLockCallbacks) return;
+    if (
+      event
+      && this.draggingPointerId !== null
+      && typeof event.pointerId === 'number'
+      && event.pointerId !== this.draggingPointerId
+    ) {
+      return;
+    }
     const scrollLockCallbacks = this.draggingScrollLockCallbacks;
+    this.releaseDragPointerCapture();
     this.activateDrawingOwner(this.draggingOwner);
     if (this.draggingId) {
       const drawing = this.drawings.find(d => d.id === this.draggingId);
@@ -2156,7 +2343,7 @@ export class DrawingManager {
             this.persistLocalFor(this.draggingOwner, this.getDrawingsFor(this.draggingOwner));
             this.dispatchDrawingsChanged(this.draggingOwner, 'updated');
           }
-          if (drawing.subtype === 'info_line' || drawing.type === 'freehand' || drawing.type === 'text' || getBrushShapeTool(drawing) || getChartPatternTool(drawing)) {
+          if (drawing.selected) {
             this.dispatchDrawingSelection(drawing, this.draggingOwner);
           }
         }
