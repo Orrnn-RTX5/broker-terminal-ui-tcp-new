@@ -2076,7 +2076,7 @@ export const OrrnnEditorPanel: React.FC<OrrnnEditorPanelProps> = ({
             }}
             onFallbackKeyDown={handleEditorKeyDown}
             onSaveShortcut={() => {
-              if (activeScript) void handleSave(activeScript);
+              if (activeScript) void handleSaveSync();
             }}
           >
             {acOpen && acItems.length > 0 && (

@@ -278,7 +278,7 @@ describe('Toolbox header close control', () => {
             await act(async () => {
                 fireEvent.click(screen.getByRole('button', { name: /^Visual Replay/ }));
             });
-            expect(await screen.findByText(/Replay/i)).toBeInTheDocument();
+            expect(await screen.findByTestId('visual-replay-dock-tab')).toBeInTheDocument();
             expect(screen.getByRole('button', { name: /^Visual Replay/ })).toHaveClass('active-tab');
 
             await act(async () => {
