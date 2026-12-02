@@ -655,6 +655,16 @@ func (c *WebTerminalServer) superAdminCandidatesForLink(link *brokerLink) []stri
 	sa := strings.TrimSpace(c.superAdminTCP)
 	c.mu.RUnlock()
 
+	if h, p, err := net.SplitHostPort(sa); err == nil && p != "" && p != "9100" {
+		trimmed := strings.Trim(h, "[]")
+		if strings.EqualFold(trimmed, "localhost") {
+			return []string{sa}
+		}
+		if ip := net.ParseIP(trimmed); ip != nil && ip.IsLoopback() {
+			return []string{sa}
+		}
+	}
+
 	var list []string
 	add := func(addr string) {
 		addr = strings.TrimSpace(addr)
@@ -685,19 +695,19 @@ func (c *WebTerminalServer) superAdminCandidatesForLink(link *brokerLink) []stri
 		linkHost = hostToSuperAdmin(linkTarget)
 	}
 
-	if sa == "" || strings.EqualFold(sa, "185.126.217.108:9100") ||
+	if sa == "" || strings.EqualFold(sa, "51.195.188.172:9100") ||
 		strings.EqualFold(sa, "127.0.0.1:9100") || strings.EqualFold(sa, "localhost:9100") || strings.EqualFold(sa, "[::1]:9100") {
 		add("127.0.0.1:9100")
 		add(linkHost)
 		add(defHost)
 		add(sa)
-		add("185.126.217.108:9100")
+		add("51.195.188.172:9100")
 	} else {
 		add(sa)
 		add(linkHost)
 		add(defHost)
 		add("127.0.0.1:9100")
-		add("185.126.217.108:9100")
+		add("51.195.188.172:9100")
 	}
 	return list
 }
@@ -1447,7 +1457,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			if saTarget != "" {
 				target = saTarget
 			} else {
-				target = "185.126.217.108:9100"
+				target = "51.195.188.172:9100"
 			}
 		}
 		connected := false
