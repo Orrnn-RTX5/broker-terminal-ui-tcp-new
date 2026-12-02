@@ -23,6 +23,7 @@ export function useSavedLogin(
   const [credential, updatePassword] = useState<{ value: string; owner: string; revision?: string; enteredManually?: boolean } | null>(null);
   const [savePassword, updateSavePassword] = useState(false);
   const consentRevision = useRef<Promise<string> | null>(null);
+  const savePasswordFromVault = useRef(false);
   const [restoring, setRestoring] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [reentryNoticeOwner, setReentryNoticeOwner] = useState('');
@@ -35,6 +36,7 @@ export function useSavedLogin(
     if (pendingOperation.current?.usesAutofill) pendingOperation.current.controller.abort();
     restoreGeneration.current += 1;
     consentRevision.current = null;
+    savePasswordFromVault.current = false;
     updatePassword(current => current?.revision === undefined ? current : null);
     updateSavePassword(false);
     setRestoring(false);
@@ -46,10 +48,27 @@ export function useSavedLogin(
   } catch {
     // The selected server is still unverified.
   }
+  const sessionOwner = JSON.stringify([open, initialLogin]);
   const owner = JSON.stringify([open, initialLogin, scopeKey, login.trim()]);
-  const password = credential?.owner === owner ? credential.value : '';
-  const passwordRevision = credential?.owner === owner ? credential.revision : undefined;
+  const isManualCredential = Boolean(
+    credential
+    && credential.enteredManually === true
+    && credential.revision === undefined
+    && credential.owner === sessionOwner,
+  );
+  const isVaultCredential = Boolean(
+    credential
+    && !isManualCredential
+    && credential.owner === owner,
+  );
+  const password = (isManualCredential || isVaultCredential) ? credential!.value : '';
+  const passwordRevision = isVaultCredential ? credential!.revision : undefined;
+  const hasManualPassword = isManualCredential && credential!.value.length > 0;
+  const hasVaultRevision = Boolean(credential && credential.revision !== undefined);
   const renderedOwner = useRef(owner);
+  const renderedSessionOwner = useRef(sessionOwner);
+  const hasManualPasswordRef = useRef(hasManualPassword);
+  const hasVaultRevisionRef = useRef(hasVaultRevision);
   const currentScopeCheck = useRef(options.isScopeCurrent);
   const initialInputs = JSON.stringify([open, initialLogin, scopeKey]);
   useLayoutEffect(() => {
@@ -57,6 +76,11 @@ export function useSavedLogin(
   }, [options.isScopeCurrent]);
   useLayoutEffect(() => {
     renderedOwner.current = owner;
+    renderedSessionOwner.current = sessionOwner;
+    hasManualPasswordRef.current = hasManualPassword;
+    hasVaultRevisionRef.current = hasVaultRevision;
+  }, [owner, sessionOwner, hasManualPassword, hasVaultRevision]);
+  useLayoutEffect(() => {
     return () => {
       const pending = pendingOperation.current;
       if (pending?.usesPassword) pending.controller.abort();
@@ -67,20 +91,36 @@ export function useSavedLogin(
   useLayoutEffect(() => cancelCredentialOperation, [cancelCredentialOperation, initialInputs]);
 
   const previousInputs = useRef(initialInputs);
+  const previousSessionOwner = useRef(sessionOwner);
   useLayoutEffect(() => {
     if (previousInputs.current === initialInputs) return;
     previousInputs.current = initialInputs;
+    const sameSession = previousSessionOwner.current === sessionOwner;
+    previousSessionOwner.current = sessionOwner;
     edits.current += 1;
-    consentRevision.current = null;
-    updatePassword(null);
-    updateSavePassword(false);
+    // Keep manually typed passwords across broker switches within the same open
+    // dialog session; clear vault-restored credentials so saved passwords never
+    // leak to a different broker endpoint.
+    updatePassword(current => (
+      sameSession && current && current.enteredManually === true && current.revision === undefined && current.owner === sessionOwner
+        ? current
+        : null
+    ));
+    if (!sameSession || savePasswordFromVault.current || hasVaultRevisionRef.current) {
+      consentRevision.current = null;
+      savePasswordFromVault.current = false;
+      updateSavePassword(false);
+    }
     setReentryNoticeOwner('');
-  }, [initialInputs]);
+  }, [initialInputs, sessionOwner]);
 
   useEffect(() => {
     edits.current += 1;
     consentRevision.current = null;
+    savePasswordFromVault.current = false;
     userEditedLogin.current = false;
+    hasManualPasswordRef.current = false;
+    hasVaultRevisionRef.current = false;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- resets form credentials and edit guards synchronously when dialog open, initialLogin, or restoreEmptyLogin inputs change before the restore effect runs
     updateLogin(initialLogin);
     updatePassword(null);
@@ -95,7 +135,13 @@ export function useSavedLogin(
   useEffect(() => {
     let cancelled = false;
     const account = login.trim();
-    if (!open || !restoreSavedCredentials || !scopeKey || (!account && (!available || !restoreEmptyLogin || userEditedLogin.current))) {
+    if (
+      !open
+      || !restoreSavedCredentials
+      || !scopeKey
+      || hasManualPasswordRef.current
+      || (!account && (!available || !restoreEmptyLogin || userEditedLogin.current))
+    ) {
       setRestoring(false);
       return;
     }
@@ -119,6 +165,7 @@ export function useSavedLogin(
         updateLogin(saved.login);
         updatePassword({ value: saved.password, owner: JSON.stringify([open, initialLogin, scopeKey, saved.login]), revision: saved.revision });
         consentRevision.current = Promise.resolve(saved.revision);
+        savePasswordFromVault.current = true;
         updateSavePassword(true);
       } else if (account) {
         if (consumeLegacyPasswordReentryNotice(brokerId, account, false)) {
@@ -140,9 +187,17 @@ export function useSavedLogin(
     cancelCredentialOperation();
     edits.current += 1;
     userEditedLogin.current = true;
-    consentRevision.current = null;
-    updateSavePassword(false);
-    updatePassword(null);
+    const sessionAtEdit = renderedSessionOwner.current;
+    updatePassword(current => (
+      current && current.enteredManually === true && current.revision === undefined && current.owner === sessionAtEdit
+        ? current
+        : null
+    ));
+    if (savePasswordFromVault.current || hasVaultRevisionRef.current) {
+      consentRevision.current = null;
+      savePasswordFromVault.current = false;
+      updateSavePassword(false);
+    }
     updateLogin(value);
     setStorageError(null);
     setReentryNoticeOwner('');
@@ -152,9 +207,29 @@ export function useSavedLogin(
     edits.current += 1;
     setRestoring(false);
     const ownerAtEdit = renderedOwner.current;
-    updatePassword(current => ({
-      value, owner: ownerAtEdit, enteredManually: true, revision: current?.owner === ownerAtEdit ? current.revision : undefined,
-    }));
+    const sessionAtEdit = renderedSessionOwner.current;
+    updatePassword(current => {
+      const sameVaultCredential = Boolean(
+        value
+        && current
+        && current.revision !== undefined
+        && current.owner === ownerAtEdit,
+      );
+      if (sameVaultCredential) {
+        return {
+          value,
+          owner: ownerAtEdit,
+          enteredManually: true,
+          revision: current!.revision,
+        };
+      }
+      return {
+        value,
+        owner: sessionAtEdit,
+        enteredManually: true,
+        revision: undefined,
+      };
+    });
     setStorageError(null);
   }, [cancelCredentialOperation]);
   const setSavePassword = (value: boolean) => {
@@ -165,6 +240,7 @@ export function useSavedLogin(
       ? (passwordRevision === undefined ? readSavedLoginRevision() : Promise.resolve(passwordRevision))
       : null;
     consentRevision.current = revision;
+    savePasswordFromVault.current = false;
     void revision?.catch(() => undefined);
     updateSavePassword(value);
     setStorageError(null);
@@ -174,7 +250,7 @@ export function useSavedLogin(
   };
   const preparePasswordPersistence = (submitScope: SavedLoginScope, account: string, allowSave = true) => {
     const revision = consentRevision.current;
-    const enteredManually = credential?.owner === owner && credential.enteredManually === true;
+    const enteredManually = isManualCredential || (isVaultCredential && credential?.enteredManually === true);
     const optedIn = allowSave && savePassword;
     const write = optedIn && available && revision && submitScope.serverUrl && savedLoginScopeKey(submitScope) === scopeKey
       ? prepareSavedLoginWrite(submitScope, account, false, !/^\d+$/.test(account), revision, enteredManually)

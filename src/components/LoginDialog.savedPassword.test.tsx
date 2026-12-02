@@ -450,6 +450,39 @@ it('keeps Account ID and password empty after the user deletes the previous save
   expect(screen.getByRole('checkbox', { name: 'Save password' })).not.toBeChecked();
 });
 
+it('keeps a manually typed password when editing or clearing Account ID and saves it on login', async () => {
+  const unvault = await steadyVault();
+  try {
+    openDialog();
+    await ready();
+    fireEvent.change(screen.getByLabelText('Account ID'), { target: { value: '20003' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'manual-secret' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Save password' }));
+
+    fireEvent.change(screen.getByLabelText('Account ID'), { target: { value: '2000' } });
+    expect(screen.getByLabelText('Password')).toHaveValue('manual-secret');
+    expect(screen.getByRole('checkbox', { name: 'Save password' })).toBeChecked();
+
+    fireEvent.change(screen.getByLabelText('Account ID'), { target: { value: '' } });
+    expect(screen.getByLabelText('Password')).toHaveValue('manual-secret');
+
+    fireEvent.change(screen.getByLabelText('Account ID'), { target: { value: '20004' } });
+    expect(screen.getByLabelText('Password')).toHaveValue('manual-secret');
+    expect(screen.getByRole('checkbox', { name: 'Save password' })).toBeChecked();
+
+    runtime.login.mockResolvedValueOnce({ access_token: 'tok-20004', account_login: 20004, broker_id: 'runtime-broker' });
+    fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
+    await waitFor(() => expect(useAppStore.getState().isAuthenticated).toBe(true));
+    expect(runtime.login).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ username: '20004', password: 'manual-secret' }),
+      expect.any(Object),
+    );
+  } finally {
+    unvault();
+  }
+  expect(await loadSavedLogin(currentScope(), '20004')).toEqual({ login: '20004', password: 'manual-secret' });
+});
+
 // Deterministic restore-race regression test: no timeout options anywhere —
 // every wait uses default budgets and targets a locally-controlled state
 // transition. The vault restore is held pending behind a manual gate, so the

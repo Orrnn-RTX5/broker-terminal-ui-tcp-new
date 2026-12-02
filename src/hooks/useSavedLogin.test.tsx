@@ -156,6 +156,62 @@ it('drops the password immediately when editing or clearing a saved account ID',
   expect(result.current.savePassword).toBe(false);
 });
 
+it('keeps a manually typed password when editing or clearing Account ID and does not overwrite it from the vault', async () => {
+  vi.mocked(loadSavedLogin).mockImplementation(async (_scope, requestedLogin = '') => {
+    if (requestedLogin === '67890') {
+      return { login: '67890', password: 'vault-password' };
+    }
+    return null;
+  });
+
+  const { result } = renderHook(() => useSavedLogin(true, '20003', scope));
+  await waitFor(() => expect(result.current.restoring).toBe(false));
+
+  act(() => {
+    result.current.setPassword('TypedPass123');
+    result.current.setSavePassword(true);
+  });
+  expect(result.current.password).toBe('TypedPass123');
+  expect(result.current.savePassword).toBe(true);
+
+  act(() => result.current.setLogin('2000'));
+  expect(result.current.login).toBe('2000');
+  expect(result.current.password).toBe('TypedPass123');
+  expect(result.current.savePassword).toBe(true);
+
+  act(() => result.current.setLogin(''));
+  expect(result.current.login).toBe('');
+  expect(result.current.password).toBe('TypedPass123');
+  expect(result.current.savePassword).toBe(true);
+
+  act(() => result.current.setLogin('67890'));
+  await waitFor(() => expect(result.current.restoring).toBe(false));
+  expect(result.current.login).toBe('67890');
+  expect(result.current.password).toBe('TypedPass123');
+  expect(result.current.savePassword).toBe(true);
+});
+
+it('keeps Account ID and a manually typed password when switching broker scope while aborting in-flight guards', async () => {
+  const { result, rerender } = renderHook(({ broker }) => useSavedLogin(true, '20003', broker), { initialProps: { broker: scope } });
+  await waitFor(() => expect(result.current.restoring).toBe(false));
+
+  act(() => {
+    result.current.setPassword('TypedPass123');
+    result.current.setSavePassword(true);
+  });
+  const guard = result.current.captureCredentialGuard();
+  try {
+    rerender({ broker: { ...scope, brokerId: 'Other', serverUrl: 'https://other.test' } });
+    expect(result.current.login).toBe('20003');
+    expect(result.current.password).toBe('TypedPass123');
+    expect(result.current.savePassword).toBe(true);
+    expect(guard.signal.aborted).toBe(true);
+    expect(guard.isCurrent()).toBe(false);
+  } finally {
+    guard.dispose();
+  }
+});
+
 it('invalidates a captured credential when only the opaque broker ID case changes', async () => {
   vi.mocked(loadSavedLogin).mockResolvedValueOnce({ login: '12345', password: 'fixture' });
   const { result, rerender } = renderHook(({ broker }) => useSavedLogin(true, '12345', broker), { initialProps: { broker: scope } });

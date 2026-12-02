@@ -62,7 +62,7 @@ it('lets the user continue viewing from trade login without showing the trade no
   expect(runtime.login).not.toHaveBeenCalled();
 });
 
-it('lists all servers before credentials, clears the password, and logs in to the selected directory endpoint', async () => {
+it('lists all servers before credentials, keeps manual credentials on broker and account edits, and logs in to the selected directory endpoint', async () => {
   render(<LoginDialog isOpen onClose={vi.fn()} />);
   const server = screen.getByRole('combobox', { name: 'Broker Server' });
   await waitFor(() => expect(screen.getByRole('button', { name: 'Log in' })).toBeEnabled());
@@ -76,16 +76,20 @@ it('lists all servers before credentials, clears the password, and logs in to th
   expect(screen.getByLabelText('Account ID', { exact: true })).toBe(account);
   expect(screen.getByLabelText('Password', { exact: true })).toBe(password);
   expect(server.compareDocumentPosition(account) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  fireEvent.change(password, { target: { value: 'old-password' } });
+  fireEvent.change(account, { target: { value: '20003' } });
+  fireEvent.change(password, { target: { value: 'typed-password' } });
   fireEvent.change(server, { target: { value: 'Nexa' } });
-  expect(password).toHaveValue('');
+  expect(account).toHaveValue('20003');
+  expect(password).toHaveValue('typed-password');
   await waitFor(() => expect(screen.getByRole('button', { name: 'Log in' })).toBeEnabled());
   expect(fetchMock).toHaveBeenCalledWith('https://nexa.test/health', expect.anything());
+  fireEvent.change(account, { target: { value: '' } });
+  expect(password).toHaveValue('typed-password');
   fireEvent.change(account, { target: { value: '12345' } });
-  fireEvent.change(password, { target: { value: 'new-password' } });
+  expect(password).toHaveValue('typed-password');
   fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
   await waitFor(() => expect(runtime.login).toHaveBeenCalledWith(
-    { username: '12345', password: 'new-password', broker_id: 'Nexa' },
+    { username: '12345', password: 'typed-password', broker_id: 'Nexa' },
     expect.objectContaining({ baseUrl: 'https://nexa.test/api/v2', skipDynamicUrl: true }),
   ));
   await screen.findByText('Test authentication rejected');

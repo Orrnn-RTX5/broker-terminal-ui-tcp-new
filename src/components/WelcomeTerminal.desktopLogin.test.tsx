@@ -395,8 +395,11 @@ describe('desktop broker directory login', () => {
     expect(screen.getAllByRole('option')).toHaveLength(4);
     fillCredentials();
     selectBroker(gta.broker_name);
-    expect(screen.getByLabelText('Password', { selector: 'input' })).toHaveValue('');
+    expect(screen.getByLabelText('Account ID')).toHaveValue('12345');
+    expect(screen.getByLabelText('Password', { selector: 'input' })).toHaveValue('test-password');
     await waitFor(() => expect(loginButton()).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Account ID'), { target: { value: '54321' } });
+    expect(screen.getByLabelText('Password', { selector: 'input' })).toHaveValue('test-password');
     expect(document.querySelector('.rtx-login-visual img')).toHaveAttribute('src', expect.stringContaining('gta-hero'));
     expect(fetchMock).toHaveBeenCalledWith(`${gta.server_url}/health`, expect.objectContaining({ cache: 'no-store' }));
     selectBroker(myprop.broker_name);
