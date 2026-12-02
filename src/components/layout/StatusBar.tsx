@@ -6,7 +6,7 @@ import { toPublicAssetPath } from '../welcomeHeroAssets';
 import { useActiveBrokerBrand } from '../../hooks/useActiveBrokerBrand';
 import { useDesktopUpdater } from '../../hooks/useDesktopUpdater';
 import { useTerminalBarsStore } from '../../store/useTerminalBarsStore';
-import { isWebTcpTerminal } from '../../startup/webTerminalSso';
+import { isDeployedWebTerminal, isLocalhostWebTerminal } from '../../utils/webRuntime';
 import {
     formatTerminalTitle,
     getWebTerminalTitle,
@@ -16,27 +16,6 @@ import type { NormalizedMarketStatus } from '../../utils/marketStatus';
 import './StatusBar.css';
 
 const DESKTOP_DOWNLOAD_URL = 'https://rtx5.orrnn.com/';
-
-function isWebTerminalRuntime(): boolean {
-    if (typeof window === 'undefined') return false;
-    if (isWebTcpTerminal()) return true;
-    const runtimeWindow = window as Window & {
-        rtx5Electron?: { platform?: unknown };
-        electronAPI?: { platform?: unknown };
-    };
-    const electronApiPlatform = runtimeWindow.electronAPI?.platform;
-    if (typeof electronApiPlatform === 'string' && electronApiPlatform.trim().toLowerCase() === 'web-tcp') {
-        return true;
-    }
-    const isNativeDesktop = Boolean(
-        runtimeWindow.rtx5Electron
-        || runtimeWindow.electronAPI
-        || runtimeWindow.electron
-        || window.location?.protocol === 'file:'
-        || (typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron'))
-    );
-    return !isNativeDesktop;
-}
 
 interface StatusBarProps {
     wsRef?: React.RefObject<WebSocket | null>;
@@ -66,7 +45,8 @@ export function StatusBar({ wsRef, reconnectCallback, symbol, timeframe, marketS
     const hasUpdater = Boolean(window.electron?.updater?.isSupported);
     const { updatePhase, updateLabel, updateButtonDisabled, handleUpdateClick } = useDesktopUpdater();
     const showUpdateButton = Boolean(hasUpdater && updateLabel);
-    const showDownloadDesktop = isWebTerminalRuntime();
+    const showVersionSlot = isLocalhostWebTerminal();
+    const showDownloadDesktop = isDeployedWebTerminal();
 
     return (
         // Keep ConnectionStatus mounted: it also handles login requests outside the bar.
@@ -108,8 +88,8 @@ export function StatusBar({ wsRef, reconnectCallback, symbol, timeframe, marketS
                 {wsRef && (
                     <ConnectionStatus wsRef={wsRef} reconnectCallback={reconnectCallback} />
                 )}
-                {/* Update Status (Desktop) / Download Desktop (Web only) */}
-                {(showUpdateButton || showDownloadDesktop) && (
+                {/* Update Status (Desktop) / Version Badge (Localhost Web) / Download Desktop (Deployed Web) */}
+                {(showUpdateButton || showVersionSlot || showDownloadDesktop) && (
                     <div className="rtx-status-bar__version-group flex items-center gap-2 border-l pl-3">
                         {showUpdateButton && (
                             <button
@@ -122,6 +102,9 @@ export function StatusBar({ wsRef, reconnectCallback, symbol, timeframe, marketS
                             >
                                 {tr(updateLabel)}
                             </button>
+                        )}
+                        {showVersionSlot && (
+                            <span data-rtx5-version-slot className="rtx-status-bar__metric rtx-status-bar__version whitespace-nowrap font-normal" />
                         )}
                         {showDownloadDesktop && (
                             <a

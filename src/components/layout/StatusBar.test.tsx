@@ -12,6 +12,14 @@ const originalElectronDescriptor = Object.getOwnPropertyDescriptor(window, 'elec
 const originalRtx5ElectronDescriptor = Object.getOwnPropertyDescriptor(window, 'rtx5Electron');
 const originalElectronApiDescriptor = Object.getOwnPropertyDescriptor(window, 'electronAPI');
 const originalAppActiveDescriptor = Object.getOwnPropertyDescriptor(window, '__RTX_APP_ACTIVE__');
+const originalLocation = window.location;
+
+const setTestLocation = (url: string) => {
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: new URL(url),
+  });
+};
 
 vi.mock('../../hooks/useUiTranslation', () => ({
   useUiTranslation: () => (value: string) => value,
@@ -91,6 +99,7 @@ afterEach(() => {
   } else {
     Reflect.deleteProperty(window, '__RTX_APP_ACTIVE__');
   }
+  Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
 });
 
 describe.each(['web', 'packaged desktop'] as const)('StatusBar in %s', (runtime) => {
@@ -111,19 +120,18 @@ describe.each(['web', 'packaged desktop'] as const)('StatusBar in %s', (runtime)
     expect(vi.mocked(useTerminalBrokerInfo)).toHaveBeenCalledWith('WIRESYM');
   });
 
-  it('shows Download Desktop only on web and removes the UI/Backend version slot', () => {
+  it('shows the version slot on localhost web and hides both version slot and Download Desktop on packaged desktop', () => {
+    setTestLocation('http://localhost:5173/');
     const { container } = render(<StatusBar wsRef={{ current: null }} />);
     const download = screen.queryByRole('link', { name: 'Download Desktop' });
+    const slot = container.querySelector('[data-rtx5-version-slot]');
+    expect(download).toBeNull();
     if (runtime === 'web') {
-      expect(download).toBeInTheDocument();
-      expect(download).toHaveAttribute('href', 'https://rtx5.orrnn.com/');
-      expect(download).toHaveAttribute('target', '_blank');
-      expect(download).toHaveAttribute('rel', 'noopener noreferrer');
+      expect(slot).not.toBeNull();
     } else {
-      expect(download).toBeNull();
+      expect(slot).toBeNull();
       expect(container.querySelector('.rtx-status-bar__version-group')).toBeNull();
     }
-    expect(container.querySelector('[data-rtx5-version-slot]')).toBeNull();
     expect(screen.queryByText(runtime === 'web' ? 'v1.0.0' : 'v1.0.25')).toBeNull();
   });
 
@@ -282,8 +290,19 @@ describe.each(['web', 'packaged desktop'] as const)('StatusBar in %s', (runtime)
   });
 });
 
-describe('StatusBar web-tcp vs native desktop clientcore runtime', () => {
-  it('shows Download Desktop in the web-tcp browser terminal bridge', () => {
+describe('StatusBar localhost vs deployed web vs native desktop clientcore runtime', () => {
+  it('shows Download Desktop and hides the version slot on a deployed web domain', () => {
+    setTestLocation('https://tcp-terminal.orrnn.com/');
+    const { container } = render(<StatusBar wsRef={{ current: null }} />);
+    const download = screen.getByRole('link', { name: 'Download Desktop' });
+    expect(download).toHaveAttribute('href', 'https://rtx5.orrnn.com/');
+    expect(download).toHaveAttribute('target', '_blank');
+    expect(download).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(container.querySelector('[data-rtx5-version-slot]')).toBeNull();
+  });
+
+  it('shows Download Desktop and hides the version slot in the deployed web-tcp browser terminal bridge', () => {
+    setTestLocation('https://tcp-terminal.orrnn.com/');
     Object.defineProperty(window, 'rtx5Electron', {
       configurable: true,
       writable: true,
@@ -300,14 +319,39 @@ describe('StatusBar web-tcp vs native desktop clientcore runtime', () => {
       value: { app: { quit: vi.fn() } },
     });
 
-    render(<StatusBar wsRef={{ current: null }} />);
+    const { container } = render(<StatusBar wsRef={{ current: null }} />);
     const download = screen.getByRole('link', { name: 'Download Desktop' });
     expect(download).toHaveAttribute('href', 'https://rtx5.orrnn.com/');
     expect(download).toHaveAttribute('target', '_blank');
     expect(download).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(container.querySelector('[data-rtx5-version-slot]')).toBeNull();
   });
 
-  it('hides Download Desktop in the native clientcore desktop app', () => {
+  it('shows the version slot and hides Download Desktop on a localhost web-tcp server', () => {
+    setTestLocation('http://127.0.0.1:8080/');
+    Object.defineProperty(window, 'rtx5Electron', {
+      configurable: true,
+      writable: true,
+      value: { isDesktop: true, platform: 'web-tcp' },
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: { isDesktop: true, platform: 'web-tcp' },
+    });
+    Object.defineProperty(window, 'electron', {
+      configurable: true,
+      writable: true,
+      value: { app: { quit: vi.fn() } },
+    });
+
+    const { container } = render(<StatusBar wsRef={{ current: null }} />);
+    expect(container.querySelector('[data-rtx5-version-slot]')).not.toBeNull();
+    expect(screen.queryByRole('link', { name: 'Download Desktop' })).toBeNull();
+  });
+
+  it('hides both Download Desktop and the version slot in the native clientcore desktop app even on 127.0.0.1', () => {
+    setTestLocation('http://127.0.0.1:41234/');
     Object.defineProperty(window, 'rtx5Electron', {
       configurable: true,
       writable: true,
@@ -326,6 +370,7 @@ describe('StatusBar web-tcp vs native desktop clientcore runtime', () => {
 
     const { container } = render(<StatusBar wsRef={{ current: null }} />);
     expect(screen.queryByRole('link', { name: 'Download Desktop' })).toBeNull();
+    expect(container.querySelector('[data-rtx5-version-slot]')).toBeNull();
     expect(container.querySelector('.rtx-status-bar__version-group')).toBeNull();
   });
 });

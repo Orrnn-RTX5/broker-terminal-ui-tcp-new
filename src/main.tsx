@@ -2,8 +2,10 @@
 import './startup/webTerminalSsoEarly';
 import './startup/webTcpRoutingReconcileEarly';
 import { mountApp } from './bootstrap';
+import { mountRtx5VersionBadge } from './components/mountRtx5VersionBadge';
 import { reconcileFreshAppLaunch } from './services/sessionViewState';
 import { installBrowserContextMenuGuard } from './utils/browserContextMenuGuard';
+import { isLocalhostWebTerminal } from './utils/webRuntime';
 
 // ── Electron-only: Suppress all console output and runtime errors ──
 // In Electron, end users must never see red error overlays or console noise.
@@ -132,4 +134,9 @@ if ('serviceWorker' in navigator) {
   void navigator.serviceWorker.getRegistrations()
     .then((registrations) => Promise.all(registrations.map((registration) => registration.unregister())))
     .catch(() => undefined);
+}
+
+// Show UI + Backend build versions on local browser dev only (hidden on deployed web & desktop apps).
+if (isLocalhostWebTerminal()) {
+  mountRtx5VersionBadge('/api/v2/version');
 }
