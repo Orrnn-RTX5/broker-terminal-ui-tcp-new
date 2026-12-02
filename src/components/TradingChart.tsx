@@ -708,21 +708,30 @@ export const TradingChart = React.memo(function TradingChart({
     templateDialogOpen,
   } = useTradingChartContextMenuState(symbol, chartType);
 
-  const toggleOneClickTrading = useCallback(() => {
-    setShowOneClick((current) => {
-      const visible = !current;
-      userHiddenOneClickRef.current = !visible;
-      writeSessionBoolean(SESSION_VIEW_KEYS.oneClickHidden, !visible);
-      if (visible && !chartSettingsRef.current.showQuickTradingButtons) {
-        useChartSettingsStore.getState().updateSymbolProperty(symbol, 'showQuickTradingButtons', true);
-      }
-      return visible;
-    });
+  const showOneClickRef = useRef(showOneClick);
+  useEffect(() => {
+    showOneClickRef.current = showOneClick;
+  }, [showOneClick]);
+
+  const setOneClickPanelVisible = useCallback((visible: boolean) => {
+    userHiddenOneClickRef.current = !visible;
+    writeSessionBoolean(SESSION_VIEW_KEYS.oneClickHidden, !visible);
+    if (visible && !chartSettingsRef.current.showQuickTradingButtons) {
+      useChartSettingsStore.getState().updateSymbolProperty(symbol, 'showQuickTradingButtons', true);
+    }
+    showOneClickRef.current = visible;
+    setShowOneClick(visible);
   }, [symbol]);
+
+  const toggleOneClickTrading = useCallback(() => {
+    setOneClickPanelVisible(!showOneClickRef.current);
+  }, [setOneClickPanelVisible]);
 
   useEffect(() => subscribeWorkspaceViewReset(() => {
     userHiddenOneClickRef.current = false;
-    setShowOneClick(chartSettingsRef.current.showQuickTradingButtons);
+    const visible = chartSettingsRef.current.showQuickTradingButtons;
+    showOneClickRef.current = visible;
+    setShowOneClick(visible);
   }), []);
 
   const [candlesLoadedRev, setCandlesLoadedRev] = useState(0);
@@ -3734,20 +3743,40 @@ useTradingChartDrawingCommands({
 
   // Crosshair state is local to each chart and only the targeted chart toggles.
 
-  // The global shortcut manager owns keyboard input. Keep only the dashboard
-  // event bridge here so one keystroke cannot execute twice for the active chart.
+  // Listen for toggle-one-click-trading event from application menu, disclaimer acceptance, and toolbar.
   useEffect(() => {
-    if (!isActive) return;
-
-    // Listen for toggle-one-click-trading event from dashboard toolbar
     const handleToggleOneClick = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        targetContextId?: string;
+        panelId?: string;
+        visible?: boolean;
+        allCharts?: boolean;
+      } | null>).detail;
+      if (detail?.allCharts === true && typeof detail.visible === 'boolean') {
+        setOneClickPanelVisible(detail.visible);
+        return;
+      }
       if (!isActiveRef.current) return;
-      const detail = (event as CustomEvent).detail;
       if ((detail?.targetContextId || detail?.panelId || getActiveChartSource()?.id) && !isChartCommandTarget(detail)) {
+        return;
+      }
+      if (typeof detail?.visible === 'boolean') {
+        setOneClickPanelVisible(detail.visible);
         return;
       }
       toggleOneClickTrading();
     };
+    window.addEventListener('toggle-one-click-trading', handleToggleOneClick);
+    return () => {
+      window.removeEventListener('toggle-one-click-trading', handleToggleOneClick);
+    };
+  }, [isChartCommandTarget, setOneClickPanelVisible, toggleOneClickTrading]);
+
+  // The global shortcut manager owns keyboard input. Keep only the active-chart
+  // Alt+T shortcut handler here so one keystroke cannot execute twice.
+  useEffect(() => {
+    if (!isActive) return;
+
     const handleOneClickShortcutKeyDown = (event: KeyboardEvent) => {
       if (!isActiveRef.current) return;
       if (
@@ -3777,14 +3806,12 @@ useTradingChartDrawingCommands({
       setCtxMenu((prev) => (prev.visible ? { ...prev, visible: false } : prev));
       toggleOneClickTrading();
     };
-    window.addEventListener('toggle-one-click-trading', handleToggleOneClick);
     document.addEventListener('keydown', handleOneClickShortcutKeyDown, true);
 
     return () => {
-      window.removeEventListener('toggle-one-click-trading', handleToggleOneClick);
       document.removeEventListener('keydown', handleOneClickShortcutKeyDown, true);
     };
-  }, [isActive, isChartCommandTarget, setCtxMenu, toggleOneClickTrading]);
+  }, [isActive, setCtxMenu, toggleOneClickTrading]);
 
   // ─── Trade Annotations on Chart (MT5-style entry/exit markers + live trails) ───
   const tradeRuntimeVisibleRuntime = useMemo(() => (

@@ -28,6 +28,7 @@ import {
 import { useDockLayoutStore } from '../../store/useDockLayoutStore';
 import { useWorkspaceProfileSelectionStore } from '../../store/useWorkspaceProfileSelectionStore';
 import { getTerminalShortcutHint } from '../../services/shortcutCatalog';
+import { formatLocalizedShortcutHint } from '../../utils/platformShortcut';
 import {
     BUILTIN_WORKSPACE_PROFILE_NAMES,
     deleteWorkspaceProfile,
@@ -828,7 +829,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                         >
                             <span className="w-3.5" />
                             <span className="flex-1">{tr("Next")}</span>
-                            <span className="rtx-menu-row__shortcut">{tr("Shift+F5")}</span>
+                            <span className="rtx-menu-row__shortcut">{formatLocalizedShortcutHint(tr, 'Shift+F5')}</span>
                         </button>
 
                         {/* Previous */}
@@ -847,7 +848,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                         >
                             <span className="w-3.5" />
                             <span className="flex-1">{tr("Previous")}</span>
-                            <span className="rtx-menu-row__shortcut">{tr("Ctrl+F5")}</span>
+                            <span className="rtx-menu-row__shortcut">{formatLocalizedShortcutHint(tr, 'Ctrl+F5')}</span>
                         </button>
 
                         {/* Save As... */}
@@ -1002,7 +1003,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                         <Icon name="save" size="sm" />
                     </div>
                     <span className="flex-1">{t('menu.file.save')}</span>
-                    <span className="rtx-menu-row__shortcut">{tr("Ctrl+S")}</span>
+                    <span className="rtx-menu-row__shortcut">{formatLocalizedShortcutHint(tr, 'Ctrl+S')}</span>
                 </button>
 
                 {/* Save As Picture */}
@@ -1038,7 +1039,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                     </div>
                     <span className="flex-1">{t('menu.file.openDataFolder')}</span>
                     {onOpenDataFolder && window.electron && (
-                        <span className="rtx-menu-row__shortcut">{tr("Ctrl+Shift+D")}</span>
+                        <span className="rtx-menu-row__shortcut">{formatLocalizedShortcutHint(tr, 'Ctrl+Shift+D')}</span>
                     )}
                 </button>
 
@@ -1057,7 +1058,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                         <Icon name="print" size="sm" />
                     </div>
                     <span className="flex-1">{t('menu.file.print')}</span>
-                    <span className="rtx-menu-row__shortcut">{tr("Ctrl+P")}</span>
+                    <span className="rtx-menu-row__shortcut">{formatLocalizedShortcutHint(tr, 'Ctrl+P')}</span>
                 </button>
 
                 {/* Print Preview */}

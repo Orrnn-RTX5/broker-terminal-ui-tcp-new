@@ -22,6 +22,7 @@ import {
 } from '../../store/useOneClickDisclaimerStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { commitBrokerAccountSessionScope } from '../../services/brokerSession';
+import { SESSION_VIEW_KEYS } from '../../services/sessionViewState';
 import { normalizeMarketStatus } from '../../utils/marketStatus';
 import { OneClickTrading } from '../OneClickTrading';
 import { OptionsDialog } from '../settings/OptionsDialog';
@@ -482,5 +483,29 @@ describe('OneClickDisclaimerDialog (flat short MT5 sheet with session-default be
     const acceptButton = screen.getByRole('button', { name: ACCEPT_LABEL });
     expect(document.activeElement).toBe(dialog);
     expect(document.activeElement).not.toBe(acceptButton);
+  });
+
+  it('clears hidden chart panel state and notifies all charts to show One Click panels when accepted', () => {
+    sessionStorage.setItem(SESSION_VIEW_KEYS.oneClickHidden, 'true');
+    const toggleDetails: Array<Record<string, unknown> | null> = [];
+    const onToggle = (event: Event) => {
+      toggleDetails.push((event as CustomEvent<Record<string, unknown> | null>).detail);
+    };
+    window.addEventListener('toggle-one-click-trading', onToggle);
+
+    try {
+      render(<OneClickDisclaimerDialog globalHost />);
+      act(() => {
+        void useOneClickDisclaimerStore.getState().requestOneClickAcceptance();
+      });
+
+      const dialog = screen.getByRole('dialog', { name: DIALOG_NAME });
+      fireEvent.click(within(dialog).getByRole('button', { name: ACCEPT_LABEL }));
+
+      expect(sessionStorage.getItem(SESSION_VIEW_KEYS.oneClickHidden)).toBe('false');
+      expect(toggleDetails).toEqual([{ visible: true, allCharts: true }]);
+    } finally {
+      window.removeEventListener('toggle-one-click-trading', onToggle);
+    }
   });
 });

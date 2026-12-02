@@ -790,15 +790,6 @@
     "verification": "Local handler suite (separate)"
   },
   {
-    "id": "local.print-preview",
-    "key": "p",
-    "meta": true,
-    "description": "Print",
-    "category": "File",
-    "scope": "In Print Preview",
-    "verification": "Local handler suite (separate)"
-  },
-  {
     "id": "local.measure",
     "key": "Shift",
     "displayKeys": [
@@ -822,15 +813,6 @@
     "id": "local.save-annotation",
     "key": "Enter",
     "ctrl": true,
-    "description": "Save annotation",
-    "category": "Drawing tools",
-    "scope": "While editing an annotation",
-    "verification": "Local handler suite (separate)"
-  },
-  {
-    "id": "local.save-annotation",
-    "key": "Enter",
-    "meta": true,
     "description": "Save annotation",
     "category": "Drawing tools",
     "scope": "While editing an annotation",

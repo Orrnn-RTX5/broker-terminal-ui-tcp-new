@@ -922,3 +922,198 @@ html:root .rtx-market-watch.rtx-market-watch--desktop :is(.rtx-market-watch-deta
   }
 }
 
+/* ─── Responsive sidebar & narrow-panel layout (all screen sizes & panel widths) ─── */
+html:root .rtx-market-watch.rtx-market-watch--desktop {
+  container-type: inline-size;
+  container-name: market-watch;
+  min-width: 0;
+}
+
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__header {
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__title-clock,
+.dock-panel__title .rtx-market-watch__title-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__title-label,
+.dock-panel__title .rtx-market-watch__title-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__title-time,
+.dock-panel__title .rtx-market-watch__title-time {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Prevent quote cells from ever bleeding into adjacent columns. */
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid tbody td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Keep the Symbol column pinned when horizontally scrolling a narrowed Market Watch. */
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid[data-horizontal-scroll='true'] thead th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 12;
+  box-shadow: inset -1px 0 0 var(--mw-desktop-grid-vertical, var(--mw-desktop-grid));
+}
+
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid[data-horizontal-scroll='true'] tbody td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  box-shadow: inset -1px 0 0 var(--mw-desktop-grid-vertical, var(--mw-desktop-grid));
+}
+
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid[data-horizontal-scroll='true'] tbody tr[aria-selected='true'] td:first-child {
+  box-shadow:
+    inset 2px 0 0 var(--mw-desktop-selection),
+    inset -1px 0 0 var(--mw-desktop-grid-vertical, var(--mw-desktop-grid)) !important;
+}
+
+/* Scrollable bottom view tabs with clean overflow arrows when narrowed. */
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs {
+  min-width: 0;
+  overflow: hidden;
+}
+
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs-scroller {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+html:root:is(.rtx-skin-untitled-light, .theme-light) .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs-scroller {
+  margin-top: -1px;
+  padding-top: 1px;
+  height: calc(100% + 1px);
+  box-sizing: border-box;
+}
+
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs button[role='tab'] {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs > button.rtx-market-watch__view-tabs-nav {
+  position: relative;
+  z-index: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 18px !important;
+  width: 18px !important;
+  min-width: 18px !important;
+  height: 100% !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  background: var(--mw-desktop-chrome, var(--mw-desktop-row-alt)) !important;
+  color: var(--text-secondary) !important;
+  cursor: pointer;
+}
+
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs > button.rtx-market-watch__view-tabs-nav::after {
+  display: none !important;
+}
+
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs > button.rtx-market-watch__view-tabs-nav--left {
+  border-right: 1px solid var(--mw-desktop-grid) !important;
+}
+
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs > button.rtx-market-watch__view-tabs-nav--right {
+  border-left: 1px solid var(--mw-desktop-grid) !important;
+}
+
+html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs > button.rtx-market-watch__view-tabs-nav:hover {
+  background: var(--mw-desktop-row-hover) !important;
+  color: var(--text-primary) !important;
+}
+
+@container market-watch (max-width: 265px) {
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__header {
+    padding: 0 5px !important;
+  }
+
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__title-clock,
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__title-clock :is(span, time),
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs button[role='tab'],
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__search-bar .mw-input,
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__symbol-count,
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid :is(th, td, span),
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid th,
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid tbody td,
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid tbody td > span,
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__last-close > span,
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__symbol,
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid tbody td > span.rtx-market-watch__daily {
+    --rtx-type-size: 12px;
+    font-size: 12px !important;
+    line-height: 19px !important;
+  }
+
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid th,
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid tbody td,
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid tbody td:first-child {
+    padding: 0 3px !important;
+  }
+
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs button[role='tab'] {
+    padding: 0 7px !important;
+  }
+}
+
+@container market-watch (max-width: 210px) {
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__search--inline .rtx-market-watch__search-bar {
+    padding: 0 5px !important;
+    gap: 4px !important;
+  }
+
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__search--open .rtx-market-watch__search-bar {
+    margin: 5px 5px !important;
+    padding: 0 5px 0 7px !important;
+    gap: 4px !important;
+  }
+
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__symbol-explorer :is(.rtx-market-watch__group-option, .rtx-market-watch__symbol-option) {
+    padding: 0 7px !important;
+    gap: 6px !important;
+  }
+
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__symbol-explorer .rtx-market-watch__group-header {
+    padding: 0 6px !important;
+    gap: 5px !important;
+  }
+
+  html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__view-tabs button[role='tab'] {
+    padding: 0 6px !important;
+  }
+}
+

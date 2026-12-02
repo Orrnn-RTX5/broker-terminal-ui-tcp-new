@@ -1,16 +1,13 @@
-import React, { useId, useMemo, useRef } from 'react';
+import React, { useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   BarChart3,
-  Check,
   CheckCircle2,
-  Copy,
   TrendingDown,
   TrendingUp,
   X,
 } from 'lucide-react';
-import { useCopyFeedback } from '../../../hooks/useCopyFeedback';
 import { useDialogFocusScope } from '../../../hooks/useDialogFocusScope';
 import { useDraggableSheet } from '../../../hooks/useDraggableSheet';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
@@ -70,7 +67,6 @@ const ReplaySessionSummarySheet: React.FC<{
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const { copied, copy } = useCopyFeedback(1600);
 
   useDialogFocusScope({
     isOpen: true,
@@ -143,61 +139,6 @@ const ReplaySessionSummarySheet: React.FC<{
       : tr('{{count}} simulated open positions remained at session exit and were marked at the final replay price.', {
           count: summary.openPositionsAtExit,
         });
-
-  const clipboardSummary = useMemo(() => {
-    const header = summary.timeframe
-      ? `${tr('Simulated Replay Results')} — ${summary.symbol} (${summary.timeframe})`
-      : `${tr('Simulated Replay Results')} — ${summary.symbol}`;
-    const returnStr = returnPercent !== null
-      ? ` (${returnPercent > 0 ? '+' : ''}${returnPercent.toFixed(2)}%)`
-      : '';
-    const lines = [
-      header,
-      `${tr('Net P&L')}: ${formatSignedAmount(safeNetPnL, currencyDigits)} ${currency}${returnStr}`,
-      `${tr('Starting Balance')}: ${formatUnsignedAmount(summary.initialBalance, currencyDigits)} ${currency}`,
-      `${tr('Ending Balance')}: ${formatUnsignedAmount(summary.finalBalance, currencyDigits)} ${currency}`,
-    ];
-    if (balanceChanged) {
-      lines.push(`${tr('Equity')}: ${formatUnsignedAmount(summary.finalEquity, currencyDigits)} ${currency}`);
-    }
-    lines.push(
-      `${tr('Total Trades')}: ${summary.totalTrades} (${summary.winningTrades}W / ${summary.losingTrades}L)`,
-      `${tr('Win Rate')}: ${clampedWinRate.toFixed(1)}%`,
-      `${tr('Max Drawdown')}: ${hasDrawdown ? '-' : ''}${formatUnsignedAmount(summary.maxDrawdown, currencyDigits)} ${currency} (${summary.maxDrawdownPercent.toFixed(2)}%)`,
-      `${tr('Realized')}: ${formatSignedAmount(realizedPnL, currencyDigits)} ${currency}`,
-    );
-    if (showFloatingInMiddle) {
-      lines.push(`${tr('Unrealized')}: ${formatSignedAmount(floatingPnL, currencyDigits)} ${currency}`);
-    } else {
-      lines.push(`${tr('Commission')}: -${formatUnsignedAmount(totalCommission, currencyDigits)} ${currency}`);
-    }
-    lines.push(`${tr('Profit Factor')}: ${profitFactorLabel}`);
-    return lines.join('\n');
-  }, [
-    balanceChanged,
-    clampedWinRate,
-    currency,
-    currencyDigits,
-    floatingPnL,
-    hasDrawdown,
-    profitFactorLabel,
-    realizedPnL,
-    returnPercent,
-    safeNetPnL,
-    showFloatingInMiddle,
-    summary.finalBalance,
-    summary.finalEquity,
-    summary.initialBalance,
-    summary.losingTrades,
-    summary.maxDrawdown,
-    summary.maxDrawdownPercent,
-    summary.symbol,
-    summary.timeframe,
-    summary.totalTrades,
-    summary.winningTrades,
-    totalCommission,
-    tr,
-  ]);
 
   const dialog = (
     <div
@@ -440,22 +381,6 @@ const ReplaySessionSummarySheet: React.FC<{
 
         {/* Footer */}
         <div className="rtx-replay-summary__footer">
-          <button
-            type="button"
-            onClick={() => { void copy(clipboardSummary); }}
-            className={
-              copied
-                ? 'rtx-replay-summary__copy-btn rtx-replay-summary__copy-btn--copied'
-                : 'rtx-replay-summary__copy-btn'
-            }
-          >
-            {copied ? (
-              <Check size={13} strokeWidth={2.1} aria-hidden="true" />
-            ) : (
-              <Copy size={13} strokeWidth={1.9} aria-hidden="true" />
-            )}
-            <span>{copied ? tr('Copied') : tr('Copy Summary')}</span>
-          </button>
           <button
             ref={closeButtonRef}
             type="button"

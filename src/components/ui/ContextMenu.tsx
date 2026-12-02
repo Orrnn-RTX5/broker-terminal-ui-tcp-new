@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useRef, useLayoutEffect, useCallba
 import { createPortal } from 'react-dom';
 import { useHoverIntent } from '../../hooks/useHoverIntent';
 import { useSafeHoverTriangle } from '../../hooks/useSafeHoverTriangle';
+import { formatShortcutString } from '../../utils/platformShortcut';
 
 // ============================================================================
 // TYPES - Exported from centralized types file
@@ -479,7 +480,7 @@ const MenuItem: React.FC<MenuItemProps> = ({
           className="rtx-context-menu__shortcut ml-auto whitespace-nowrap pl-6 pr-0.5 text-[11.5px] font-normal tabular-nums select-none leading-none transition-colors"
           style={{ color: shortcutColor }}
         >
-          {item.shortcut}
+          {formatShortcutString(item.shortcut)}
         </span>
       )}
       {hasSubmenu && (

@@ -485,14 +485,14 @@ export function registerMarketWatchShortcuts(symbol: string): () => void {
       openPopupPrices(symbol);
     }
 
-    // Alt+B - Depth of Market
-    if (e.altKey && e.key === 'b') {
+    // Alt+B / Option+B - Depth of Market
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && (e.key.toLowerCase() === 'b' || e.code === 'KeyB')) {
       e.preventDefault();
       openDepthOfMarket(symbol);
     }
 
-    // Ctrl+U - Symbols Dialog
-    if (e.ctrlKey && e.key === 'u') {
+    // Ctrl+U / Control+U - Symbols Dialog
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && (e.key.toLowerCase() === 'u' || e.code === 'KeyU')) {
       e.preventDefault();
       openSymbolsDialog();
     }

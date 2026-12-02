@@ -233,20 +233,24 @@ export const MarketWatchSymbolExplorer = ({
         className="rtx-market-watch__search-bar"
         style={{
           position: 'relative',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          minWidth: 0,
           height: showSymbolsPanel ? 34 : 24,
           margin: showSymbolsPanel ? '7px 8px' : undefined,
+          padding: showSymbolsPanel ? '0 6px 0 10px' : '0 8px',
           borderRadius: showSymbolsPanel ? 6 : undefined,
+          boxSizing: 'border-box',
           flexShrink: 0,
+          overflow: 'hidden',
         }}
       >
         <Icon
           name={showSymbolsPanel ? 'search' : 'plus'}
           size={showSymbolsPanel ? 14 : 12}
           style={{
-            position: 'absolute',
-            left: showSymbolsPanel ? 10 : 8,
-            top: '50%',
-            transform: 'translateY(-50%)',
+            flexShrink: 0,
             color: showSymbolsPanel ? 'var(--text-secondary)' : '#4d9e87',
             pointerEvents: 'none',
             transition: 'color 140ms ease',
@@ -258,18 +262,21 @@ export const MarketWatchSymbolExplorer = ({
           ref={inputRef}
           className="mw-input"
           style={{
+            flex: '1 1 auto',
+            minWidth: 0,
             width: '100%',
             height: '100%',
             boxSizing: 'border-box',
             background: 'transparent',
             border: 0,
             borderRadius: showSymbolsPanel ? 6 : 0,
-            padding: showSymbolsPanel ? '0 32px 0 32px' : '0 84px 0 26px',
+            padding: 0,
             fontSize: 12,
             fontWeight: 400,
             color: 'var(--text-primary)',
             outline: 'none',
             fontFamily: 'inherit',
+            textOverflow: 'ellipsis',
           }}
           aria-label={translate('Add symbol')}
           role="combobox"
@@ -288,7 +295,7 @@ export const MarketWatchSymbolExplorer = ({
           <span
             className="rtx-market-watch__symbol-count"
             aria-label={translate('Displayed symbols: {{displayed}} of {{total}}', { displayed: symbolCount, total: searchUniverse.length })}
-            style={{ position: 'absolute', right: 8, top: 0, height: '100%', display: 'flex', alignItems: 'center', pointerEvents: 'none', color: 'var(--text-secondary)', fontSize: 12, fontVariantNumeric: 'tabular-nums' }}
+            style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', whiteSpace: 'nowrap', pointerEvents: 'none', color: 'var(--text-secondary)', fontSize: 12, fontVariantNumeric: 'tabular-nums' }}
           >
             {symbolCount} / {searchUniverse.length}
           </span>
@@ -301,10 +308,7 @@ export const MarketWatchSymbolExplorer = ({
           onClick={onClose}
           className="rtx-market-watch__close"
           style={{
-            position: 'absolute',
-            right: 6,
-            top: '50%',
-            transform: 'translateY(-50%)',
+            flexShrink: 0,
             width: 20,
             height: 20,
             borderRadius: 5,

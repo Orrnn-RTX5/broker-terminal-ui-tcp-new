@@ -19,6 +19,7 @@ import {
   readFiniteDailyChange,
 } from './marketWatchPanelModel';
 import { resolveMarketWatchSymbolGroup } from '../../utils/marketWatchGroups';
+import { formatShortcutInTooltip } from '../../utils/platformShortcut';
 import { waitForMarketWatchExportHydration } from './marketWatchExportHydration';
 
 type Translate = (source: string, values?: Record<string, unknown>) => string;
@@ -179,7 +180,7 @@ export const useMarketWatchExport = ({
           metaLabel: translate('Destination'),
           meta: translate('System clipboard'),
           metaIcon: 'copy',
-          hint: translate('No file was created. Press Ctrl+V to paste into Excel or another app.'),
+          hint: formatShortcutInTooltip(translate('No file was created. Press Ctrl+V to paste into Excel or another app.')),
           exportResult: { destination: 'clipboard', ...exportSnapshot },
         });
         return;

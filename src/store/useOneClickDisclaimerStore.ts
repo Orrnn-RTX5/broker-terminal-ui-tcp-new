@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { SESSION_VIEW_KEYS, writeSessionBoolean } from '../services/sessionViewState';
 import { selectOneClickTrading, useSettingsStore } from './useSettingsStore';
 
 export const ONE_CLICK_DISCLAIMER_SESSION_KEY = 'rtx5_one_click_disclaimer_accepted';
@@ -80,6 +81,14 @@ export const isOneClickTradingAccepted = (): boolean => {
   }
 };
 
+export const syncOneClickChartPanelVisibility = (visible: boolean): void => {
+  writeSessionBoolean(SESSION_VIEW_KEYS.oneClickHidden, !visible);
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('toggle-one-click-trading', {
+    detail: { visible, allCharts: true },
+  }));
+};
+
 export const useOneClickDisclaimerStore = create<OneClickDisclaimerState>((set, get) => ({
   requestId: 0,
   isOpen: false,
@@ -92,6 +101,7 @@ export const useOneClickDisclaimerStore = create<OneClickDisclaimerState>((set, 
     writeSessionDeclined(false);
     useSettingsStore.getState().updateTradeSettings({ oneClickTrading: true });
     set({ isOpen: false, ownerId: null, acceptedInSession: true, declinedInSession: false });
+    syncOneClickChartPanelVisibility(true);
     resolveAllPending(true);
   },
   onCancel: () => {

@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
+import { formatShortcutInTooltip } from '../../../utils/platformShortcut';
 import type { Timeframe } from '../../../types/chart';
 import {
   formatUpdateIntervalLabel,
@@ -22,6 +23,7 @@ import {
 } from '../aggregation';
 import { REPLAY_SPEED_OPTIONS, type ReplayUpdateInterval } from '../types';
 import { useReplayStore } from '../useReplayStore';
+import './replay-trading-tab.css';
 
 export interface ReplayToolbarProps {
   panelId: string;
@@ -305,8 +307,11 @@ export const ReplayToolbar: React.FC<ReplayToolbarProps> = ({
           aria-label={isPlaying ? tr('Pause') : tr('Play')}
           aria-pressed={isPlaying}
           aria-busy={isBuffering || undefined}
-          title={tr('Play / Pause (Shift+↓)')}
+          title={formatShortcutInTooltip(tr('Play / Pause (Shift+↓)'))}
           disabled={playbackDisabled}
+          onMouseDown={(event) => {
+            event.preventDefault();
+          }}
           onClick={() => {
             if (!playbackDisabled) {
               setOpenMenu(null);
@@ -315,14 +320,13 @@ export const ReplayToolbar: React.FC<ReplayToolbarProps> = ({
           }}
           className={[
             ICON_BTN_BASE,
+            'rtx-replay-toolbar-play-btn',
             playbackDisabled
               ? 'cursor-not-allowed opacity-40'
-              : 'cursor-pointer hover:bg-[var(--bg-tertiary)]',
+              : 'cursor-pointer',
           ].join(' ')}
           style={{
-            backgroundColor: isPlaying
-              ? 'color-mix(in srgb, var(--drawing-tool-accent) 16%, transparent)'
-              : 'transparent',
+            backgroundColor: 'transparent',
             color: isPlaying ? 'var(--drawing-tool-accent)' : 'var(--text-primary)',
           }}
         >
@@ -340,7 +344,7 @@ export const ReplayToolbar: React.FC<ReplayToolbarProps> = ({
           type="button"
           data-testid="bar-replay-forward"
           aria-label={tr('Forward')}
-          title={tr('Forward (Shift+→)')}
+          title={formatShortcutInTooltip(tr('Forward (Shift+→)'))}
           disabled={playbackDisabled}
           onClick={() => {
             if (!playbackDisabled) {

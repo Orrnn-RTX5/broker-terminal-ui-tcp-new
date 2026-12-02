@@ -539,50 +539,15 @@
   color: var(--color-warning, #c9963a);
 }
 
-/* ─── Balanced Action Footer ─── */
+/* ─── Action Footer ─── */
 .rtx-replay-summary__footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 12px;
   padding: 10px 20px;
   background: var(--rtx-summary-chrome);
   flex-shrink: 0;
-}
-
-.rtx-replay-summary__copy-btn {
-  --rtx-ui-font-size: 11.5px;
-  --rtx-type-size: 11.5px;
-  --rtx-type-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 29px;
-  padding: 0 10px;
-  margin-left: -10px;
-  border-radius: 5px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--rtx-summary-muted);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.rtx-replay-summary__copy-btn:hover {
-  background: color-mix(in srgb, #ffffff 6%, var(--bg-secondary, #1f1f1f));
-  color: var(--text-primary, #e2e2e8);
-}
-
-.rtx-replay-summary__copy-btn--copied {
-  color: var(--color-profit, #4597ff);
-}
-
-.rtx-replay-summary__copy-btn:focus-visible {
-  outline: 2px solid var(--drawing-tool-accent, #2962ff);
-  outline-offset: 1px;
 }
 
 .rtx-replay-summary__close-btn {
@@ -648,8 +613,7 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
   background: transparent;
 }
 
-html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-summary__close-icon:hover,
-html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-summary__copy-btn:hover {
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-summary__close-icon:hover {
   background: #e2e8f0;
   color: #0f172a;
 }
@@ -658,8 +622,7 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-summary__return-text--profit,
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-summary__ledger-value--profit,
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-summary__breakdown-value--profit,
-html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-summary__count--profit,
-html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-summary__copy-btn--copied {
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-summary__count--profit {
   color: var(--color-profit, #1d4ed8);
 }
 
@@ -681,8 +644,18 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
 }
 
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-summary__close-btn {
-  border-color: transparent;
+  background: var(--drawing-tool-accent, #2962ff) !important;
+  border-color: transparent !important;
+  color: #ffffff !important;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-summary__close-btn:hover,
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-summary__close-btn:active,
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-summary__close-btn:focus {
+  background: var(--drawing-tool-accent, #2962ff) !important;
+  border-color: transparent !important;
+  color: #ffffff !important;
 }
 
 /* ─── Responsive Stacking ─── */

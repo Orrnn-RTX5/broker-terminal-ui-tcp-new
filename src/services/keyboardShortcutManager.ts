@@ -11,6 +11,13 @@
  * - Event delegation and automatic cleanup
  */
 
+import {
+  formatShortcutDefinition,
+  isMacPlatform,
+  usesMacCommandForCtrl,
+  type ShortcutPlatform,
+} from '../utils/platformShortcut';
+
 export interface ShortcutDefinition {
   id: string;
   key: string;
@@ -45,11 +52,27 @@ export const getShortcutEventTarget = (event: KeyboardEvent): Element | null => 
   return document.activeElement;
 };
 
-export const shouldIgnoreShortcutEvent = (event: KeyboardEvent): boolean => (
-  !event.key || event.defaultPrevented || event.repeat || event.isComposing
-  || event.keyCode === 229 || event.key === 'Process' || event.key === 'Dead'
-  || event.getModifierState('AltGraph')
-);
+const ALT_CODE_FALLBACK_PATTERN = /^(?:Key[A-Z]|Digit[0-9]|Equal|Minus|BracketLeft|BracketRight|Semicolon|Quote|Backslash|Comma|Period|Slash)$/;
+
+export const shouldIgnoreShortcutEvent = (event: KeyboardEvent): boolean => {
+  // On macOS, Option+U and Option+E (and similar accented Option combos)
+  // report `event.key === 'Dead'` with a standard physical `event.code`.
+  // Allow them through when Alt/Option is held without AltGraph so
+  // `generateKeyFromEvent` can match Option-based shortcuts while inputs
+  // still retain normal dead-key accent composition.
+  const hasMacAltDeadKeyFallback =
+    event.key === 'Dead'
+    && event.altKey
+    && !event.getModifierState('AltGraph')
+    && ALT_CODE_FALLBACK_PATTERN.test(event.code || '');
+
+  return (
+    !event.key || event.defaultPrevented || event.repeat || event.isComposing
+    || event.keyCode === 229 || event.key === 'Process'
+    || (event.key === 'Dead' && !hasMacAltDeadKeyFallback)
+    || event.getModifierState('AltGraph')
+  );
+};
 
 export const isShortcutInput = (event: KeyboardEvent): boolean => {
   const target = getShortcutEventTarget(event);
@@ -165,8 +188,7 @@ class KeyboardShortcutManager {
         // and documented function keys remain available.
         if (inControls && (navigationKey || typeaheadKey)) return;
 
-        const key = this.generateKeyFromEvent(event);
-        const shortcut = this.shortcuts.get(key);
+        const shortcut = this.resolveShortcutForEvent(event);
         if (isShortcutInput(event) && !shortcut?.allowInInput && event.key !== 'Escape' && !isFunctionKey(event.key)) return;
 
         if (shortcut && shortcut.enabled !== false) {
@@ -271,40 +293,10 @@ class KeyboardShortcutManager {
   }
 
   /**
-   * Format shortcut for display
+   * Format shortcut for display on the active (or specified) OS platform
    */
-  formatShortcut(shortcut: ShortcutDefinition): string {
-    const parts: string[] = [];
-
-    if (shortcut.ctrl) parts.push('Ctrl');
-    if (shortcut.shift) parts.push('Shift');
-    if (shortcut.alt) parts.push('Alt');
-    if (shortcut.meta) parts.push('Cmd');
-
-    parts.push(this.formatKey(shortcut.key));
-
-    return parts.join('+');
-  }
-
-  /**
-   * Format key name for display
-   */
-  private formatKey(key: string): string {
-    const keyMap: Record<string, string> = {
-      ' ': 'Space',
-      'arrowup': '↑',
-      'arrowdown': '↓',
-      'arrowleft': '←',
-      'arrowright': '→',
-      'escape': 'Esc',
-      'delete': 'Del',
-      'backspace': '⌫',
-      'enter': '↵',
-      'tab': '⇥'
-    };
-
-    const normalized = key.toLowerCase();
-    return keyMap[normalized] || key.toUpperCase();
+  formatShortcut(shortcut: ShortcutDefinition, platform?: ShortcutPlatform): string {
+    return formatShortcutDefinition(shortcut, platform);
   }
 
   /**
@@ -318,8 +310,27 @@ class KeyboardShortcutManager {
     return `${shortcut.ctrl ? 'ctrl+' : ''}${shift ? 'shift+' : ''}${shortcut.alt ? 'alt+' : ''}${shortcut.meta ? 'meta+' : ''}${key}`;
   }
 
-  private generateKeyFromEvent(event: KeyboardEvent): string {
-    // event.key can be a special char (e.g. '¡') when Alt is held on some keyboards.
+  private resolveShortcutForEvent(event: KeyboardEvent): ShortcutDefinition | undefined {
+    const exactKey = this.generateKeyFromEvent(event);
+    const exact = this.shortcuts.get(exactKey);
+    if (exact) return exact;
+
+    if (isMacPlatform() && event.metaKey && !event.ctrlKey) {
+      const ctrlAliasKey = this.generateKeyFromEvent(event, { ctrl: true, meta: false });
+      const candidate = this.shortcuts.get(ctrlAliasKey);
+      if (candidate && usesMacCommandForCtrl(candidate)) {
+        return candidate;
+      }
+    }
+
+    return undefined;
+  }
+
+  private generateKeyFromEvent(
+    event: KeyboardEvent,
+    modifierOverrides?: { ctrl?: boolean; meta?: boolean },
+  ): string {
+    // event.key can be a special char (e.g. '¡' or 'Dead') when Alt/Option is held on some keyboards.
     // Normalize to the base key using event.code as a fallback.
     let key = event.key || '';
     if (event.code === 'NumpadAdd' || key === 'Add' || (key === '=' && event.shiftKey && event.code === 'Equal')) key = '+';
@@ -340,7 +351,13 @@ class KeyboardShortcutManager {
       else if (code === 'Period') key = '.';
       else if (code === 'Slash') key = '/';
     }
-    return this.generateKey({ key, ctrl: event.ctrlKey, shift: event.shiftKey, alt: event.altKey, meta: event.metaKey } as ShortcutDefinition);
+    return this.generateKey({
+      key,
+      ctrl: modifierOverrides?.ctrl ?? event.ctrlKey,
+      shift: event.shiftKey,
+      alt: event.altKey,
+      meta: modifierOverrides?.meta ?? event.metaKey,
+    } as ShortcutDefinition);
   }
 
   /**

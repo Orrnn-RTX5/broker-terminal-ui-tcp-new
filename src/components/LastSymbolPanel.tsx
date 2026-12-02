@@ -29,6 +29,7 @@ import { refreshHistoryAfterFill } from '../app/trading/tradeHistoryFreshness';
 import { api } from '../services/api';
 import { isBinaryTcpOrderEnabled } from '../services/binaryTcpOrderClient';
 import { captureTradeOrderIntent } from '../services/orderLatencyTelemetry';
+import { formatShortcutInTooltip } from '../utils/platformShortcut';
 import { isShortcutInput, isShortcutLocalScope, isShortcutOverlay, shouldIgnoreShortcutEvent } from '../services/keyboardShortcutManager';
 import { formatSpreadDisplayWithUnit } from '../utils/spread';
 import { formatOrderError } from '../utils/orderError';
@@ -629,7 +630,7 @@ const accountCurrencyDigits = resolveAccountCurrencyDigits(account);
                             data-side="sell"
                             data-dir={bidDir}
                             aria-label={tr("Sell {{value0}} at market", { value0: lastSymbol || tr('Last Symbol') })}
-                            title={tr("Sell at market (Shift+S)")}
+                            title={formatShortcutInTooltip(tr("Sell at market (Shift+S)"))}
                         >
                             <span className="last-symbol-trade-button__price">
                                 {bid > 0 ? (digits === null ? String(bid) : bid.toFixed(digits)) : '—'}
@@ -645,7 +646,7 @@ const accountCurrencyDigits = resolveAccountCurrencyDigits(account);
                             data-side="buy"
                             data-dir={askDir}
                             aria-label={tr("Buy {{value0}} at market", { value0: lastSymbol || tr('Last Symbol') })}
-                            title={tr("Buy at market (Shift+B)")}
+                            title={formatShortcutInTooltip(tr("Buy at market (Shift+B)"))}
                         >
                             <span className="last-symbol-trade-button__label">{tr("BUY")}</span>
                             <span className="last-symbol-trade-button__price">
@@ -672,7 +673,7 @@ const accountCurrencyDigits = resolveAccountCurrencyDigits(account);
                         disabled={isClosing || openSymbolCount === 0}
                         className="last-symbol-close-button"
                         aria-label={tr("Close all {{value0}} positions", { value0: lastSymbol || tr('Last Symbol') })}
-                        title={tr("Close positions (Shift+X)")}
+                        title={formatShortcutInTooltip(tr("Close positions (Shift+X)"))}
                     >
                         <span className="last-symbol-close-button__label">
                             <Icon name="x-close" size="xs" />

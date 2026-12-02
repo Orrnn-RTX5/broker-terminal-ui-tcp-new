@@ -133,11 +133,11 @@ html.rtx-advanced-view.rtx-skin-untitled-light :where(input, select, textarea):n
   outline: none !important;
 }
 
-html.rtx-advanced-view.rtx-skin-untitled-light :where(button):not(:where(.rtx-desktop-shell .rtx-login-overlay *, .rtx-trade-control-btn, .rtx-pending-bulk-btn, .rtx-pending-row-btn, .rtx-bulk-close-dialog__btn-confirm, .rtx-confirm-dialog__confirm, .rtx-modify-btn--market, .rtx-modify-btn--submit, .rtx-modify-btn--close, .last-symbol-trade-button, .rtx-bug-report-send, .rtx-history-primary-button)) {
+html.rtx-advanced-view.rtx-skin-untitled-light :where(button):not(:where(.rtx-desktop-shell .rtx-login-overlay *, .rtx-trade-control-btn, .rtx-pending-bulk-btn, .rtx-pending-row-btn, .rtx-bulk-close-dialog__btn-confirm, .rtx-confirm-dialog__confirm, .rtx-modify-btn--market, .rtx-modify-btn--submit, .rtx-modify-btn--close, .last-symbol-trade-button, .rtx-bug-report-send, .rtx-history-primary-button, .rtx-replay-launch__cta, .rtx-replay-summary__close-btn, .rtx-replay-primary-btn, .rtx-replay-toolbar-play-btn)) {
   color: #475467;
 }
 
-html.rtx-advanced-view.rtx-skin-untitled-light :where(button:not(:disabled):hover):not(:where(.rtx-desktop-shell .rtx-login-overlay *, .rtx-trade-control-btn, .rtx-pending-bulk-btn, .rtx-pending-row-btn, .rtx-bulk-close-dialog__btn-confirm, .rtx-confirm-dialog__confirm, .rtx-modify-btn--market, .rtx-modify-btn--submit, .rtx-modify-btn--close, .last-symbol-trade-button, .rtx-bug-report-send, .rtx-history-primary-button)) {
+html.rtx-advanced-view.rtx-skin-untitled-light :where(button:not(:disabled):hover):not(:where(.rtx-desktop-shell .rtx-login-overlay *, .rtx-trade-control-btn, .rtx-pending-bulk-btn, .rtx-pending-row-btn, .rtx-bulk-close-dialog__btn-confirm, .rtx-confirm-dialog__confirm, .rtx-modify-btn--market, .rtx-modify-btn--submit, .rtx-modify-btn--close, .last-symbol-trade-button, .rtx-bug-report-send, .rtx-history-primary-button, .rtx-replay-launch__cta, .rtx-replay-summary__close-btn, .rtx-replay-primary-btn, .rtx-replay-toolbar-play-btn)) {
   background-color: #f9fafb !important;
   border-color: #d0d5dd !important;
   color: #101828 !important;
@@ -1654,15 +1654,6 @@ html.rtx-advanced-view.rtx-skin-untitled-light .rtx-toolbar-symbol-badge {
   background: #f9fafb !important;
   border-color: #eaecf0 !important;
   color: #475467 !important;
-}
-
-html.rtx-advanced-view.rtx-skin-untitled-light .rtx-trade-history-overlay-button[aria-expanded="false"],
-html.rtx-advanced-view.rtx-skin-untitled-light .rtx-trade-history-overlay-button[aria-expanded="false"]:hover,
-html.rtx-advanced-view.rtx-skin-untitled-light .rtx-trade-history-overlay-button[aria-expanded="false"]:focus,
-html.rtx-advanced-view.rtx-skin-untitled-light .rtx-trade-history-overlay-button[aria-expanded="false"]:focus-visible {
-  background: transparent !important;
-  border-color: transparent !important;
-  box-shadow: none !important;
 }
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-connection-dropdown .text-green-400 {

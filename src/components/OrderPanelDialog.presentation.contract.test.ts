@@ -85,4 +85,13 @@ describe('OrderPanelDialog presentation contract', () => {
       expect(rule(name), name).not.toMatch(/font-size|--rtx-ui-font-size/);
     }
   });
+
+  it('omits the share-icon Order Type shortcut from the hero action bar', () => {
+    const heroActions = dialogSource.match(/className="rtx-order-dialog__hero-actions">([\s\S]*?)<\/div>/)?.[1] ?? '';
+
+    expect(heroActions).not.toContain('title={tr("Order Type")}');
+    expect(heroActions).not.toContain('M5.6 7.1L10.4 4.4');
+    expect(heroActions).toContain('title={tr("Depth of Market")}');
+    expect(heroActions).toContain('title={tr("Tick Chart")}');
+  });
 });

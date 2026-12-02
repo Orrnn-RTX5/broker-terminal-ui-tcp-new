@@ -4165,22 +4165,6 @@ export function OrderPanelDialog({
               <div className="rtx-order-dialog__hero-actions">
                 <button
                   type="button"
-                  className="rtx-order-dialog__hero-icon-btn"
-                  title={tr("Order Type")}
-                  onClick={() => {
-                    const el = document.getElementById(orderTypeFieldId);
-                    el?.focus();
-                  }}
-                >
-                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                    <circle cx="12" cy="3.5" r="1.8" stroke="currentColor" strokeWidth="1.3" />
-                    <circle cx="4" cy="8" r="1.8" stroke="currentColor" strokeWidth="1.3" />
-                    <circle cx="12" cy="12.5" r="1.8" stroke="currentColor" strokeWidth="1.3" />
-                    <path d="M5.6 7.1L10.4 4.4M5.6 8.9L10.4 11.6" stroke="currentColor" strokeWidth="1.2" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
                   className={`rtx-order-dialog__hero-icon-btn ${showDom ? 'rtx-order-dialog__hero-icon-btn--active' : ''}`}
                   title={tr("Depth of Market")}
                   onClick={() => setShowDom((v) => !v)}

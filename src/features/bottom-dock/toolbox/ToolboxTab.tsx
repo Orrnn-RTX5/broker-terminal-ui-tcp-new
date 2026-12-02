@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { lockedTerminalTool } from '../../../config/terminalToolAvailability';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
-import { getTerminalShortcutHint, runTerminalShortcutAction } from '../../../services/shortcutCatalog';
+import { getTerminalShortcutHint, runTerminalShortcutAction, TERMINAL_SHORTCUTS } from '../../../services/shortcutCatalog';
+import { getSearchableShortcutAliases } from '../../../utils/platformShortcut';
 import {
     readSessionString,
     SESSION_VIEW_KEYS,
@@ -171,10 +172,15 @@ export function ToolboxTab() {
                     ? section.items
                     : section.items.filter((item) => {
                         const shortcut = item.shortcutId ? getTerminalShortcutHint(item.shortcutId) : '';
+                        const entry = item.shortcutId
+                            ? TERMINAL_SHORTCUTS.find((candidate) => candidate.id === item.shortcutId)
+                            : undefined;
+                        const aliases = entry ? getSearchableShortcutAliases(entry) : [];
                         return (
                             item.name.toLowerCase().includes(normalizedQuery)
                             || tr(item.name).toLowerCase().includes(normalizedQuery)
                             || shortcut.toLowerCase().includes(normalizedQuery)
+                            || aliases.some((alias) => alias.toLowerCase().includes(normalizedQuery))
                         );
                     });
                 return { ...section, items: matchingItems };

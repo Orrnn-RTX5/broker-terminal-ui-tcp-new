@@ -17,10 +17,40 @@ export function MarketWatchServerClock({ variant = 'footer' }: { variant?: 'foot
     return () => window.clearInterval(timer);
   }, []);
   if (variant === 'header') {
+    const headerTitle = `${tr('Market Watch')}: ${clock.time} (${clock.zoneLabel})`;
     return (
-      <span className="rtx-market-watch__title-clock" data-server-clock-synced={clock.synced}>
-        <span>{tr('Market Watch')}: </span>
-        <time dateTime={new Date(clock.nowMs).toISOString()} title={`${tr('Server')} (${clock.zoneLabel})`} className="tabular-nums">
+      <span
+        className="rtx-market-watch__title-clock"
+        data-server-clock-synced={clock.synced}
+        title={headerTitle}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 3,
+          flex: '1 1 auto',
+          minWidth: 0,
+          maxWidth: '100%',
+          overflow: 'hidden',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        <span
+          className="rtx-market-watch__title-label"
+          style={{
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {tr('Market Watch')}:{' '}
+        </span>
+        <time
+          dateTime={new Date(clock.nowMs).toISOString()}
+          title={`${tr('Server')} (${clock.zoneLabel})`}
+          className="rtx-market-watch__title-time tabular-nums"
+          style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+        >
           {clock.time}
         </time>
       </span>

@@ -4,6 +4,7 @@ import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { commandBus } from '../../services/commandBus';
 import { getActiveChartCommandTarget } from '../../services/chartCommandTarget';
 import { runTerminalShortcutAction } from '../../services/shortcutCatalog';
+import { formatShortcutInTooltip, formatShortcutString, getShortcutPlatform } from '../../utils/platformShortcut';
 import { useAppStore } from '../../store/useAppStore';
 import { getChartPropertiesForSymbol, useChartSettingsStore } from '../../store/useChartSettingsStore';
 import { TREND_LINE_TOOLS } from '../../drawing-tools/toolCatalog';
@@ -2605,7 +2606,33 @@ export const TopToolbarSearch: React.FC<TopToolbarSearchProps> = ({
       });
     }
 
-    return items;
+    const platform = getShortcutPlatform();
+    if (platform !== 'mac') return items;
+
+    return items.map((item) => {
+      const formattedShortcut = item.shortcut ? formatShortcutString(item.shortcut, platform) : undefined;
+      const formattedLocations = item.locations.map((loc) => ({
+        ...loc,
+        path: formatShortcutInTooltip(loc.path, platform),
+      }));
+      const macKeywords = formattedShortcut
+        ? [
+            formattedShortcut.toLowerCase(),
+            formattedShortcut
+              .replace(/⌘/g, 'cmd')
+              .replace(/⌥/g, 'option')
+              .replace(/⌃/g, 'control')
+              .replace(/⇧/g, 'shift')
+              .toLowerCase(),
+          ]
+        : [];
+      return {
+        ...item,
+        ...(formattedShortcut ? { shortcut: formattedShortcut } : {}),
+        keywords: macKeywords.length ? [...item.keywords, ...macKeywords] : item.keywords,
+        locations: formattedLocations,
+      };
+    });
   }, [
     ensureDrawingRailAndOpenMenu,
     openIndicatorDialog,

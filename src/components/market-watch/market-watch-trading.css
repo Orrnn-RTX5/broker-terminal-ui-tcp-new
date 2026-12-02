@@ -21,6 +21,41 @@
   .rtx-market-watch-trading__grid { grid-template-columns: minmax(0, 1fr); }
 }
 
+@container (max-width: 215px) {
+  .rtx-market-watch-trading__grid {
+    gap: 4px;
+    padding: 4px;
+  }
+
+  .rtx-market-watch-trading__header {
+    padding: 2px 5px;
+    gap: 4px;
+  }
+
+  html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__controls .rtx-oct .rtx-oct-trade-button {
+    padding: 4px 5px 5px !important;
+  }
+
+  html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__controls .rtx-oct .rtx-oct-volume-control {
+    width: 60px !important;
+    min-width: 60px !important;
+    max-width: 60px !important;
+  }
+
+  html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__controls .rtx-oct .rtx-oct-volume-control button {
+    width: 15px !important;
+    min-width: 15px !important;
+  }
+
+  html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__controls .rtx-oct .rtx-oct-volume-control input {
+    width: 28px !important;
+  }
+
+  .rtx-market-watch-trading__stats > div {
+    padding: 2px 2px;
+  }
+}
+
 .rtx-market-watch-trading__card {
   min-width: 0;
   overflow: hidden;

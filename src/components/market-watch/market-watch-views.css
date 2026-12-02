@@ -403,6 +403,21 @@ html.theme-light .rtx-market-watch-details {
   color: var(--rtx-market-details-fall);
 }
 
+@container market-watch (max-width: 210px) {
+  .rtx-market-watch-details__row {
+    grid-template-columns: minmax(0, 52fr) minmax(0, 48fr);
+  }
+
+  .rtx-market-watch-details__label,
+  .rtx-market-watch-details__value {
+    padding: 0 4px;
+  }
+
+  .rtx-market-watch-details__marker {
+    margin-right: 3px;
+  }
+}
+
 .rtx-popup-prices__backdrop {
   position: fixed;
   z-index: calc(var(--z-tooltip, 1070) + 20);

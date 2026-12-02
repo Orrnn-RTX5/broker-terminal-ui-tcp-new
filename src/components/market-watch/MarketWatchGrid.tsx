@@ -277,14 +277,46 @@ export const MarketWatchGrid = ({
     averageWeightedPrice: 138,
     theoreticalPrice: 106,
   }), [isLaptopViewport, marketWatchOptions.showMilliseconds, showInlineLiveChangeActualValue]);
+  const compactColumnWidths = useMemo<Partial<Record<MarketWatchColumnId, number>>>(() => ({
+    symbol: 70,
+    bid: showInlineLiveChangeActualValue ? 58 : 62,
+    ask: showInlineLiveChangeActualValue ? 58 : 62,
+    last: 64,
+    high: 64,
+    low: 64,
+    volume: 64,
+    spread: 50,
+    time: marketWatchOptions.showMilliseconds ? 92 : 70,
+    dailyChange: showInlineLiveChangeActualValue ? 86 : 54,
+    dailyChangePrice: 62,
+    source: 86,
+    accruedInterest: 84,
+    initialMargin: 78,
+    maintenanceMargin: 96,
+    initialBuyMargin: 92,
+    initialSellMargin: 92,
+    settlementPrice: 84,
+    dealsVolume: 76,
+    openInterest: 76,
+    averageWeightedPrice: 108,
+    theoreticalPrice: 88,
+  }), [marketWatchOptions.showMilliseconds, showInlineLiveChangeActualValue]);
   const totalBaseColumnWidth = Math.max(
     1,
     columns.reduce((total, column) => total + (columnWidths[column] ?? 82), 0),
+  );
+  const autoArrangeMinimumWidth = Math.max(
+    1,
+    columns.reduce((total, column) => total + (compactColumnWidths[column] ?? 68), 0),
   );
   const tableMinimumWidth = 118 + columns.reduce(
     (total, column) => total + (column === 'symbol' ? 0 : (columnWidths[column] ?? 82)),
     0,
   );
+  const effectiveTableMinWidth = marketWatchOptions.autoArrange
+    ? autoArrangeMinimumWidth
+    : tableMinimumWidth;
+  const isHorizontalOverflow = panelWidth > 0 && panelWidth < effectiveTableMinWidth;
 
   const rowWindow = useMemo(
     () => computeRowWindow(viewportMetrics.scrollTop, viewportMetrics.height, rows.length),
@@ -328,7 +360,7 @@ export const MarketWatchGrid = ({
           flex: '0 1 auto',
           display: rowsHidden ? 'none' : undefined,
           overflowY: 'auto',
-          overflowX: marketWatchOptions.autoArrange ? 'hidden' : 'auto',
+          overflowX: 'auto',
           minWidth: 0,
           minHeight: 0,
         }}
@@ -343,6 +375,7 @@ export const MarketWatchGrid = ({
               flexDirection: 'column',
               flex: 1,
               minHeight: 0,
+              minWidth: 220,
               width: '100%',
             }}
           >
@@ -351,8 +384,8 @@ export const MarketWatchGrid = ({
               style={{
                 display: 'grid',
                 gridTemplateColumns: '1.2fr 1fr 1fr 1.1fr',
-                gap: 8,
-                padding: '0 8px',
+                gap: 6,
+                padding: '0 6px',
                 height: 24,
                 alignItems: 'center',
                 borderBottom: '1px solid var(--border-primary, rgba(148, 163, 184, 0.14))',
@@ -361,10 +394,10 @@ export const MarketWatchGrid = ({
                 color: 'var(--text-secondary, #64748b)',
               }}
             >
-              <span>{translate(columnHeaders.symbol)}</span>
-              <span style={{ textAlign: 'right' }}>{translate(columnHeaders.bid)}</span>
-              <span style={{ textAlign: 'right' }}>{translate(columnHeaders.ask)}</span>
-              <span style={{ textAlign: 'right' }}>{translate(columnHeaders.dailyChange)}</span>
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{translate(columnHeaders.symbol)}</span>
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'right' }}>{translate(columnHeaders.bid)}</span>
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'right' }}>{translate(columnHeaders.ask)}</span>
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'right' }}>{translate(columnHeaders.dailyChange)}</span>
             </div>
             <div aria-hidden="true" style={{ display: 'flex', flexDirection: 'column', padding: '4px 0' }}>
               {[56, 68, 52, 64, 58, 60].map((symbolWidth, idx) => (
@@ -457,24 +490,31 @@ export const MarketWatchGrid = ({
         <table
           className={`rtx-market-watch__grid${marketWatchOptions.showGrid ? ' rtx-market-watch__grid--lines' : ''}`}
           data-wide={panelWidth >= 320 ? 'true' : undefined}
+          data-compact={panelWidth > 0 && panelWidth <= 265 ? 'true' : undefined}
+          data-horizontal-scroll={isHorizontalOverflow ? 'true' : undefined}
           style={{
             width: '100%',
-            minWidth: marketWatchOptions.autoArrange ? 0 : tableMinimumWidth,
+            minWidth: effectiveTableMinWidth,
             borderCollapse: 'collapse',
             tableLayout: 'fixed',
           }}
         >
           <colgroup>
             {columns.map((column) => {
-              const baseWidth = columnWidths[column] ?? 82;
+              const baseWidth = isHorizontalOverflow
+                ? (compactColumnWidths[column] ?? 68)
+                : (columnWidths[column] ?? 82);
+              const totalWidth = isHorizontalOverflow
+                ? autoArrangeMinimumWidth
+                : totalBaseColumnWidth;
               const style = marketWatchOptions.autoArrange
-                ? { width: `${((baseWidth / totalBaseColumnWidth) * 100).toFixed(2)}%` }
+                ? { width: `${((baseWidth / totalWidth) * 100).toFixed(2)}%` }
                 : column === 'symbol'
                   ? undefined
                   : {
                     width: panelWidth > tableMinimumWidth
-                      ? Math.round(baseWidth * (panelWidth / tableMinimumWidth))
-                      : baseWidth,
+                      ? Math.round((columnWidths[column] ?? 82) * (panelWidth / tableMinimumWidth))
+                      : (columnWidths[column] ?? 82),
                   };
               return <col key={column} style={style} />;
             })}

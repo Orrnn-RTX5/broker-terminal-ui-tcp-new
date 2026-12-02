@@ -81,13 +81,28 @@ describe('ShortcutHelpDialog', () => {
     expect(within(results()).getByText('On the chart')).toBeVisible();
   });
 
-  it('lists both print-preview modifiers with their local scope', () => {
+const mockPlatform = (platform: string) => {
+  vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue(platform);
+};
+
+  it('lists only the Windows print-preview modifier on Windows and only the Mac modifier on macOS', () => {
+    mockPlatform('Win32');
+    const view = open();
+    search('In Print Preview');
+    expect(within(results()).getAllByText('Print')).toHaveLength(1);
+    expect(within(results()).getAllByText('In Print Preview')).toHaveLength(1);
+    expect(within(results()).getByText('Ctrl', { selector: 'kbd' })).toBeVisible();
+    expect(within(results()).queryByText('Cmd', { selector: 'kbd' })).toBeNull();
+    expect(within(results()).queryByText('⌘', { selector: 'kbd' })).toBeNull();
+    view.unmount();
+
+    mockPlatform('MacIntel');
     open();
     search('In Print Preview');
-    expect(within(results()).getAllByText('Print')).toHaveLength(2);
-    expect(within(results()).getAllByText('In Print Preview')).toHaveLength(2);
-    expect(within(results()).getByText('Ctrl', { selector: 'kbd' })).toBeVisible();
-    expect(within(results()).getByText('Cmd', { selector: 'kbd' })).toBeVisible();
+    expect(within(results()).getAllByText('Print')).toHaveLength(1);
+    expect(within(results()).getAllByText('In Print Preview')).toHaveLength(1);
+    expect(within(results()).getByText('⌘', { selector: 'kbd' })).toBeVisible();
+    expect(within(results()).queryByText('Ctrl', { selector: 'kbd' })).toBeNull();
   });
 
   it('states that Last Symbol trading shortcuts are available while its panel is open', () => {
@@ -107,22 +122,67 @@ describe('ShortcutHelpDialog', () => {
     expect(within(results()).getByText('When floating windows are minimized')).toBeVisible();
   });
 
-  it('shows both annotation save modifiers with the editing scope and normalized Enter key', () => {
+  it('shows only the active OS annotation save modifier with the editing scope and normalized Enter key', () => {
+    mockPlatform('Win32');
+    const view = open();
+    search('While editing an annotation');
+    expect(within(results()).getAllByText('Save annotation')).toHaveLength(1);
+    const winCombinations = Array.from(results().querySelectorAll('dd')).map(row =>
+      Array.from(row.querySelectorAll('kbd')).map(key => key.textContent));
+    expect(winCombinations).toEqual([['Ctrl', '↵']]);
+    expect(within(results()).queryByText('Finish drawing')).toBeNull();
+    view.unmount();
+
+    mockPlatform('MacIntel');
     open();
     search('While editing an annotation');
-    expect(within(results()).getAllByText('Save annotation')).toHaveLength(2);
-    const combinations = Array.from(results().querySelectorAll('dd')).map(row =>
+    expect(within(results()).getAllByText('Save annotation')).toHaveLength(1);
+    const macCombinations = Array.from(results().querySelectorAll('dd')).map(row =>
       Array.from(row.querySelectorAll('kbd')).map(key => key.textContent));
-    expect(combinations).toEqual([['Ctrl', '↵'], ['Cmd', '↵']]);
-    expect(within(results()).queryByText('Finish drawing')).toBeNull();
+    expect(macCombinations).toEqual([['⌘', '↵']]);
   });
 
-  it.each(['Ctrl+Enter', 'Cmd+Enter', 'Shift+Tab'])('finds named combinations when keycaps use symbols: %s', query => {
+  it.each(['Ctrl+Enter', 'Shift+Tab'])('finds Windows named combinations when keycaps use symbols: %s', query => {
+    mockPlatform('Win32');
     open();
     search(query);
     expect(within(results()).getByText(query === 'Shift+Tab' ? 'Save and move to previous cell' : 'Save annotation')).toBeVisible();
     expect(screen.queryByText('No matches found')).toBeNull();
   });
+
+  it('does not show Mac Cmd shortcuts when searching Cmd+Enter on Windows', () => {
+    mockPlatform('Win32');
+    open();
+    search('Cmd+Enter');
+    expect(screen.getByText('No matches found')).toBeVisible();
+  });
+
+  it.each(['Cmd+Enter', 'Command+Enter', '⌘+Enter', 'Option+B', '⌥+B', 'Control+M', '⌃+M', 'Shift+Tab'])(
+    'shows only Mac keycaps on macOS and matches Mac search query: %s',
+    query => {
+      mockPlatform('MacIntel');
+      register({ id: 'view.depth-of-market', key: 'b', alt: true, description: 'Depth of Market', category: 'Trading' });
+      register({ id: 'view.market-watch', key: 'm', ctrl: true, description: 'Market Watch', category: 'View' });
+      open();
+      expect(within(results()).queryByText('Ctrl', { selector: 'kbd' })).toBeNull();
+      expect(within(results()).queryByText('Alt', { selector: 'kbd' })).toBeNull();
+      search(query);
+      expect(screen.queryByText('No matches found')).toBeNull();
+      if (query.includes('B')) {
+        expect(within(results()).getByText('Depth of Market')).toBeVisible();
+        expect(within(results()).getByText('⌥', { selector: 'kbd' })).toBeVisible();
+      } else if (query.includes('M')) {
+        expect(within(results()).getByText('Market Watch')).toBeVisible();
+        expect(within(results()).getByText('⌃', { selector: 'kbd' })).toBeVisible();
+      } else if (query === 'Shift+Tab') {
+        expect(within(results()).getByText('Save and move to previous cell')).toBeVisible();
+        expect(within(results()).getByText('⇧', { selector: 'kbd' })).toBeVisible();
+      } else {
+        expect(within(results()).getByText('Save annotation')).toBeVisible();
+        expect(within(results()).getByText('⌘', { selector: 'kbd' })).toBeVisible();
+      }
+    },
+  );
 
   it('distinguishes committing a table cell from committing and moving to adjacent cells', () => {
     open();

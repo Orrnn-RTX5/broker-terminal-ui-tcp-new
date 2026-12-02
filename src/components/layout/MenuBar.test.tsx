@@ -143,6 +143,9 @@ import {
     getPresetSchemeColors,
     useChartSettingsStore,
 } from '../../store/useChartSettingsStore';
+import { useOneClickDisclaimerStore } from '../../store/useOneClickDisclaimerStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
+import { SESSION_VIEW_KEYS } from '../../services/sessionViewState';
 
 type ElectronWindowApi = NonNullable<Window['electron']>['window'];
 
@@ -182,6 +185,9 @@ afterEach(() => {
         },
         symbolProperties: {},
     });
+    useOneClickDisclaimerStore.getState().resetSessionAcceptance();
+    useSettingsStore.getState().resetToDefaults();
+    sessionStorage.clear();
     vi.restoreAllMocks();
 });
 
@@ -1042,9 +1048,32 @@ describe('MenuBar Electron desktop menubar', () => {
         render(<MenuBar />);
 
         fireEvent.click(screen.getByRole('menuitem', { name: 'Tools' }));
-        fireEvent.click(within(screen.getByRole('menu', { name: 'Tools menu' })).getByRole('menuitem', { name: 'One Click Trading' }));
-        expect(windowDispatchSpy.mock.calls.some(([event]) => event.type === 'toggle-one-click-trading')).toBe(true);
+        const toolsOneClickItem = within(screen.getByRole('menu', { name: 'Tools menu' })).getByRole('menuitemcheckbox', { name: 'One Click Trading' });
+        expect(toolsOneClickItem).toHaveAttribute('aria-checked', 'false');
+        fireEvent.click(toolsOneClickItem);
         expect(screen.queryByRole('menu', { name: 'Tools menu' })).not.toBeInTheDocument();
+        const disclaimerDialog = screen.getByRole('dialog', { name: 'One Click Trading' });
+        fireEvent.click(within(disclaimerDialog).getByRole('button', { name: 'I Accept these Terms and Conditions' }));
+        expect(windowDispatchSpy.mock.calls.some(([event]) => (
+            event.type === 'toggle-one-click-trading'
+            && (event as CustomEvent).detail?.visible === true
+            && (event as CustomEvent).detail?.allCharts === true
+        ))).toBe(true);
+        expect(useOneClickDisclaimerStore.getState().acceptedInSession).toBe(true);
+        expect(useSettingsStore.getState().trade.oneClickTrading).toBe(true);
+
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Tools' }));
+        const checkedToolsOneClickItem = within(screen.getByRole('menu', { name: 'Tools menu' })).getByRole('menuitemcheckbox', { name: 'One Click Trading' });
+        expect(checkedToolsOneClickItem).toHaveAttribute('aria-checked', 'true');
+        fireEvent.click(checkedToolsOneClickItem);
+        expect(screen.queryByRole('dialog', { name: 'One Click Trading' })).not.toBeInTheDocument();
+        expect(useOneClickDisclaimerStore.getState().acceptedInSession).toBe(false);
+        expect(useSettingsStore.getState().trade.oneClickTrading).toBe(false);
+        expect(windowDispatchSpy.mock.calls.some(([event]) => (
+            event.type === 'toggle-one-click-trading'
+            && (event as CustomEvent).detail?.visible === false
+            && (event as CustomEvent).detail?.allCharts === true
+        ))).toBe(true);
 
         fireEvent.click(screen.getByRole('menuitem', { name: 'View' }));
         const calendar = within(screen.getByRole('menu', { name: 'View menu' })).getByRole('menuitem', { name: 'Economic Calendar' });
@@ -1503,6 +1532,71 @@ describe('MenuBar Electron desktop menubar', () => {
             expect(themeMenu.className).toContain('right-full');
         } finally {
             rectSpy.mockRestore();
+        }
+    });
+
+    it('opens the One Click Trading disclaimer from the application menu, activates and reveals chart panels on accept, and turns off on second click', () => {
+        sessionStorage.setItem(SESSION_VIEW_KEYS.oneClickHidden, 'true');
+        const toggleEvents: Array<Record<string, unknown> | null> = [];
+        const onToggleOneClick = (event: Event) => {
+            toggleEvents.push((event as CustomEvent<Record<string, unknown> | null>).detail);
+        };
+        window.addEventListener('toggle-one-click-trading', onToggleOneClick);
+
+        try {
+            render(<MenuBar placement="rail" />);
+            const launcher = screen.getByRole('button', { name: 'Open application menu' });
+
+            // 1. Initially OFF: clicking One Click Trading closes the menu and opens the disclaimer
+            fireEvent.click(launcher);
+            const oneClickItem = screen.getByRole('menuitem', { name: 'One Click Trading' });
+            expect(oneClickItem).toHaveAttribute('data-checked', 'false');
+            expect(oneClickItem.querySelector('.rtx-menu-row__check')).toBeNull();
+            fireEvent.click(oneClickItem);
+
+            expect(screen.queryByRole('menu', { name: 'Application menu' })).not.toBeInTheDocument();
+            const firstDialog = screen.getByRole('dialog', { name: 'One Click Trading' });
+            expect(toggleEvents).toEqual([]);
+
+            // 2. Cancel keeps One Click Trading OFF and does not mutate chart visibility
+            fireEvent.click(within(firstDialog).getByRole('button', { name: 'Cancel' }));
+            expect(screen.queryByRole('dialog', { name: 'One Click Trading' })).not.toBeInTheDocument();
+            expect(useOneClickDisclaimerStore.getState().acceptedInSession).toBe(false);
+            expect(useOneClickDisclaimerStore.getState().declinedInSession).toBe(true);
+            expect(useSettingsStore.getState().trade.oneClickTrading).toBe(false);
+            expect(toggleEvents).toEqual([]);
+
+            // 3. Reopening via Application Menu still opens the disclaimer even after prior cancel, and Accept turns ON + shows chart panels
+            fireEvent.click(launcher);
+            fireEvent.click(screen.getByRole('menuitem', { name: 'One Click Trading' }));
+            const secondDialog = screen.getByRole('dialog', { name: 'One Click Trading' });
+            fireEvent.click(within(secondDialog).getByRole('button', { name: 'I Accept these Terms and Conditions' }));
+
+            expect(screen.queryByRole('dialog', { name: 'One Click Trading' })).not.toBeInTheDocument();
+            expect(useOneClickDisclaimerStore.getState().acceptedInSession).toBe(true);
+            expect(useOneClickDisclaimerStore.getState().declinedInSession).toBe(false);
+            expect(useSettingsStore.getState().trade.oneClickTrading).toBe(true);
+            expect(sessionStorage.getItem(SESSION_VIEW_KEYS.oneClickHidden)).toBe('false');
+            expect(toggleEvents).toEqual([{ visible: true, allCharts: true }]);
+
+            // 4. Reopening the Application Menu reflects active checked state, and clicking again turns One Click Trading OFF immediately
+            fireEvent.click(launcher);
+            const activeItem = screen.getByRole('menuitem', { name: 'One Click Trading' });
+            expect(activeItem).toHaveAttribute('data-checked', 'true');
+            expect(activeItem.querySelector('.rtx-menu-row__check')).toBeInTheDocument();
+            fireEvent.click(activeItem);
+
+            expect(screen.queryByRole('menu', { name: 'Application menu' })).not.toBeInTheDocument();
+            expect(screen.queryByRole('dialog', { name: 'One Click Trading' })).not.toBeInTheDocument();
+            expect(useOneClickDisclaimerStore.getState().acceptedInSession).toBe(false);
+            expect(useSettingsStore.getState().trade.oneClickTrading).toBe(false);
+            expect(sessionStorage.getItem(SESSION_VIEW_KEYS.oneClickHidden)).toBe('true');
+            expect(toggleEvents).toEqual([
+                { visible: true, allCharts: true },
+                { visible: false, allCharts: true },
+            ]);
+        } finally {
+            window.removeEventListener('toggle-one-click-trading', onToggleOneClick);
         }
     });
 });
