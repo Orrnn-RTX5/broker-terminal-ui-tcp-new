@@ -347,12 +347,7 @@ const ReplaySettingsDrawer: React.FC<ReplaySettingsDrawerProps> = ({
             type="button"
             data-testid="replay-settings-apply-btn"
             onClick={() => handleSubmit(false)}
-            className="h-6 px-2.5 rounded-[3px] text-[11px] font-semibold cursor-pointer transition-opacity hover:opacity-90"
-            style={{
-              backgroundColor: 'var(--drawing-tool-accent)',
-              color: '#ffffff',
-              border: '1px solid transparent',
-            }}
+            className="rtx-replay-primary-btn h-6 px-2.5 rounded-[3px] text-[11px] font-semibold cursor-pointer"
           >
             {tr('Apply')}
           </button>

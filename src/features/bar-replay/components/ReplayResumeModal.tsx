@@ -5,6 +5,7 @@ import { useUiTranslation } from '../../../hooks/useUiTranslation';
 import type { Timeframe } from '../../../types/chart';
 import { formatUpdateIntervalLabel } from '../aggregation';
 import type { ReplaySavedSession } from '../types';
+import './replay-trading-tab.css';
 
 export interface ReplayResumeModalProps {
   session: ReplaySavedSession | null;
@@ -211,11 +212,7 @@ const ReplayResumeDialogContent: React.FC<{
             type="button"
             data-testid="bar-replay-resume-continue"
             onClick={onContinue}
-            className="h-8 cursor-pointer rounded-md px-4 text-xs font-semibold transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--drawing-tool-accent)]"
-            style={{
-              backgroundColor: 'var(--drawing-tool-accent)',
-              color: '#ffffff',
-            }}
+            className="rtx-replay-primary-btn h-8 cursor-pointer rounded-md px-4 text-xs font-semibold"
           >
             {tr('Continue')}
           </button>

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { createPortal } from 'react-dom';
 import { Calendar, ChevronLeft, ChevronRight, Flag, X } from 'lucide-react';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
+import './replay-trading-tab.css';
 
 export interface ReplayDatePickerModalProps {
   open: boolean;
@@ -403,7 +404,7 @@ const ReplayDatePickerDialogContent: React.FC<Omit<ReplayDatePickerModalProps, '
                     className={[
                       'flex h-8 w-full cursor-pointer items-center justify-center rounded text-xs transition-colors',
                       'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--drawing-tool-accent)]',
-                      isSelected ? 'font-semibold' : 'hover:bg-[var(--bg-elevated)]',
+                      isSelected ? 'rtx-replay-primary-btn font-semibold' : 'hover:bg-[var(--bg-elevated)]',
                     ].join(' ')}
                     style={
                       isSelected
@@ -465,14 +466,9 @@ const ReplayDatePickerDialogContent: React.FC<Omit<ReplayDatePickerModalProps, '
               data-testid="bar-replay-date-confirm"
               disabled={!isValid}
               className={[
-                'h-8 rounded-md px-4 text-xs font-semibold transition-opacity',
-                'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--drawing-tool-accent)]',
-                isValid ? 'cursor-pointer hover:opacity-90' : 'cursor-not-allowed opacity-45',
+                'rtx-replay-primary-btn h-8 rounded-md px-4 text-xs font-semibold',
+                isValid ? 'cursor-pointer' : 'cursor-not-allowed opacity-45',
               ].join(' ')}
-              style={{
-                backgroundColor: 'var(--drawing-tool-accent)',
-                color: '#ffffff',
-              }}
             >
               {tr('Select')}
             </button>

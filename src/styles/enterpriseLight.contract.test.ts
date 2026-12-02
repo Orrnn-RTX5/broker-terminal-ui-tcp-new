@@ -405,6 +405,8 @@ describe('enterprise light visual-system contract', () => {
     const lastSymbolCss = readSource('src/styles/last-symbol-panel.css');
     const bugReportCss = readSource('src/styles/bug-report-dialog.css');
     const historyDownloaderCss = readSource('src/styles/history-downloader.css');
+    const replayTradingTabCss = readSource('src/features/bar-replay/components/replay-trading-tab.css');
+    const replaySummaryModalCss = readSource('src/features/bar-replay/components/replay-session-summary-modal.css');
 
     for (const excludedClass of [
       '.rtx-modify-btn--market',
@@ -413,6 +415,10 @@ describe('enterprise light visual-system contract', () => {
       '.last-symbol-trade-button',
       '.rtx-bug-report-send',
       '.rtx-history-primary-button',
+      '.rtx-replay-launch__cta',
+      '.rtx-replay-summary__close-btn',
+      '.rtx-replay-primary-btn',
+      '.rtx-replay-toolbar-play-btn',
     ]) {
       expect(legacyLightCss).toContain(excludedClass);
     }
@@ -449,6 +455,24 @@ describe('enterprise light visual-system contract', () => {
     );
     expect(historyDownloaderCss).toMatch(
       /\.rtx-history-primary-button:hover:not\(:disabled\)\s*\{[\s\S]*?background: var\(--rtx-light-accent-strong, #1e4788\) !important;[\s\S]*?color: var\(--text-inverse, #ffffff\) !important;/,
+    );
+    expect(replayTradingTabCss).toMatch(
+      /:is\(\.rtx-replay-launch__cta, \.rtx-replay-primary-btn\)\s*\{[\s\S]*?background: var\(--drawing-tool-accent, #2962ff\) !important;[\s\S]*?color: #ffffff !important;/,
+    );
+    expect(replayTradingTabCss).toMatch(
+      /:is\(\.rtx-replay-launch__cta, \.rtx-replay-primary-btn\):is\(:hover, :active, :focus\):not\(:disabled\)\s*\{[\s\S]*?background: var\(--drawing-tool-accent, #2962ff\) !important;[\s\S]*?color: #ffffff !important;/,
+    );
+    expect(replaySummaryModalCss).toMatch(
+      /\.rtx-replay-summary__close-btn\s*\{[\s\S]*?background: var\(--drawing-tool-accent, #2962ff\) !important;[\s\S]*?color: #ffffff !important;/,
+    );
+    expect(replaySummaryModalCss).toMatch(
+      /\.rtx-replay-summary__close-btn:hover,[\s\S]*?\.rtx-replay-summary__close-btn:active,[\s\S]*?\.rtx-replay-summary__close-btn:focus\s*\{[\s\S]*?background: var\(--drawing-tool-accent, #2962ff\) !important;[\s\S]*?color: #ffffff !important;/,
+    );
+    expect(lightCss).toMatch(
+      /\.rtx-replay-launch__cta,[\s\S]*?\.rtx-replay-summary__close-btn,[\s\S]*?\.rtx-replay-primary-btn\):focus-visible/,
+    );
+    expect(replayTradingTabCss).toMatch(
+      /\.rtx-replay-toolbar-play-btn,[\s\S]*?background:\s*transparent !important;[\s\S]*?background-color:\s*transparent !important;/,
     );
   });
 

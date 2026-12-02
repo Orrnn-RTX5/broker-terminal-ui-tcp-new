@@ -2400,7 +2400,10 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light :is(.rtx-login-dialog button
   .rtx-auth-button[data-variant='primary'],
   .rtx-bulk-close-dialog__btn-confirm,
   .rtx-options-dialog button.bg-zinc-700,
-  .rtx-chart-template-dialog .bg-blue-600):focus-visible {
+  .rtx-chart-template-dialog .bg-blue-600,
+  .rtx-replay-launch__cta,
+  .rtx-replay-summary__close-btn,
+  .rtx-replay-primary-btn):focus-visible {
   outline: 2px solid var(--rtx-light-accent) !important;
   outline-offset: 2px !important;
   box-shadow: 0 0 0 2px var(--rtx-light-elevated) !important;
