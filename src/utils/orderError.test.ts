@@ -230,4 +230,48 @@ describe('formatOrderError', () => {
     expect(formatOrderError(new Error('No execution route available for XAUUSD')))
       .toBe('Order failed: order routing failed — no execution route is available for this symbol.');
   });
+
+  it('scrubs hostname:port, Bearer tokens, JWTs, query secrets, and stack traces across REST and preserved WS errors', () => {
+    const hostMsg = formatOrderError(new ApiError(400, 'Upstream broker-gw.internal:8443/v2/orders?token=secret123 failed'));
+    expect(hostMsg).not.toContain('broker-gw.internal');
+    expect(hostMsg).not.toContain('8443');
+    expect(hostMsg).not.toContain('secret123');
+    expect(hostMsg).not.toContain('token');
+    expect(hostMsg).toContain('[server]');
+
+    const authLeak = formatOrderError({
+      preserveBackendOrderError: true,
+      code: 'GATEWAY_ERROR',
+      backendMessage: 'Rejected with Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.sigXYZ at localhost:18404/__rtx5_binary_order\n    at submit (C:\\Work\\src\\api.ts:42:10)',
+    });
+    expect(authLeak).not.toContain('eyJhbGciOi');
+    expect(authLeak).not.toContain('localhost:18404');
+    expect(authLeak).not.toContain('submit');
+    expect(authLeak).not.toContain('C:\\Work');
+    expect(authLeak).toContain('[redacted]');
+    expect(authLeak).toContain('[server]');
+  });
+
+  it('maps SESSION_CHANGED, INVALID_FILLING, UNSUPPORTED_FILLING, INVALID_EXPIRY_TYPE, and RETCODE_* codes', () => {
+    expect(formatOrderError(Object.assign(new Error('The account session changed'), { status: 401, code: 'SESSION_CHANGED' })))
+      .toBe('Order failed: the trading account session changed during the request. Please try again.');
+    expect(formatOrderError(new ApiError(400, 'INVALID_FILLING', { code: 'INVALID_FILLING' })))
+      .toBe('Order failed: the selected fill policy is not supported for this order or symbol.');
+    expect(formatOrderError(new OrderCommandTerminalError({
+      status: 'rejected',
+      terminal: true,
+      clientOrderId: 'cid-fill',
+      error: { code: 'UNSUPPORTED_FILLING', message: 'UNSUPPORTED_FILLING' },
+      raw: {},
+    }, 'cid-fill')))
+      .toBe('Order failed: the selected fill policy is not supported for this order or symbol.');
+    expect(formatOrderError(new ApiError(400, 'INVALID_EXPIRY_TYPE', { code: 'INVALID_EXPIRY_TYPE' })))
+      .toBe('Order failed: the selected order expiration type is invalid for this order.');
+    expect(formatOrderError(new ApiError(400, 'RETCODE_INVALID_FILL', { code: 'RETCODE_INVALID_FILL' })))
+      .toBe('Order failed: the selected fill policy is not supported for this order or symbol.');
+    expect(formatOrderError(new ApiError(400, 'TRADE_RETCODE_NO_MONEY', { code: 'TRADE_RETCODE_NO_MONEY' })))
+      .toBe('Order failed: insufficient account balance or free margin to place this order.');
+    expect(formatOrderError(new Error('EURUSD: INVALID_FILLING')))
+      .toBe('Order failed: the selected fill policy is not supported for this order or symbol.');
+  });
 });

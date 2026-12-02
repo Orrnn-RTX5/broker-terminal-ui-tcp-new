@@ -1,5 +1,6 @@
-import { Minus, Plus, X } from 'lucide-react';
+import { Eye, EyeOff, Minus, Plus, Settings, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type {
   Dispatch,
   MouseEvent as ReactMouseEvent,
@@ -34,6 +35,7 @@ import type {
   TradingViewChartTheme,
 } from '../../../types/chart';
 import type { AddChartIndicatorRequest } from '../model/indicatorRequest';
+import { getIndicatorSpec } from '../model/indicatorSpecs';
 import { LIVE_PRICE_SCALE_WIDTH_FALLBACK_PX } from '../../../components/TradingChart.helpers';
 import { CHART_AXIS_FONT_FAMILY } from './chartTheme';
 import { ChartBarReplayHost } from '../../bar-replay/components/ChartBarReplayHost';
@@ -44,6 +46,23 @@ import type { Candle } from '../../../types/chart';
 type LoadingPhase = 'connecting' | 'receiving' | 'ready' | 'hidden';
 
 const ZOOM_BUTTON_CLASS_NAME = 'grid size-8 cursor-pointer place-items-center rounded hover:bg-[var(--ctx-hover,#3b3b40)] focus-visible:outline-2 focus-visible:outline-[var(--ctx-blue,#60a5fa)]';
+
+const formatIndicatorLegendSummary = (indicator: IndicatorConfig): { compactLabel: string; fullLabel: string } => {
+  const spec = getIndicatorSpec(indicator.type);
+  const paramValues = spec
+    ? spec.parameters
+      .map((paramSpec) => indicator.parameters?.[paramSpec.key] ?? paramSpec.defaultValue)
+      .filter((value) => value !== undefined && value !== null && value !== '')
+    : Object.values(indicator.parameters ?? {}).filter(
+      (value) => typeof value === 'number' || typeof value === 'string',
+    );
+  const paramSuffix = paramValues.length > 0 ? `(${paramValues.join(', ')})` : '';
+  const shortName = spec?.shortName ?? indicator.name;
+  return {
+    compactLabel: `${shortName}${paramSuffix}`,
+    fullLabel: paramValues.length > 0 ? `${indicator.name} (${paramValues.join(', ')})` : indicator.name,
+  };
+};
 
 interface TextInputOverlay {
   x: number;
@@ -77,22 +96,28 @@ interface TradingChartViewProps {
   ctxShowTradeHistoryLine: boolean;
   ctxShowTradeLevels: boolean;
   currentIndicators: IndicatorConfig[];
+  indicatorsHidden?: boolean;
+  indicatorsLocked?: boolean;
   drawingRuntimeContextRef: RefObject<{ contextId: string; accountScope?: string; symbol: string; timeframe: Timeframe }>;
   handleContextMenu: (event: ReactMouseEvent) => void;
   handleCtxChartTypeChange: (type: ChartType) => void;
   handleCtxGridTypeChange: (gridType: ChartProperties['gridType']) => void;
   handleCtxGridLineStyleChange: (gridLineStyle: ChartProperties['gridLineStyle']) => void;
   handleCtxDeleteIndicators: () => void;
+  handleCtxModifyIndicator?: (id: string) => void;
   handleCtxOpenBackgroundImage?: () => void;
   handleCtxOpenDOM: () => void;
+  handleCtxOpenIndicatorList?: (indicatorId?: string) => void;
   handleCtxOpenNewOrder: (draft?: { orderType?: string; side?: string; price?: number }) => void;
   handleCtxOpenProperties: () => void;
   handleCtxRefresh: () => void;
+  handleCtxRemoveIndicator?: (id: string) => void;
   handleCtxSaveAsPicture: () => void;
   handleCtxTimeframeChange: (timeframe: Timeframe) => void;
   handleCtxToggleAutoScroll: () => void;
   handleCtxToggleBackgroundLogo?: () => void;
   handleCtxToggleGrid: () => void;
+  handleCtxToggleIndicator?: (id: string) => void;
   handleCtxToggleOHLC: () => void;
   handleCtxToggleTradeHistory: () => void;
   handleCtxToggleTradeHistoryLine: () => void;
@@ -158,11 +183,13 @@ export const TradingChartView = (props: TradingChartViewProps) => {
     bindDrawingManagerToChart, centerRef,
     chartSettings, chartTheme, closeCtxMenu, containerRef, ctxAutoScroll,
     ctxMenu, ctxShowTradeHistory, ctxShowTradeHistoryLine, ctxShowTradeLevels,
-    currentIndicators, drawingRuntimeContextRef, handleContextMenu, handleCtxChartTypeChange,
+    currentIndicators, indicatorsHidden = false, indicatorsLocked = false,
+    drawingRuntimeContextRef, handleContextMenu, handleCtxChartTypeChange,
     handleCtxGridTypeChange, handleCtxGridLineStyleChange,
-    handleCtxDeleteIndicators, handleCtxOpenBackgroundImage, handleCtxOpenDOM, handleCtxOpenNewOrder, handleCtxOpenProperties,
-    handleCtxRefresh, handleCtxSaveAsPicture, handleCtxTimeframeChange,
-    handleCtxToggleAutoScroll, handleCtxToggleBackgroundLogo, handleCtxToggleGrid,
+    handleCtxDeleteIndicators, handleCtxModifyIndicator, handleCtxOpenBackgroundImage, handleCtxOpenDOM,
+    handleCtxOpenIndicatorList, handleCtxOpenNewOrder, handleCtxOpenProperties,
+    handleCtxRefresh, handleCtxRemoveIndicator, handleCtxSaveAsPicture, handleCtxTimeframeChange,
+    handleCtxToggleAutoScroll, handleCtxToggleBackgroundLogo, handleCtxToggleGrid, handleCtxToggleIndicator,
     handleCtxToggleOHLC, handleCtxToggleTradeHistory, handleCtxToggleTradeHistoryLine,
     handleCtxToggleTradeLevels, handleCtxToggleVolumes, handleCtxZoomIn, handleCtxZoomOut,
     handleLoadTemplate, handleOpenTemplateDialog, horizLineRef, initialLivePriceOverlayColors,
@@ -178,6 +205,7 @@ export const TradingChartView = (props: TradingChartViewProps) => {
   } = props;
 
   const [zoomControlsOpen, setZoomControlsOpen] = useState(false);
+  const [indicatorPillMenu, setIndicatorPillMenu] = useState<{ indicatorId: string; x: number; y: number } | null>(null);
   const zoomControlsRef = useRef<HTMLDivElement>(null);
   const closeZoomMode = useCallback(() => {
     if (zoomControlsRef.current?.contains(document.activeElement)) {
@@ -185,6 +213,72 @@ export const TradingChartView = (props: TradingChartViewProps) => {
     }
     setZoomControlsOpen(false);
   }, [containerRef]);
+
+  useEffect(() => {
+    if (!indicatorPillMenu) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIndicatorPillMenu(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [indicatorPillMenu]);
+
+  const openIndicatorProperties = useCallback((indicatorId: string) => {
+    if (indicatorsLocked) return;
+    if (handleCtxModifyIndicator) {
+      handleCtxModifyIndicator(indicatorId);
+      return;
+    }
+    if (handleCtxOpenIndicatorList) {
+      handleCtxOpenIndicatorList(indicatorId);
+      return;
+    }
+    commandBus.dispatch({
+      type: 'OPEN_INDICATOR_PROPERTIES',
+      payload: { indicatorId, targetContextId: activeChartSourceId, symbol },
+    });
+  }, [activeChartSourceId, handleCtxModifyIndicator, handleCtxOpenIndicatorList, indicatorsLocked, symbol]);
+
+  const toggleIndicatorFromHud = useCallback((indicatorId: string) => {
+    if (indicatorsLocked || indicatorsHidden) return;
+    if (handleCtxToggleIndicator) {
+      handleCtxToggleIndicator(indicatorId);
+      return;
+    }
+    commandBus.dispatch({
+      type: 'TOGGLE_INDICATOR',
+      payload: { id: indicatorId, targetContextId: activeChartSourceId },
+    });
+  }, [activeChartSourceId, handleCtxToggleIndicator, indicatorsHidden, indicatorsLocked]);
+
+  const removeIndicatorFromHud = useCallback((indicatorId: string) => {
+    if (indicatorsLocked) return;
+    if (handleCtxRemoveIndicator) {
+      handleCtxRemoveIndicator(indicatorId);
+      return;
+    }
+    commandBus.dispatch({
+      type: 'REMOVE_INDICATOR',
+      payload: { id: indicatorId, targetContextId: activeChartSourceId },
+    });
+  }, [activeChartSourceId, handleCtxRemoveIndicator, indicatorsLocked]);
+
+  const openIndicatorListFromHud = useCallback((indicatorId?: string) => {
+    if (handleCtxOpenIndicatorList) {
+      handleCtxOpenIndicatorList(indicatorId);
+      return;
+    }
+    commandBus.dispatch({
+      type: 'OPEN_INDICATOR_LIST',
+      payload: {
+        ...(indicatorId ? { indicatorId } : {}),
+        targetContextId: activeChartSourceId,
+        symbol,
+      },
+    });
+  }, [activeChartSourceId, handleCtxOpenIndicatorList, symbol]);
 
   useEffect(() => {
     if (!isActive || !zoomControlsOpen || ctxMenu.visible) return;
@@ -373,7 +467,7 @@ return (
 
 
       {/* Chart HUD uses shared size and weight roles with theme-specific families and colors. */}
-      {(chartSettings.showQuickTradingButtons || (chartSettings.showTicker || chartSettings.showOHLC)) && (() => {
+      {(chartSettings.showQuickTradingButtons || (chartSettings.showTicker || chartSettings.showOHLC) || currentIndicators.length > 0) && (() => {
         const quickTradingButtons = chartSettings.showQuickTradingButtons ? (
           <div
             className="rtx-chart-hud__quick-trading"
@@ -452,6 +546,153 @@ return (
 
         const hudQuoteColors = getChartDirectionalQuoteColors(chartSettings, { isAdvancedUntitledLight });
 
+        const indicatorLegend = currentIndicators.length > 0 ? (
+          <div
+            className="rtx-chart-hud__indicators"
+            data-testid="chart-hud-indicator-legend"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: '4px',
+              flexBasis: '100%',
+              pointerEvents: 'none',
+            }}
+          >
+            {currentIndicators.map((indicator) => {
+              const { compactLabel, fullLabel } = formatIndicatorLegendSummary(indicator);
+              const effectivelyVisible = !indicatorsHidden && indicator.visible !== false;
+              const pillBorder = isAdvancedUntitledLight ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.12)';
+              const pillBg = isAdvancedUntitledLight ? 'rgba(248, 250, 252, 0.92)' : 'rgba(24, 24, 27, 0.78)';
+              const pillText = isAdvancedUntitledLight ? '#1e293b' : chartTheme.text;
+              const pillTitle = [
+                fullLabel,
+                indicatorsLocked ? tr('Locked') : null,
+                indicatorsHidden ? tr('Hidden') : null,
+              ].filter(Boolean).join(' — ');
+
+              return (
+                <div
+                  key={indicator.id}
+                  data-testid={`chart-indicator-pill-${indicator.id}`}
+                  className="rtx-chart-hud__indicator-pill"
+                  title={pillTitle}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    activateActiveChartSource(activeChartSourceId);
+                    setIndicatorPillMenu({
+                      indicatorId: indicator.id,
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '1px 5px',
+                    borderRadius: '4px',
+                    border: `1px solid ${pillBorder}`,
+                    background: pillBg,
+                    color: pillText,
+                    fontSize: '11px',
+                    lineHeight: '15px',
+                    textShadow: 'none',
+                    opacity: effectivelyVisible ? 1 : 0.55,
+                    pointerEvents: 'auto',
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      backgroundColor: indicator.color || '#2196F3',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={indicatorsLocked}
+                    aria-label={`${tr('Properties')}: ${fullLabel}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openIndicatorProperties(indicator.id);
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '3px',
+                      padding: 0,
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'inherit',
+                      font: 'inherit',
+                      lineHeight: 'inherit',
+                      cursor: indicatorsLocked ? 'not-allowed' : 'pointer',
+                      textDecoration: effectivelyVisible ? 'none' : 'line-through',
+                    }}
+                  >
+                    <span>{compactLabel}</span>
+                    <Settings size={10} aria-hidden="true" style={{ opacity: 0.7 }} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={indicatorsLocked || indicatorsHidden}
+                    aria-label={`${effectivelyVisible ? tr('Hide') : tr('Show')} ${fullLabel}`}
+                    aria-pressed={!effectivelyVisible}
+                    title={indicatorsLocked ? tr('Indicators locked') : indicatorsHidden ? tr('Indicators hidden') : (effectivelyVisible ? tr('Hide') : tr('Show'))}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      toggleIndicatorFromHud(indicator.id);
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      padding: '1px',
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'inherit',
+                      opacity: indicatorsLocked || indicatorsHidden ? 0.4 : 0.78,
+                      cursor: indicatorsLocked || indicatorsHidden ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    {effectivelyVisible ? <Eye size={11} aria-hidden="true" /> : <EyeOff size={11} aria-hidden="true" />}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={indicatorsLocked}
+                    aria-label={`${tr('Remove')} ${fullLabel}`}
+                    title={indicatorsLocked ? tr('Indicators locked') : tr('Delete')}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      removeIndicatorFromHud(indicator.id);
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      padding: '1px',
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'inherit',
+                      opacity: indicatorsLocked ? 0.4 : 0.78,
+                      cursor: indicatorsLocked ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : null;
+
         return isAdvancedUntitledLight ? (
           <div className="rtx-chart-hud" style={{
             position: 'absolute', top: 6, left: 6, zIndex: 28, pointerEvents: 'none',
@@ -491,6 +732,7 @@ return (
                 </span>
               </span>
             )}
+            {indicatorLegend}
           </div>
         ) : (
           <div className="rtx-chart-hud" style={{
@@ -511,6 +753,7 @@ return (
                 <span>C: <span ref={ohlcCloseRef} className="rtx-chart-hud__ohlc-value" style={{ fontWeight: 500, color: chartTheme.text, background: 'transparent' }}>0.00000</span></span>
               </span>
             )}
+            {indicatorLegend}
           </div>
         );
       })()}
@@ -813,6 +1056,11 @@ return (
         onOpenZoomControls={() => setZoomControlsOpen(true)}
         onAddIndicator={addLocalIndicator}
         onDeleteIndicators={handleCtxDeleteIndicators}
+        onRemoveIndicator={handleCtxRemoveIndicator}
+        onModifyIndicator={handleCtxModifyIndicator}
+        onToggleIndicator={handleCtxToggleIndicator}
+        onOpenIndicatorList={handleCtxOpenIndicatorList}
+        indicatorsLocked={indicatorsLocked}
         onOpenNewOrder={handleCtxOpenNewOrder}
         onOpenDOM={handleCtxOpenDOM}
         onOpenTemplateDialog={handleOpenTemplateDialog}
@@ -820,6 +1068,125 @@ return (
         currentIndicators={currentIndicators}
         currentDrawingTools={[]}
       />
+
+      {indicatorPillMenu && (() => {
+        const activeIndicator = currentIndicators.find((item) => item.id === indicatorPillMenu.indicatorId);
+        if (!activeIndicator) return null;
+        const { fullLabel } = formatIndicatorLegendSummary(activeIndicator);
+        const isVisible = activeIndicator.visible !== false;
+        const menuLeft = typeof window !== 'undefined'
+          ? Math.max(8, Math.min(indicatorPillMenu.x, window.innerWidth - 196))
+          : indicatorPillMenu.x;
+        const menuTop = typeof window !== 'undefined'
+          ? Math.max(8, Math.min(indicatorPillMenu.y, window.innerHeight - 148))
+          : indicatorPillMenu.y;
+
+        return createPortal(
+          <>
+            <div
+              style={{ position: 'fixed', inset: 0, zIndex: 10000, background: 'transparent' }}
+              onMouseDown={() => setIndicatorPillMenu(null)}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setIndicatorPillMenu(null);
+              }}
+            />
+            <div
+              role="menu"
+              aria-label={`${fullLabel} ${tr('Indicator actions')}`}
+              className="rtx-chart-context-menu"
+              style={{
+                position: 'fixed',
+                zIndex: 10001,
+                left: menuLeft,
+                top: menuTop,
+                minWidth: 184,
+                padding: '4px 0',
+                background: 'var(--ctx-bg, rgba(19, 19, 22, 0.92))',
+                border: '1px solid var(--ctx-border, rgba(255, 255, 255, 0.1))',
+                borderRadius: 6,
+                boxShadow: 'var(--ctx-shadow, 0 12px 32px rgba(0,0,0,0.45))',
+                color: 'var(--ctx-text, #e4e4e7)',
+                fontFamily: 'var(--font-sans)',
+                fontSize: 12.5,
+              }}
+              onContextMenu={(event) => event.preventDefault()}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                disabled={indicatorsLocked}
+                onClick={() => {
+                  setIndicatorPillMenu(null);
+                  openIndicatorProperties(activeIndicator.id);
+                }}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '5px 12px',
+                  border: 'none', background: 'transparent',
+                  color: indicatorsLocked ? 'var(--ctx-disabled, rgba(161,161,170,0.35))' : 'inherit',
+                  cursor: indicatorsLocked ? 'not-allowed' : 'pointer', textAlign: 'left',
+                }}
+              >
+                <Settings size={13} aria-hidden="true" />
+                <span>{tr('Properties...')}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={indicatorsLocked || indicatorsHidden}
+                onClick={() => {
+                  setIndicatorPillMenu(null);
+                  toggleIndicatorFromHud(activeIndicator.id);
+                }}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '5px 12px',
+                  border: 'none', background: 'transparent',
+                  color: indicatorsLocked || indicatorsHidden ? 'var(--ctx-disabled, rgba(161,161,170,0.35))' : 'inherit',
+                  cursor: indicatorsLocked || indicatorsHidden ? 'not-allowed' : 'pointer', textAlign: 'left',
+                }}
+              >
+                {isVisible ? <EyeOff size={13} aria-hidden="true" /> : <Eye size={13} aria-hidden="true" />}
+                <span>{isVisible ? tr('Hide') : tr('Show')}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={indicatorsLocked}
+                onClick={() => {
+                  setIndicatorPillMenu(null);
+                  removeIndicatorFromHud(activeIndicator.id);
+                }}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '5px 12px',
+                  border: 'none', background: 'transparent',
+                  color: indicatorsLocked ? 'var(--ctx-disabled, rgba(161,161,170,0.35))' : 'inherit',
+                  cursor: indicatorsLocked ? 'not-allowed' : 'pointer', textAlign: 'left',
+                }}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>{tr('Delete')}</span>
+              </button>
+              <div style={{ height: 1, background: 'var(--ctx-border, rgba(255, 255, 255, 0.08))', margin: '3px 0' }} />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setIndicatorPillMenu(null);
+                  openIndicatorListFromHud();
+                }}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '5px 12px',
+                  border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left',
+                }}
+              >
+                <SlidersHorizontal size={13} aria-hidden="true" />
+                <span>{tr('Indicators List...')}</span>
+              </button>
+            </div>
+          </>,
+          document.body,
+        );
+      })()}
 
       {/* Chart Template Dialog hosted here so it stays open when context menu closes */}
       <ChartTemplateDialog

@@ -189,4 +189,93 @@ describe('OrderPanelDialog Options trade defaults (SUI-T8)', () => {
       }),
     );
   });
+
+  it('rejects <= 0 / NaN volumes explicitly without falling back to 0.01 and respects symbol volume bounds', () => {
+    const onSubmitOrder = vi.fn();
+    useAppStore.getState().reset();
+    useAppStore.getState().setTicks({
+      EURUSD: { symbol: 'EURUSD', bid: 1.085, ask: 1.0852, spread: 0.0002, timestamp: Date.now(), digits: 5 },
+    });
+    render(
+      <OrderPanelDialog
+        isOpen
+        onClose={vi.fn()}
+        symbol="EURUSD"
+        currentPrice={{ bid: 1.085, ask: 1.0852 }}
+        onSubmitOrder={onSubmitOrder}
+        instruments={[{ symbol: 'EURUSD', digits: 5, minVolume: 0.1, maxVolume: 1.0, volumeStep: 0.1 }]}
+      />,
+    );
+
+    // 0 must never silently submit 0.01 (even after blur)
+    fireEvent.change(volumeInput(), { target: { value: '0' } });
+    fireEvent.blur(volumeInput());
+    expect(volumeInput().value).toBe('0');
+    fireEvent.click(screen.getByRole('button', { name: /buy by market/i }));
+    expect(onSubmitOrder).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/greater than 0/i);
+
+    // Dynamic symbol maxVolume & volumeStep enforced
+    fireEvent.change(volumeInput(), { target: { value: '1.5' } });
+    fireEvent.click(screen.getByRole('button', { name: /buy by market/i }));
+    expect(onSubmitOrder).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/cannot exceed 1/i);
+
+    // Spinner steps by symbol volumeStep (0.1) respecting minVolume (0.1)
+    fireEvent.change(volumeInput(), { target: { value: '0.1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Increase volume' }));
+    expect(volumeInput().value).toBe('0.2');
+    fireEvent.click(screen.getByRole('button', { name: /buy by market/i }));
+    expect(onSubmitOrder).toHaveBeenCalledWith(expect.objectContaining({ volume: 0.2 }));
+  });
+
+  it('closes on Escape, clears stale SL/TP/price across Market/Pending and symbol switch, and enforces Stop-Limit geometry', () => {
+    const onClose = vi.fn();
+    const onSubmitOrder = vi.fn();
+    useAppStore.getState().reset();
+    useAppStore.getState().setTicks({
+      EURUSD: { symbol: 'EURUSD', bid: 1.085, ask: 1.0852, spread: 0.0002, timestamp: Date.now(), digits: 5 },
+      XAUUSD: { symbol: 'XAUUSD', bid: 2500.1, ask: 2500.4, spread: 0.3, timestamp: Date.now(), digits: 2 },
+    });
+    render(
+      <OrderPanelDialog
+        isOpen
+        onClose={onClose}
+        symbol="EURUSD"
+        symbols={['EURUSD', 'XAUUSD']}
+        currentPrice={{ bid: 1.085, ask: 1.0852 }}
+        onSubmitOrder={onSubmitOrder}
+      />,
+    );
+
+    const slInput = () => screen.getByLabelText('Stop Loss') as HTMLInputElement;
+    const tpInput = () => screen.getByLabelText('Take Profit') as HTMLInputElement;
+
+    // Enter SL/TP in Market mode, then switch to Pending -> SL/TP cleared
+    fireEvent.change(slInput(), { target: { value: '1.08' } });
+    fireEvent.change(tpInput(), { target: { value: '1.09' } });
+    fireEvent.change(screen.getByTestId('order-type-select'), { target: { value: 'Buy Stop Limit' } });
+    expect(slInput().value).toBe('');
+    expect(tpInput().value).toBe('');
+
+    // Stop-Limit geometry: Buy Stop Limit requires limit < trigger
+    const priceInput = screen.getByLabelText('Price') as HTMLInputElement;
+    const stopLimitInput = screen.getByLabelText('Stop Limit price') as HTMLInputElement;
+    fireEvent.change(priceInput, { target: { value: '1.09000' } });
+    fireEvent.change(stopLimitInput, { target: { value: '1.09100' } }); // invalid >= trigger
+    const buyBtn = screen.getByRole('button', { name: 'Buy' });
+    expect(buyBtn).toBeDisabled();
+
+    fireEvent.change(stopLimitInput, { target: { value: '1.08900' } }); // valid < trigger
+    expect(buyBtn).not.toBeDisabled();
+
+    // Symbol switch clears stale SL/TP and pending price
+    fireEvent.change(slInput(), { target: { value: '1.07' } });
+    fireEvent.change(screen.getByLabelText('Symbol'), { target: { value: 'XAUUSD' } });
+    expect(slInput().value).toBe('');
+
+    // Escape closes dialog
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

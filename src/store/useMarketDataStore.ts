@@ -265,7 +265,7 @@ const mergeLocalAggregation = (
     .slice(-limit);
 };
 
-export const MARKET_TICK_BUFFER_LIMIT = 10_000;
+export const MARKET_TICK_BUFFER_LIMIT = 500;
 
 /**
  * Treat only byte-for-byte-equivalent enumerable payloads as duplicates.
@@ -827,7 +827,7 @@ export const useMarketDataStore = create<MarketDataState>()(
           }
         },
       }),
-      // Raw rolling buffers can contain 10,000 ticks per symbol. Keep this
+      // Raw rolling buffers can contain 500 ticks per symbol. Keep this
       // high-frequency store out of Redux DevTools serialization.
       { name: 'MarketDataStore', enabled: false }
     )

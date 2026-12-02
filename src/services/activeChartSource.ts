@@ -1,3 +1,4 @@
+import type { IndicatorConfig } from '../features/trading-chart/model/indicatorSpecs';
 import type { ChartDataSnapshot } from './chartDataSnapshot';
 export interface ActiveChartSourceRegistration {
   id: string;
@@ -7,6 +8,7 @@ export interface ActiveChartSourceRegistration {
   getTimeframe?: () => string | undefined;
   getDataWindowData?: () => ChartDataSnapshot | null;
   getDateRange?: () => { from: Date; to: Date } | undefined;
+  getIndicators?: () => IndicatorConfig[];
 }
 
 export interface ResolvedActiveChartSource {
@@ -17,6 +19,7 @@ export interface ResolvedActiveChartSource {
   timeframe?: string;
   getDataWindowData?: () => ChartDataSnapshot | null;
   dateRange?: { from: Date; to: Date };
+  getIndicators?: () => IndicatorConfig[];
 }
 
 type LegacyChartSourceWindow = Window & {
@@ -96,6 +99,7 @@ const resolveRegisteredSource = (
     canvas: connectedCanvas,
     container: connectedContainer,
     getDataWindowData: source.getDataWindowData,
+    getIndicators: source.getIndicators,
     symbol: source.getSymbol?.(),
     timeframe: source.getTimeframe?.(),
     ...(source.getDateRange ? { dateRange: source.getDateRange() } : {}),
@@ -243,6 +247,43 @@ export const getActiveChartSource = (): ResolvedActiveChartSource | null => {
   const visibleLegacy = legacy && isResolvedSourceVisible(legacy) ? legacy : null;
   publishLegacyWindowSource(visibleLegacy, true);
   return visibleLegacy;
+};
+
+export const getActiveChartSourceById = (id: string): ResolvedActiveChartSource | null => {
+  const source = sources.get(id);
+  if (!source) return null;
+  const resolved = resolveRegisteredSource(source);
+  if (!resolved || !isResolvedSourceVisible(resolved)) return null;
+  return resolved;
+};
+
+/** Read active indicators from the targeted or currently active chart source. */
+export const getActiveChartIndicators = (targetContextId?: string): IndicatorConfig[] => {
+  const source = targetContextId
+    ? getActiveChartSourceById(targetContextId)
+    : getActiveChartSource();
+  return source?.getIndicators?.() ?? [];
+};
+
+/** Subscribe to both active-chart switches and indicator list changes. */
+export const subscribeActiveChartIndicators = (
+  listener: () => void,
+  targetContextId?: string,
+): (() => void) => {
+  const unsubscribeSource = subscribeActiveChartSource(listener);
+  if (typeof window === 'undefined') {
+    return unsubscribeSource;
+  }
+  const handleIndicatorsChanged = (event: Event) => {
+    const detail = (event as CustomEvent<{ contextId?: string }>).detail;
+    if (targetContextId && detail?.contextId && detail.contextId !== targetContextId) return;
+    listener();
+  };
+  window.addEventListener('indicators:changed', handleIndicatorsChanged);
+  return () => {
+    unsubscribeSource();
+    window.removeEventListener('indicators:changed', handleIndicatorsChanged);
+  };
 };
 
 export const clearActiveChartSources = (): void => {

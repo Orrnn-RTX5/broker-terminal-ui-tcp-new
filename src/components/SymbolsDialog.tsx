@@ -600,7 +600,11 @@ export const SymbolsDialog: React.FC<SymbolsDialogProps> = ({
   }, [isOpen]);
 
   // Bars tab specific state
-  const TIMEFRAMES = useMemo(() => ['M1','M5','M15','M30','H1','H4','D1','W1','MN'], []);
+  const TIMEFRAMES = useMemo(() => [
+    'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M10', 'M12', 'M15', 'M20', 'M30',
+    'H1', 'H2', 'H3', 'H4', 'H6', 'H8', 'H12',
+    'D1', 'W1', 'MN',
+  ], []);
   const [barsTimeframe, setBarsTimeframe] = useState('M15');
 
   const formatDateForInput = (d: Date) => d.toISOString().slice(0, 16);

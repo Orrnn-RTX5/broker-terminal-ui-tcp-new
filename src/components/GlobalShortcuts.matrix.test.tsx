@@ -13,6 +13,7 @@ import { activateActiveChartSource, clearActiveChartSources, registerActiveChart
 import { applyChartTimeframeCommand, CHART_TIMEFRAMES } from '../services/chartTimeframeCommand';
 import { useAppStore } from '../store/useAppStore';
 import { useSettingsStore } from '../store/useSettingsStore';
+import { useOneClickDisclaimerStore } from '../store/useOneClickDisclaimerStore';
 import { defaultChartProperties, useChartSettingsStore } from '../store/useChartSettingsStore';
 import { useDrawingSidebarStore } from '../store/useDrawingSidebarStore';
 import { useDockLayoutStore } from '../store/useDockLayoutStore';
@@ -144,6 +145,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup(); dispose(); releases.splice(0).forEach(fn => fn()); vi.restoreAllMocks();
   keyboardShortcutManager.clear(); clearActiveChartSources(); document.body.replaceChildren();
+  useOneClickDisclaimerStore.getState().resetSessionAcceptance();
   useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: false } }));
 });
 
@@ -160,6 +162,7 @@ describe('mounted shortcut action matrix', { timeout: 30000 }, () => {
     // OFF→dialog gate is covered by dedicated one-click tests.
     act(() => {
       useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: true } }));
+      useOneClickDisclaimerStore.getState().setAcceptedInSession(true);
     });
     const fallbackTimeframe = vi.fn();
     releases.push(commandBus.subscribe('SET_TIMEFRAME', payload => { applyChartTimeframeCommand(payload, fallbackTimeframe); }));
@@ -270,6 +273,7 @@ describe('mounted shortcut action matrix', { timeout: 30000 }, () => {
     // one-click confirm gate (covered by dedicated one-click tests).
     act(() => {
       useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: true } }));
+      useOneClickDisclaimerStore.getState().setAcceptedInSession(true);
     });
     const fallback = vi.fn(); releases.push(commandBus.subscribe('SET_TIMEFRAME', payload => { applyChartTimeframeCommand(payload, fallback); }));
     for (const broker of BROKERS) {
@@ -285,9 +289,19 @@ describe('mounted shortcut action matrix', { timeout: 30000 }, () => {
         act(() => activateActiveChartSource(`trading-chart:${targetId}`));
         expect(screen.getByText(panel(targetId).props!.timeframe).closest('button')).toHaveAttribute('aria-checked', 'true');
         for (const timeframe of CHART_TIMEFRAMES) {
-          commandBus.clearHistory(); press(keyboardShortcutManager.findShortcut(`timeframe.${timeframe.toLowerCase()}`)!);
-          expect(commandBus.getHistory()).toHaveLength(1);
-          expect(panel(targetId).props!.timeframe).toBe(timeframe);
+          const shortcut = keyboardShortcutManager.findShortcut(`timeframe.${timeframe.toLowerCase()}`);
+          if (shortcut) {
+            commandBus.clearHistory(); press(shortcut);
+            expect(commandBus.getHistory()).toHaveLength(1);
+            expect(panel(targetId).props!.timeframe).toBe(timeframe);
+          } else {
+            expect(applyChartTimeframeCommand({
+              timeframe,
+              targetContextId: `trading-chart:${targetId}`,
+              panelId: targetId,
+            }, fallback)).toBe(true);
+            expect(panel(targetId).props!.timeframe).toBe(timeframe);
+          }
         }
         const symbol = targetId === 'active' ? currentSymbol : currentOther;
         press(keyboardShortcutManager.findShortcut('tools.new-order')!);
@@ -338,7 +352,7 @@ describe('mounted shortcut action matrix', { timeout: 30000 }, () => {
 
   it('does not apply invalid or stale context requests to a different active chart', () => {
     const setDefault = vi.fn();
-    for (const timeframe of ['', 'M2', 'm1', null, undefined]) {
+    for (const timeframe of ['', 'M7', 'm1', null, undefined]) {
       expect(applyChartTimeframeCommand({ timeframe }, setDefault)).toBe(false);
     }
     expect(setDefault).not.toHaveBeenCalled();
@@ -360,6 +374,7 @@ describe('mounted shortcut action matrix', { timeout: 30000 }, () => {
     // SUI-T9 confirm gate.
     act(() => {
       useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: true } }));
+      useOneClickDisclaimerStore.getState().setAcceptedInSession(true);
     });
     const overlay = document.createElement('div'); overlay.setAttribute('role', role);
     const button = document.createElement('button'); overlay.appendChild(button); document.body.appendChild(overlay);

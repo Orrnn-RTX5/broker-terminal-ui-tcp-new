@@ -988,48 +988,48 @@ html.rtx-desktop-shell-active .rtx-period-separator-toggle[aria-pressed='true'] 
 
   .rtx-main-toolbar:not(.rtx-desktop-main-toolbar),
   .rtx-main-toolbar:not(.rtx-desktop-main-toolbar) .rtx-toolbar-command-cluster {
-    --rtx-toolbar-control-width: 24px;
-    --rtx-toolbar-item-gap: 3px;
-    --rtx-toolbar-group-gap: 10px;
+    --rtx-toolbar-control-width: 22px;
+    --rtx-toolbar-item-gap: 2px;
+    --rtx-toolbar-group-gap: 7px;
   }
 
   .rtx-main-toolbar:not(.rtx-desktop-main-toolbar) .rtx-chart-toolbar-scroll {
-    padding-inline: 5px 6px;
+    padding-inline: 4px;
   }
 
   .rtx-main-toolbar:not(.rtx-desktop-main-toolbar) .rtx-toolbar-command-cluster .rtx-toolbar-action {
-    padding: 0 6px;
+    padding: 0 5px;
     font-size: 11px;
-    gap: 4px;
+    gap: 3.5px;
   }
 
   .rtx-main-toolbar:not(.rtx-desktop-main-toolbar) .rtx-toolbar-command-cluster .rtx-toolbar-action--last-symbol {
-    gap: 4.5px;
-    padding-inline: 6px;
+    gap: 3.5px;
+    padding-inline: 5px;
   }
 
   .rtx-toolbar-symbol-badge {
-    min-width: 28px;
-    padding: 0 3.5px;
+    min-width: 26px;
+    padding: 0 3px;
     font-size: 9px;
   }
 
   .rtx-main-toolbar:not(.rtx-desktop-main-toolbar) .rtx-toolbar-icon-button svg.rtx-chart-command-icon {
-    width: 18px;
-    height: 18px;
-    flex: 0 0 18px;
+    width: 17px;
+    height: 17px;
+    flex: 0 0 17px;
   }
 
   .rtx-main-toolbar:not(.rtx-desktop-main-toolbar) .rtx-timeframe-strip .rtx-timeframe-option {
-    min-width: 21px;
-    padding-inline: 4px;
+    min-width: 18px;
+    padding-inline: 3.5px;
     font-size: 11px;
   }
 
   .rtx-report-bug-button {
-    margin-inline: 0;
-    padding-inline: 6px;
-    gap: 4px;
+    margin-inline: 2px;
+    padding-inline: 5px;
+    gap: 3.5px;
     font-size: 11px;
   }
 

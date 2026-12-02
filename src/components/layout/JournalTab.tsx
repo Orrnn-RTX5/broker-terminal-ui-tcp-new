@@ -36,6 +36,7 @@ import {
     type TradeOrderTerminalStatus,
 } from '../../services/orderLatencyTelemetry';
 import { copyTextToClipboard } from '../../utils/tradeShareLink';
+import { escapeTsvCell } from '../../utils/marketWatchExport';
 
 // ─── Filter Options ──────────────────────────────────────────────────────────
 
@@ -707,9 +708,7 @@ const getLatestServerTradeLatency = (
     return { latencyMs: log.latency_ms, datetime: log.datetime, sessionScope };
 }, null);
 
-const sanitizeClipboardCell = (value: unknown): string => String(value ?? '')
-    .replace(/[\t\r\n]+/g, ' ')
-    .trim();
+const sanitizeClipboardCell = (value: unknown): string => escapeTsvCell(value);
 
 const serializeJournalLogs = (logs: JournalLogEntry[]): string => {
     const header = ['Time', 'Code', 'Type', 'Source', 'Latency', 'Message'].join('\t');
@@ -769,12 +768,95 @@ const rememberJournalLogFollowPin = (
     journalLogFollowPins.set(pinId, { autoScroll, logs });
 };
 
+const JournalLogTableHeader = React.memo(
+    React.forwardRef<HTMLTableSectionElement>(function JournalLogTableHeader(_props, ref) {
+        const tr = useUiTranslation();
+        return (
+            <thead
+                ref={ref}
+                className="rtx-journal-table__head sticky top-0 bg-[#17181c] text-[#c9cfdb] z-10 font-normal text-[12px] uppercase tracking-normal border-y border-zinc-700/70 select-none"
+            >
+                <tr className="h-[30px]">
+                    <th className="px-1.5 py-[3px] w-48 whitespace-nowrap">{tr("Time")}</th>
+                    <th className="px-1.5 py-[3px] w-16">{tr("Code")}</th>
+                    <th className="px-1.5 py-[3px] w-20">{tr("Type")}</th>
+                    <th className="px-1.5 py-[3px] w-28">{tr("Source")}</th>
+                    <th className="px-1.5 py-[3px] w-24 whitespace-nowrap">{tr("Latency")}</th>
+                    <th className="px-1.5 py-[3px] text-left">{tr("Message")}</th>
+                </tr>
+            </thead>
+        );
+    }),
+);
+JournalLogTableHeader.displayName = 'JournalLogTableHeader';
+
+type JournalLogRowProps = {
+    log: JournalLogEntry;
+    rowKey: React.Key;
+    absoluteIndex: number;
+    isSelected: boolean;
+    rowRef?: React.Ref<HTMLTableRowElement>;
+    onSelect: (rowKey: React.Key) => void;
+};
+
+const JournalLogRow = React.memo(function JournalLogRow({
+    log,
+    rowKey,
+    absoluteIndex,
+    isSelected,
+    rowRef,
+    onSelect,
+}: JournalLogRowProps) {
+    const codeLabel = log.code_text || (log.code === 0 ? 'OK' : String(log.code ?? ''));
+    const typeLabel = log.type_text || 'All';
+    const typeColorClass = getTypeColor(log.type_text);
+
+    return (
+        <tr
+            ref={rowRef}
+            data-testid="journal-rendered-row"
+            data-row-parity={absoluteIndex % 2 === 0 ? 'odd' : 'even'}
+            aria-selected={isSelected}
+            aria-rowindex={absoluteIndex + 2}
+            onClick={() => onSelect(rowKey)}
+            className="rtx-journal-row h-[30px] bg-[#131316] transition-colors hover:bg-[#202126]"
+        >
+            <td className="px-1.5 py-[2px] text-center text-zinc-100 whitespace-nowrap">
+                {formatDateTime(log.datetime, log.datetime_ms)}
+            </td>
+            <td
+                className={`px-1.5 py-[2px] text-center truncate whitespace-nowrap font-normal ${Number(log.code) ? 'text-red-400' : 'text-zinc-100'}`}
+                title={codeLabel}
+            >
+                {codeLabel}
+            </td>
+            <td className="px-1.5 py-[2px] text-center truncate whitespace-nowrap" title={typeLabel}>
+                <span className={`font-normal uppercase ${typeColorClass}`}>
+                    {typeLabel}
+                </span>
+            </td>
+            <td className="px-1.5 py-[2px] text-center text-zinc-100 truncate max-w-[110px]" title={log.source}>
+                {log.source}
+            </td>
+            <td className="px-1.5 py-[2px] text-center text-zinc-100 whitespace-nowrap">
+                {formatLatencyMs(log.latency_ms)}
+            </td>
+            <td
+                className={`px-1.5 py-[2px] text-left truncate whitespace-nowrap ${typeColorClass} leading-snug`}
+                title={log.message}
+            >
+                {log.message}
+            </td>
+        </tr>
+    );
+});
+JournalLogRow.displayName = 'JournalLogRow';
+
 const JournalLogTable = React.memo(function JournalLogTable({
     logs,
     autoScroll,
     onAutoScrollChange,
 }: JournalLogTableProps) {
-    const tr = useUiTranslation();
     const pinId = useId();
     const scrollViewportRef = useRef<HTMLDivElement>(null);
     const headerRef = useRef<HTMLTableSectionElement>(null);
@@ -920,6 +1002,10 @@ const JournalLogTable = React.memo(function JournalLogTable({
         };
     }, []);
 
+    const handleSelectRow = useCallback((rowKey: React.Key) => {
+        setSelectedLogKey(rowKey);
+    }, []);
+
     const visibleLogs = logs.slice(virtualWindow.startIndex, virtualWindow.endIndex);
 
     return (
@@ -934,16 +1020,7 @@ const JournalLogTable = React.memo(function JournalLogTable({
                 className="rtx-journal-table w-full table-fixed text-center border-collapse"
                 style={{ fontFamily: '"Segoe UI", Tahoma, Arial, sans-serif', fontVariantNumeric: 'tabular-nums' }}
             >
-                <thead ref={headerRef} className="rtx-journal-table__head sticky top-0 bg-[#17181c] text-[#c9cfdb] z-10 font-normal text-[12px] uppercase tracking-normal border-y border-zinc-700/70 select-none">
-                    <tr className="h-[30px]">
-                        <th className="px-1.5 py-[3px] w-48 whitespace-nowrap">{tr("Time")}</th>
-                        <th className="px-1.5 py-[3px] w-16">{tr("Code")}</th>
-                        <th className="px-1.5 py-[3px] w-20">{tr("Type")}</th>
-                        <th className="px-1.5 py-[3px] w-28">{tr("Source")}</th>
-                        <th className="px-1.5 py-[3px] w-24 whitespace-nowrap">{tr("Latency")}</th>
-                        <th className="px-1.5 py-[3px] text-left">{tr("Message")}</th>
-                    </tr>
-                </thead>
+                <JournalLogTableHeader ref={headerRef} />
                 <tbody className="divide-y divide-zinc-800/90 text-zinc-100 text-[13px] leading-[19.5px] font-normal">
                     {virtualWindow.topSpacerHeight > 0 && (
                         <tr aria-hidden="true" className="rtx-journal-spacer-row" style={{ height: virtualWindow.topSpacerHeight }}>
@@ -954,43 +1031,15 @@ const JournalLogTable = React.memo(function JournalLogTable({
                         const absoluteIndex = virtualWindow.startIndex + visibleIndex;
                         const rowKey = getJournalLogKey(log, absoluteIndex);
                         return (
-                            <tr
+                            <JournalLogRow
                                 key={rowKey}
-                                ref={visibleIndex === 0 ? setFirstRowElement : undefined}
-                                data-testid="journal-rendered-row"
-                                data-row-parity={absoluteIndex % 2 === 0 ? 'odd' : 'even'}
-                                aria-selected={selectedLogKey === rowKey}
-                                aria-rowindex={absoluteIndex + 2}
-                                onClick={() => setSelectedLogKey(rowKey)}
-                                className="rtx-journal-row h-[30px] bg-[#131316] transition-colors hover:bg-[#202126]"
-                            >
-                                <td className="px-1.5 py-[2px] text-center text-zinc-100 whitespace-nowrap">
-                                    {formatDateTime(log.datetime, log.datetime_ms)}
-                                </td>
-                                <td
-                                    className={`px-1.5 py-[2px] text-center truncate whitespace-nowrap font-normal ${Number(log.code) ? 'text-red-400' : 'text-zinc-100'}`}
-                                    title={log.code_text || (log.code === 0 ? 'OK' : String(log.code ?? ''))}
-                                >
-                                    {log.code_text || (log.code === 0 ? 'OK' : String(log.code ?? ''))}
-                                </td>
-                                <td className="px-1.5 py-[2px] text-center truncate whitespace-nowrap" title={log.type_text || 'All'}>
-                                    <span className={`font-normal uppercase ${getTypeColor(log.type_text)}`}>
-                                        {log.type_text || 'All'}
-                                    </span>
-                                </td>
-                                <td className="px-1.5 py-[2px] text-center text-zinc-100 truncate max-w-[110px]" title={log.source}>
-                                    {log.source}
-                                </td>
-                                <td className="px-1.5 py-[2px] text-center text-zinc-100 whitespace-nowrap">
-                                    {formatLatencyMs(log.latency_ms)}
-                                </td>
-                                <td
-                                    className={`px-1.5 py-[2px] text-left truncate whitespace-nowrap ${getTypeColor(log.type_text)} leading-snug`}
-                                    title={log.message}
-                                >
-                                    {log.message}
-                                </td>
-                            </tr>
+                                log={log}
+                                rowKey={rowKey}
+                                absoluteIndex={absoluteIndex}
+                                isSelected={selectedLogKey === rowKey}
+                                rowRef={visibleIndex === 0 ? setFirstRowElement : undefined}
+                                onSelect={handleSelectRow}
+                            />
                         );
                     })}
                     {virtualWindow.bottomSpacerHeight > 0 && (
@@ -1025,6 +1074,414 @@ type LoadedJournalResponse = {
     logs: JournalLogEntry[];
 };
 
+// ─── Isolated Toolbar & Status Subtrees ───────────────────────────────────────
+
+type JournalFilterControlsProps = {
+    logType: number;
+    logMode: number;
+    timeRange: number;
+    onLogTypeChange: (value: number) => void;
+    onLogModeChange: (value: number) => void;
+    onTimeRangeChange: (hours: number) => void;
+};
+
+const JournalFilterControls = React.memo(function JournalFilterControls({
+    logType,
+    logMode,
+    timeRange,
+    onLogTypeChange,
+    onLogModeChange,
+    onTimeRangeChange,
+}: JournalFilterControlsProps) {
+    const tr = useUiTranslation();
+
+    return (
+        <>
+            {/* Type filter */}
+            <div className="rtx-journal-advanced-control flex items-center gap-1.5 shrink-0">
+                <span className="rtx-journal-toolbar__label text-[13px] font-medium text-zinc-400 uppercase tracking-[0.02em]">{tr("Type")}</span>
+                <select
+                    aria-label={tr("Journal type")}
+                    value={logType}
+                    onChange={e => onLogTypeChange(Number(e.target.value))}
+                    className="rtx-journal-control h-7 min-w-[94px] cursor-pointer border border-zinc-600 bg-zinc-800 px-2 py-0 text-[13px] font-medium text-zinc-200 outline-none hover:border-zinc-500"
+                >
+                    {LOG_TYPES.map(t => (
+                        <option key={t.value} value={t.value}>{tr(t.label)}</option>
+                    ))}
+                </select>
+            </div>
+
+            {/* Mode filter */}
+            <div className="rtx-journal-advanced-control flex items-center gap-1.5 shrink-0">
+                <span className="rtx-journal-toolbar__label text-[13px] font-medium text-zinc-400 uppercase tracking-[0.02em]">{tr("Mode")}</span>
+                <select
+                    aria-label={tr("Journal mode")}
+                    value={logMode}
+                    onChange={e => onLogModeChange(Number(e.target.value))}
+                    className="rtx-journal-control h-7 min-w-[112px] cursor-pointer border border-zinc-600 bg-zinc-800 px-2 py-0 text-[13px] font-medium text-zinc-200 outline-none hover:border-zinc-500"
+                >
+                    {LOG_MODES.map(m => (
+                        <option key={m.value} value={m.value}>{tr(m.label)}</option>
+                    ))}
+                </select>
+            </div>
+
+            {/* Time range pills */}
+            <div className="rtx-journal-periods flex items-center shrink-0" role="tablist" aria-label="Journal time filters">
+                {TIME_RANGES.map(t => (
+                    <button
+                        key={tr(t.label)}
+                        type="button"
+                        role="tab"
+                        aria-selected={timeRange === t.hours}
+                        onClick={() => onTimeRangeChange(t.hours)}
+                        className="rtx-journal-control rtx-journal-time-btn rtx-trade-subtab-btn"
+                    >
+                        {tr(t.label)}
+                    </button>
+                ))}
+            </div>
+        </>
+    );
+});
+JournalFilterControls.displayName = 'JournalFilterControls';
+
+type JournalCopyActionProps = {
+    canCopy: boolean;
+    filteredCount: number;
+    copyStatus: CopyStatus;
+    onCopy: () => void;
+};
+
+const JournalCopyAction = React.memo(function JournalCopyAction({
+    canCopy,
+    filteredCount,
+    copyStatus,
+    onCopy,
+}: JournalCopyActionProps) {
+    const tr = useUiTranslation();
+
+    return (
+        <>
+            <button
+                type="button"
+                onClick={onCopy}
+                disabled={!canCopy}
+                aria-label={tr("Copy filtered journal")}
+                title={tr("Copy {{value0}} filtered journal {{value1}}", { value0: filteredCount, value1: filteredCount === 1 ? tr('entry') : tr('entries') })}
+                className={`rtx-journal-control rtx-journal-primary-action flex h-[22px] min-w-[72px] shrink-0 items-center justify-center gap-1.5 border px-2 py-0 text-[12px] font-normal transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${copyStatus === 'copied'
+                    ? 'border-emerald-700 text-emerald-400'
+                    : copyStatus === 'error'
+                        ? 'border-red-800 text-red-400'
+                        : 'border-zinc-700 text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
+                    }`}
+            >
+                <Icon name={copyStatus === 'copied' ? 'check' : 'copy'} size="sm" />
+                {copyStatus === 'copied' ? tr("Copied") : copyStatus === 'error' ? tr("Failed") : tr("Copy")}
+            </button>
+            <span role="status" aria-live="polite" className="sr-only">
+                {copyStatus === 'copied' ? tr("{{value0}} filtered journal {{value1}} copied", { value0: filteredCount, value1: filteredCount === 1 ? tr('entry') : tr('entries') }) : copyStatus === 'error' ? tr("Unable to copy the filtered journal") : ''}
+            </span>
+        </>
+    );
+});
+JournalCopyAction.displayName = 'JournalCopyAction';
+
+type JournalSearchInputProps = {
+    search: string;
+    onSearchChange: (value: string) => void;
+};
+
+const JournalSearchInput = React.memo(function JournalSearchInput({
+    search,
+    onSearchChange,
+}: JournalSearchInputProps) {
+    const tr = useUiTranslation();
+
+    return (
+        <div className="rtx-journal-advanced-control rtx-journal-toolbar__search relative h-7 min-w-[220px] max-w-[400px] flex-[1_1_260px]">
+            <Icon name="search" size="sm" className="pointer-events-none absolute left-2 top-1/2 z-[1] -translate-y-1/2 text-zinc-500" />
+            <input
+                type="text"
+                aria-label={tr("Filter journal messages")}
+                value={search}
+                onChange={e => onSearchChange(e.target.value)}
+                placeholder={tr("Filter messages…")}
+                className="rtx-journal-control h-7 w-full border border-zinc-600 bg-zinc-800 py-0 pl-7 pr-2 text-[13px] font-normal text-zinc-200 outline-none placeholder:text-zinc-500 hover:border-zinc-500"
+            />
+        </div>
+    );
+});
+JournalSearchInput.displayName = 'JournalSearchInput';
+
+type JournalTradeLatencyBadgeProps = {
+    hasLocalTradeLatency: boolean;
+    scopedLastTradeLatency: number | undefined;
+};
+
+const JournalTradeLatencyBadge = React.memo(function JournalTradeLatencyBadge({
+    hasLocalTradeLatency,
+    scopedLastTradeLatency,
+}: JournalTradeLatencyBadgeProps) {
+    const tr = useUiTranslation();
+
+    return (
+        <span
+            data-testid="last-trade-latency"
+            role="status"
+            aria-live="polite"
+            className="rtx-journal-toolbar__latency min-w-[196px] border-l border-zinc-700/50 pl-3 text-[13px] font-normal text-zinc-400 whitespace-nowrap"
+            title={hasLocalTradeLatency
+                ? tr("Latest locally measured total order-attempt time for this broker and account")
+                : "Latest server-recorded trade execution time for this broker and account"}
+        >
+            {tr("Last trade latency: ")}{formatLatencyMs(scopedLastTradeLatency)}
+        </span>
+    );
+});
+JournalTradeLatencyBadge.displayName = 'JournalTradeLatencyBadge';
+
+type JournalToolbarSummaryProps = {
+    filteredCount: number;
+    hasLocalTradeLatency: boolean;
+    scopedLastTradeLatency: number | undefined;
+    autoScroll: boolean;
+    isAuthenticated: boolean;
+    isBusy: boolean;
+    isLoading: boolean;
+    isRefreshing: boolean;
+    onToggleAutoScroll: () => void;
+    onRefresh: () => void;
+};
+
+const JournalToolbarSummary = React.memo(function JournalToolbarSummary({
+    filteredCount,
+    hasLocalTradeLatency,
+    scopedLastTradeLatency,
+    autoScroll,
+    isAuthenticated,
+    isBusy,
+    isLoading,
+    isRefreshing,
+    onToggleAutoScroll,
+    onRefresh,
+}: JournalToolbarSummaryProps) {
+    const tr = useUiTranslation();
+
+    return (
+        <div className="rtx-journal-toolbar__summary ml-auto flex max-w-full shrink-0 flex-nowrap items-center justify-end gap-2">
+            {/* Log count */}
+            <span className="rtx-journal-toolbar__count min-w-[88px] text-right text-[13px] font-normal text-zinc-400 whitespace-nowrap">
+                {filteredCount} {tr(" records")}</span>
+
+            <JournalTradeLatencyBadge
+                hasLocalTradeLatency={hasLocalTradeLatency}
+                scopedLastTradeLatency={scopedLastTradeLatency}
+            />
+
+            <button
+                type="button"
+                onClick={onToggleAutoScroll}
+                aria-pressed={autoScroll}
+                title={tr("Toggle auto-follow newest entries")}
+                className={`rtx-journal-control rtx-journal-advanced-control rtx-journal-auto h-7 min-w-[68px] border px-2.5 py-0 text-[13px] font-medium transition-colors ${autoScroll
+                    ? 'border-zinc-600 bg-blue-950/30 text-blue-400'
+                    : 'border-zinc-700 text-zinc-500 hover:border-zinc-500'
+                    }`}
+            >
+                {tr("↑ Auto")}</button>
+
+            <button
+                type="button"
+                onClick={onRefresh}
+                disabled={!isAuthenticated || isBusy}
+                aria-label={tr("Refresh journal")}
+                className="rtx-journal-control rtx-journal-refresh flex h-[22px] items-center justify-center gap-1 border border-transparent bg-zinc-800 px-2 py-0 text-[12px] font-normal text-zinc-300 transition-colors hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+                <Icon name="refresh" size="sm" className={isLoading || isRefreshing ? 'animate-spin' : ''} />
+                {isLoading ? tr("Loading…") : isRefreshing ? tr("Refreshing…") : tr("Refresh")}
+            </button>
+        </div>
+    );
+});
+JournalToolbarSummary.displayName = 'JournalToolbarSummary';
+
+type JournalToolbarProps = {
+    logType: number;
+    logMode: number;
+    timeRange: number;
+    search: string;
+    showAdvancedFilters: boolean;
+    canCopy: boolean;
+    filteredCount: number;
+    copyStatus: CopyStatus;
+    hasLocalTradeLatency: boolean;
+    scopedLastTradeLatency: number | undefined;
+    autoScroll: boolean;
+    isAuthenticated: boolean;
+    isBusy: boolean;
+    isLoading: boolean;
+    isRefreshing: boolean;
+    onLogTypeChange: (value: number) => void;
+    onLogModeChange: (value: number) => void;
+    onTimeRangeChange: (hours: number) => void;
+    onSearchChange: (value: string) => void;
+    onToggleAdvancedFilters: () => void;
+    onCopy: () => void;
+    onToggleAutoScroll: () => void;
+    onRefresh: () => void;
+};
+
+const JournalToolbar = React.memo(function JournalToolbar({
+    logType,
+    logMode,
+    timeRange,
+    search,
+    showAdvancedFilters,
+    canCopy,
+    filteredCount,
+    copyStatus,
+    hasLocalTradeLatency,
+    scopedLastTradeLatency,
+    autoScroll,
+    isAuthenticated,
+    isBusy,
+    isLoading,
+    isRefreshing,
+    onLogTypeChange,
+    onLogModeChange,
+    onTimeRangeChange,
+    onSearchChange,
+    onToggleAdvancedFilters,
+    onCopy,
+    onToggleAutoScroll,
+    onRefresh,
+}: JournalToolbarProps) {
+    const tr = useUiTranslation();
+
+    return (
+        <div className={`rtx-journal-toolbar rtx-trade-view-bar ${showAdvancedFilters ? 'rtx-journal-toolbar--expanded' : ''}`} data-dock-inner-header="true" style={{ gap: '8px' }}>
+            <JournalFilterControls
+                logType={logType}
+                logMode={logMode}
+                timeRange={timeRange}
+                onLogTypeChange={onLogTypeChange}
+                onLogModeChange={onLogModeChange}
+                onTimeRangeChange={onTimeRangeChange}
+            />
+
+            <JournalCopyAction
+                canCopy={canCopy}
+                filteredCount={filteredCount}
+                copyStatus={copyStatus}
+                onCopy={onCopy}
+            />
+
+            <button
+                type="button"
+                aria-expanded={showAdvancedFilters}
+                onClick={onToggleAdvancedFilters}
+                className="rtx-journal-control h-[22px] border border-transparent px-2 text-[12px] font-normal text-zinc-500 hover:bg-zinc-800/70 hover:text-zinc-200"
+            >
+                {tr("Filters")}</button>
+
+            <JournalSearchInput search={search} onSearchChange={onSearchChange} />
+
+            <JournalToolbarSummary
+                filteredCount={filteredCount}
+                hasLocalTradeLatency={hasLocalTradeLatency}
+                scopedLastTradeLatency={scopedLastTradeLatency}
+                autoScroll={autoScroll}
+                isAuthenticated={isAuthenticated}
+                isBusy={isBusy}
+                isLoading={isLoading}
+                isRefreshing={isRefreshing}
+                onToggleAutoScroll={onToggleAutoScroll}
+                onRefresh={onRefresh}
+            />
+        </div>
+    );
+});
+JournalToolbar.displayName = 'JournalToolbar';
+
+type JournalStatusBannersProps = {
+    isAuthenticated: boolean;
+    scopeHasLoaded: boolean;
+    hasLocalJournalData: boolean;
+    isLoading: boolean;
+    scopeFetchError: string | null;
+    canRenderJournalContent: boolean;
+    hasFilteredLogs: boolean;
+    onRefresh: () => void;
+};
+
+const JournalStatusBanners = React.memo(function JournalStatusBanners({
+    isAuthenticated,
+    scopeHasLoaded,
+    hasLocalJournalData,
+    isLoading,
+    scopeFetchError,
+    canRenderJournalContent,
+    hasFilteredLogs,
+    onRefresh,
+}: JournalStatusBannersProps) {
+    const tr = useUiTranslation();
+
+    return (
+        <>
+            {!isAuthenticated && (
+                <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
+                    {tr("Sign in to view the server journal")}</div>
+            )}
+
+            {isAuthenticated && scopeHasLoaded && scopeFetchError && (
+                <div role="status" className="rtx-journal-status-warning flex shrink-0 items-center justify-between gap-3 border-b border-amber-900/60 bg-amber-950/30 px-3 py-1 text-[12px] font-normal text-amber-300">
+                    <span>{tr("Refresh failed. Showing the latest response for this account.")}</span>
+                    <button type="button" onClick={onRefresh} className="underline underline-offset-2 hover:text-amber-100">
+                        {tr("Retry")}</button>
+                </div>
+            )}
+
+            {isAuthenticated && !scopeHasLoaded && !hasLocalJournalData && (isLoading || !scopeFetchError) && (
+                <div role="status" className="flex flex-1 items-center justify-center gap-2 text-xs text-zinc-500">
+                    <Icon name="refresh" size="sm" className="animate-spin" />
+                    {tr("Loading server journal…")}</div>
+            )}
+
+            {isAuthenticated && !scopeHasLoaded && hasLocalJournalData && (isLoading || !scopeFetchError) && (
+                <div role="status" className="rtx-journal-status-loading flex shrink-0 items-center gap-2 border-b border-zinc-700 bg-zinc-900/70 px-3 py-1 text-[12px] font-normal text-zinc-400">
+                    <Icon name="refresh" size="sm" className="animate-spin" />
+                    <span>{tr("Loading server journal. Showing local trade diagnostics.")}</span>
+                </div>
+            )}
+
+            {isAuthenticated && !scopeHasLoaded && !hasLocalJournalData && !isLoading && scopeFetchError && (
+                <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-center">
+                    <span className="text-xs text-red-400">{tr("Unable to load the server journal")}</span>
+                    <span className="max-w-xl text-[12px] font-normal text-zinc-500">{tr(scopeFetchError)}</span>
+                    <button type="button" onClick={onRefresh} className="rounded bg-zinc-700 px-3 py-1 text-[12px] font-normal text-zinc-200 hover:bg-zinc-600">
+                        {tr("Retry")}</button>
+                </div>
+            )}
+
+            {isAuthenticated && !scopeHasLoaded && hasLocalJournalData && !isLoading && scopeFetchError && (
+                <div role="alert" className="rtx-journal-status-warning flex shrink-0 items-center justify-between gap-3 border-b border-amber-900/60 bg-amber-950/30 px-3 py-1 text-[12px] font-normal text-amber-300">
+                    <span>{tr("Unable to load the server journal. Showing local trade diagnostics.")}</span>
+                    <button type="button" onClick={onRefresh} className="underline underline-offset-2 hover:text-amber-100">
+                        {tr("Retry")}</button>
+                </div>
+            )}
+
+            {isAuthenticated && canRenderJournalContent && !hasFilteredLogs && (
+                <div className="flex-1 flex items-center justify-center text-zinc-600 text-xs italic">
+                    {tr("No journal entries for the selected filters")}</div>
+            )}
+        </>
+    );
+});
+JournalStatusBanners.displayName = 'JournalStatusBanners';
+
 // ─── Component ────────────────────────────────────────────────────────────────
 
 type JournalTabSurfaceProps = {
@@ -1033,7 +1490,6 @@ type JournalTabSurfaceProps = {
 };
 
 function JournalTabSurface({ isAuthenticated, sessionScope }: JournalTabSurfaceProps) {
-    const tr = useUiTranslation();
     const subscribeLatency = useCallback(
         (onChange: () => void) => subscribeJournalLatency(sessionScope, onChange),
         [sessionScope],
@@ -1233,13 +1689,18 @@ function JournalTabSurface({ isAuthenticated, sessionScope }: JournalTabSurfaceP
 
     const timeCutoffSec = deferredTimeRange ? journalNowSec - deferredTimeRange * 3600 : null;
 
+    // Merge server logs with local terminal diagnostics only when data/scope changes,
+    // so search, rolling-time, and UI filter updates do not re-run the merge.
+    const mergedLogs = useMemo(() => {
+        const scopedServerLogs = loadedSessionScope === sessionScope ? serverLogs : EMPTY_JOURNAL_LOGS;
+        return mergeTerminalTradeJournalLogs(scopedServerLogs, scopedTerminalTradeSamples);
+    }, [loadedSessionScope, sessionScope, serverLogs, scopedTerminalTradeSamples]);
+
     // Client-side filtering
     const filteredLogs = useMemo(() => {
-        const scopedServerLogs = loadedSessionScope === sessionScope ? serverLogs : EMPTY_JOURNAL_LOGS;
-        const scopedLogs = mergeTerminalTradeJournalLogs(scopedServerLogs, scopedTerminalTradeSamples);
-        if (scopedLogs.length === 0) return scopedLogs;
+        if (mergedLogs.length === 0) return mergedLogs;
 
-        let filtered = scopedLogs;
+        let filtered = mergedLogs;
 
         // Time filter. All (0) keeps every row. Other ranges are rolling hours.
         if (timeCutoffSec !== null) {
@@ -1265,7 +1726,7 @@ function JournalTabSurface({ isAuthenticated, sessionScope }: JournalTabSurfaceP
         }
 
         return filtered;
-    }, [timeCutoffSec, loadedRequestKey, requestKey, loadedSessionScope, sessionScope, serverLogs, scopedTerminalTradeSamples, deferredLogType, deferredLogMode, deferredSearch]);
+    }, [mergedLogs, timeCutoffSec, loadedRequestKey, requestKey, deferredLogType, deferredLogMode, deferredSearch]);
 
     const copyScopeKey = `${sessionScope}\u0000${logMode}\u0000${logType}\u0000${timeRange}\u0000${search}`;
     // Drop a badge from another filter scope during render. Restoring those
@@ -1315,201 +1776,86 @@ function JournalTabSurface({ isAuthenticated, sessionScope }: JournalTabSurfaceP
         setAutoScroll(current => current === enabled ? current : enabled);
     }, []);
 
+    const handleLogTypeChange = useCallback((value: number) => {
+        setLogType(value);
+    }, []);
+
+    const handleLogModeChange = useCallback((value: number) => {
+        setLogMode(value);
+    }, []);
+
+    const handleTimeRangeChange = useCallback((hours: number) => {
+        setTimeRange(hours);
+    }, []);
+
+    const handleSearchChange = useCallback((value: string) => {
+        setSearch(value);
+    }, []);
+
+    const handleToggleAdvancedFilters = useCallback(() => {
+        setShowAdvancedFilters(current => !current);
+    }, []);
+
+    const handleToggleAutoScroll = useCallback(() => {
+        setAutoScroll(current => !current);
+    }, []);
+
+    const handleCopyFilteredJournal = useCallback(() => {
+        void copyFilteredJournal();
+    }, [copyFilteredJournal]);
+
     const hasLocalTradeLatency = lastTradeLatency?.sessionScope === sessionScope;
     const scopedLastTradeLatency = hasLocalTradeLatency
         ? lastTradeLatency?.latencyMs
         : serverTradeLatency?.sessionScope === sessionScope
             ? serverTradeLatency.latencyMs
             : undefined;
+    const isBusy = isFilterSettling || isLoading || isRefreshing;
 
     // ── Render ─────────────────────────────────────────────────────────────
     return (
         <div
-            aria-busy={isFilterSettling || isLoading || isRefreshing}
+            aria-busy={isBusy}
             className="rtx-journal-tab h-full flex flex-col bg-[#131316] text-[13px] font-normal font-sans"
         >
-
             {/* ── Toolbar ─────────────────────────────────────────────────── */}
-            <div className={`rtx-journal-toolbar rtx-trade-view-bar ${showAdvancedFilters ? 'rtx-journal-toolbar--expanded' : ''}`} data-dock-inner-header="true" style={{ gap: '8px' }}>
-
-                {/* Type filter */}
-                <div className="rtx-journal-advanced-control flex items-center gap-1.5 shrink-0">
-                    <span className="rtx-journal-toolbar__label text-[13px] font-medium text-zinc-400 uppercase tracking-[0.02em]">{tr("Type")}</span>
-                    <select
-                        aria-label={tr("Journal type")}
-                        value={logType}
-                        onChange={e => setLogType(Number(e.target.value))}
-                        className="rtx-journal-control h-7 min-w-[94px] cursor-pointer border border-zinc-600 bg-zinc-800 px-2 py-0 text-[13px] font-medium text-zinc-200 outline-none hover:border-zinc-500"
-                    >
-                        {LOG_TYPES.map(t => (
-                            <option key={t.value} value={t.value}>{tr(t.label)}</option>
-                        ))}
-                    </select>
-                </div>
-
-                {/* Mode filter */}
-                <div className="rtx-journal-advanced-control flex items-center gap-1.5 shrink-0">
-                    <span className="rtx-journal-toolbar__label text-[13px] font-medium text-zinc-400 uppercase tracking-[0.02em]">{tr("Mode")}</span>
-                    <select
-                        aria-label={tr("Journal mode")}
-                        value={logMode}
-                        onChange={e => setLogMode(Number(e.target.value))}
-                        className="rtx-journal-control h-7 min-w-[112px] cursor-pointer border border-zinc-600 bg-zinc-800 px-2 py-0 text-[13px] font-medium text-zinc-200 outline-none hover:border-zinc-500"
-                    >
-                        {LOG_MODES.map(m => (
-                            <option key={m.value} value={m.value}>{tr(m.label)}</option>
-                        ))}
-                    </select>
-                </div>
-
-                {/* Time range pills */}
-                <div className="rtx-journal-periods flex items-center shrink-0" role="tablist" aria-label="Journal time filters">
-                    {TIME_RANGES.map(t => (
-                        <button
-                            key={tr(t.label)}
-                            type="button"
-                            role="tab"
-                            aria-selected={timeRange === t.hours}
-                            onClick={() => setTimeRange(t.hours)}
-                            className="rtx-journal-control rtx-journal-time-btn rtx-trade-subtab-btn"
-                        >
-                            {tr(t.label)}
-                        </button>
-                    ))}
-                </div>
-
-                <button
-                    type="button"
-                    onClick={() => { void copyFilteredJournal(); }}
-                    disabled={!canUseFilteredLogs || filteredLogs.length === 0}
-                    aria-label={tr("Copy filtered journal")}
-                    title={tr("Copy {{value0}} filtered journal {{value1}}", { value0: filteredLogs.length, value1: filteredLogs.length === 1 ? tr('entry') : tr('entries') })}
-                    className={`rtx-journal-control rtx-journal-primary-action flex h-[22px] min-w-[72px] shrink-0 items-center justify-center gap-1.5 border px-2 py-0 text-[12px] font-normal transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${copyStatus === 'copied'
-                        ? 'border-emerald-700 text-emerald-400'
-                        : copyStatus === 'error'
-                            ? 'border-red-800 text-red-400'
-                            : 'border-zinc-700 text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
-                        }`}
-                >
-                    <Icon name={copyStatus === 'copied' ? 'check' : 'copy'} size="sm" />
-                    {copyStatus === 'copied' ? tr("Copied") : copyStatus === 'error' ? tr("Failed") : tr("Copy")}
-                </button>
-                <span role="status" aria-live="polite" className="sr-only">
-                    {copyStatus === 'copied' ? tr("{{value0}} filtered journal {{value1}} copied", { value0: filteredLogs.length, value1: filteredLogs.length === 1 ? tr('entry') : tr('entries') }) : copyStatus === 'error' ? tr("Unable to copy the filtered journal") : ''}
-                </span>
-
-                <button
-                    type="button"
-                    aria-expanded={showAdvancedFilters}
-                    onClick={() => setShowAdvancedFilters(current => !current)}
-                    className="rtx-journal-control h-[22px] border border-transparent px-2 text-[12px] font-normal text-zinc-500 hover:bg-zinc-800/70 hover:text-zinc-200"
-                >
-                    {tr("Filters")}</button>
-
-                {/* Text search */}
-                <div className="rtx-journal-advanced-control rtx-journal-toolbar__search relative h-7 min-w-[220px] max-w-[400px] flex-[1_1_260px]">
-                    <Icon name="search" size="sm" className="pointer-events-none absolute left-2 top-1/2 z-[1] -translate-y-1/2 text-zinc-500" />
-                    <input
-                        type="text"
-                        aria-label={tr("Filter journal messages")}
-                        value={search}
-                        onChange={e => setSearch(e.target.value)}
-                        placeholder={tr("Filter messages…")}
-                        className="rtx-journal-control h-7 w-full border border-zinc-600 bg-zinc-800 py-0 pl-7 pr-2 text-[13px] font-normal text-zinc-200 outline-none placeholder:text-zinc-500 hover:border-zinc-500"
-                    />
-                </div>
-
-                <div className="rtx-journal-toolbar__summary ml-auto flex max-w-full shrink-0 flex-nowrap items-center justify-end gap-2">
-
-                {/* Log count */}
-                <span className="rtx-journal-toolbar__count min-w-[88px] text-right text-[13px] font-normal text-zinc-400 whitespace-nowrap">
-                    {filteredLogs.length} {tr(" records")}</span>
-
-                <span
-                    data-testid="last-trade-latency"
-                    role="status"
-                    aria-live="polite"
-                    className="rtx-journal-toolbar__latency min-w-[196px] border-l border-zinc-700/50 pl-3 text-[13px] font-normal text-zinc-400 whitespace-nowrap"
-                    title={hasLocalTradeLatency
-                        ? tr("Latest locally measured total order-attempt time for this broker and account")
-                        : "Latest server-recorded trade execution time for this broker and account"}
-                >
-                    {tr("Last trade latency: ")}{formatLatencyMs(scopedLastTradeLatency)}
-                </span>
-
-                <button
-                    type="button"
-                    onClick={() => setAutoScroll(current => !current)}
-                    aria-pressed={autoScroll}
-                    title={tr("Toggle auto-follow newest entries")}
-                    className={`rtx-journal-control rtx-journal-advanced-control rtx-journal-auto h-7 min-w-[68px] border px-2.5 py-0 text-[13px] font-medium transition-colors ${autoScroll
-                        ? 'border-zinc-600 bg-blue-950/30 text-blue-400'
-                        : 'border-zinc-700 text-zinc-500 hover:border-zinc-500'
-                        }`}
-                >
-                    {tr("↑ Auto")}</button>
-
-                <button
-                    type="button"
-                    onClick={refreshJournal}
-                    disabled={!isAuthenticated || isFilterSettling || isLoading || isRefreshing}
-                    aria-label={tr("Refresh journal")}
-                    className="rtx-journal-control rtx-journal-refresh flex h-[22px] items-center justify-center gap-1 border border-transparent bg-zinc-800 px-2 py-0 text-[12px] font-normal text-zinc-300 transition-colors hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                    <Icon name="refresh" size="sm" className={isLoading || isRefreshing ? 'animate-spin' : ''} />
-                    {isLoading ? tr("Loading…") : isRefreshing ? tr("Refreshing…") : tr("Refresh")}
-                </button>
-                </div>
-            </div>
+            <JournalToolbar
+                logType={logType}
+                logMode={logMode}
+                timeRange={timeRange}
+                search={search}
+                showAdvancedFilters={showAdvancedFilters}
+                canCopy={canUseFilteredLogs && filteredLogs.length > 0}
+                filteredCount={filteredLogs.length}
+                copyStatus={copyStatus}
+                hasLocalTradeLatency={hasLocalTradeLatency}
+                scopedLastTradeLatency={scopedLastTradeLatency}
+                autoScroll={autoScroll}
+                isAuthenticated={isAuthenticated}
+                isBusy={isBusy}
+                isLoading={isLoading}
+                isRefreshing={isRefreshing}
+                onLogTypeChange={handleLogTypeChange}
+                onLogModeChange={handleLogModeChange}
+                onTimeRangeChange={handleTimeRangeChange}
+                onSearchChange={handleSearchChange}
+                onToggleAdvancedFilters={handleToggleAdvancedFilters}
+                onCopy={handleCopyFilteredJournal}
+                onToggleAutoScroll={handleToggleAutoScroll}
+                onRefresh={refreshJournal}
+            />
 
             {/* ── Status rows ──────────────────────────────────────────────── */}
-            {!isAuthenticated && (
-                <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
-                    {tr("Sign in to view the server journal")}</div>
-            )}
-
-            {isAuthenticated && scopeHasLoaded && scopeFetchError && (
-                <div role="status" className="rtx-journal-status-warning flex shrink-0 items-center justify-between gap-3 border-b border-amber-900/60 bg-amber-950/30 px-3 py-1 text-[12px] font-normal text-amber-300">
-                    <span>{tr("Refresh failed. Showing the latest response for this account.")}</span>
-                    <button type="button" onClick={refreshJournal} className="underline underline-offset-2 hover:text-amber-100">
-                        {tr("Retry")}</button>
-                </div>
-            )}
-
-            {isAuthenticated && !scopeHasLoaded && !hasLocalJournalData && (isLoading || !scopeFetchError) && (
-                <div role="status" className="flex flex-1 items-center justify-center gap-2 text-xs text-zinc-500">
-                    <Icon name="refresh" size="sm" className="animate-spin" />
-                    {tr("Loading server journal…")}</div>
-            )}
-
-            {isAuthenticated && !scopeHasLoaded && hasLocalJournalData && (isLoading || !scopeFetchError) && (
-                <div role="status" className="rtx-journal-status-loading flex shrink-0 items-center gap-2 border-b border-zinc-700 bg-zinc-900/70 px-3 py-1 text-[12px] font-normal text-zinc-400">
-                    <Icon name="refresh" size="sm" className="animate-spin" />
-                    <span>{tr("Loading server journal. Showing local trade diagnostics.")}</span>
-                </div>
-            )}
-
-            {isAuthenticated && !scopeHasLoaded && !hasLocalJournalData && !isLoading && scopeFetchError && (
-                <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-2 px-4 text-center">
-                    <span className="text-xs text-red-400">{tr("Unable to load the server journal")}</span>
-                    <span className="max-w-xl text-[12px] font-normal text-zinc-500">{tr(scopeFetchError)}</span>
-                    <button type="button" onClick={refreshJournal} className="rounded bg-zinc-700 px-3 py-1 text-[12px] font-normal text-zinc-200 hover:bg-zinc-600">
-                        {tr("Retry")}</button>
-                </div>
-            )}
-
-            {isAuthenticated && !scopeHasLoaded && hasLocalJournalData && !isLoading && scopeFetchError && (
-                <div role="alert" className="rtx-journal-status-warning flex shrink-0 items-center justify-between gap-3 border-b border-amber-900/60 bg-amber-950/30 px-3 py-1 text-[12px] font-normal text-amber-300">
-                    <span>{tr("Unable to load the server journal. Showing local trade diagnostics.")}</span>
-                    <button type="button" onClick={refreshJournal} className="underline underline-offset-2 hover:text-amber-100">
-                        {tr("Retry")}</button>
-                </div>
-            )}
-
-            {isAuthenticated && canRenderJournalContent && filteredLogs.length === 0 && (
-                <div className="flex-1 flex items-center justify-center text-zinc-600 text-xs italic">
-                    {tr("No journal entries for the selected filters")}</div>
-            )}
+            <JournalStatusBanners
+                isAuthenticated={isAuthenticated}
+                scopeHasLoaded={scopeHasLoaded}
+                hasLocalJournalData={hasLocalJournalData}
+                isLoading={isLoading}
+                scopeFetchError={scopeFetchError}
+                canRenderJournalContent={canRenderJournalContent}
+                hasFilteredLogs={filteredLogs.length > 0}
+                onRefresh={refreshJournal}
+            />
 
             {/* ── Log table ────────────────────────────────────────────────── */}
             {isAuthenticated && canRenderJournalContent && filteredLogs.length > 0 && (

@@ -416,6 +416,20 @@ useChartInitializationLifetime(() => {
     let rightPriceScaleDragGeometry: { paneHeight: number; startY: number } | null = null;
     let priceBoundOverlayGeometryRepaintFrame: number | null = null;
 
+    const getMainPaneHeight = (surfaceHeight: number): number => {
+      try {
+        const measuredHeight = typeof chart.paneSize === 'function'
+          ? Number(chart.paneSize(0)?.height)
+          : Number.NaN;
+        if (Number.isFinite(measuredHeight) && measuredHeight > 0) {
+          return measuredHeight;
+        }
+      } catch {
+        // Fall back to container height minus time scale height during teardown or in mocks.
+      }
+      return Math.max(0, surfaceHeight - Math.max(0, chart.timeScale().height()));
+    };
+
     const getMinimumVisiblePriceSpan = (): number => {
       const configuredPoint = Number(
         (seriesRef.current?.options().priceFormat as { minMove?: number } | undefined)?.minMove,
@@ -426,7 +440,7 @@ useChartInitializationLifetime(() => {
 
       try {
         const surfaceHeight = containerRef.current?.getBoundingClientRect().height ?? 0;
-        const paneHeight = Math.max(0, surfaceHeight - chart.timeScale().height());
+        const paneHeight = getMainPaneHeight(surfaceHeight);
         const scaleMargins = chart.priceScale('right').options().scaleMargins;
         const chartFontSize = Number(chart.options().layout.fontSize);
         const minimumSpan = computeMinimumVisiblePriceSpan({
@@ -450,11 +464,10 @@ useChartInitializationLifetime(() => {
 
       const rect = surface.getBoundingClientRect();
       const scaleWidth = chart.priceScale('right').width();
-      const timeScaleHeight = chart.timeScale().height();
       if (scaleWidth <= 0 || rect.width <= 0 || rect.height <= 0) return false;
 
       const axisLeft = rect.right - scaleWidth;
-      const paneBottom = rect.bottom - Math.max(0, timeScaleHeight);
+      const paneBottom = rect.top + getMainPaneHeight(rect.height);
       return event.clientX >= axisLeft
         && event.clientX <= rect.right
         && event.clientY >= rect.top
@@ -575,7 +588,7 @@ useChartInitializationLifetime(() => {
             rightPriceScaleDragStartRange = { from: startFrom, to: startTo };
             const rect = containerRef.current?.getBoundingClientRect() ?? { height: 0, top: 0 };
             rightPriceScaleDragGeometry = {
-              paneHeight: Math.max(1, rect.height - chart.timeScale().height()),
+              paneHeight: Math.max(1, getMainPaneHeight(rect.height)),
               startY: event.clientY - rect.top,
             };
           }

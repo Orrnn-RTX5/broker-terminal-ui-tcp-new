@@ -140,12 +140,88 @@ describe('ModifyPositionDialog pending-order', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /modify #34671/i }));
+    const submit = screen.getByRole('button', { name: /modify #34671/i });
+    expect(submit).toBeDisabled();
+
+    const priceInput = document.getElementById('modify-position-34671-price') as HTMLInputElement;
+    fireEvent.change(priceInput, { target: { value: '81700.5' } });
+    expect(submit).not.toBeDisabled();
+
+    fireEvent.click(submit);
 
     await waitFor(() => {
       expect(mocks.getPendingOrders).toHaveBeenCalledWith(200313);
     });
     expect(mocks.setOrders).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces SL/TP, StopsLevel, and TickSize validation on pending-order modify', async () => {
+    render(
+      <ModifyPositionDialog
+        isOpen
+        onClose={() => {}}
+        position={{
+          ...pendingPosition,
+          orderType: 'buy_limit',
+          stopsLevel: 10,
+          digits: 1,
+          tickSize: 0.5,
+        } as unknown as typeof pendingPosition}
+        kind="pending-order"
+      />,
+    );
+
+    const priceInput = document.getElementById('modify-position-34671-price') as HTMLInputElement;
+    const slInput = document.getElementById('modify-position-34671-sl') as HTMLInputElement;
+    const tpInput = document.getElementById('modify-position-34671-tp') as HTMLInputElement;
+
+    // Off tick-grid price (step 0.5 at digits 1): 81700.3 is invalid
+    fireEvent.change(priceInput, { target: { value: '81700.3' } });
+    fireEvent.click(screen.getByRole('button', { name: /modify #34671/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/price grid/i)).toBeTruthy();
+    });
+    expect(mocks.modifyPendingOrder).not.toHaveBeenCalled();
+
+    // On-grid price violating StopsLevel (10 * 0.5 = 5.0 below Ask 81755.1 -> must be < 81750.1)
+    fireEvent.change(priceInput, { target: { value: '81752.0' } });
+    fireEvent.click(screen.getByRole('button', { name: /modify #34671/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Buy Limit price must be below Ask/i)).toBeTruthy();
+    });
+    expect(mocks.modifyPendingOrder).not.toHaveBeenCalled();
+
+    // Valid price, but SL too close to entry (< 5.0 away)
+    fireEvent.change(priceInput, { target: { value: '81700.0' } });
+    fireEvent.change(slInput, { target: { value: '81698.0' } });
+    fireEvent.change(tpInput, { target: { value: '81720.0' } });
+    fireEvent.click(screen.getByRole('button', { name: /modify #34671/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Stop Loss must be below order price/i)).toBeTruthy();
+    });
+    expect(mocks.modifyPendingOrder).not.toHaveBeenCalled();
+  });
+
+  it('computes Buy TP points from Bid for positions and from pending priceStr for pending orders', () => {
+    render(
+      <ModifyPositionDialog
+        isOpen
+        onClose={() => {}}
+        position={{
+          ...pendingPosition,
+          digits: 1,
+          openPrice: 81700.0,
+          tp: 81710.0,
+          sl: 81690.0,
+        }}
+        kind="pending-order"
+      />,
+    );
+
+    const slPts = document.getElementById('modify-position-34671-sl-points') as HTMLInputElement;
+    const tpPts = document.getElementById('modify-position-34671-tp-points') as HTMLInputElement;
+    expect(slPts.value).toBe('100');
+    expect(tpPts.value).toBe('100');
   });
 
   it('requires a positive price for pending modify', async () => {

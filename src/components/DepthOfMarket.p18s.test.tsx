@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAccountSpreadMarkupForTests } from '../services/accountSpreadMarkup';
 import { useAppStore } from '../store/useAppStore';
+import { useSettingsStore } from '../store/useSettingsStore';
+import { useOneClickDisclaimerStore } from '../store/useOneClickDisclaimerStore';
 import { DepthOfMarket } from './DepthOfMarket';
 
 interface Deferred<T> {
@@ -206,5 +208,144 @@ describe('P18S DepthOfMarket consumer isolation', () => {
     expect(view.container.textContent).toContain('24.50');
     expect(view.container.textContent).not.toContain('11.25');
     expect(view.container.textContent).not.toContain('13.75');
+  });
+
+  it('rejects <= 0 volume without 0.01 fallback, respects minVolume/volumeStep, and gates direct execution on session One-Click acceptance', async () => {
+    const onPlaceOrder = vi.fn();
+    const openedDialogs: unknown[] = [];
+    const onOpenNewOrder = (event: Event) => openedDialogs.push((event as CustomEvent).detail);
+    window.addEventListener('openNewOrder', onOpenNewOrder);
+    try {
+      mocks.fetchMarketDataJson.mockResolvedValue({
+        symbol: 'XAUUSD',
+        bids: [{ price: 2601.1, volume: 11.25 }],
+        asks: [{ price: 2601.4, volume: 13.75 }],
+        timestamp: 1_700_000_000_000,
+      });
+      useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: true } }));
+      useOneClickDisclaimerStore.getState().setAcceptedInSession(false);
+
+      const { container } = render(
+        <DepthOfMarket
+          symbol="XAUUSD"
+          onPlaceOrder={onPlaceOrder}
+          minVolume={0.1}
+          volumeStep={0.1}
+          maxVolume={2.0}
+        />,
+      );
+
+      await waitFor(() => expect(screen.getByLabelText('Order volume in lots')).toBeInTheDocument());
+      const volInput = screen.getByLabelText('Order volume in lots') as HTMLInputElement;
+      const buyBtn = () => container.querySelector('.rtx-dom-exec-btn--buy') as HTMLButtonElement;
+
+      // Volume=0 must not silently fall back to 0.01
+      fireEvent.change(volInput, { target: { value: '0' } });
+      fireEvent.blur(volInput);
+      expect(volInput.value).toBe('0');
+      fireEvent.click(buyBtn());
+      expect(onPlaceOrder).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(/greater than 0/i);
+
+      // Increase step button uses symbol volumeStep (0.1)
+      fireEvent.click(screen.getByRole('button', { name: 'Increase volume' }));
+      expect(volInput.value).toBe('0.1');
+
+      // With persisted oneClickTrading=true but acceptedInSession=false, clicking Buy routes to confirmation dialog
+      fireEvent.click(buyBtn());
+      expect(onPlaceOrder).not.toHaveBeenCalled();
+      expect(openedDialogs).toHaveLength(1);
+
+      // Once accepted in session, direct DOM order succeeds
+      act(() => {
+        useOneClickDisclaimerStore.getState().setAcceptedInSession(true);
+      });
+      fireEvent.click(buyBtn());
+      expect(onPlaceOrder).toHaveBeenCalledWith(expect.objectContaining({
+        side: 'BUY',
+        volume: 0.1,
+        execution: 'market',
+      }));
+    } finally {
+      window.removeEventListener('openNewOrder', onOpenNewOrder);
+      useOneClickDisclaimerStore.getState().resetSessionAcceptance();
+      useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: false } }));
+    }
+  });
+
+  it('resets volume, SL/TP, and feedback on account switch or logout, and warns on crossed quotes', async () => {
+    const onPlaceOrder = vi.fn();
+    const onCloseBulk = vi.fn();
+    try {
+      mocks.fetchMarketDataJson.mockResolvedValue({
+        symbol: 'EURUSD',
+        bids: [{ price: 1.1005, volume: 5 }],
+        asks: [{ price: 1.1002, volume: 5 }],
+        timestamp: 1_700_000_000_000,
+      });
+      useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: true } }));
+      useOneClickDisclaimerStore.getState().setAcceptedInSession(true);
+
+      const { container } = render(
+        <DepthOfMarket
+          symbol="EURUSD"
+          onPlaceOrder={onPlaceOrder}
+          onCloseBulk={onCloseBulk}
+        />,
+      );
+
+      await waitFor(() => expect(screen.getByLabelText('Order volume in lots')).toBeInTheDocument());
+      const volInput = screen.getByLabelText('Order volume in lots') as HTMLInputElement;
+      const slInput = screen.getByLabelText('Stop Loss points') as HTMLInputElement;
+      const tpInput = screen.getByLabelText('Take Profit points') as HTMLInputElement;
+
+      fireEvent.change(volInput, { target: { value: '1.25' } });
+      fireEvent.change(slInput, { target: { value: '15' } });
+      fireEvent.change(tpInput, { target: { value: '30' } });
+
+      // Crossed quote (bid 1.1005 > ask 1.1002) warns and blocks order submission
+      expect(screen.getByRole('alert')).toHaveTextContent(/crossed quote/i);
+      fireEvent.click(container.querySelector('.rtx-dom-exec-btn--buy') as HTMLButtonElement);
+      expect(onPlaceOrder).not.toHaveBeenCalled();
+
+      // Account switch resets stale volume, SL/TP, and error state
+      act(() => {
+        useAppStore.setState({ accountId: '2002', isAuthenticated: true });
+      });
+
+      await waitFor(() => {
+        expect(volInput.value).toBe('0.01');
+        expect(slInput.value).toBe('0');
+        expect(tpInput.value).toBe('0');
+      });
+
+      // Logout clears order book surface and resets draft state
+      act(() => {
+        useAppStore.setState({ isAuthenticated: false, accountId: null, authToken: null });
+      });
+      await waitFor(() => {
+        expect(container.querySelector('.rtx-dom-exec-btn--flat')).toBeNull();
+      });
+      expect(onCloseBulk).not.toHaveBeenCalled();
+
+      // Re-authenticating with a clean quote restores fresh defaults without stale crossed warning or error
+      mocks.fetchMarketDataJson.mockResolvedValue({
+        symbol: 'EURUSD',
+        bids: [{ price: 1.1001, volume: 5 }],
+        asks: [{ price: 1.1003, volume: 5 }],
+        timestamp: 1_700_000_001_000,
+      });
+      act(() => {
+        useAppStore.setState({ isAuthenticated: true, accountId: '3003', authToken: 'token-3' });
+      });
+      await waitFor(() => expect(screen.getByLabelText('Order volume in lots')).toBeInTheDocument());
+      expect((screen.getByLabelText('Order volume in lots') as HTMLInputElement).value).toBe('0.01');
+      expect((screen.getByLabelText('Stop Loss points') as HTMLInputElement).value).toBe('0');
+      expect((screen.getByLabelText('Take Profit points') as HTMLInputElement).value).toBe('0');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    } finally {
+      useOneClickDisclaimerStore.getState().resetSessionAcceptance();
+      useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: false } }));
+    }
   });
 });

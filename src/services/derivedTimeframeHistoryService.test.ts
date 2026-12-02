@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { FetchCandlesOptions, OHLCData } from './chartDataService';
 import {
+  aggregateCandlesToTimeframe,
   aggregateM1CandlesToTimeframe,
+  fetchDerivedTimeframeCandlesFromBase,
   fetchDerivedTimeframeCandlesFromM1,
   getDerivedM1InitialTargetCandleLimit,
   getDerivedM1MaxPages,
+  getPreferredAggregationBaseTimeframe,
   isM1DerivedFallbackTimeframe,
   prefersNativeTimeframeHistory,
 } from './derivedTimeframeHistoryService';
@@ -514,20 +517,72 @@ describe('derived timeframe history from M1', () => {
 
   it('exposes fallback eligibility and page limits by timeframe', () => {
     expect(isM1DerivedFallbackTimeframe('M1')).toBe(false);
+    expect(isM1DerivedFallbackTimeframe('M2')).toBe(true);
     expect(isM1DerivedFallbackTimeframe('H1')).toBe(true);
+    expect(isM1DerivedFallbackTimeframe('H2')).toBe(true);
     expect(isM1DerivedFallbackTimeframe('H4')).toBe(true);
+    expect(prefersNativeTimeframeHistory('M2')).toBe(false);
     expect(prefersNativeTimeframeHistory('M5')).toBe(false);
+    expect(prefersNativeTimeframeHistory('M20')).toBe(false);
     expect(prefersNativeTimeframeHistory('H1')).toBe(false);
+    expect(prefersNativeTimeframeHistory('H2')).toBe(true);
+    expect(prefersNativeTimeframeHistory('H3')).toBe(true);
     expect(prefersNativeTimeframeHistory('H4')).toBe(true);
+    expect(prefersNativeTimeframeHistory('H6')).toBe(true);
+    expect(prefersNativeTimeframeHistory('H8')).toBe(true);
+    expect(prefersNativeTimeframeHistory('H12')).toBe(true);
     expect(prefersNativeTimeframeHistory('D1')).toBe(true);
     expect(prefersNativeTimeframeHistory('W1')).toBe(true);
     expect(prefersNativeTimeframeHistory('MN')).toBe(true);
+    expect(getPreferredAggregationBaseTimeframe('M3')).toBe('M1');
+    expect(getPreferredAggregationBaseTimeframe('H2')).toBe('H1');
+    expect(getPreferredAggregationBaseTimeframe('H12')).toBe('H1');
+    expect(getPreferredAggregationBaseTimeframe('W1')).toBe('D1');
+    expect(getPreferredAggregationBaseTimeframe('MN')).toBe('D1');
+    expect(getDerivedM1InitialTargetCandleLimit('M2')).toBe(30);
     expect(getDerivedM1InitialTargetCandleLimit('H1')).toBe(30);
+    expect(getDerivedM1InitialTargetCandleLimit('H6')).toBe(30);
     expect(getDerivedM1InitialTargetCandleLimit('D1')).toBe(10);
     expect(getDerivedM1InitialTargetCandleLimit('MN')).toBe(1);
+    expect(getDerivedM1MaxPages('M12')).toBe(2);
     expect(getDerivedM1MaxPages('H1')).toBe(2);
+    expect(getDerivedM1MaxPages('H8')).toBe(2);
     expect(getDerivedM1MaxPages('D1')).toBe(3);
     expect(getDerivedM1MaxPages('W1')).toBe(4);
     expect(getDerivedM1MaxPages('MN')).toBe(10);
+  });
+
+  it('aggregates M1 into M2/M3/M12/M20 and H1 into H2/H3/H6/H8/H12 and D1 into W1/MN', async () => {
+    const start = utcSeconds(2026, 5, 1, 0, 0);
+    const m1 = Array.from({ length: 20 }, (_, i) => candle(start + i * 60, 10 + i, 12 + i, 9 + i, 11 + i, 2));
+    expect(aggregateCandlesToTimeframe(m1, 'M2')).toHaveLength(10);
+    expect(aggregateCandlesToTimeframe(m1, 'M3')).toHaveLength(7);
+    expect(aggregateCandlesToTimeframe(m1, 'M20')).toEqual([{
+      time: start,
+      open: 10,
+      high: 31,
+      low: 9,
+      close: 30,
+      volume: 40,
+    }]);
+
+    const h1 = Array.from({ length: 12 }, (_, i) => candle(start + i * 3600, 100 + i, 105 + i, 95 + i, 101 + i, 5));
+    const h6 = aggregateCandlesToTimeframe(h1, 'H6');
+    expect(h6.map(bar => bar.time)).toEqual([start, start + 6 * 3600]);
+    expect(h6[0]).toMatchObject({ open: 100, high: 110, low: 95, close: 106, volume: 30 });
+
+    const fetchCandles = vi.fn(async (opts: FetchCandlesOptions) => (
+      opts.timeframe === 'H1' ? h1 : []
+    ));
+    const derivedH3 = await fetchDerivedTimeframeCandlesFromBase({
+      symbol: 'EURUSD',
+      targetTimeframe: 'H3',
+      baseTimeframe: 'H1',
+      targetCandleLimit: 4,
+      fetchCandles,
+      yieldToMainThread: async () => undefined,
+    });
+    expect(fetchCandles).toHaveBeenCalledWith(expect.objectContaining({ timeframe: 'H1' }));
+    expect(derivedH3.candles).toHaveLength(4);
   });
 });

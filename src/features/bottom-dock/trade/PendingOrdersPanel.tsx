@@ -251,19 +251,20 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
         </div>
       )}
       <div className="flex-1 overflow-auto min-h-0" onContextMenu={onEmptyContextMenu}>
-        <table className="rtx-pending-orders-table w-full min-w-[820px] table-fixed border-collapse text-xs tabular-nums">
+        <table className="rtx-pending-orders-table w-full min-w-[760px] table-fixed border-collapse text-xs tabular-nums">
           <colgroup>
+            <col className="w-[7.5%]" />
             <col className="w-[8.5%]" />
-            <col className="w-[9.15%]" />
-            <col className="w-[9.15%]" />
-            <col className="w-[9.15%]" />
-            <col className="w-[9.15%]" />
-            <col className="w-[9.15%]" />
-            <col className="w-[9.15%]" />
-            <col className="w-[9.15%]" />
-            <col className="w-[9.15%]" />
-            <col className="w-[9.15%]" />
-            <col className="w-[9.15%]" />
+            <col className="w-[9.5%]" />
+            <col className="w-[6%]" />
+            <col className="w-[6.5%]" />
+            <col className="w-[9%]" />
+            <col className="w-[9%]" />
+            <col className="w-[8.5%]" />
+            <col className="w-[8.5%]" />
+            <col className="w-[12%]" />
+            <col className="w-[7.5%]" />
+            <col className="w-[7.5%]" />
           </colgroup>
           <thead className="rtx-trade-table__head sticky top-0 z-10 select-none border-b border-zinc-700/80 bg-[#17181c] text-[12px] font-normal leading-[18px] text-[#c9cfdb]">
             <tr className="h-[28px]">
@@ -273,11 +274,12 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
               <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Side')}</th>
               <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Volume')}</th>
               <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Price')}</th>
+              <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Current Price')}</th>
               <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('SL')}</th>
               <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('TP')}</th>
               <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Expiry')}</th>
               <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Modify')}</th>
-              <th className="py-1 pl-2 pr-6 text-center font-normal whitespace-nowrap">{tr('Cancel')}</th>
+              <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Cancel')}</th>
             </tr>
           </thead>
           <tbody>
@@ -286,6 +288,12 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
               const orderTick = (storeTicks ?? {})[order.symbol]
                 ?? (storeTicks ?? {})[order.symbol.toUpperCase()];
               const digits = resolveSymbolPriceDigits(order.symbol, order.digits, orderTick?.digits);
+              const rawCurrentMarket = order.side === 'BUY'
+                ? (toFiniteNumber(orderTick?.ask) ?? toFiniteNumber(orderTick?.bid))
+                : (toFiniteNumber(orderTick?.bid) ?? toFiniteNumber(orderTick?.ask));
+              const currentPriceLabel = rawCurrentMarket !== null && rawCurrentMarket > 0
+                ? formatPrice(rawCurrentMarket, digits)
+                : '—';
               return (
                 <tr
                   key={order.ticket}
@@ -305,6 +313,7 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
                   </td>
                   <td className="rtx-pending-cell--volume px-2 py-1 text-center text-zinc-300 whitespace-nowrap">{order.volume}</td>
                   <td className="rtx-pending-cell--price px-2 py-1 text-center text-zinc-300 whitespace-nowrap">{formatPrice(order.price, digits)}</td>
+                  <td className={`rtx-pending-cell--current-price px-2 py-1 text-center whitespace-nowrap ${currentPriceLabel === '—' ? 'text-zinc-500' : 'text-zinc-300'}`}>{currentPriceLabel}</td>
                   <td className={`px-2 py-1 text-center whitespace-nowrap ${order.sl > 0 ? 'text-red-400' : 'rtx-pending-cell--empty text-zinc-400'}`}>{order.sl > 0 ? formatPrice(order.sl, digits) : '—'}</td>
                   <td className={`px-2 py-1 text-center whitespace-nowrap ${order.tp > 0 ? 'text-emerald-400' : 'rtx-pending-cell--empty text-zinc-400'}`}>{order.tp > 0 ? formatPrice(order.tp, digits) : '—'}</td>
                   <td className={`px-2 py-1 text-center whitespace-nowrap ${order.expiry && order.expiry > 0 ? 'text-zinc-400' : 'rtx-pending-cell--empty text-zinc-400'}`}>
@@ -314,17 +323,25 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => onModifyOrder(order)}
+                      data-ticket={order.ticket}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onModifyOrder(order);
+                      }}
                       className="rtx-pending-row-btn rtx-pending-row-btn--modify inline-flex h-[21px] items-center justify-center rounded-[3px] border border-zinc-600/60 bg-zinc-800/80 px-2 text-[11px] font-medium leading-none text-zinc-200 transition-colors hover:border-[#4597ff] hover:bg-[#4597ff] hover:text-white disabled:pointer-events-none disabled:opacity-45"
                     >
                       {tr('Modify')}
                     </button>
                   </td>
-                  <td className="py-1 pl-2 pr-6 text-center whitespace-nowrap">
+                  <td className="px-2 py-1 text-center whitespace-nowrap">
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void cancelOne(order.ticket)}
+                      data-ticket={order.ticket}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void cancelOne(order.ticket);
+                      }}
                       className="rtx-pending-row-btn rtx-pending-row-btn--cancel inline-flex h-[21px] items-center justify-center rounded-[3px] border border-zinc-600/60 bg-zinc-800/80 px-2 text-[11px] font-medium leading-none text-[#ff5858] transition-colors hover:border-[#ff5858] hover:bg-[#ff5858] hover:text-white disabled:pointer-events-none disabled:opacity-45"
                     >
                       {tr('Cancel')}

@@ -339,6 +339,12 @@ export const useTradeStreamRuntime = ({
             markTradeWsMessage();
             incrementPositionsStreamVersion();
             try {
+              if (bulkClose.closed_tickets.length === 0) {
+                requestPositionSnapshotRevalidation();
+                invalidator.invalidate(acceptedLogin);
+                scheduleStreamHistoryRefresh(acceptedLogin, 'close');
+                return;
+              }
               const currentPositions = useAppStore.getState().positions as Position[];
               const { positions: nextPositions, closedTickets } = reconcilePositionBulkClose(currentPositions, bulkClose);
               const allClosedTickets = closedTickets.length > 0 ? closedTickets : bulkClose.closed_tickets;

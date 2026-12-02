@@ -7,8 +7,19 @@
 
 import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
+import {
+    getCommittedBrokerAccountSessionScope,
+    getCommittedBrokerAccountSessionScopeKey,
+    onCommittedBrokerAccountSessionScopeChange,
+    onSessionChange,
+} from '../services/brokerSession';
+import { SESSION_VIEW_KEYS, writeSessionString } from '../services/sessionViewState';
+import { storeDevtoolsOptions } from './storeDevtools';
 
 export interface LastSymbolState {
+    // Session ownership
+    sessionScope: string | null;
+
     // Core tracking
     lastSymbol: string;
     lastTradeSide: 'BUY' | 'SELL' | null;
@@ -35,9 +46,11 @@ export interface LastSymbolState {
     setAutoSLTP: (enabled: boolean) => void;
     setSLPips: (pips: number) => void;
     setTPPips: (pips: number) => void;
+    reset: () => void;
 }
 
 const initialState = {
+    sessionScope: null as string | null,
     lastSymbol: '',
     lastTradeSide: null as 'BUY' | 'SELL' | null,
     lastTradeTime: 0,
@@ -50,6 +63,22 @@ const initialState = {
     tpPips: 60,
 };
 
+const resolveCurrentLastSymbolScope = (): string | null => {
+    if (
+        typeof getCommittedBrokerAccountSessionScope !== 'function'
+        || typeof getCommittedBrokerAccountSessionScopeKey !== 'function'
+    ) {
+        return null;
+    }
+    return getCommittedBrokerAccountSessionScopeKey(getCommittedBrokerAccountSessionScope());
+};
+
+const clearPersistedLastSymbolPanelVisibility = (): void => {
+    if (typeof writeSessionString === 'function' && SESSION_VIEW_KEYS?.lastSymbolPanelVisible) {
+        writeSessionString(SESSION_VIEW_KEYS.lastSymbolPanelVisible, null);
+    }
+};
+
 export const useLastSymbolStore = create<LastSymbolState>()(
     devtools(
         persist(
@@ -57,39 +86,73 @@ export const useLastSymbolStore = create<LastSymbolState>()(
                 ...initialState,
 
                 setLastSymbol: (symbol, side) =>
-                    set({
+                    set((state) => ({
+                        sessionScope: state.sessionScope ?? resolveCurrentLastSymbolScope(),
                         lastSymbol: symbol.trim().toUpperCase(),
                         lastTradeSide: side || null,
                         lastTradeTime: Date.now(),
-                    }),
+                    })),
 
                 togglePanel: () =>
-                    set((state) => ({ panelVisible: !state.panelVisible })),
+                    set((state) => ({
+                        sessionScope: state.sessionScope ?? resolveCurrentLastSymbolScope(),
+                        panelVisible: !state.panelVisible,
+                    })),
 
                 setPanelVisible: (visible) =>
-                    set({ panelVisible: visible }),
+                    set((state) => ({
+                        sessionScope: state.sessionScope ?? resolveCurrentLastSymbolScope(),
+                        panelVisible: visible,
+                    })),
 
                 setVolume: (volume) =>
-                    set({ volume: Math.max(0.01, Math.round(volume * 100) / 100) }),
+                    set((state) => ({
+                        sessionScope: state.sessionScope ?? resolveCurrentLastSymbolScope(),
+                        volume: Math.max(0.01, Math.round(volume * 100) / 100),
+                    })),
 
                 setUseRiskSizing: (use) =>
-                    set({ useRiskSizing: use }),
+                    set((state) => ({
+                        sessionScope: state.sessionScope ?? resolveCurrentLastSymbolScope(),
+                        useRiskSizing: use,
+                    })),
 
                 setRiskPercent: (percent) =>
-                    set({ riskPercent: Math.max(0.1, Math.min(100, percent)) }),
+                    set((state) => ({
+                        sessionScope: state.sessionScope ?? resolveCurrentLastSymbolScope(),
+                        riskPercent: Math.max(0.1, Math.min(100, percent)),
+                    })),
 
                 setAutoSLTP: (enabled) =>
-                    set({ autoSLTP: enabled }),
+                    set((state) => ({
+                        sessionScope: state.sessionScope ?? resolveCurrentLastSymbolScope(),
+                        autoSLTP: enabled,
+                    })),
 
                 setSLPips: (pips) =>
-                    set({ slPips: Math.max(1, pips) }),
+                    set((state) => ({
+                        sessionScope: state.sessionScope ?? resolveCurrentLastSymbolScope(),
+                        slPips: Math.max(1, pips),
+                    })),
 
                 setTPPips: (pips) =>
-                    set({ tpPips: Math.max(1, pips) }),
+                    set((state) => ({
+                        sessionScope: state.sessionScope ?? resolveCurrentLastSymbolScope(),
+                        tpPips: Math.max(1, pips),
+                    })),
+
+                reset: () => {
+                    clearPersistedLastSymbolPanelVisibility();
+                    set({
+                        ...initialState,
+                        sessionScope: resolveCurrentLastSymbolScope(),
+                    });
+                },
             }),
             {
                 name: 'rtx5-last-symbol',
                 partialize: (state) => ({
+                    sessionScope: state.sessionScope,
                     lastSymbol: state.lastSymbol,
                     lastTradeSide: state.lastTradeSide,
                     lastTradeTime: state.lastTradeTime,
@@ -102,6 +165,39 @@ export const useLastSymbolStore = create<LastSymbolState>()(
                     tpPips: state.tpPips,
                 }),
             }
-        )
+        ),
+        storeDevtoolsOptions('last-symbol-store')
     )
 );
+
+if (typeof onCommittedBrokerAccountSessionScopeChange === 'function') {
+    onCommittedBrokerAccountSessionScopeChange((nextScope) => {
+        const nextScopeKey = typeof getCommittedBrokerAccountSessionScopeKey === 'function'
+            ? getCommittedBrokerAccountSessionScopeKey(nextScope)
+            : null;
+        const state = useLastSymbolStore.getState();
+        if (!nextScope.authenticated || state.sessionScope !== nextScopeKey) {
+            clearPersistedLastSymbolPanelVisibility();
+            useLastSymbolStore.setState({
+                ...initialState,
+                sessionScope: nextScopeKey,
+            });
+        }
+    });
+}
+
+if (typeof onSessionChange === 'function') {
+    onSessionChange((reason) => {
+        if (reason === 'token_rotation') return;
+        const currentScopeKey = resolveCurrentLastSymbolScope();
+        const state = useLastSymbolStore.getState();
+        if (reason === 'login' && state.sessionScope && state.sessionScope === currentScopeKey) {
+            return;
+        }
+        clearPersistedLastSymbolPanelVisibility();
+        useLastSymbolStore.setState({
+            ...initialState,
+            sessionScope: currentScopeKey,
+        });
+    });
+}

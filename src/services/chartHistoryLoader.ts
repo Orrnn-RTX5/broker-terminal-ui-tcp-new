@@ -7,7 +7,9 @@ import {
   normalizeCandlePageAscending,
 } from '../utils/candleHistory';
 import {
+  fetchDerivedTimeframeCandlesFromBase,
   fetchDerivedTimeframeCandlesFromM1,
+  getPreferredAggregationBaseTimeframe,
   isM1DerivedFallbackTimeframe,
   prefersNativeTimeframeHistory,
 } from './derivedTimeframeHistoryService';
@@ -504,13 +506,51 @@ export const fetchOlderHistoryPage = async ({
     }
   }
 
-  const directCandles = normalizeCandlePageAscending(await fetchCandles({
-    symbol,
-    timeframe,
-    count: pageSize,
-    to: requestedTo,
-    signal,
-  }));
+  let directCandles: OHLCData[] = [];
+  try {
+    directCandles = normalizeCandlePageAscending(await fetchCandles({
+      symbol,
+      timeframe,
+      count: pageSize,
+      to: requestedTo,
+      signal,
+    }));
+  } catch (error) {
+    if (signal?.aborted || (error as Error)?.name === 'AbortError') throw error;
+    const isUnsupportedNativeSubHour = ['H2', 'H3', 'H6', 'H8', 'H12'].includes(normalizedTimeframe);
+    if (!isUnsupportedNativeSubHour) throw error;
+  }
+
+  if (
+    directCandles.length === 0
+    && !signal?.aborted
+    && normalizedTimeframe !== 'M1'
+    && prefersNativeTimeframeHistory(timeframe)
+  ) {
+    const baseTimeframe = getPreferredAggregationBaseTimeframe(timeframe);
+    if (baseTimeframe && baseTimeframe !== 'M1') {
+      const derivedFromBase = await fetchDerivedTimeframeCandlesFromBase({
+        symbol,
+        targetTimeframe: timeframe,
+        baseTimeframe,
+        olderThanRaw,
+        signal,
+        yieldBetweenPages,
+        fetchCandles,
+      });
+      if (derivedFromBase.candles.length > 0) {
+        return {
+          candles: derivedFromBase.candles,
+          requestedTo,
+          pageSize,
+          attempts: derivedAttempts + 1 + derivedFromBase.pagesFetched,
+          usedRangeFallback: false,
+          usedDerivedFallback: true,
+          source: 'derived-m1',
+        };
+      }
+    }
+  }
 
   const directHasOlderCandles = directCandles.some(candle => candle.time < olderThanRaw);
   if (normalizedTimeframe !== 'M1' || directHasOlderCandles) {

@@ -34,7 +34,7 @@ const TOOLBOX_SECTIONS: readonly ToolboxSection[] = [
         category: 'Trading',
         icon: 'new-order',
         items: [
-            { name: 'Pending Order', shortcutId: 'tools.new-order', icon: 'new-order' },
+            { name: 'New Order', shortcutId: 'tools.new-order', icon: 'new-order' },
             { name: 'Depth of Market', shortcutId: 'view.depth-of-market', icon: 'box' },
             { name: 'One Click Trading', shortcutId: 'trading.toggle-one-click', icon: 'one-click' },
             { name: 'Order History', shortcutId: 'trading.order-history', icon: 'history' },

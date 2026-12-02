@@ -310,7 +310,7 @@ describe('enterprise light visual-system contract', () => {
     const chartThemeSource = readSource('src/features/trading-chart/presentation/chartTheme.ts');
     expect(readHexToken('--rtx-light-line-border')).toBe('#64748b');
     expect(marketWatchDesktopCss).toMatch(
-      /\.rtx-market-watch__grid\.rtx-market-watch__grid--lines\.rtx-market-watch__grid--lines tbody td\s*\{[\s\S]*?border-top: 1px solid var\(--mw-desktop-grid\) !important;[\s\S]*?border-bottom: 1px solid var\(--mw-desktop-grid\) !important;[\s\S]*?border-left: 1px solid var\(--mw-desktop-grid-vertical, var\(--mw-desktop-grid\)\) !important;[\s\S]*?border-right: 1px solid var\(--mw-desktop-grid-vertical, var\(--mw-desktop-grid\)\) !important;/,
+      /\.rtx-market-watch__grid\.rtx-market-watch__grid--lines\.rtx-market-watch__grid--lines tbody tr:not\(\[data-rtx-spacer\]\) td\s*\{[\s\S]*?border-top: 1px solid var\(--mw-desktop-grid\) !important;[\s\S]*?border-bottom: 1px solid var\(--mw-desktop-grid\) !important;[\s\S]*?border-left: 1px solid var\(--mw-desktop-grid-vertical, var\(--mw-desktop-grid\)\) !important;[\s\S]*?border-right: 1px solid var\(--mw-desktop-grid-vertical, var\(--mw-desktop-grid\)\) !important;/,
     );
     expect(marketWatchDesktopCss).toMatch(
       /\.rtx-market-watch__grid th\s*\{[\s\S]*?backdrop-filter: none !important;[\s\S]*?-webkit-backdrop-filter: none !important;/,

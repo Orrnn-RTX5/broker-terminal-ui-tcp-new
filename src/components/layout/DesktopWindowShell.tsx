@@ -67,8 +67,6 @@ function ElectronDesktopWindowShell({
 
   useEffect(() => {
     const refreshTitle = () => setTitle(readDesktopTitle());
-    refreshTitle();
-    setBrokerChrome(getBrokerChrome());
 
     const observer = new MutationObserver(refreshTitle);
     const titleElement = document.querySelector('title');

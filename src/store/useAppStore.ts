@@ -9,6 +9,7 @@ import { clearLiveQuotes, invalidateLiveQuote, pruneLiveQuotes } from '../servic
 import { pickAccountDisplayName } from '../utils/accountDisplayName';
 import type { TradingAccountType } from '../services/tradingAccountType';
 import { createJSONStorage, devtools, persist, type StateStorage } from 'zustand/middleware';
+import { storeDevtoolsOptions } from './storeDevtools';
 import { formatJournalLoginMessage, useSystemJournalStore } from './useSystemJournalStore';
 import { hasTradeHistoryPositionLevelChanges, rememberTradeHistoryPositionLevels } from '../utils/tradeHistoryLevelCache';
 import { isOlderPositionVersion, mergePositionRecord } from '../services/positionStream';
@@ -17,6 +18,7 @@ import {
   commitBrokerAccountSessionScope,
   createCommittedBrokerAccountSessionScope,
   emitSessionChange,
+  getCommittedBrokerAccountSessionGeneration,
   getCommittedBrokerAccountSessionScope,
   onCommittedBrokerAccountSessionScopeChange,
 } from '../services/brokerSession';
@@ -248,6 +250,13 @@ export const isConfirmedClosedBySnapshot = (ticket: unknown, now = Date.now()): 
   return false;
 };
 let retentionPruneTimer: ReturnType<typeof setTimeout> | null = null;
+
+const clearRetentionPruneTimer = (): void => {
+  if (retentionPruneTimer !== null) {
+    clearTimeout(retentionPruneTimer);
+    retentionPruneTimer = null;
+  }
+};
 
 export const shouldReplaceOpenPositionSnapshot = (
   incoming: readonly Position[],
@@ -872,6 +881,21 @@ let lastHistoryCachePositions: Position[] | null = null;
 let lastHistoryCacheAccountId: string | null | undefined;
 let lastHistoryCacheScope: ReturnType<typeof getCommittedBrokerAccountSessionScope> | null = null;
 
+const resetPositionTrackingState = (): void => {
+  clearRetentionPruneTimer();
+  retainedOnlyTickets = new Set<number>();
+  closedPositionTickets.clear();
+  closedPositionScope = '';
+  confirmedAt.clear();
+  touchedAt.clear();
+  closedBySnapshotTickets.clear();
+  lastCommittedReadStartedAt = 0;
+  lastHistoryCachePositions = null;
+  lastHistoryCacheAccountId = undefined;
+  lastHistoryCacheScope = null;
+  resetMarkedClosedPositions();
+};
+
 // persist() calls setItem on every store update, including each tick batch.
 // The persisted slice is tiny and almost never changes, so skip the (sync)
 // localStorage write when the stored value is already identical. Comparing with
@@ -1015,12 +1039,14 @@ export const useAppStore: AppStore = create<AppState>()(
           }
 
           let sessionChangeReason: 'login' | 'account_change' | 'token_rotation' | null = null;
+          let shouldResetPositionTracking = false;
           set((state) => {
             const nextAccountId = accountId || null;
             const authenticatedSessionChanged = isAuth && (
               !state.isAuthenticated
               || state.accountId !== nextAccountId
             );
+            shouldResetPositionTracking = !isAuth || authenticatedSessionChanged;
             // FIX: Account identity is part of market-data ownership even when
             // broker URL and authentication boolean do not change.
             if (authenticatedSessionChanged) {
@@ -1046,6 +1072,7 @@ export const useAppStore: AppStore = create<AppState>()(
               } : {}),
             };
           });
+          if (shouldResetPositionTracking) resetPositionTrackingState();
           if (isAuth && accountId && authToken && typeof window !== 'undefined') {
             sessionStorage.removeItem('account_login');
             localStorage.setItem('account_login', accountId);
@@ -1070,7 +1097,6 @@ export const useAppStore: AppStore = create<AppState>()(
             if (authToken) localStorage.setItem('auth_token', authToken);
             if (refreshToken) localStorage.setItem('refresh_token', refreshToken);
             if (expiresAt) localStorage.setItem('token_expires_at', new Date(expiresAt).toISOString());
-            dispatchAuthTokenUpdated();
           }
           set((state) => {
             tokenRotated = state.authToken !== authToken;
@@ -1080,6 +1106,9 @@ export const useAppStore: AppStore = create<AppState>()(
               tokenExpiresAt: expiresAt !== undefined ? expiresAt : state.tokenExpiresAt
             };
           });
+          if (typeof window !== 'undefined') {
+            dispatchAuthTokenUpdated();
+          }
           const currentState = useAppStore.getState();
           const committedScope = getCommittedBrokerAccountSessionScope();
           if (currentState.isRefreshing && currentState.isAuthenticated && currentState.accountId && authToken) {
@@ -1114,6 +1143,7 @@ export const useAppStore: AppStore = create<AppState>()(
         },
 
         clearAuth: () => {
+          resetPositionTrackingState();
           clearCachedAccountSessions();
           if (typeof window !== 'undefined') {
             localStorage.removeItem('auth_token');
@@ -1136,6 +1166,7 @@ export const useAppStore: AppStore = create<AppState>()(
         },
 
         logout: () => {
+          resetPositionTrackingState();
           clearCachedAccountSessions();
           // Clear local storage items related to auth session only
           if (typeof window !== 'undefined') {
@@ -1428,14 +1459,28 @@ export const useAppStore: AppStore = create<AppState>()(
                 })), 0);
               }
             }
-            if (retentionPruneTimer !== null) clearTimeout(retentionPruneTimer);
-            // Re-apply without the retained tickets: any still inside their window
-            // are retained again (and rescheduled); expired ones leave the chart.
-            retentionPruneTimer = retained.size === 0 ? null : setTimeout(() => {
-              retentionPruneTimer = null;
-              const store = useAppStore.getState();
-              store.setPositions(store.positions.filter((position) => !retainedOnlyTickets.has(position.id)));
-            }, Math.max(0, retentionEndsAt - now) + 1);
+            clearRetentionPruneTimer();
+            if (retained.size > 0) {
+              const scheduledAccountId = state.accountId;
+              const scheduledIsAuthenticated = state.isAuthenticated;
+              const scheduledGeneration = getCommittedBrokerAccountSessionGeneration();
+              // Re-apply without the retained tickets: any still inside their window
+              // are retained again (and rescheduled); expired ones leave the chart.
+              const timerHandle = setTimeout(() => {
+                if (retentionPruneTimer !== timerHandle) return;
+                retentionPruneTimer = null;
+                const store = useAppStore.getState();
+                if (
+                  store.accountId !== scheduledAccountId
+                  || store.isAuthenticated !== scheduledIsAuthenticated
+                  || getCommittedBrokerAccountSessionGeneration() !== scheduledGeneration
+                ) {
+                  return;
+                }
+                store.setPositions(store.positions.filter((position) => !retainedOnlyTickets.has(position.id)));
+              }, Math.max(0, retentionEndsAt - now) + 1);
+              retentionPruneTimer = timerHandle;
+            }
 
             // Live quotes (services/liveQuotes) price the rows between backend writes. A write that
             // carries new price/profit data (or a new row) is newer than the cached quote of its
@@ -1539,6 +1584,7 @@ export const useAppStore: AppStore = create<AppState>()(
               )
             };
           });
+          if (accountChanged) resetPositionTrackingState();
           const committedScope = getCommittedBrokerAccountSessionScope();
           commitBrokerAccountSessionScope({
             // FIX: The live store is authoritative here. A stale committed
@@ -1581,13 +1627,8 @@ export const useAppStore: AppStore = create<AppState>()(
           set({ isBootstrapping, bootstrapStep: isBootstrapping ? step : '' }),
 
         reset: () => {
-          resetMarkedClosedPositions();
+          resetPositionTrackingState();
           clearCachedAccountSessions();
-          closedPositionTickets.clear();
-          closedPositionScope = '';
-          confirmedAt.clear();
-          touchedAt.clear();
-          closedBySnapshotTickets.clear();
           clearLiveQuotes();
           set((state) => ({ ...initialState, savedAccounts: state.savedAccounts }));
         },
@@ -1617,7 +1658,8 @@ export const useAppStore: AppStore = create<AppState>()(
           };
         },
       }
-    )
+    ),
+    storeDevtoolsOptions('app-store')
   )
 );
 
@@ -1642,11 +1684,14 @@ if (typeof window !== 'undefined') {
 useAppStore.subscribe((state, previous) => {
   if (
     state.accountId !== previous.accountId
-    || state.authToken !== previous.authToken
     || state.isAuthenticated !== previous.isAuthenticated
-  ) resetMarkedClosedPositions();
+  ) {
+    resetPositionTrackingState();
+  } else if (state.authToken !== previous.authToken) {
+    resetMarkedClosedPositions();
+  }
 });
-onCommittedBrokerAccountSessionScopeChange(resetMarkedClosedPositions);
+onCommittedBrokerAccountSessionScopeChange(resetPositionTrackingState);
 
 // Selector for a single tick
 export const useTick = (symbol: string) => useAppStore((state) => {

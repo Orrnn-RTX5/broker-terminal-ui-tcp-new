@@ -474,6 +474,8 @@ describe('Navigator account type icons', () => {
     );
     expect(useAppStore.getState().isAuthenticated).toBe(true);
     expect(useAppStore.getState().authToken).toBe('fresh-token-200091');
+    expect(localStorage.getItem('rtx_saved_username')).toBe('200091');
+    expect(localStorage.getItem('rtx_last_login')).toBe('200091');
     expect(screen.queryByRole('dialog', { name: 'Account login' })).not.toBeInTheDocument();
     expect(screen.getByText('200091: Demo Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'true');
     expect(screen.getByText('200003: Real Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'false');
@@ -496,6 +498,8 @@ describe('Navigator account type icons', () => {
     localStorage.setItem('broker_name', 'Alpha');
     localStorage.setItem('server_url', serverUrl);
     localStorage.setItem('rtx_broker_server', 'Alpha');
+    localStorage.setItem('rtx_saved_username', '200003');
+    localStorage.setItem('rtx_last_login', '200003');
 
     rememberAccountSession({
       brokerId,
@@ -541,8 +545,58 @@ describe('Navigator account type icons', () => {
       accountId: '200003',
       authToken: 'valid-token-200003',
     });
+    expect(localStorage.getItem('rtx_saved_username')).toBe('200003');
+    expect(localStorage.getItem('rtx_last_login')).toBe('200003');
     expect(screen.getByText('200003: Real Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'true');
     expect(screen.getByText('200091: Demo Trader').closest('.navigator-tree-item__row')).toHaveAttribute('data-account-active', 'false');
+  });
+
+  it('preserves remembered active login when switching routes directly to interactive login', async () => {
+    const brokerId = 'alpha-broker';
+    const serverUrl = 'https://alpha.example';
+    (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, string> }).__RTX_RUNTIME_CONFIG__ = {
+      CONFIG_SOURCE: 'deployment',
+      BACKEND_TARGET: 'web',
+      BROKER_ID: brokerId,
+      API_HOST: serverUrl,
+      API_HOST_EXT: serverUrl,
+      WS_HOST: 'wss://alpha.example',
+      DEFAULT_MT5_SERVER: 'Alpha',
+      DISCOVERY_BASE_URL: 'https://directory.example',
+    };
+    localStorage.setItem('broker_id', brokerId);
+    localStorage.setItem('broker_name', 'Alpha');
+    localStorage.setItem('server_url', serverUrl);
+    localStorage.setItem('rtx_broker_server', 'Alpha');
+    localStorage.setItem('rtx_saved_username', '200003');
+    localStorage.setItem('rtx_last_login', '200003');
+
+    useAppStore.getState().addSavedAccount({
+      login: 200091,
+      name: 'Unscoped Demo',
+      server: 'Alpha',
+      accountType: 'demo',
+      isLive: false,
+      lastUsed: 1,
+    });
+    authenticate('200003', 'valid-token-200003', 'refresh-200003', Date.now() + 3600_000, {
+      login: 200003,
+      name: 'Real Trader',
+      server: 'Alpha',
+      brokerId,
+      serverUrl,
+      accountType: 'real',
+      isLive: true,
+      lastUsed: 2,
+    });
+
+    render(<NavigatorPanel />);
+    fireEvent.doubleClick(screen.getByText('200091: Unscoped Demo').closest('.navigator-tree-item__row')!);
+
+    expect(await screen.findByRole('dialog', { name: 'Account login' })).toBeInTheDocument();
+    expect(tradeMocks.login).not.toHaveBeenCalled();
+    expect(localStorage.getItem('rtx_saved_username')).toBe('200003');
+    expect(localStorage.getItem('rtx_last_login')).toBe('200003');
   });
   const setupSwitchRace = async () => {
     const brokerId = 'Fixture';

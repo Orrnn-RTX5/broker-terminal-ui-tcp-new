@@ -16,6 +16,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useChartSettingsStore } from '../store/useChartSettingsStore';
 import { resolveExactBrokerSymbolValue } from '../utils/exactBrokerSymbol';
 import { isReplayLiveTradingBlocked, REPLAY_TRADING_DISABLED_TOOLTIP } from '../features/bar-replay/liveOrderGuard';
+import { isOneClickTradingAccepted } from '../store/useOneClickDisclaimerStore';
 
 interface GlobalShortcutsProps {
   onOpenOrderPanel: (symbol: string, price: { bid: number; ask: number }) => void;
@@ -192,7 +193,7 @@ export function GlobalShortcuts({
     {
       id: 'tools.new-order',
       key: 'F9',
-      description: 'Pending Order',
+      description: 'New Order',
       category: SHORTCUT_CATEGORIES.TOOLS,
       priority: 100,
       allowInInput: true,
@@ -205,7 +206,7 @@ export function GlobalShortcuts({
         if (isOrderPanelOpen) {
           showFeedback(null);
         } else {
-          showFeedback(`Pending Order - ${target.symbol} (F9)`);
+          showFeedback(`New Order - ${target.symbol} (F9)`);
         }
         const tick = getCurrentTick(target.symbol);
         onOpenOrderPanel(target.symbol, { bid: tick.bid, ask: tick.ask });
@@ -239,6 +240,11 @@ export function GlobalShortcuts({
           return;
         }
         const target = resolveActiveChartTarget(selectedSymbol);
+        if (!isOneClickTradingAccepted()) {
+          const tick = resolveExactBrokerSymbolValue(useAppStore.getState().ticks, target.symbol);
+          onOpenOrderPanel(target.symbol, { bid: tick?.bid ?? 0, ask: tick?.ask ?? 0 });
+          return;
+        }
         onQuickBuy(target.symbol);
         showFeedback(`Quick Buy - ${target.symbol} (Shift+B)`);
       }
@@ -257,6 +263,11 @@ export function GlobalShortcuts({
           return;
         }
         const target = resolveActiveChartTarget(selectedSymbol);
+        if (!isOneClickTradingAccepted()) {
+          const tick = resolveExactBrokerSymbolValue(useAppStore.getState().ticks, target.symbol);
+          onOpenOrderPanel(target.symbol, { bid: tick?.bid ?? 0, ask: tick?.ask ?? 0 });
+          return;
+        }
         onQuickSell(target.symbol);
         showFeedback(`Quick Sell - ${target.symbol} (Shift+S)`);
       }

@@ -21,6 +21,10 @@ const singleStart = appSource.indexOf('const handleClosePosition = async (');
 const singleEnd = appSource.indexOf('// ── cTrader-style chart position actions', singleStart);
 const singleHandler = appSource.slice(singleStart, singleEnd);
 
+const lastSymbolPanelSource = readFileSync(resolve(process.cwd(), 'src/components/LastSymbolPanel.tsx'), 'utf8');
+const tradePosStreamSource = readFileSync(resolve(process.cwd(), 'src/services/tradePositionStream.ts'), 'utf8');
+const tradeStreamRuntimeSource = readFileSync(resolve(process.cwd(), 'src/app/trading/useTradeStreamRuntime.ts'), 'utf8');
+
 const dockStart = bottomDockSource.indexOf("const handleTradeCloseBulk = useCallback((type: 'ALL' | 'WINNERS' | 'LOSERS'");
 const dockEnd = bottomDockSource.indexOf('// Helpers', dockStart);
 const dockHandler = bottomDockSource.slice(dockStart, dockEnd);
@@ -177,5 +181,45 @@ describe('single position close source contract', () => {
     expect(singleHandler).toContain('publishSingleCloseFailure(formatOrderError(err));');
     expect(singleHandler).toContain("[feedbackLabel('Close position')");
     expect(singleHandler).toContain("'error',");
+  });
+});
+
+describe('BUG-0076 partial-reject and WS bulk_closed contracts', () => {
+  it('only removes/tombstones confirmed closedTickets and clears unclosedIds on partial failure', () => {
+    expect(binaryBulk).toContain('const confirmedIds = result.closedTickets ?? (result.partial ? [] : candidateIds);');
+    expect(binaryBulk).toContain('const unclosedIds = candidateIds.filter((id) => !confirmedSet.has(id));');
+    expect(binaryBulk).toContain('{ removedTickets: confirmedIds, closedTickets: confirmedIds }');
+    expect(binaryBulk).toContain('clearOptimisticClosedTickets(unclosedIds, closeMarkerScope);');
+    expect(binaryBulk).toContain("dispatchTradeOverlayCloseState(unclosedIds, 'failed');");
+    expect(binaryBulk).toContain('if (result.closed > 0)');
+    expect(binaryBulk).toContain('postTradeRefresh.refreshPositions(accId, { allowWsCommit: true });');
+  });
+
+  it('keeps rejected positions open in LastSymbolPanel when binary closeBulk is partial', () => {
+    const closeLastStart = lastSymbolPanelSource.indexOf('const closeLastPositions = useCallback(async () => {');
+    const closeLastEnd = lastSymbolPanelSource.indexOf('// Only positions the backend confirmed closed', closeLastStart);
+    const binaryLast = lastSymbolPanelSource.slice(closeLastStart, closeLastEnd);
+    expect(closeLastStart).toBeGreaterThan(-1);
+    expect(binaryLast).toContain('const confirmedIds = result.closedTickets ?? (result.partial ? [] : candidateIds);');
+    expect(binaryLast).toContain('{ removedTickets: confirmedIds, closedTickets: confirmedIds }');
+    expect(binaryLast).toContain('if (result.closed > 0)');
+    expect(binaryLast).toContain("window.dispatchEvent(new Event('rtx:force-refresh-positions'));");
+  });
+
+  it('updates volume cleanly without tombstoning ticket on single partial close (BUG-0088)', () => {
+    expect(singleHandler).toContain("resultObj?.status === 'partial_closed'");
+    expect(singleHandler).toContain("window.dispatchEvent(new Event('rtx:force-refresh-positions'));");
+    const partialIdx = singleHandler.indexOf("if (isPartialClosed && existingPosVolume > 0)");
+    const markClosedIdx = singleHandler.indexOf("markLocalTradeMutation([id]);");
+    expect(partialIdx).toBeGreaterThan(-1);
+    expect(partialIdx).toBeLessThan(markClosedIdx);
+    expect(singleHandler.slice(partialIdx, markClosedIdx)).not.toContain('closedTickets');
+  });
+
+  it('revalidates snapshot instead of wiping positions when WS bulk_closed omits closed_tickets', () => {
+    expect(tradeStreamRuntimeSource).toContain('if (bulkClose.closed_tickets.length === 0)');
+    expect(tradeStreamRuntimeSource).toContain('requestPositionSnapshotRevalidation();');
+    expect(tradePosStreamSource).toContain('if (bulk.closed_tickets.length === 0)');
+    expect(tradePosStreamSource).toContain('return [...current];');
   });
 });

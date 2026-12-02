@@ -526,8 +526,9 @@ export function MarketWatchTickChart({
 
   const contextMenuItems = useMemo<ContextMenuItemConfig[]>(() => [
     {
-      label: 'Pending Order',
+      label: 'New Order',
       icon: <Icon name="new-order" size="xs" />,
+      shortcut: 'F9',
       disabled: !canTrade || !normalizedSymbol,
       action: () => {
         if (!canTrade || !normalizedSymbol) return;

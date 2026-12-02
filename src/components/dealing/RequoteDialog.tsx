@@ -10,6 +10,7 @@ import {
   type RequoteDecisionTransport,
 } from '../../hooks/useDealingRequest';
 import { DEALING_UI_STRINGS } from '../../services/dealing/dealingI18n';
+import type { DealingRequestRecord } from '../../services/dealing/dealingReducer';
 import './dealing.css';
 
 export interface RequoteDialogProps {
@@ -33,6 +34,35 @@ function formatPrice(value: number, digits: number): string {
 function formatVolume(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '—';
   return value.toFixed(2);
+}
+
+function pickPositiveLevelPrice(primary: unknown, ...aliases: unknown[]): number {
+  for (const candidate of [primary, ...aliases]) {
+    if (typeof candidate === 'number') {
+      if (Number.isFinite(candidate) && candidate > 0) return candidate;
+      continue;
+    }
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (!trimmed) continue;
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return 0;
+}
+
+function resolveOrderLevelPrices(request: DealingRequestRecord): { sl: number; tp: number } {
+  const extended = request as DealingRequestRecord & {
+    sl_price?: unknown;
+    tp_price?: unknown;
+    price_sl?: unknown;
+    price_tp?: unknown;
+  };
+  return {
+    sl: pickPositiveLevelPrice(extended.sl, extended.sl_price, extended.price_sl),
+    tp: pickPositiveLevelPrice(extended.tp, extended.tp_price, extended.price_tp),
+  };
 }
 
 export const RequoteDialog: React.FC<RequoteDialogProps> = ({
@@ -122,6 +152,7 @@ export const RequoteDialog: React.FC<RequoteDialogProps> = ({
   const acceptDisabled = isSubmitting || isCountdownExpired || !(offer.offeredPrice > 0);
   const declineDisabled = isSubmitting || phase !== 'requoted';
   const formattedOfferedPrice = formatPrice(offer.offeredPrice, digits);
+  const { sl: slPrice, tp: tpPrice } = resolveOrderLevelPrices(request);
 
   return createPortal(
     <div
@@ -225,6 +256,20 @@ export const RequoteDialog: React.FC<RequoteDialogProps> = ({
             <div className="rtx-requote-dialog__requested-row">
               <span>{tr(DEALING_UI_STRINGS.requestedPriceLabel)}</span>
               <span>{formatPrice(request.requestedPrice, digits)}</span>
+            </div>
+          )}
+
+          {slPrice > 0 && (
+            <div className="rtx-requote-dialog__requested-row">
+              <span>{tr('Stop Loss')}</span>
+              <span data-testid="requote-sl">{formatPrice(slPrice, digits)}</span>
+            </div>
+          )}
+
+          {tpPrice > 0 && (
+            <div className="rtx-requote-dialog__requested-row">
+              <span>{tr('Take Profit')}</span>
+              <span data-testid="requote-tp">{formatPrice(tpPrice, digits)}</span>
             </div>
           )}
 

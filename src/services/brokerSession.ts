@@ -108,17 +108,25 @@ export const isLocalDevNativeRelayOrigin = (
   }
 };
 
-const readNativeCredentialTarget = (): { brokerId: string; tcpAddr: string; configuredApiHost: string } | null => {
+const normalizeBrokerIdKey = (value: unknown): string => String(value ?? '').trim().toLowerCase();
+
+const readNativeCredentialTarget = (): {
+  brokerId: string;
+  tcpAddr: string;
+  generation: string;
+  configuredApiHost: string;
+} | null => {
   if (typeof window === 'undefined') return null;
   const runtime = window as Window & {
     __RTX5_RUNTIME_CONFIG__?: Record<string, unknown>;
     __RTX_RUNTIME_CONFIG__?: Record<string, unknown>;
   };
   const config = runtime.__RTX5_RUNTIME_CONFIG__ || runtime.__RTX_RUNTIME_CONFIG__;
-  const brokerId = String(config?.BROKER_ID ?? '');
-  const tcpAddr = String(config?.TCP_SERVER_ADDR ?? '');
+  const brokerId = String(config?.BROKER_ID ?? '').trim();
+  const tcpAddr = String(config?.TCP_SERVER_ADDR ?? '').trim();
+  const generation = String(config?.TCP_ROUTE_GENERATION ?? '').trim();
   const configuredApiHost = String(config?.API_HOST ?? config?.API_URL ?? config?.BACKEND_URL ?? '').trim();
-  return tcpAddr ? { brokerId, tcpAddr, configuredApiHost } : null;
+  return tcpAddr ? { brokerId, tcpAddr, generation, configuredApiHost } : null;
 };
 
 const matchesNativeCredentialOrigin = (
@@ -760,7 +768,10 @@ const isSameOrUnknownBroker = (nextBrokerId: string): boolean => {
     || getLocalStorageItem('rtx_broker_id')
     || ''
   ).trim();
-  return !currentBrokerId || !nextBrokerId || currentBrokerId === nextBrokerId;
+  if (!currentBrokerId || !nextBrokerId) return true;
+  return isDesktopBackendTarget()
+    ? normalizeBrokerIdKey(currentBrokerId) === normalizeBrokerIdKey(nextBrokerId)
+    : currentBrokerId === nextBrokerId;
 };
 
 /** Use the exact feed identity supplied by the backend or configuration. */
@@ -894,12 +905,12 @@ export function persistBrokerSessionDiscovery(
   const backendUrl = pickPersistedMarketOrigin(backendCandidateUrl, hasToken, hasExplicitValidMarketUrl, currentMarketOrigin, sameBroker);
   const serverUrl = pickPersistedMarketOrigin(serverCandidateUrl, hasToken, hasExplicitValidMarketUrl, currentMarketOrigin, sameBroker);
   const native = hasToken && isDesktopBackendTarget() ? readNativeCredentialTarget() : null;
-  if (native && (native.brokerId !== brokerId || !matchesNativeCredentialOrigin(serverUrl, native))) {
+  if (native && (normalizeBrokerIdKey(native.brokerId) !== normalizeBrokerIdKey(brokerId) || !matchesNativeCredentialOrigin(serverUrl, native))) {
     throw new Error('The broker session does not match the acknowledged desktop route.');
   }
   const wsUrl = pickPersistedWsUrl(wsCandidateUrl, hasToken, hasExplicitValidMarketUrl, currentMarketOrigin, sameBroker);
   const brokerChanged = !sameBroker || hasBrokerServerChanged(serverUrl)
-    || Boolean(native && getLocalStorageItem(NATIVE_CREDENTIAL_TARGET_KEY) !== native.tcpAddr);
+    || Boolean(native && native.generation && getLocalStorageItem(NATIVE_CREDENTIAL_TARGET_KEY) !== native.tcpAddr);
   const feedUrl = pickPersistedFeedUrl(
     normalizeOptionalWsUrl(normalizedInput.feed_url || normalizedInput.feed_ws_url),
     wsUrl,
@@ -1022,8 +1033,10 @@ const computeCredentialsAreBoundToDeployment = (): boolean => {
     }
     const native = readNativeCredentialTarget();
     if (native) {
-      return brokerId === native.brokerId && matchesNativeCredentialOrigin(server, native)
-        && getLocalStorageItem(NATIVE_CREDENTIAL_TARGET_KEY) === native.tcpAddr;
+      return Boolean(native.brokerId)
+        && normalizeBrokerIdKey(brokerId) === normalizeBrokerIdKey(native.brokerId)
+        && matchesNativeCredentialOrigin(server, native)
+        && (!native.generation || getLocalStorageItem(NATIVE_CREDENTIAL_TARGET_KEY) === native.tcpAddr);
     }
     return true;
   }

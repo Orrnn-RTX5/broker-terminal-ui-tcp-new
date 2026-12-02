@@ -177,7 +177,7 @@ func TestDealingBinaryOrderBridgeExtrasAndActions9To11(t *testing.T) {
 	srv := &WebTerminalServer{
 		sessionTokens: make(map[string]string),
 	}
-	srv.setDefaultBroker("", "", "127.0.0.1:4443")
+	srv.setDefaultBroker("", "", "127.0.0.1:1")
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/__rtx5_binary_order", srv.serveBinaryOrderHTTP)

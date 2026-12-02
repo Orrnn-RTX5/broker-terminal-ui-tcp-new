@@ -59,10 +59,15 @@ describe('tenant chart defaults', () => {
     },
   );
 
-  it('falls back to generic technical defaults for invalid timeframe and count', async () => {
-    (window as RuntimeWindow).__RTX_RUNTIME_CONFIG__ = { DEFAULT_CHART_TIMEFRAME: 'M2', FIRST_PAINT_HISTORY_COUNT: '-5' };
-    const defaults = await load();
-    expect(defaults.DEFAULT_CHART_TIMEFRAME).toBe('M1');
-    expect(defaults.FIRST_PAINT_HISTORY_COUNT).toBe(500);
+  it('supports extended timeframes such as M2 and falls back to generic defaults for invalid values', async () => {
+    (window as RuntimeWindow).__RTX_RUNTIME_CONFIG__ = { DEFAULT_CHART_TIMEFRAME: 'M2', FIRST_PAINT_HISTORY_COUNT: '200' };
+    const m2Defaults = await load();
+    expect(m2Defaults.DEFAULT_CHART_TIMEFRAME).toBe('M2');
+    expect(m2Defaults.FIRST_PAINT_HISTORY_COUNT).toBe(200);
+
+    (window as RuntimeWindow).__RTX_RUNTIME_CONFIG__ = { DEFAULT_CHART_TIMEFRAME: 'M7', FIRST_PAINT_HISTORY_COUNT: '-5' };
+    const invalidDefaults = await load();
+    expect(invalidDefaults.DEFAULT_CHART_TIMEFRAME).toBe('M1');
+    expect(invalidDefaults.FIRST_PAINT_HISTORY_COUNT).toBe(500);
   });
 });

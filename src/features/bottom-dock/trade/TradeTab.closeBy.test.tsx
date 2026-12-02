@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TradeTab } from './TradeTab';
 import { useAppStore } from '../../../store/useAppStore';
 import { useConfirmStore } from '../../../store/useConfirmStore';
+import { useSettingsStore } from '../../../store/useSettingsStore';
+import { useOneClickDisclaimerStore } from '../../../store/useOneClickDisclaimerStore';
 import { ORDER_FEEDBACK_EVENT } from '../../../contracts/terminalEvents';
 import type { OrderFeedbackDetail } from '../../../app/trading/orderFeedback';
 import { removeToken, setToken } from '../../../api/client';
@@ -201,5 +203,112 @@ describe('TradeTab close-by row menu', () => {
     } finally {
       window.removeEventListener(ORDER_FEEDBACK_EVENT, listener);
     }
+  });
+
+  it('waits for close-by 202 in_flight polling to settle before dispatching rtx:force-refresh-positions (BUG-0089)', async () => {
+    let attempts = 0;
+    let releaseSettledPoll!: () => void;
+    const settledPollGate = new Promise<void>((resolve) => {
+      releaseSettledPoll = resolve;
+    });
+    vi.stubGlobal('fetch', vi.fn(async (url: unknown, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith('/positions/close-by')) {
+        const sent = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        attempts += 1;
+        if (attempts < 2) {
+          return jsonResponse({ status: 'in_flight', client_order_id: sent.client_order_id }, { status: 202 });
+        }
+        await settledPollGate;
+        return jsonResponse({ status: 'closed', closed: sent.position_ticket, client_order_id: sent.client_order_id }, { status: 200 });
+      }
+      if (target.includes('/positions/777001')) return jsonResponse(refreshedRows);
+      return jsonResponse({ ok: true });
+    }));
+
+    const refreshRequests: Event[] = [];
+    const listener = (event: Event) => refreshRequests.push(event);
+    window.addEventListener('rtx:force-refresh-positions', listener);
+    try {
+      renderTradeTab([LONG, SHORT]);
+      openRowMenu('2001');
+      fireEvent.click(screen.getByText('Close by #2002'));
+
+      await waitFor(() => expect(attempts).toBe(2), { timeout: 4000 });
+      expect(refreshRequests).toHaveLength(0);
+      releaseSettledPoll();
+      await waitFor(() => expect(refreshRequests).toHaveLength(1), { timeout: 4000 });
+      expect(attempts).toBe(2);
+    } finally {
+      window.removeEventListener('rtx:force-refresh-positions', listener);
+    }
+  });
+
+  it('opens ModifyPositionDialog in close mode when One-Click Trading is OFF or unaccepted in session, and closes directly only when accepted ON (BUG-0088)', async () => {
+    const onClosePosition = vi.fn();
+    act(() => {
+      useOneClickDisclaimerStore.getState().resetSessionAcceptance();
+      useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: false } }));
+    });
+
+    render(
+      <TradeTab
+        positions={[LONG as never]}
+        pendingPositions={[]}
+        account={null}
+        onClosePosition={onClosePosition}
+        onModifyPosition={vi.fn()}
+        formatMoney={(v) => String(v ?? 0)}
+        loading={false}
+        error={null}
+      />,
+    );
+
+    // Row X click with One-Click Trading OFF opens dialog in close mode instead of closing immediately
+    fireEvent.click(screen.getByRole('button', { name: 'Close position 2001' }));
+    expect(onClosePosition).not.toHaveBeenCalled();
+
+    const dialog = await screen.findByRole('dialog', {}, { timeout: 4000 });
+    const typeSelect = dialog.querySelector('select[id$="-type-value"]') as HTMLSelectElement;
+    expect(typeSelect).toBeTruthy();
+    expect(typeSelect.value).toBe('close');
+    expect(screen.getByRole('button', { name: /Close #2001 buy 0\.10 EURUSD/i })).toBeInTheDocument();
+
+    // Context menu Close Position also opens close mode when One-Click Trading is OFF
+    fireEvent.click(screen.getByRole('button', { name: /Close modify position dialog/i }));
+    openRowMenu('2001');
+    fireEvent.click(screen.getByText('Close Position'));
+    expect(onClosePosition).not.toHaveBeenCalled();
+    expect(await screen.findByRole('button', { name: /Close #2001 buy 0\.10 EURUSD/i }, { timeout: 4000 })).toBeInTheDocument();
+
+    // Persisted oneClickTrading=true without session disclaimer acceptance MUST still open close mode (not instant close)
+    fireEvent.click(screen.getByRole('button', { name: /Close modify position dialog/i }));
+    act(() => {
+      useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: true } }));
+      useOneClickDisclaimerStore.getState().setAcceptedInSession(false);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Close position 2001' }));
+    expect(onClosePosition).not.toHaveBeenCalled();
+    expect(await screen.findByRole('button', { name: /Close #2001 buy 0\.10 EURUSD/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Close modify position dialog/i }));
+    openRowMenu('2001');
+    fireEvent.click(screen.getByText('Close Position'));
+    expect(onClosePosition).not.toHaveBeenCalled();
+    expect(await screen.findByRole('button', { name: /Close #2001 buy 0\.10 EURUSD/i })).toBeInTheDocument();
+
+    // Only when both setting AND session acceptance are ON do row X and context menu Close Position direct-close
+    fireEvent.click(screen.getByRole('button', { name: /Close modify position dialog/i }));
+    act(() => {
+      useOneClickDisclaimerStore.getState().setAcceptedInSession(true);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Close position 2001' }));
+    expect(onClosePosition).toHaveBeenCalledTimes(1);
+    expect(onClosePosition).toHaveBeenCalledWith(2001);
+
+    openRowMenu('2001');
+    fireEvent.click(screen.getByText('Close Position'));
+    expect(onClosePosition).toHaveBeenCalledTimes(2);
+    expect(onClosePosition).toHaveBeenLastCalledWith(2001);
   });
 });

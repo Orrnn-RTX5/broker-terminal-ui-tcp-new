@@ -38,6 +38,8 @@ export interface ProactiveTokenRefreshDeps {
   getToken: () => string | null;
   /** Runs the normal refresh flow; must reject on failure. */
   refresh: () => Promise<unknown>;
+  /** Optional predicate to keep retrying transient failures even near or past expiry. */
+  shouldRetry?: (error: unknown) => boolean;
   now?: () => number;
 }
 
@@ -62,8 +64,13 @@ export const startProactiveTokenRefresh = (deps: ProactiveTokenRefreshDeps): (()
   const fire = () => {
     timer = null;
     if (stopped || deps.getToken() !== scheduledToken) return;
-    deps.refresh().catch(() => {
+    deps.refresh().catch((error: unknown) => {
       if (stopped || deps.getToken() !== scheduledToken) return;
+      if (deps.shouldRetry) {
+        if (!deps.shouldRetry(error)) return;
+        schedule(PROACTIVE_REFRESH_RETRY_MS);
+        return;
+      }
       const expiry = deps.getExpiryMs();
       if (!expiry || expiry - now() <= PROACTIVE_REFRESH_RETRY_MS) return;
       schedule(PROACTIVE_REFRESH_RETRY_MS);

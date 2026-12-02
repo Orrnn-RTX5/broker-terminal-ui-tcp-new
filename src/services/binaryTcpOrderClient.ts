@@ -188,14 +188,53 @@ export const BINARY_ORDER_EXTRA_TAG_COMMENT = 0x01;
 export const BINARY_ORDER_EXTRA_TAG_MAGIC = 0x02;
 export const BINARY_ORDER_EXTRA_TAG_TRAILING_STOP = 0x03;
 export const BINARY_ORDER_EXTRA_TAG_TRAILING_STEP = 0x04;
-export const BINARY_ORDER_EXTRA_TAG_FILLING = 0x07;
-export const BINARY_ORDER_EXTRA_TAG_EXPIRY_TYPE = 0x08;
+export const BINARY_ORDER_EXTRA_TAG_FILLING = 0x18;
+export const BINARY_ORDER_EXTRA_TAG_EXPIRY_TYPE = 0x19;
 export const BINARY_ORDER_COMMENT_MAX_BYTES = 64;
 export const BINARY_ORDER_MAGIC_BYTE_LEN = 8;
 export const BINARY_ORDER_TRAILING_BYTE_LEN = 4;
 export const BINARY_ORDER_TRAILING_MAX_POINTS = 100_000;
 export const BINARY_ORDER_FILLING_BYTE_LEN = 1;
-export const BINARY_ORDER_FILLING_MAX = 2;
+export const BINARY_ORDER_FILLING_MAX = 4;
+export const BINARY_ORDER_FILLING_UNSPECIFIED = 0;
+export const BINARY_ORDER_FILLING_FOK = 1;
+export const BINARY_ORDER_FILLING_IOC = 2;
+export const BINARY_ORDER_FILLING_RETURN = 3;
+export const BINARY_ORDER_FILLING_BOC = 4;
+export const BINARY_ORDER_FILLING_POLICIES = {
+  UNSPECIFIED: BINARY_ORDER_FILLING_UNSPECIFIED,
+  FOK: BINARY_ORDER_FILLING_FOK,
+  IOC: BINARY_ORDER_FILLING_IOC,
+  RETURN: BINARY_ORDER_FILLING_RETURN,
+  BOC: BINARY_ORDER_FILLING_BOC,
+} as const;
+export type BinaryOrderFillPolicy =
+  | typeof BINARY_ORDER_FILLING_UNSPECIFIED
+  | typeof BINARY_ORDER_FILLING_FOK
+  | typeof BINARY_ORDER_FILLING_IOC
+  | typeof BINARY_ORDER_FILLING_RETURN
+  | typeof BINARY_ORDER_FILLING_BOC;
+export type BinaryOrderFillPolicyInput =
+  | BinaryOrderFillPolicy
+  | number
+  | 'UNSPECIFIED'
+  | 'FOK'
+  | 'IOC'
+  | 'RETURN'
+  | 'BOC'
+  | 'unspecified'
+  | 'fok'
+  | 'ioc'
+  | 'return'
+  | 'boc'
+  | 'ORDER_FILLING_FOK'
+  | 'ORDER_FILLING_IOC'
+  | 'ORDER_FILLING_RETURN'
+  | 'ORDER_FILLING_BOC'
+  | 'Fill or Kill'
+  | 'Immediate or Cancel'
+  | 'Return'
+  | 'Book or Cancel';
 export const BINARY_ORDER_EXPIRY_TYPE_BYTE_LEN = 1;
 export const BINARY_ORDER_EXPIRY_TYPE_MAX = 3;
 export const BINARY_ORDER_EXPIRY_TYPE_GTC = 0;
@@ -258,9 +297,9 @@ export interface BinaryTcpOrderParams {
   trailingStep?: number | null;
   /** Explicitly clears trailing stop on modify actions (sets CLEAR_TRAILING 0x0200 and TLV 0x03=0). */
   clearTrailing?: boolean;
-  /** Optional MT5 order fill policy (0=FOK, 1=IOC, 2=RETURN; encoded in TLV extras tag 0x07 for actions 1, 4 when `VITE_BINARY_ORDER_FILLING_TLV_ENABLED` is enabled). */
-  filling?: number | null;
-  /** Optional MT5 pending order expiry type (0=GTC, 1=DAY, 2=SPECIFIED, 3=SPECIFIED_DAY; encoded in TLV extras tag 0x08 for action 4, and for action 5 when `HAS_EXPIRATION` is set, when `VITE_BINARY_ORDER_EXPIRY_TYPE_TLV_ENABLED` is enabled). */
+  /** Optional MT5 order fill policy (1=FOK, 2=IOC, 3=RETURN, 4=BOC, 0=unspecified, or policy name; encoded in TLV extras tag 0x18 for actions 1, 4 when `VITE_BINARY_ORDER_FILLING_TLV_ENABLED` is enabled). */
+  filling?: BinaryOrderFillPolicyInput | null;
+  /** Optional MT5 pending order expiry type (0=GTC, 1=DAY, 2=SPECIFIED, 3=SPECIFIED_DAY; encoded in TLV extras tag 0x19 for action 4, and for action 5 when `HAS_EXPIRATION` is set, when `VITE_BINARY_ORDER_EXPIRY_TYPE_TLV_ENABLED` is enabled). */
   expiryType?: number | null;
   /** Idempotent client order ID (max 40 ASCII bytes; UUID v4 generated automatically if omitted). */
   clientOrderId?: string;
@@ -359,14 +398,16 @@ const BINARY_ORDER_EXPIRY_TYPE_TLV_ENABLED: boolean = parseModuleBooleanFlag(
   import.meta.env?.VITE_BINARY_ORDER_EXPIRY_TYPE_TLV_ENABLED,
 );
 
-// Private pre-encoded 3-byte TLV 0x07 slices for valid filling values 0..2 (0-alloc fast path inside frame builders only).
+// Private pre-encoded 3-byte TLV 0x18 slices for valid filling values 0..4 (0-alloc fast path inside frame builders only).
 const PREENCODED_FILLING_TLVS: readonly Uint8Array<ArrayBuffer>[] = [
   new Uint8Array([BINARY_ORDER_EXTRA_TAG_FILLING, BINARY_ORDER_FILLING_BYTE_LEN, 0]),
   new Uint8Array([BINARY_ORDER_EXTRA_TAG_FILLING, BINARY_ORDER_FILLING_BYTE_LEN, 1]),
   new Uint8Array([BINARY_ORDER_EXTRA_TAG_FILLING, BINARY_ORDER_FILLING_BYTE_LEN, 2]),
+  new Uint8Array([BINARY_ORDER_EXTRA_TAG_FILLING, BINARY_ORDER_FILLING_BYTE_LEN, 3]),
+  new Uint8Array([BINARY_ORDER_EXTRA_TAG_FILLING, BINARY_ORDER_FILLING_BYTE_LEN, 4]),
 ];
 
-// Private pre-encoded 3-byte TLV 0x08 slices for valid expiry types 0..3 (0-alloc fast path inside frame builders only).
+// Private pre-encoded 3-byte TLV 0x19 slices for valid expiry types 0..3 (0-alloc fast path inside frame builders only).
 const PREENCODED_EXPIRY_TYPE_TLVS: readonly Uint8Array<ArrayBuffer>[] = [
   new Uint8Array([BINARY_ORDER_EXTRA_TAG_EXPIRY_TYPE, BINARY_ORDER_EXPIRY_TYPE_BYTE_LEN, 0]),
   new Uint8Array([BINARY_ORDER_EXTRA_TAG_EXPIRY_TYPE, BINARY_ORDER_EXPIRY_TYPE_BYTE_LEN, 1]),
@@ -923,11 +964,18 @@ function sendWsAuthPrebindFrame(socket: WebSocket, token: string): boolean {
  * via `reqId = 0` so subsequent order clicks transmit only the 132-byte header with 0 JWT bytes.
  */
 export function syncBinaryOrderAuthToken(token?: string | null): void {
-  if (token === undefined || publishedOrderAccessToken === undefined) publishBinaryOrderRoute();
+  const incomingToken = token !== undefined ? String(token ?? '').trim() : undefined;
+  if (
+    incomingToken === undefined
+    || publishedOrderAccessToken === undefined
+    || (desktopRouteGeneration && incomingToken !== publishedOrderAccessToken)
+  ) {
+    publishBinaryOrderRoute();
+  }
   if (!publishedOrderEnabled) return;
   const generation = desktopRouteGeneration;
-  let resolved = token !== undefined
-    ? String(token ?? '').trim()
+  let resolved = incomingToken !== undefined
+    ? incomingToken
     : publishedOrderAccessToken ?? '';
   if (generation && resolved && resolved !== publishedOrderAccessToken) {
     resolved = '';
@@ -935,22 +983,32 @@ export function syncBinaryOrderAuthToken(token?: string | null): void {
   if (resolved) {
     // Warm UTF-8 token byte cache off the order click hot path.
     getCachedTokenUtf8Bytes(resolved);
+  } else {
+    cachedAuthTokenStr = '';
+    cachedAuthTokenBytes = EMPTY_BYTES;
+  }
+  if (binaryOrderWs && binaryOrderWsGeneration !== generation) {
+    ensureBinaryOrderWebSocket();
+    return;
+  }
+  if (!resolved) {
+    if (binaryOrderWs && binaryOrderWs.readyState === WS_OPEN_STATE && wsSyncedAuthToken !== null) {
+      sendWsAuthPrebindFrame(binaryOrderWs, '');
+    } else {
+      wsSyncedAuthToken = null;
+    }
+    return;
   }
   if (
     !binaryOrderWs
-    || binaryOrderWsGeneration !== generation
     || (binaryOrderWs.readyState !== WS_OPEN_STATE && binaryOrderWs.readyState !== WS_CONNECTING_STATE)
   ) {
     ensureBinaryOrderWebSocket();
     return;
   }
   if (binaryOrderWs.readyState !== WS_OPEN_STATE) return;
-  if (resolved) {
-    if (wsSyncedAuthToken !== resolved) {
-      sendWsAuthPrebindFrame(binaryOrderWs, resolved);
-    }
-  } else if (wsSyncedAuthToken !== null) {
-    sendWsAuthPrebindFrame(binaryOrderWs, '');
+  if (wsSyncedAuthToken !== resolved) {
+    sendWsAuthPrebindFrame(binaryOrderWs, resolved);
   }
 }
 
@@ -1222,20 +1280,34 @@ export function prewarmBinaryOrderSocket(): void {
   });
 }
 
-/** Test-only helper to tear down persistent WebSocket state cleanly between unit test cases. */
-export function __resetBinaryOrderWsForTests(): void {
+function resetBinaryOrderSessionState(
+  reason: 'logout' | 'account_change' | 'broker_url_change' | 'test_reset',
+): void {
 // dealing begin
-  resetDealingCapabilityState();
+  if (reason === 'test_reset') {
+    resetDealingCapabilityState();
+  }
 // dealing end
   clearWsReconnectTimer();
   wsReconnectAttempt = 0;
   wsSyncedAuthToken = null;
+  cachedAuthTokenStr = '';
+  cachedAuthTokenBytes = EMPTY_BYTES;
+  fastWsTxPacket.fill(0);
   prewarmedOrderEndpoint = null;
-  publishedOrderAccessToken = undefined;
-  fastOrderEndpointUnreachable = false;
+  lastDecodedRespHasDealingTlv = false;
+  lastDecodedRespMsgEnd = RESP_HEADER_SIZE;
+  if (reason === 'test_reset') {
+    publishedOrderAccessToken = undefined;
+    fastOrderEndpointUnreachable = false;
+  } else {
+    publishBinaryOrderRoute();
+  }
   if (binaryOrderWs) {
     const sock = binaryOrderWs;
     binaryOrderWs = null;
+    binaryOrderWsUrl = '';
+    binaryOrderWsGeneration = '';
     try {
       sock.onopen = null;
       sock.onmessage = null;
@@ -1246,7 +1318,21 @@ export function __resetBinaryOrderWsForTests(): void {
       // ignore
     }
   }
-  failAllInFlightWsOrdersOnClose('Binary TCP order WebSocket reset');
+  failAllInFlightWsOrdersOnClose(
+    reason === 'test_reset'
+      ? 'Binary TCP order WebSocket reset'
+      : `Binary TCP order session changed (${reason})`,
+  );
+  if (reason === 'account_change' || reason === 'broker_url_change') {
+    if (publishedOrderEnabled && getPublishedOrderAccessToken()) {
+      prewarmBinaryOrderSocket();
+    }
+  }
+}
+
+/** Test-only helper to tear down persistent WebSocket state cleanly between unit test cases. */
+export function __resetBinaryOrderWsForTests(): void {
+  resetBinaryOrderSessionState('test_reset');
 }
 
 // ─── Pure Binary Wire Codec (ArrayBuffer / DataView) ─────────────────────────
@@ -1767,6 +1853,58 @@ function validateBinaryOrderReq(params: BinaryTcpOrderParams): ValidatedBinaryOr
   };
 }
 
+const FILLING_BY_NAME = new Map<string, number>([
+  ['UNSPECIFIED', BINARY_ORDER_FILLING_UNSPECIFIED],
+  ['FOK', BINARY_ORDER_FILLING_FOK],
+  ['ORDER_FILLING_FOK', BINARY_ORDER_FILLING_FOK],
+  ['FILL OR KILL', BINARY_ORDER_FILLING_FOK],
+  ['FILL_OR_KILL', BINARY_ORDER_FILLING_FOK],
+  ['IOC', BINARY_ORDER_FILLING_IOC],
+  ['ORDER_FILLING_IOC', BINARY_ORDER_FILLING_IOC],
+  ['IMMEDIATE OR CANCEL', BINARY_ORDER_FILLING_IOC],
+  ['IMMEDIATE_OR_CANCEL', BINARY_ORDER_FILLING_IOC],
+  ['RETURN', BINARY_ORDER_FILLING_RETURN],
+  ['ORDER_FILLING_RETURN', BINARY_ORDER_FILLING_RETURN],
+  ['BOC', BINARY_ORDER_FILLING_BOC],
+  ['ORDER_FILLING_BOC', BINARY_ORDER_FILLING_BOC],
+  ['BOOK OR CANCEL', BINARY_ORDER_FILLING_BOC],
+  ['BOOK_OR_CANCEL', BINARY_ORDER_FILLING_BOC],
+]);
+
+export function normalizeBinaryOrderFillPolicy(
+  rawValue: BinaryOrderFillPolicyInput | null | undefined,
+  clientOrderId = '',
+  action = 0,
+): number | null {
+  if (rawValue === undefined || rawValue === null) return null;
+  if (typeof rawValue === 'number') {
+    if (!Number.isInteger(rawValue) || rawValue < 0 || rawValue > BINARY_ORDER_FILLING_MAX) {
+      throw new BinaryTcpOrderError(`Order filling mode must be an integer in 0..${BINARY_ORDER_FILLING_MAX}`, {
+        status: 400,
+        code: 'INVALID_FILLING',
+        retryable: false,
+        clientOrderId,
+        action,
+      });
+    }
+    return rawValue === 0 ? 0 : rawValue;
+  }
+  if (typeof rawValue === 'string') {
+    const mapped = FILLING_BY_NAME.get(rawValue.trim().toUpperCase());
+    if (mapped !== undefined) return mapped;
+  }
+  throw new BinaryTcpOrderError(
+    `Order filling mode must be an integer in 0..${BINARY_ORDER_FILLING_MAX} or FOK/IOC/RETURN/BOC`,
+    {
+      status: 400,
+      code: 'INVALID_FILLING',
+      retryable: false,
+      clientOrderId,
+      action,
+    },
+  );
+}
+
 function validateOptionalUint8Extra(
   rawValue: number | null | undefined,
   max: number,
@@ -1795,7 +1933,7 @@ function encodeBinaryOrderExtrasTlvInternal(
   action = 0,
   rawTrailingStop?: number | null,
   rawTrailingStep?: number | null,
-  rawFilling?: number | null,
+  rawFilling?: BinaryOrderFillPolicyInput | null,
   rawExpiryType?: number | null,
   allowSharedPreencoded = false,
 ): Uint8Array<ArrayBuffer> {
@@ -1933,14 +2071,7 @@ function encodeBinaryOrderExtrasTlvInternal(
     trailingStepVal = rawTrailingStep;
   }
 
-  const fillingVal = validateOptionalUint8Extra(
-    rawFilling,
-    BINARY_ORDER_FILLING_MAX,
-    'filling mode',
-    'INVALID_FILLING',
-    clientOrderId,
-    action,
-  );
+  const fillingVal = normalizeBinaryOrderFillPolicy(rawFilling, clientOrderId, action);
   const expiryTypeVal = validateOptionalUint8Extra(
     rawExpiryType,
     BINARY_ORDER_EXPIRY_TYPE_MAX,
@@ -2034,7 +2165,7 @@ function encodeBinaryOrderExtrasTlvInternal(
 /**
  * Validates and encodes optional `comment` (`0x01`, UTF-8 1..64 bytes, no NUL),
  * `magic` (`0x02`, non-zero int64 LE, 8 bytes), `trailingStop` (`0x03`, uint32 LE),
- * `trailingStep` (`0x04`, uint32 LE), and `filling` (`0x07`, uint8 0..2) into TLV bytes
+ * `trailingStep` (`0x04`, uint32 LE), and `filling` (`0x18`, uint8 0..4: 1=FOK, 2=IOC, 3=RETURN, 4=BOC, 0=unspecified) into TLV bytes
  * (without the outer `u16_le` length prefix).
  * Returns `EMPTY_BYTES` (0-alloc singleton) when no entry is present, and a fresh
  * `Uint8Array` otherwise. Callers must treat the returned bytes as read-only.
@@ -2046,7 +2177,7 @@ export function encodeBinaryOrderExtrasTlv(
   action = 0,
   rawTrailingStop?: number | null,
   rawTrailingStep?: number | null,
-  rawFilling?: number | null,
+  rawFilling?: BinaryOrderFillPolicyInput | null,
 ): Uint8Array<ArrayBuffer> {
   return encodeBinaryOrderExtrasTlvInternal(
     rawComment,
@@ -2832,7 +2963,7 @@ export async function bindBinaryTcpAccountSub(
   )) return;
   if (token !== undefined) {
     const explicitToken = String(token ?? '').trim();
-    syncBinaryOrderAuthToken(normalizedLogin >= 0 && explicitToken.length > 0 ? explicitToken : '');
+    syncBinaryOrderAuthToken(normalizedLogin > 0 && explicitToken.length > 0 ? explicitToken : '');
   } else {
     syncBinaryOrderAuthToken(normalizedLogin > 0 ? undefined : '');
   }
@@ -2866,7 +2997,11 @@ export async function bindBinaryTcpAccountSub(
 // ─── Automatic Desktop Session Binding & Pre-Warming ─────────────────────────
 
 if (typeof window !== 'undefined') {
-  onSessionChange(() => {
+  onSessionChange((reason) => {
+    if (reason === 'logout' || reason === 'account_change' || reason === 'broker_url_change') {
+      resetBinaryOrderSessionState(reason);
+      return;
+    }
     syncBinaryOrderAuthToken();
   });
   window.addEventListener('rtx5:broker-routing-changed', () => {

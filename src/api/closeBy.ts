@@ -1,6 +1,6 @@
 import { API_V2_BASE_URL } from '../config/api';
 import { apiClient, type ApiRequestOptions } from './client';
-import { createTradeOrderUuid, isTradeOrderUuidV4 } from './tradeSocket';
+import { createTradeOrderUuid, isValidClientOrderId } from './tradeSocket';
 
 /**
  * Close-by (net two opposite-side same-symbol positions against each other).
@@ -198,7 +198,7 @@ export const buildCloseByRequestBody = (
     (second as Record<string, unknown> | null | undefined)?.state_version_text ?? (second as Record<string, unknown> | null | undefined)?.state_version,
   );
   const supplied = String(options?.client_order_id ?? '').trim();
-  if (supplied && !isTradeOrderUuidV4(supplied)) throw new Error('client_order_id must be a UUID v4');
+  if (supplied && !isValidClientOrderId(supplied)) throw new Error('client_order_id must be a UUID v4');
 
   const firstIsLow = compareDecimalStrings(firstTicket, secondTicket) <= 0;
   return {
@@ -211,9 +211,42 @@ export const buildCloseByRequestBody = (
   };
 };
 
+export const CLOSE_BY_POLL_INTERVAL_MS = 150;
+export const CLOSE_BY_POLL_MAX_WAIT_MS = 10_000;
+
+const isCloseByInFlightResponse = (response: unknown): boolean => (
+  Boolean(response)
+  && typeof response === 'object'
+  && String((response as { status?: unknown }).status ?? '').trim().toLowerCase() === 'in_flight'
+);
+
+const throwIfSignalAborted = (signal?: AbortSignal): void => {
+  if (!signal?.aborted) return;
+  throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+};
+
+const sleepWithSignal = (ms: number, signal?: AbortSignal): Promise<void> => new Promise((resolve, reject) => {
+  if (signal?.aborted) {
+    reject(signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'));
+    return;
+  }
+  const timer = setTimeout(() => {
+    signal?.removeEventListener('abort', onAbort);
+    resolve();
+  }, ms);
+  const onAbort = () => {
+    clearTimeout(timer);
+    reject(signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError'));
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+});
+
 /**
  * POST the close-by intent. The gateway requires account_login in the body
  * (auth token alone is not enough — unlike single-position close).
+ * When A-Book Hedging returns HTTP 202 `{ status: 'in_flight' }`, polls the
+ * exact same request body (`client_order_id`) every 150ms up to 10s until
+ * terminal settlement or error.
  */
 export const closePositionsBy = async (
   first: CloseByLegSource | null | undefined,
@@ -221,9 +254,29 @@ export const closePositionsBy = async (
   options?: CloseByCallOptions,
 ): Promise<unknown> => {
   const { client_order_id: clientOrderId, account_login: accountLogin, ...requestInit } = options ?? {};
-  return apiClient.post<unknown>(
+  const body = buildCloseByRequestBody(first, second, { client_order_id: clientOrderId, account_login: accountLogin });
+  const postOnce = () => apiClient.post<unknown>(
     CLOSE_BY_ENDPOINT,
-    buildCloseByRequestBody(first, second, { client_order_id: clientOrderId, account_login: accountLogin }),
+    body,
     { ...requestInit, baseUrl: API_V2_BASE_URL },
   );
+
+  throwIfSignalAborted(requestInit.signal);
+  let response = await postOnce();
+  if (!isCloseByInFlightResponse(response)) {
+    return response;
+  }
+
+  const deadline = Date.now() + CLOSE_BY_POLL_MAX_WAIT_MS;
+  while (isCloseByInFlightResponse(response)) {
+    throwIfSignalAborted(requestInit.signal);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error(`Close-by order ${body.client_order_id} did not settle within ${CLOSE_BY_POLL_MAX_WAIT_MS}ms`);
+    }
+    await sleepWithSignal(Math.min(CLOSE_BY_POLL_INTERVAL_MS, remaining), requestInit.signal);
+    throwIfSignalAborted(requestInit.signal);
+    response = await postOnce();
+  }
+  return response;
 };

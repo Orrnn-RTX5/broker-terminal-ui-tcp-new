@@ -27,8 +27,8 @@ vi.mock('../hooks/useToolboxTradeData', () => ({
 }));
 
 // openBottomDockTab only routes the Terminal-level tabs (History/Toolbox/Historical Data).
-// Locked tabs like Exposure stay unselectable even when targeted via window events.
-const requestDockSurfaceTab = (tab: 'Trade' | 'Exposure') => {
+// Locked tabs like Mailbox stay unselectable even when targeted via window events.
+const requestDockSurfaceTab = (tab: 'Trade' | 'Exposure' | 'Mailbox') => {
   window.dispatchEvent(new CustomEvent('rtx:open-bottom-dock-tab', { detail: { tab } }));
 };
 
@@ -70,7 +70,7 @@ describe('Toolbox utility commands', () => {
     expect(container.querySelector('.rtx-trade-tab')).toBeVisible();
   });
 
-  it('mounts optional Toolbox content on first activation, retains its surface, and keeps Exposure locked', () => {
+  it('mounts optional Toolbox and Exposure content on first activation, retains their surfaces, and keeps Mailbox locked', () => {
     const { container } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
     expect(screen.queryByTitle('Cascade')).not.toBeInTheDocument();
     expect(container.querySelector('.rtx-exposure-tab')).toBeNull();
@@ -82,13 +82,18 @@ describe('Toolbox utility commands', () => {
     fireEvent.click(toolboxCommand);
     expect(runTerminalShortcutAction).toHaveBeenLastCalledWith('window.cascade');
 
-    const exposureTab = screen.getByRole('button', { name: 'Exposure' });
-    expect(exposureTab).toBeDisabled();
-    expect(exposureTab).toHaveClass('rtx-dock-tab--locked');
+    const exposureTab = screen.getByRole('button', { name: /Exposure/ });
+    expect(exposureTab).toBeEnabled();
     fireEvent.click(exposureTab);
-    act(() => requestDockSurfaceTab('Exposure'));
-    expect(container.querySelector('.rtx-exposure-tab')).toBeNull();
-    expect(toolboxCommand).toBeVisible();
+    expect(container.querySelector('.rtx-exposure-tab')).toBeVisible();
+    expect(toolboxCommand).not.toBeVisible();
+
+    const mailboxTab = screen.getByRole('button', { name: 'Mailbox' });
+    expect(mailboxTab).toBeDisabled();
+    expect(mailboxTab).toHaveClass('rtx-dock-tab--locked');
+    fireEvent.click(mailboxTab);
+    act(() => requestDockSurfaceTab('Mailbox'));
+    expect(container.querySelector('.rtx-exposure-tab')).toBeVisible();
 
     act(() => requestDockSurfaceTab('Trade'));
     expect(toolboxCommand).toBeInTheDocument();
@@ -100,7 +105,7 @@ describe('Toolbox utility commands', () => {
   it('uses the executable shortcut catalog for every enabled tool', () => {
     render(<ToolboxTab />);
     const tools = [
-      ['Pending Order', 'tools.new-order'], ['Depth of Market', 'view.depth-of-market'],
+      ['New Order', 'tools.new-order'], ['Depth of Market', 'view.depth-of-market'],
       ['One Click Trading', 'trading.toggle-one-click'], ['Order History', 'trading.order-history'],
       ['Market Watch', 'view.market-watch'], ['Data Window', 'view.data-window'],
       ['Navigator', 'view.navigator'], ['Terminal', 'view.terminal'], ['Toolbox', 'view.toolbox'],
@@ -158,9 +163,9 @@ describe('Toolbox utility commands', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Flex view' }));
       expect(screen.getByTestId('toolbox-view-flex')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Flex view' })).toHaveAttribute('aria-pressed', 'true');
-      fireEvent.click(screen.getByTitle('Pending Order'));
+      fireEvent.click(screen.getByTitle('New Order'));
       expect(runTerminalShortcutAction).toHaveBeenLastCalledWith('tools.new-order');
-      expect(screen.getByTitle('Pending Order')).toHaveAttribute('data-selected', 'true');
+      expect(screen.getByTitle('New Order')).toHaveAttribute('data-selected', 'true');
 
       fireEvent.click(screen.getByRole('button', { name: 'Table view' }));
       expect(screen.getByTestId('toolbox-view-table')).toBeInTheDocument();
@@ -179,7 +184,7 @@ describe('Toolbox utility commands', () => {
     const tradingTab = screen.getByRole('tab', { name: 'Trading' });
     fireEvent.click(tradingTab);
     expect(tradingTab).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTitle('Pending Order')).toBeInTheDocument();
+    expect(screen.getByTitle('New Order')).toBeInTheDocument();
     expect(screen.queryByTitle('Cascade')).not.toBeInTheDocument();
 
     // Clicking active category toggles back to All (matching History period filters).

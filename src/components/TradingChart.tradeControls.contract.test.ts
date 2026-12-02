@@ -271,7 +271,9 @@ describe('cTrader-style position controls contract', () => {
     expect(chartSource).toContain('const dragDeltaY = event.clientY - rightPriceScaleDragStartY;');
     const dragGeometry = chartSection('rightPriceScaleDragGeometry = {', 'const handleRightPriceScalePointerMove =');
     expect(dragGeometry).not.toContain('isDesktopBackendTarget');
-    expect(dragGeometry).toContain('paneHeight: Math.max(1, rect.height - chart.timeScale().height())');
+    expect(dragGeometry).toContain('paneHeight: Math.max(1, getMainPaneHeight(rect.height))');
+    expect(chartSource).toContain('chart.paneSize(0)?.height');
+    expect(chartSource).toContain('surfaceHeight - Math.max(0, chart.timeScale().height())');
     expect(dragGeometry).toContain('startY: event.clientY - rect.top');
     expect(chartSource).toContain('...rightPriceScaleDragGeometry,');
     expect(chartSource).toContain("chart.priceScale('right').setVisibleRange(nextRange);");
@@ -294,7 +296,19 @@ describe('cTrader-style position controls contract', () => {
     expect(closeGuard).toBeGreaterThan(closeAwait);
     expect(reverseOrder).toBeGreaterThan(closeGuard);
     // Close returns a boolean so reverse can sequence without showing a single-close success sheet.
-    // cfcdfec accepts an optional close intent timestamp on the handler.
-    expect(appSource).toContain('const handleClosePosition = async (\n    id: number,\n    {\n      showFailureFeedback = true,\n      intentAtMs: providedIntentAtMs,\n    }: { showFailureFeedback?: boolean; intentAtMs?: number } = {},\n  ): Promise<boolean> => {');
+    // cfcdfec accepts an optional close intent timestamp on the handler, alongside optional partial-close volume.
+    expect(appSource).toContain(
+      'const handleClosePosition = async (\n' +
+      '    id: number,\n' +
+      '    volumeOrOptions?: number | { showFailureFeedback?: boolean; intentAtMs?: number },\n' +
+      '    maybeOptions: { showFailureFeedback?: boolean; intentAtMs?: number } = {},\n' +
+      '  ): Promise<boolean> => {',
+    );
+    expect(appSource).toContain(
+      'const {\n' +
+      '      showFailureFeedback = true,\n' +
+      '      intentAtMs: providedIntentAtMs,\n' +
+      "    } = (typeof volumeOrOptions === 'object' && volumeOrOptions !== null ? volumeOrOptions : maybeOptions);",
+    );
   });
 });

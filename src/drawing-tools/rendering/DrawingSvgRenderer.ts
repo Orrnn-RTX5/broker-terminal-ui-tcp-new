@@ -803,6 +803,12 @@ export class DrawingSvgRenderer {
         rect.setAttribute('fill-opacity', '0.1');
         if (dash !== 'none') rect.setAttribute('stroke-dasharray', dash);
         rect.style.opacity = opacity;
+        if (!isPreview) {
+          rect.setAttribute('pointer-events', 'all');
+          rect.style.cursor = d.locked ? 'default' : 'move';
+          rect.addEventListener('pointerdown', event => this.options.beginDrag(event, d.id, null));
+          rect.addEventListener('contextmenu', event => this.options.onContextMenu(event, d.id));
+        }
         g.appendChild(rect);
         break;
       }

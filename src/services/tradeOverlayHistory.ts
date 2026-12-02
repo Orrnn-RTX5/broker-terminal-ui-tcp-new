@@ -759,31 +759,43 @@ export const buildClosedTradeHistorySnapshots = ({
     const sortedDeals = [...group.deals].sort((a, b) => getSortTime(a) - getSortTime(b));
     const openingDeal = sortedDeals.find(isEntryInDeal) ?? sortedDeals.find(isEntryInOutDeal);
     const closingDeals = sortedDeals.filter((row) => isEntryOutDeal(row) || isEntryInOutDeal(row));
-    const closingDeal = closingDeals[closingDeals.length - 1];
-    if (!openingDeal || !closingDeal) return;
+    if (!openingDeal || closingDeals.length === 0) return;
 
     const groupTicket = getTicket(openingDeal.positionId)
-      ?? getTicket(closingDeal.positionId)
+      ?? getTicket(closingDeals[0].positionId)
       ?? group.ticket;
-    const closingVolume = closingDeals.reduce((sum, row) => sum + (Number(row.volume) || 0), 0);
     const rawEntryTime = getOpenTimeValue(openingDeal);
-    const rawExitTime = getCloseTimeValue(closingDeal);
     const entryTime = mapTimestamp(rawEntryTime);
-    const exitTime = mapTimestamp(rawExitTime);
+    const entryExecutionTime = normalizeCloseSnapshotTime(rawEntryTime) || entryTime;
+    const entryPrice = getEntryPrice(openingDeal);
+    const nonClosingProfit = sortedDeals
+      .filter((row) => !isEntryOutDeal(row) && !isEntryInOutDeal(row))
+      .reduce((sum, row) => sum + (Number(row.profit) || 0), 0);
 
-    addSnapshot({
-      key: `trade:${groupTicket}`,
-      symbol: normalizedSymbol,
-      side: normalizeSide(openingDeal.side),
-      volume: closingVolume || Number(openingDeal.volume) || Number(closingDeal.volume) || 0,
-      entryPrice: getEntryPrice(openingDeal),
-      entryTime,
-      entryExecutionTime: normalizeCloseSnapshotTime(rawEntryTime) || entryTime,
-      exitPrice: getExitPrice(closingDeal),
-      exitTime,
-      exitExecutionTime: normalizeCloseSnapshotTime(rawExitTime) || exitTime,
-      profit: sortedDeals.reduce((sum, row) => sum + (Number(row.profit) || 0), 0),
-      source: 'mt5-history',
+    closingDeals.forEach((closingDeal, dealIndex) => {
+      const closingDealTicket = getTicket(closingDeal.dealTicket ?? closingDeal.id ?? closingDeal.orderTicket);
+      const rawExitTime = getCloseTimeValue(closingDeal);
+      const exitTime = mapTimestamp(rawExitTime);
+      const key = closingDeals.length === 1
+        ? `trade:${groupTicket}`
+        : `trade:${groupTicket}:deal:${closingDealTicket ?? dealIndex}`;
+      const dealVolume = Number(closingDeal.volume) || Number(openingDeal.volume) || 0;
+      const dealProfit = (Number(closingDeal.profit) || 0) + (dealIndex === 0 ? nonClosingProfit : 0);
+
+      addSnapshot({
+        key,
+        symbol: normalizedSymbol,
+        side: normalizeSide(openingDeal.side),
+        volume: dealVolume,
+        entryPrice,
+        entryTime,
+        entryExecutionTime,
+        exitPrice: getExitPrice(closingDeal),
+        exitTime,
+        exitExecutionTime: normalizeCloseSnapshotTime(rawExitTime) || exitTime,
+        profit: dealProfit,
+        source: 'mt5-history',
+      });
     });
   });
 

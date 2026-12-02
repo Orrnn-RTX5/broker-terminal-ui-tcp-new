@@ -4,7 +4,7 @@
 
   var latestStatus = {
     connected: true,
-    target_tcp: (window.__RTX5_RUNTIME_CONFIG__ && window.__RTX5_RUNTIME_CONFIG__.TCP_SERVER_ADDR) || '127.0.0.1:4443',
+    target_tcp: (window.__RTX5_RUNTIME_CONFIG__ && window.__RTX5_RUNTIME_CONFIG__.TCP_SERVER_ADDR) || '',
     broker_id: (window.__RTX5_RUNTIME_CONFIG__ && window.__RTX5_RUNTIME_CONFIG__.BROKER_ID) || '',
     broker_name: (window.__RTX5_RUNTIME_CONFIG__ && window.__RTX5_RUNTIME_CONFIG__.BROKER_NAME) || 'Trading Server',
     rtt_ms: 0,
@@ -822,6 +822,17 @@
       return Boolean(a && b && ((a.broker_id && a.broker_id === b.broker_id) || (a.broker_name && a.broker_name === b.broker_name)));
     }
 
+    function currentTarget() {
+      return selectedBroker || activeBroker;
+    }
+
+    function syncReconnectAvailability() {
+      var target = currentTarget();
+      var hasTarget = Boolean(target && target.tcp_addr);
+      saveBtn.disabled = submitting || !hasTarget;
+      saveBtn.title = hasTarget ? '' : 'No trading server address is currently available';
+    }
+
     if (brokerSelect) {
       brokerSelect.onchange = function () {
         clearErr();
@@ -829,14 +840,23 @@
         if (!isNaN(idx) && selectableBrokers[idx]) {
           selectedBroker = selectableBrokers[idx];
           saveBtnLabel.textContent = isSameBroker(selectedBroker, activeBroker) ? 'Reconnect' : 'Connect';
+          syncReconnectAvailability();
         }
       };
     }
+
+    syncReconnectAvailability();
 
     /* Live status refresh while dialog remains open */
     function onLiveStatus(ev) {
       var next = (ev && ev.detail) || latestStatus;
       if (!next) return;
+      if (next.target_tcp && (!activeBroker.tcp_addr || selectedBroker === activeBroker)) {
+        activeBroker.tcp_addr = next.target_tcp;
+        if (next.broker_id) activeBroker.broker_id = next.broker_id;
+        if (next.broker_name) activeBroker.broker_name = next.broker_name;
+      }
+      syncReconnectAvailability();
       if (serverNameEl && next.broker_name) {
         serverNameEl.textContent = next.broker_name;
       }
@@ -949,9 +969,10 @@
     async function submitReconnect() {
       if (submitting) return;
       clearErr();
-      var target = selectedBroker || activeBroker;
+      var target = currentTarget();
       if (!target || !target.tcp_addr) {
         showErr('No trading server available to reconnect.');
+        syncReconnectAvailability();
         return;
       }
       submitting = true;
@@ -977,7 +998,7 @@
         showErr('Unable to reach the trading connection service.');
       } finally {
         submitting = false;
-        saveBtn.disabled = false;
+        syncReconnectAvailability();
         saveBtnLabel.textContent = isSameBroker(selectedBroker, activeBroker) ? 'Reconnect' : 'Connect';
       }
     }

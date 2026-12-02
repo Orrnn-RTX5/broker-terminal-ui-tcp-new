@@ -9,6 +9,7 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { type Watchlist, useWatchlistStore } from '../store/useWatchlistStore';
 import { DEFAULT_CHART_SYMBOL, DEFAULT_CHART_TIMEFRAME } from '../constants/chartDefaults';
+import { CANDLE_TIMEFRAMES } from '../utils/timeframeBoundary';
 
 export const LOCAL_WORKSPACE_PROFILES_STORAGE_KEY = 'rtx5-workspace-profiles-v1';
 export const WORKSPACE_PROFILE_RESTORED_EVENT = 'workspace:profile-restored';
@@ -32,7 +33,7 @@ const MARKET_WATCH_SYMBOL_SETS_STORAGE_KEY = 'rtx5_symbol_sets';
 const MARKET_WATCH_SYMBOL_SET_COLUMNS_STORAGE_KEY = 'rtx5_symbol_set_columns';
 
 const CHART_TYPES = ['candlestick', 'bar', 'line', 'area'] as const;
-const TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN'] as const;
+const TIMEFRAMES = CANDLE_TIMEFRAMES;
 const MARKET_WATCH_COLUMNS = [
   'symbol',
   'bid',

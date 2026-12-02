@@ -843,8 +843,10 @@ export class SymbolCandleBuilder {
     if (!data) return;
 
     const LIMITS: Record<Timeframe, number> = {
-      M1: 1440, M5: 288, M15: 96, M30: 48,
-      H1: 48,   H4: 12,  D1: 30,  W1: 12, MN: 12,
+      M1: 1440, M2: 720, M3: 480, M4: 360, M5: 288, M6: 240,
+      M10: 144, M12: 120, M15: 96, M20: 72, M30: 48,
+      H1: 48,   H2: 24,  H3: 16,  H4: 12,  H6: 12, H8: 12, H12: 12,
+      D1: 30,   W1: 12,  MN: 12,
     };
 
     const limit = LIMITS[tf] ?? 100;

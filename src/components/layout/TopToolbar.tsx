@@ -878,7 +878,7 @@ const MainToolbar = ({
         <div
             className={isDesktopShell
                 ? 'rtx-main-toolbar rtx-desktop-main-toolbar flex shrink-0 flex-col select-none'
-                : 'rtx-main-toolbar flex h-[40px] items-center bg-[#131316] border-b border-white/10 shadow-sm select-none'}
+                : 'rtx-main-toolbar flex h-[40px] w-full min-w-0 items-center overflow-hidden bg-[#131316] border-b border-white/10 shadow-sm select-none'}
             style={undefined}
         >
             {isDesktopShell && (
@@ -936,15 +936,15 @@ const MainToolbar = ({
                             <button
                                 type="button"
                                 className="rtx-toolbar-action rtx-toolbar-action--primary text-[13px] font-normal font-segoe"
-                                title="Pending Order (F9)"
-                                aria-label={tr("Pending Order (F9)")}
+                                title={tr("New Order (F9)")}
+                                aria-label={tr("New Order (F9)")}
                                 onClick={() => {
                                     window.dispatchEvent(new CustomEvent('openNewOrder', {
                                         detail: { symbol },
                                     }));
                                 }}
                             >
-                                <span className="rtx-toolbar-action__label">Pending Order</span>
+                                <span className="rtx-toolbar-action__label">{tr("New Order")}</span>
                             </button>
 
                             {/* Last Symbol Trader Toggle */}

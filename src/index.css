@@ -712,7 +712,8 @@ html:not(.rtx-skin-untitled-light) .rtx-bottom-dock__tabs {
 
 html:not(.rtx-skin-untitled-light) .rtx-dock-tab-scroller {
   display: flex !important;
-  flex: 0 1 auto !important;
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
   flex-wrap: nowrap !important;
   align-items: stretch !important;
   height: 30px !important;
@@ -728,6 +729,7 @@ html:not(.rtx-skin-untitled-light) .rtx-dock-tab-scroller::-webkit-scrollbar {
 
 html:not(.rtx-skin-untitled-light) .rtx-dock-tab-actions {
   display: flex !important;
+  flex: 0 0 auto !important;
   flex-wrap: nowrap !important;
   align-items: stretch !important;
   height: 30px !important;
@@ -738,6 +740,7 @@ html:not(.rtx-skin-untitled-light) .rtx-dock-tab-actions {
 
 html:not(.rtx-skin-untitled-light) .rtx-bottom-dock__tabs .rtx-dock-tab {
   display: inline-flex !important;
+  flex: 0 0 auto !important;
   align-items: center !important;
   justify-content: center !important;
   height: 30px !important;

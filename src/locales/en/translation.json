@@ -61,7 +61,7 @@
         },
         "tools": {
             "label": "Tools",
-            "newOrder": "Pending Order",
+            "newOrder": "New Order",
             "strategyTester": "Strategy Tester",
             "scriptEditor": "Script Editor",
             "agentsManager": "Agents Manager",

@@ -191,7 +191,7 @@ func (p *webOriginPolicy) allowsHost(host string) bool {
 }
 
 func isAllowedOriginHost(originHost, reqHost string) bool {
-	if originHost == "127.0.0.1" || originHost == "localhost" {
+	if originHost == "127.0.0.1" || originHost == "localhost" || originHost == "::1" || strings.HasSuffix(originHost, ".localhost") {
 		return true
 	}
 	if reqHost != "" && originHost == reqHost {

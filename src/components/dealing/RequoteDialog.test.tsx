@@ -616,4 +616,142 @@ describe('RequoteDialog', () => {
     expect(decoded.price).toBe(1.08496);
     expect(decoded.price.toFixed(5)).toBe('1.08496');
   });
+
+  it('displays formatted Stop Loss and Take Profit when set, omits unset/invalid levels, and preserves D4 wire contract on Accept', async () => {
+    const user = userEvent.setup();
+    const reqId = createMockDealingUuid(0xb1);
+    const rqId = createMockDealingUuid(0xb2);
+    const now = Date.now();
+
+    ingestDealingEvent({
+      requestId: reqId,
+      clientOrderId: 'bo-sltp-1',
+      accountLogin: 100042,
+      symbol: 'EURUSD',
+      side: 'buy',
+      volume: 1.5,
+      digits: 5,
+      price: 1.0845,
+      sl: 1.081,
+      tp: 1.0925,
+      phase: 'in_dealing',
+      expiresAtMs: now + 10_000,
+      serverNowMs: now,
+    }, now);
+
+    ingestDealingEvent({
+      requestId: reqId,
+      seq: 2,
+      phase: 'requoted',
+      requoteId: rqId,
+      bid: 1.0848,
+      ask: 1.08495,
+      expiresAtMs: now + 5_000,
+      serverNowMs: now,
+    }, now);
+
+    const transport = vi.fn<RequoteDecisionTransport>((frame) => {
+      const decoded = decodeRequoteActionFrame(frame);
+      expect(decoded.action).toBe(WIRE_ACTION_REQUOTE_ACCEPT);
+      expect(decoded.ticket).toBe(0);
+      expect(decoded.expiration).toBe(0);
+      expect(decoded.sl).toBe(0);
+      expect(decoded.tp).toBe(0);
+      expect(decoded.price).toBe(1.08495);
+      expect(decoded.extras.dealingRequestUuid).toBe(reqId);
+      expect(decoded.extras.dealingRequoteUuid).toBe(rqId);
+
+      return encodeOrderRespFrame({
+        action: WIRE_ACTION_REQUOTE_ACCEPT,
+        status: WIRE_STATUS_OK,
+        orderTicket: 9201,
+        fillPrice: 1.08495,
+        sl: 1.081,
+        tp: 1.0925,
+        symbol: 'EURUSD',
+        clientOrderId: 'bo-sltp-1',
+        execWire: { retcode: MT_RET_REQUEST_DONE, requestId: reqId, requoteId: rqId },
+      });
+    });
+
+    render(<RequoteDialog sendRequoteFrame={transport} />);
+    expect(screen.getByText('Stop Loss')).toBeInTheDocument();
+    expect(screen.getByText('Take Profit')).toBeInTheDocument();
+    expect(screen.getByTestId('requote-sl')).toHaveTextContent('1.08100');
+    expect(screen.getByTestId('requote-tp')).toHaveTextContent('1.09250');
+
+    await user.click(screen.getByRole('button', { name: /Accept @ 1\.08495/ }));
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(useDealingStore.getState().requests[reqId]?.phase).toBe('filled');
+    expect(useDealingStore.getState().requests[reqId]?.sl).toBe(1.081);
+    expect(useDealingStore.getState().requests[reqId]?.tp).toBe(1.0925);
+  });
+
+  it('supports sl_price/tp_price aliases, respects symbol digits, hides non-positive levels, and declines cleanly', async () => {
+    const user = userEvent.setup();
+    const reqId = createMockDealingUuid(0xb3);
+    const rqId = createMockDealingUuid(0xb4);
+    const now = Date.now();
+
+    ingestDealingEvent({
+      requestId: reqId,
+      clientOrderId: 'bo-sltp-2',
+      accountLogin: 100042,
+      symbol: 'XAUUSD',
+      side: 'sell',
+      volume: 0.5,
+      digits: 2,
+      bid: 2345.1,
+      ask: 2345.6,
+      sl: 0,
+      tp: Number.NaN,
+      phase: 'requoted',
+      requoteId: rqId,
+      expiresAtMs: now + 5_000,
+      serverNowMs: now,
+    }, now);
+
+    act(() => {
+      const existing = useDealingStore.getState().requests[reqId];
+      useDealingStore.setState((state) => ({
+        requests: {
+          ...state.requests,
+          [reqId]: {
+            ...existing,
+            sl_price: 2355.5,
+            tp_price: -10,
+          } as typeof existing,
+        },
+      }));
+    });
+
+    const transport = vi.fn<RequoteDecisionTransport>((frame) => {
+      const decoded = decodeRequoteActionFrame(frame);
+      expect(decoded.action).toBe(WIRE_ACTION_REQUOTE_DECLINE);
+      expect(decoded.price).toBe(0);
+      expect(decoded.sl).toBe(0);
+      expect(decoded.tp).toBe(0);
+      return encodeOrderRespFrame({
+        action: WIRE_ACTION_REQUOTE_DECLINE,
+        status: WIRE_STATUS_OK,
+        symbol: 'XAUUSD',
+        clientOrderId: 'bo-sltp-2',
+        errorCode: 'CLIENT_DECLINED',
+        sl: 2355.5,
+        tp: 0,
+        execWire: { retcode: MT_RET_REQUEST_CANCEL, requestId: reqId, requoteId: rqId },
+      });
+    });
+
+    render(<RequoteDialog sendRequoteFrame={transport} />);
+    expect(screen.getByTestId('requote-sl')).toHaveTextContent('2355.50');
+    expect(screen.queryByTestId('requote-tp')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Decline' }));
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(useDealingStore.getState().requests[reqId]?.phase).toBe('cancelled');
+    expect(useDealingStore.getState().requests[reqId]?.sl).toBe(2355.5);
+  });
 });

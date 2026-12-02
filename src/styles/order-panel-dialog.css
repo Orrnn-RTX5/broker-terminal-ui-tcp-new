@@ -104,7 +104,10 @@
 .rtx-order-dialog__content {
   align-items: stretch;
   display: flex;
-  min-height: 510px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
   position: relative;
 }
 
@@ -2952,7 +2955,7 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
 
 @media (max-width: 1440px), (max-height: 780px) {
   .rtx-order-dialog__content {
-    min-height: 382px;
+    min-height: 0;
   }
 
   .rtx-order-dialog__sidebar {
@@ -2965,8 +2968,9 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
 
   .rtx-order-dialog__form {
     flex: 0 0 268px;
-    gap: 3.5px;
-    padding: 6px 8px 7px;
+    gap: 3px;
+    min-height: 0;
+    padding: 5px 8px 6px;
   }
 
   .rtx-order-dialog__chart {
@@ -2976,8 +2980,8 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
   }
 
   .rtx-order-dialog__chart-canvas {
-    height: 348px;
-    min-height: 260px;
+    height: 280px;
+    min-height: 220px;
   }
 
   .rtx-order-dialog__dom {

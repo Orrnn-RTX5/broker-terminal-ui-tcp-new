@@ -195,7 +195,11 @@ describe('OrderPanelDialog MT5 Desktop layout and behavior', () => {
     expect((screen.getByLabelText('Stop Limit price') as HTMLInputElement).disabled).toBe(false);
     expect((screen.getByLabelText('Stop Limit price') as HTMLInputElement).value).toBe('4173.77');
 
+    // Buy Stop Limit requires limit < trigger (4176.00 >= 4175.00 stays disabled; 4174.00 < 4175.00 enables Buy)
     fireEvent.change(screen.getByLabelText('Stop Limit price'), { target: { value: '4176.00' } });
+    expect(screen.getAllByRole<HTMLButtonElement>('button', { name: 'Buy' })[0].disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText('Stop Limit price'), { target: { value: '4174.00' } });
     expect(screen.getAllByRole<HTMLButtonElement>('button', { name: 'Buy' })[0].disabled).toBe(false);
 
     // Submit Stop Limit Buy order
@@ -207,7 +211,7 @@ describe('OrderPanelDialog MT5 Desktop layout and behavior', () => {
         volume: 0.01,
         orderType: 'Stop Limit Order',
         price: 4175,
-        stopLimitPrice: 4176,
+        stopLimitPrice: 4174,
         expiration: 'GTC',
       }),
     );
@@ -929,8 +933,12 @@ describe('OrderPanelDialog MT5 Desktop layout and behavior', () => {
       const top2 = Number.parseFloat(posBar2?.style.top || '0');
       expect(Math.abs(top1 - top2)).toBeGreaterThanOrEqual(20);
 
-      // Timeframe buttons show all M1..MN and switch HUD symbol/timeframe label cleanly
-      const expectedTimeframes = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN'] as const;
+      // Timeframe buttons show all 21 M1..MN and switch HUD symbol/timeframe label cleanly
+      const expectedTimeframes = [
+        'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M10', 'M12', 'M15', 'M20', 'M30',
+        'H1', 'H2', 'H3', 'H4', 'H6', 'H8', 'H12',
+        'D1', 'W1', 'MN',
+      ] as const;
       const timeframeGroup = screen.getByRole('group', { name: 'Timeframe' });
       const renderedTimeframes = Array.from(timeframeGroup.querySelectorAll('button')).map((btn) => btn.textContent);
       expect(renderedTimeframes).toEqual(expectedTimeframes);

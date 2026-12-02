@@ -637,4 +637,47 @@ describe('getTradeOverlayRedrawDecision', () => {
       historyChanged: false,
     });
   });
+
+  it('keeps separate snapshots for multiple closing deals of the same position', () => {
+    const snapshots = build([
+      {
+        historySource: 'deal',
+        positionId: 901,
+        dealTicket: 5001,
+        symbol: 'GBPUSD',
+        entry: 'entry_in',
+        side: 'BUY',
+        volume: 0.5,
+        price: 1.34,
+        time: 1760000000,
+      },
+      {
+        historySource: 'deal',
+        positionId: 901,
+        dealTicket: 5002,
+        symbol: 'GBPUSD',
+        entry: 'entry_out',
+        side: 'SELL',
+        volume: 0.2,
+        price: 1.342,
+        profit: 4,
+        time: 1760000200,
+      },
+      {
+        historySource: 'deal',
+        positionId: 901,
+        dealTicket: 5003,
+        symbol: 'GBPUSD',
+        entry: 'entry_out',
+        side: 'SELL',
+        volume: 0.3,
+        price: 1.345,
+        profit: 15,
+        time: 1760000400,
+      },
+    ]);
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[0]).toMatchObject({ key: 'trade:901:deal:5002', volume: 0.2, exitPrice: 1.342 });
+    expect(snapshots[1]).toMatchObject({ key: 'trade:901:deal:5003', volume: 0.3, exitPrice: 1.345 });
+  });
 });

@@ -125,8 +125,13 @@ export class DrawingSelectionRenderer {
       return;
     }
 
-    if (getBrushShapeTool(drawing)) {
-      this.renderBrushShapeSelection(group, drawing, width, height);
+    if (getBrushShapeTool(drawing) || drawing.type === 'rectangle') {
+      this.renderBrushShapeSelection(
+        group,
+        drawing.type === 'rectangle' ? { ...drawing, subtype: 'rectangle' } : drawing,
+        width,
+        height,
+      );
       return;
     }
 

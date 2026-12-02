@@ -258,6 +258,10 @@ describe('marketWatchView formatting', () => {
     expect(escapeMarketWatchCsvCell('-')).toBe('-');
     expect(escapeMarketWatchCsvCell('  +SUM(A1:A2)')).toBe("'  +SUM(A1:A2)");
     expect(escapeMarketWatchCsvCell('\t-42')).toBe("'\t-42");
+    expect(escapeMarketWatchCsvCell('\tHYPERLINK("https://example.com","Click")')).toBe('"\'\tHYPERLINK(""https://example.com"",""Click"")"');
+    expect(escapeMarketWatchCsvCell('\tHYPERLINK(A1)')).toBe("'\tHYPERLINK(A1)");
+    expect(escapeMarketWatchCsvCell('\r=1+1')).toBe("\"'\r=1+1\"");
+    expect(escapeMarketWatchCsvCell('\rCMD')).toBe("\"'\rCMD\"");
     expect(escapeMarketWatchCsvCell('@malicious')).toBe("'@malicious");
     expect(escapeMarketWatchCsvCell(' =1,2')).toBe("\"' =1,2\"");
     expect(escapeMarketWatchCsvCell('safe =1')).toBe('safe =1');
@@ -269,6 +273,9 @@ describe('marketWatchView formatting', () => {
     expect(escapeMarketWatchTsvCell('=1+1')).toBe("'=1+1");
     expect(escapeMarketWatchTsvCell('-')).toBe('-');
     expect(escapeMarketWatchTsvCell(' \t+SUM(A1:A2)')).toBe("'  +SUM(A1:A2)");
+    expect(escapeMarketWatchTsvCell('\tHYPERLINK(A1)')).toBe("' HYPERLINK(A1)");
+    expect(escapeMarketWatchTsvCell('\r=1+1')).toBe("' =1+1");
+    expect(escapeMarketWatchTsvCell('\rCMD')).toBe("' CMD");
     expect(escapeMarketWatchTsvCell('Broker\tFeed\r\nPrimary')).toBe('Broker Feed Primary');
     expect(escapeMarketWatchTsvCell('safe @value')).toBe('safe @value');
   });

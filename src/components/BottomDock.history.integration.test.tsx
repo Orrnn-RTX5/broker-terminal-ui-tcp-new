@@ -525,7 +525,7 @@ describe('BottomDock History live-deal integration', () => {
 
         let menu = await openHistorySurfaceMenu();
         expect(getMenuLabels(menu)).toEqual([
-            'Pending Order',
+            'New Order',
             'Positions',
             'Deals',
             'Orders',
@@ -535,6 +535,10 @@ describe('BottomDock History live-deal integration', () => {
             'Today',
             'Last Hour',
             'Last 24 Hours',
+            'Last 3 Days',
+            'Last Week',
+            'Last Month',
+            'Last 3 Months',
             '14 Days',
             '6 Months',
             'All History',
@@ -607,9 +611,9 @@ describe('BottomDock History live-deal integration', () => {
             await screen.findByText('0 records');
 
             const menu = await openHistorySurfaceMenu();
-            const newOrderItem = within(menu).getByText('Pending Order').closest('[role="menuitem"]');
+            const newOrderItem = within(menu).getByText('New Order').closest('[role="menuitem"]');
             expect(newOrderItem).toHaveAttribute('aria-disabled', 'false');
-            fireEvent.click(within(menu).getByText('Pending Order'));
+            fireEvent.click(within(menu).getByText('New Order'));
 
             expect(openOrder).toHaveBeenCalledTimes(1);
             expect((openOrder.mock.calls[0][0] as CustomEvent).detail).toEqual({ symbol: 'AUDUSD' });

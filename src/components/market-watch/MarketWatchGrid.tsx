@@ -1,6 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from 'react';
 import type { MarketWatchLastPrice } from '../../hooks/useLastMarketWatchQuotes';
-import type { ContextMenuItemConfig } from '../ui/ContextMenu';
+import { ContextMenu, type ContextMenuItemConfig } from '../ui/ContextMenu';
 import {
   MARKET_WATCH_COLUMN_HEADERS,
   type MarketWatchColumnId,
@@ -12,6 +22,33 @@ import { MarketWatchRow } from './MarketWatchRow';
 
 type Translate = (source: string, values?: Record<string, unknown>) => string;
 
+export const MARKET_WATCH_ROW_HEIGHT = 20;
+export const MARKET_WATCH_ROW_OVERSCAN = 10;
+export const MARKET_WATCH_FALLBACK_VIEWPORT_HEIGHT = 360;
+
+const computeRowWindow = (scrollTop: number, viewportHeight: number, totalRows: number) => {
+  if (totalRows <= 0) {
+    return { startIndex: 0, endIndex: 0, topSpacerHeight: 0, bottomSpacerHeight: 0 };
+  }
+  const safeHeight = viewportHeight > 0 ? viewportHeight : MARKET_WATCH_FALLBACK_VIEWPORT_HEIGHT;
+  const maxScrollTop = Math.max(0, totalRows * MARKET_WATCH_ROW_HEIGHT - safeHeight);
+  const effectiveScrollTop = Math.min(Math.max(0, scrollTop), maxScrollTop);
+  const startIndex = Math.max(
+    0,
+    Math.floor(effectiveScrollTop / MARKET_WATCH_ROW_HEIGHT) - MARKET_WATCH_ROW_OVERSCAN,
+  );
+  const endIndex = Math.min(
+    totalRows,
+    Math.ceil((effectiveScrollTop + safeHeight) / MARKET_WATCH_ROW_HEIGHT) + MARKET_WATCH_ROW_OVERSCAN,
+  );
+  return {
+    startIndex,
+    endIndex,
+    topSpacerHeight: startIndex * MARKET_WATCH_ROW_HEIGHT,
+    bottomSpacerHeight: (totalRows - endIndex) * MARKET_WATCH_ROW_HEIGHT,
+  };
+};
+
 interface MarketWatchGridProps {
   actionableSymbolSet: ReadonlySet<string>;
   chartOpenableSymbolSet: ReadonlySet<string>;
@@ -22,20 +59,17 @@ interface MarketWatchGridProps {
   getContextMenuItems: (symbol: string) => ContextMenuItemConfig[];
   getInstrumentSources?: (symbol: string) => readonly unknown[];
   footer?: ReactNode;
+  hidden?: boolean;
   isSymbolListLoading: boolean;
   lastPrices: ReadonlyMap<string, MarketWatchLastPrice>;
   liveQuoteSymbolSet: ReadonlySet<string>;
   marketWatchOptions: MarketWatchOptions;
-  /**
-   * Rows drawn in full (visible rows plus overscan). Other rows render as placeholders with the
-   * same height and ref. null/undefined: draw every row in full.
-   */
-  fullRowSymbolSet?: ReadonlySet<string> | null;
   marketWatchRowRefCallbacks: ReadonlyMap<string, (node: HTMLTableRowElement | null) => void>;
   marketWatchSelectionSymbol: string;
   onContextSelect: (symbol: string) => void;
   onShowAll: () => void;
   onSymbolSelect: (symbol: string) => void;
+  panelHidden?: boolean;
   quoteEligibleSymbols: readonly string[];
   rows: readonly string[];
   setMarketWatchViewportRef: (node: HTMLElement | null) => void;
@@ -55,16 +89,17 @@ export const MarketWatchGrid = ({
   getContextMenuItems,
   getInstrumentSources,
   footer,
+  hidden,
   isSymbolListLoading,
   lastPrices,
   liveQuoteSymbolSet,
   marketWatchOptions,
-  fullRowSymbolSet = null,
   marketWatchRowRefCallbacks,
   marketWatchSelectionSymbol,
   onContextSelect,
   onShowAll,
   onSymbolSelect,
+  panelHidden = false,
   quoteEligibleSymbols,
   rows,
   setMarketWatchViewportRef,
@@ -73,33 +108,88 @@ export const MarketWatchGrid = ({
   showRows = true,
   translate,
 }: MarketWatchGridProps) => {
+  const rowsHidden = hidden ?? !showRows;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const totalRowsRef = useRef(rows.length);
+  const lastScrollTopRef = useRef(0);
   const [panelWidth, setPanelWidth] = useState(0);
   const [isLightSkin, setIsLightSkin] = useState(false);
+  const [viewportMetrics, setViewportMetrics] = useState({
+    scrollTop: 0,
+    height: MARKET_WATCH_FALLBACK_VIEWPORT_HEIGHT,
+  });
+  const [contextMenuState, setContextMenuState] = useState<{
+    position: { x: number; y: number };
+    items: ContextMenuItemConfig[];
+  } | null>(null);
 
   // Row handlers keep a fixed identity (so memoized rows do not re-render when the panel does)
   // and read the latest props at event time.
   const latestRef = useRef({ actionableSymbolSet, getContextMenuItems, onContextSelect, onSymbolSelect });
   useLayoutEffect(() => {
     latestRef.current = { actionableSymbolSet, getContextMenuItems, onContextSelect, onSymbolSelect };
+    totalRowsRef.current = rows.length;
   });
   const handleSymbolClick = useCallback((symbol: string) => latestRef.current.onSymbolSelect(symbol), []);
-  const handleSymbolContextSelect = useCallback((symbol: string) => latestRef.current.onContextSelect(symbol), []);
+  const handleSymbolContextMenu = useCallback((symbol: string, event: ReactMouseEvent<HTMLTableRowElement>) => {
+    event.preventDefault();
+    latestRef.current.onContextSelect(symbol);
+    setContextMenuState({
+      position: { x: event.clientX, y: event.clientY },
+      items: latestRef.current.getContextMenuItems(symbol),
+    });
+  }, []);
+  const closeContextMenu = useCallback(() => setContextMenuState(null), []);
   const handleSymbolDoubleClick = useCallback((symbol: string) => {
     if (latestRef.current.actionableSymbolSet.has(symbol)) {
       window.dispatchEvent(new CustomEvent('openOrderDialog', { detail: { symbol } }));
     }
   }, []);
-  const buildContextMenuItems = useCallback(
-    (symbol: string) => latestRef.current.getContextMenuItems(symbol),
-    [],
-  );
 
   const bindViewport = useCallback((node: HTMLDivElement | null) => {
     viewportRef.current = node;
     setMarketWatchViewportRef(node);
   }, [setMarketWatchViewportRef]);
+
+  const syncViewportWindow = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    const nextScrollTop = Math.max(0, node.scrollTop);
+    lastScrollTopRef.current = nextScrollTop;
+    const measuredHeight = node.clientHeight;
+    setViewportMetrics((current) => {
+      const nextHeight = measuredHeight > 0 ? measuredHeight : current.height;
+      if (current.scrollTop === nextScrollTop && current.height === nextHeight) return current;
+      const prevWindow = computeRowWindow(current.scrollTop, current.height, totalRowsRef.current);
+      const nextWindow = computeRowWindow(nextScrollTop, nextHeight, totalRowsRef.current);
+      if (
+        prevWindow.startIndex === nextWindow.startIndex
+        && prevWindow.endIndex === nextWindow.endIndex
+        && current.height === nextHeight
+      ) {
+        return current;
+      }
+      return { scrollTop: nextScrollTop, height: nextHeight };
+    });
+  }, []);
+
+  const handleViewportScroll = useCallback(() => {
+    syncViewportWindow(viewportRef.current);
+  }, [syncViewportWindow]);
+
+  useLayoutEffect(() => {
+    if (rowsHidden || panelHidden) return undefined;
+    const node = viewportRef.current;
+    if (!node) return undefined;
+    if (lastScrollTopRef.current > 0 && node.scrollTop !== lastScrollTopRef.current) {
+      node.scrollTop = lastScrollTopRef.current;
+    }
+    syncViewportWindow(node);
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => syncViewportWindow(node));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [panelHidden, rows.length, rowsHidden, syncViewportWindow]);
 
   useEffect(() => {
     const ownerDocument = containerRef.current?.ownerDocument;
@@ -196,31 +286,54 @@ export const MarketWatchGrid = ({
     0,
   );
 
+  const rowWindow = useMemo(
+    () => computeRowWindow(viewportMetrics.scrollTop, viewportMetrics.height, rows.length),
+    [rows.length, viewportMetrics.height, viewportMetrics.scrollTop],
+  );
+  const windowedRows = useMemo(
+    () => rows.slice(rowWindow.startIndex, rowWindow.endIndex),
+    [rowWindow.endIndex, rowWindow.startIndex, rows],
+  );
+
   return (
     <div
       ref={containerRef}
+      hidden={panelHidden}
       style={{
         flex: 1,
         minWidth: 0,
         minHeight: 0,
-        display: 'flex',
+        display: panelHidden ? 'none' : 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
       }}
       className="rtx-market-watch__table"
     >
-      {showRows && (
-        <div
-          ref={bindViewport}
-          style={{
-            flex: '0 1 auto',
-            overflowY: 'auto',
-            overflowX: marketWatchOptions.autoArrange ? 'hidden' : 'auto',
-            minWidth: 0,
-            minHeight: 0,
-          }}
-          className="rtx-market-watch__table-scroll mw-scrollbar"
-        >
+      <style>{`
+        html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid tbody tr[data-rtx-spacer],
+        html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid tbody tr[data-rtx-spacer] td {
+          height: var(--rtx-spacer-height, 0px) !important;
+          min-height: 0 !important;
+          padding: 0 !important;
+          border: 0 !important;
+          line-height: 0 !important;
+          background: transparent !important;
+        }
+      `}</style>
+      <div
+        ref={bindViewport}
+        hidden={rowsHidden}
+        onScroll={handleViewportScroll}
+        style={{
+          flex: '0 1 auto',
+          display: rowsHidden ? 'none' : undefined,
+          overflowY: 'auto',
+          overflowX: marketWatchOptions.autoArrange ? 'hidden' : 'auto',
+          minWidth: 0,
+          minHeight: 0,
+        }}
+        className="rtx-market-watch__table-scroll mw-scrollbar"
+      >
           {rows.length === 0 ? (
         isSymbolListLoading ? (
           <div
@@ -428,49 +541,70 @@ export const MarketWatchGrid = ({
             </tr>
           </thead>
           <tbody>
-            {rows.map((symbol) => (
-              fullRowSymbolSet && !fullRowSymbolSet.has(symbol) && symbol !== marketWatchSelectionSymbol ? (
-                // Off-screen row: same height and ref (so visibility tracking and scrollIntoView
-                // keep working), but no tick/metadata subscriptions and no cells to render.
-                <tr
+            {rowWindow.topSpacerHeight > 0 && (
+              <tr
+                aria-hidden="true"
+                data-rtx-spacer="top"
+                style={{
+                  height: rowWindow.topSpacerHeight,
+                  '--rtx-spacer-height': `${rowWindow.topSpacerHeight}px`,
+                } as CSSProperties}
+              >
+                <td colSpan={Math.max(1, columns.length)} style={{ padding: 0, border: 'none' }} />
+              </tr>
+            )}
+            {windowedRows.map((symbol, sliceIndex) => {
+              const rowIndex = rowWindow.startIndex + sliceIndex;
+              return (
+                <MarketWatchRow
                   key={symbol}
-                  ref={marketWatchRowRefCallbacks.get(symbol)}
-                  aria-hidden="true"
-                  data-rtx-market-watch-placeholder=""
-                  style={{ height: 20 }}
-                >
-                  <td colSpan={Math.max(1, columns.length)} style={{ padding: 0, border: 'none' }} />
-                </tr>
-              ) : (
-              <MarketWatchRow
-                key={symbol}
-                symbol={symbol}
-                isSelected={symbol === marketWatchSelectionSymbol}
-                isLive={liveQuoteSymbolSet.has(symbol)}
-                isChartOpenable={chartOpenableSymbolSet.has(symbol)}
-                onSymbolClick={handleSymbolClick}
-                onSymbolContextSelect={handleSymbolContextSelect}
-                onSymbolDoubleClick={handleSymbolDoubleClick}
-                getContextMenuItems={buildContextMenuItems}
-                columns={columns}
-                showMilliseconds={marketWatchOptions.showMilliseconds}
-                showLiveChangeActualValue={marketWatchOptions.showLiveChangeActualValue}
-                isLightSkin={isLightSkin}
-                closedDailyChange={closedDailyChanges.get(symbol)}
-                lastPrice={lastPrices.get(symbol)}
-                getInstrumentSources={getInstrumentSources}
-                catalogPriceDigits={catalogPriceDigits?.get(normalizeSymbol(symbol)) ?? null}
-                symbolUniverse={quoteEligibleSymbols}
-                rowRef={marketWatchRowRefCallbacks.get(symbol)}
-              />
-              )
-            ))}
+                  symbol={symbol}
+                  rowParity={rowIndex % 2 === 0 ? 'odd' : 'even'}
+                  isSelected={symbol === marketWatchSelectionSymbol}
+                  isLive={liveQuoteSymbolSet.has(symbol)}
+                  isChartOpenable={chartOpenableSymbolSet.has(symbol)}
+                  onSymbolClick={handleSymbolClick}
+                  onSymbolContextMenu={handleSymbolContextMenu}
+                  onSymbolDoubleClick={handleSymbolDoubleClick}
+                  columns={columns}
+                  showMilliseconds={marketWatchOptions.showMilliseconds}
+                  showLiveChangeActualValue={marketWatchOptions.showLiveChangeActualValue}
+                  isLightSkin={isLightSkin}
+                  closedDailyChange={closedDailyChanges.get(symbol)}
+                  lastPrice={lastPrices.get(symbol)}
+                  getInstrumentSources={getInstrumentSources}
+                  catalogPriceDigits={catalogPriceDigits?.get(normalizeSymbol(symbol)) ?? null}
+                  symbolUniverse={quoteEligibleSymbols}
+                  rowRef={marketWatchRowRefCallbacks.get(symbol)}
+                />
+              );
+            })}
+            {rowWindow.bottomSpacerHeight > 0 && (
+              <tr
+                aria-hidden="true"
+                data-rtx-spacer="bottom"
+                style={{
+                  height: rowWindow.bottomSpacerHeight,
+                  '--rtx-spacer-height': `${rowWindow.bottomSpacerHeight}px`,
+                } as CSSProperties}
+              >
+                <td colSpan={Math.max(1, columns.length)} style={{ padding: 0, border: 'none' }} />
+              </tr>
+            )}
           </tbody>
         </table>
       )}
-        </div>
+      </div>
+      {(rowsHidden || (!isSymbolListLoading && (rows.length > 0 || quoteEligibleSymbols.length > 0))) && footer}
+      {!rowsHidden && contextMenuState && (
+        <ContextMenu
+          items={contextMenuState.items}
+          position={contextMenuState.position}
+          onClose={closeContextMenu}
+          variant={isLightSkin ? 'mt5-light' : 'mt5-dark'}
+          density="compact"
+        />
       )}
-      {(!showRows || (!isSymbolListLoading && (rows.length > 0 || quoteEligibleSymbols.length > 0))) && footer}
     </div>
   );
 };

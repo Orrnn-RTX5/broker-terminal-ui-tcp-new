@@ -86,4 +86,30 @@ describe('startProactiveTokenRefresh', () => {
     expect(b.refresh).not.toHaveBeenCalled();
     expect(c.refresh).not.toHaveBeenCalled();
   });
+
+  it('honors shouldRetry near expiry for transient errors and stops on terminal errors', async () => {
+    const state = { token: 'tok-a', expiry: Date.now() + 90_000 };
+    let terminal = false;
+    const refresh = vi.fn(() => Promise.reject(new Error(terminal ? '401' : 'net')));
+    const stop = startProactiveTokenRefresh({
+      getExpiryMs: () => state.expiry,
+      getToken: () => state.token,
+      refresh,
+      shouldRetry: () => !terminal,
+    });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(PROACTIVE_REFRESH_RETRY_MS);
+    expect(refresh).toHaveBeenCalledTimes(2);
+
+    terminal = true;
+    await vi.advanceTimersByTimeAsync(PROACTIVE_REFRESH_RETRY_MS);
+    expect(refresh).toHaveBeenCalledTimes(3);
+
+    await vi.advanceTimersByTimeAsync(5 * PROACTIVE_REFRESH_RETRY_MS);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    stop();
+  });
 });

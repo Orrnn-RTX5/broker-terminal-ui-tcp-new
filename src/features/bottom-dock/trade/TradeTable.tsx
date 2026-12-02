@@ -82,6 +82,8 @@ type TradeTableProps = {
   isColumnVisible: (key: TradeColumnKey) => boolean;
   loading: boolean;
   onClosePosition: ClosePositionAction;
+  onOpenCloseDialog?: (position: ToolboxTradePosition) => void;
+  oneClickTrading?: boolean;
   openModifyPosition: (position: ToolboxTradePosition) => void;
   profitMode: TradeProfitMode;
   resizingColumn: TradeColumnWidthKey | null;
@@ -110,6 +112,8 @@ type TradeTableRowProps = Pick<TradeTableProps,
   | 'handleTradeContextMenu'
   | 'isColumnVisible'
   | 'onClosePosition'
+  | 'onOpenCloseDialog'
+  | 'oneClickTrading'
   | 'openModifyPosition'
   | 'profitMode'
   | 'selectedPositionKey'
@@ -148,6 +152,8 @@ const TradeTableRow = memo(function TradeTableRow({
   handleTradeContextMenu,
   isColumnVisible,
   onClosePosition,
+  onOpenCloseDialog,
+  oneClickTrading,
   openModifyPosition,
   profitMode,
   selectedPositionKey,
@@ -247,6 +253,8 @@ const TradeTableRow = memo(function TradeTableRow({
   const profitTitleLabel = useMemo(() => tr(profitMode === 'points' ? 'Profit Points' : 'Profit'), [profitMode, tr]);
   const swap = position.swap;
   const swapLabel = useMemo(() => formatMoney(swap), [formatMoney, swap]);
+  const commission = position.commission;
+  const commissionLabel = useMemo(() => formatMoney(commission), [commission, formatMoney]);
   const updateTime = position.time_update;
   const timeUpdateLabel = useMemo(() => formatTradeTime(updateTime), [formatTradeTime, updateTime]);
 
@@ -301,6 +309,16 @@ const TradeTableRow = memo(function TradeTableRow({
 
   const accountCells = useMemo(() => (
     <Fragment>
+      {/* commission */}
+      {isColumnVisible('commission') && (
+        <td
+          className={`px-1.5 py-[2px] border-r border-zinc-800 text-center tabular-nums ${Number(commission) < 0 ? 'text-[#f87171]' : 'text-zinc-100'}`}
+          title={tr('Commission: {{value0}}', { value0: commissionLabel })}
+        >
+          {commissionLabel}
+        </td>
+      )}
+
       {/* swap */}
       {isColumnVisible('swap') && (
         <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 tabular-nums" title={tr('Swap: {{value0}}', { value0: swapLabel })}>{swapLabel}</td>
@@ -313,7 +331,7 @@ const TradeTableRow = memo(function TradeTableRow({
         </td>
       )}
     </Fragment>
-  ), [accountLoginLabel, isColumnVisible, swapLabel, tr]);
+  ), [accountLoginLabel, commission, commissionLabel, isColumnVisible, swapLabel, tr]);
 
   const updatedTimeCell = useMemo(() => (
     <Fragment>
@@ -546,6 +564,10 @@ const TradeTableRow = memo(function TradeTableRow({
             onClick={(event) => {
               event.stopPropagation();
               if (isPendingPlacement) return;
+              if (onOpenCloseDialog && oneClickTrading !== true) {
+                onOpenCloseDialog(position);
+                return;
+              }
               onClosePosition(position.id);
             }}
             className="rtx-trade-action-button rtx-trade-close-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-[13px] font-normal leading-none text-zinc-100 transition-colors hover:border-red-500/70 hover:bg-[#dc2626] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400 disabled:cursor-default disabled:opacity-45"
@@ -592,6 +614,8 @@ export function TradeTable({
   isColumnVisible,
   loading,
   onClosePosition,
+  onOpenCloseDialog,
+  oneClickTrading,
   openModifyPosition,
   profitMode,
   resizingColumn,
@@ -809,6 +833,8 @@ export function TradeTable({
       isColumnVisible={isColumnVisible}
       loading={loading}
       onClosePosition={onClosePosition}
+      onOpenCloseDialog={onOpenCloseDialog}
+      oneClickTrading={oneClickTrading}
       openModifyPosition={openModifyPosition}
       profitMode={profitMode}
       selectedPositionKey={selectedPositionKey}
@@ -910,6 +936,8 @@ type TradeTableBodyProps = Pick<TradeTableProps,
   | 'isColumnVisible'
   | 'loading'
   | 'onClosePosition'
+  | 'onOpenCloseDialog'
+  | 'oneClickTrading'
   | 'openModifyPosition'
   | 'profitMode'
   | 'selectedPositionKey'
@@ -945,6 +973,8 @@ const TradeTableBody = memo(function TradeTableBody({
   isColumnVisible,
   loading,
   onClosePosition,
+  onOpenCloseDialog,
+  oneClickTrading,
   openModifyPosition,
   profitMode,
   selectedPositionKey,
@@ -967,6 +997,7 @@ const TradeTableBody = memo(function TradeTableBody({
     const sliceFrom = windowed ? winFrom : 0;
     const sliceTo = windowed ? winTo : totalRows;
     const slice = windowed ? displayedLivePositions.slice(sliceFrom, sliceTo) : displayedLivePositions;
+    const seenKeys = new Map<string, number>();
 
     return (
       <tbody className="divide-y divide-zinc-800/90 text-[#d8dde8] text-[13px] leading-[19.5px] font-normal">
@@ -985,9 +1016,18 @@ const TradeTableBody = memo(function TradeTableBody({
         {slice.map((rawPosition, sliceIndex) => {
           const absoluteIndex = sliceFrom + sliceIndex;
           const position = applyLiveQuoteToPosition(rawPosition, tradeOverrides?.[rawPosition?.id], liveRowCache);
+          const baseKey = getPositionKey(position);
+          let dupIndex = seenKeys.get(baseKey) ?? 0;
+          let rowKey = dupIndex === 0 ? baseKey : `${baseKey}#${dupIndex}`;
+          while (seenKeys.has(rowKey)) {
+            dupIndex += 1;
+            rowKey = `${baseKey}#${dupIndex}`;
+          }
+          seenKeys.set(baseKey, dupIndex + 1);
+          seenKeys.set(rowKey, 1);
           return (
             <TradeTableRow
-              key={position.id ?? absoluteIndex}
+              key={rowKey}
               position={position}
               rowParity={absoluteIndex % 2 === 0 ? 'odd' : 'even'}
               tr={tr}
@@ -1004,6 +1044,8 @@ const TradeTableBody = memo(function TradeTableBody({
               handleTradeContextMenu={handleTradeContextMenu}
               isColumnVisible={isColumnVisible}
               onClosePosition={onClosePosition}
+              onOpenCloseDialog={onOpenCloseDialog}
+              oneClickTrading={oneClickTrading}
               openModifyPosition={openModifyPosition}
               profitMode={profitMode}
               selectedPositionKey={selectedPositionKey}
@@ -1025,7 +1067,7 @@ const TradeTableBody = memo(function TradeTableBody({
     quotesVersion, tradeOverrides, totalRows, rowHeight, windowed, winFrom, winTo,
     displayedLivePositions, error, formatMoney, formatTradeLevel, formatTradePoints,
     formatTradePrice, formatTradeTime, formatTradeVolume, getPositionKey, getTradePointsValue,
-    handleTradeContextMenu, isColumnVisible, loading, onClosePosition, openModifyPosition,
+    handleTradeContextMenu, isColumnVisible, loading, onClosePosition, onOpenCloseDialog, oneClickTrading, openModifyPosition,
     profitMode, selectedPositionKey, setSelectedPositionKey, tr, visibleOptionalColumnCount,
   ]);
 });
@@ -1102,10 +1144,14 @@ const TradeTableFooter = memo(function TradeTableFooter({
         return liveFreeMargin === null
           ? <UnavailableTradeMetric />
           : <TradeMetricValue value={liveFreeMargin} formatFn={formatMoney} flashDirection={false} />;
-      case 'marginLevel':
+      case 'marginLevel': {
+        const marginLevelColor = liveMarginLevel !== null && liveMarginLevel > 0
+          ? (liveMarginLevel < 50 ? 'text-rose-400 font-semibold' : liveMarginLevel < 100 ? 'text-yellow-400 font-semibold' : undefined)
+          : undefined;
         return liveMarginLevel === null
           ? <UnavailableTradeMetric />
-          : <TradeMetricValue value={liveMarginLevel} formatFn={formatMarginLevel} flashDirection={false} />;
+          : <TradeMetricValue value={liveMarginLevel} formatFn={formatMarginLevel} defaultColor={marginLevelColor} flashDirection={false} />;
+      }
       case 'swap':
         return <TradeMetricValue value={totalSwap} formatFn={formatMoney} defaultColor={totalSwap < 0 ? 'text-[#f87171]' : 'text-zinc-300'} />;
       case 'commission':

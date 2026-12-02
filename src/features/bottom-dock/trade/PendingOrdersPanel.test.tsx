@@ -260,4 +260,44 @@ describe('PendingOrdersPanel (real store + backend shapes)', () => {
     expect(cancelRowBtn?.className).not.toContain('bg-[#ff5858]/15');
     expect(cancelRowBtn?.className).not.toContain('border-[#ff5858]/50');
   });
+
+  it('per-row Cancel stops row selection propagation and awaits confirm before invoking cancel for that ticket', async () => {
+    const onCancel = vi.fn().mockImplementation(async (ticket: number) => {
+      const ok = await Promise.resolve(ticket === 34671);
+      if (!ok) return;
+    });
+    render(<PendingOrdersPanel onModifyOrder={vi.fn()} onCancelOrder={onCancel} />);
+
+    const row = screen.getByText('34671').closest('tr')!;
+    const cancelBtn = row.querySelector('button.rtx-pending-row-btn--cancel') as HTMLButtonElement;
+    expect(cancelBtn.dataset.ticket).toBe('34671');
+    expect(row.getAttribute('aria-selected')).toBe('false');
+
+    fireEvent.click(cancelBtn);
+
+    expect(row.getAttribute('aria-selected')).toBe('false');
+    await waitFor(() => {
+      expect(onCancel).toHaveBeenCalledTimes(1);
+    });
+    expect(onCancel).toHaveBeenCalledWith(34671);
+  });
+
+  it('renders Current Price column using live market Ask for BUY and Bid for SELL', () => {
+    act(() => {
+      useAppStore.setState({
+        ticks: {
+          BTCUSD: { symbol: 'BTCUSD', bid: 81750.0, ask: 81752.5, spread: 2.5, timestamp: 1 },
+          EURUSD: { symbol: 'EURUSD', bid: 1.0840, ask: 1.0842, spread: 2, timestamp: 1, digits: 4 },
+        },
+      });
+    });
+
+    render(<PendingOrdersPanel onModifyOrder={vi.fn()} onCancelOrder={vi.fn()} />);
+
+    expect(screen.getByText('Current Price')).toBeTruthy();
+    const buyRow = screen.getByText('34671').closest('tr')!;
+    const sellRow = screen.getByText('34672').closest('tr')!;
+    expect(buyRow.querySelector('.rtx-pending-cell--current-price')?.textContent).toBe('81752.5');
+    expect(sellRow.querySelector('.rtx-pending-cell--current-price')?.textContent).toBe('1.0840');
+  });
 });

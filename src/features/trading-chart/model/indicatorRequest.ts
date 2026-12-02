@@ -1,4 +1,10 @@
 import type { ChartProperties } from '../../../store/useChartSettingsStore';
+import type {
+  AppliedPrice,
+  IndicatorLineStyle,
+  IndicatorLineWidth,
+  IndicatorWindowMode,
+} from './indicatorSpecs';
 
 const SUPPORTED_CHART_INDICATOR_TYPES = new Set([
   'ma',
@@ -15,6 +21,14 @@ export interface AddChartIndicatorRequest {
   name: string;
   indicatorType?: string;
   params?: Record<string, unknown>;
+  visible?: boolean;
+  color?: string;
+  lineWidth?: IndicatorLineWidth;
+  lineStyle?: IndicatorLineStyle;
+  appliedPrice?: AppliedPrice;
+  upperColor?: string;
+  lowerColor?: string;
+  window?: IndicatorWindowMode;
 }
 
 export const getFixedChartPriceRange = (

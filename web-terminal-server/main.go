@@ -72,6 +72,7 @@ type WebTerminalServer struct {
 	// Broker on this host (set only when -server is a loopback address) and its loopback target.
 	localBrokerID string
 	localTarget   string
+	publicTCP     string
 	// directGatewayPush starts the :8190 trade-event push loop for the local broker's link.
 	directGatewayPush bool
 
@@ -313,6 +314,7 @@ func main() {
 
 	listenFlag := flag.String("listen", envOrDefault("WEB_TERMINAL_LISTEN", "0.0.0.0:8443"), "HTTP/HTTPS & Binary WebSocket listen address")
 	targetFlag := flag.String("server", defaultTargetTCP, "Target Encrypted Binary TCP Server (IP:Port)")
+	publicTCPFlag := flag.String("public-tcp", envOrDefault("BROKER_PUBLIC_TCP", envOrDefault("PUBLIC_TCP_ADDR", "")), "Public/Advertised Encrypted Binary TCP Server address (IP:Port) for external clients")
 	gatewayRTOFlag := flag.String("gateway-rto", envOrDefault("BROKER_GATEWAY_RTO_ADDR", "127.0.0.1:8190"), "Direct 256-Shard RAM + Binary WAL Engine RTO\\x01 TCP address (:8190)")
 	saFlag := flag.String("superadmin", envOrDefault("SUPERADMIN_TCP_ADDR", "127.0.0.1:9100"), "Super Admin Encrypted Binary TCP Hub (:9100) for Broker Discovery & Multi-App Routing")
 	brokerIDFlag := flag.String("broker-id", defaultBrokerID, "Initial Broker ID")
@@ -331,6 +333,7 @@ func main() {
 		var fileCfg struct {
 			Listen        string `json:"listen"`
 			ServerTCP     string `json:"server_tcp"`
+			PublicTCPAddr string `json:"public_tcp_addr"`
 			SuperAdminTCP string `json:"superadmin_tcp"`
 			BrokerID      string `json:"broker_id"`
 			BrokerName    string `json:"broker_name"`
@@ -343,6 +346,9 @@ func main() {
 			}
 			if fileCfg.ServerTCP != "" {
 				*targetFlag = fileCfg.ServerTCP
+			}
+			if fileCfg.PublicTCPAddr != "" {
+				*publicTCPFlag = fileCfg.PublicTCPAddr
 			}
 			if fileCfg.SuperAdminTCP != "" {
 				*saFlag = fileCfg.SuperAdminTCP
@@ -400,7 +406,7 @@ func main() {
 
 	initialTarget := strings.TrimSpace(*targetFlag)
 	localBrokerID := ""
-	if strings.HasPrefix(initialTarget, "127.0.0.1:") || strings.HasPrefix(initialTarget, "localhost:") {
+	if isLoopbackTarget(initialTarget) {
 		localBrokerID = strings.TrimSpace(*brokerIDFlag)
 	}
 
@@ -414,6 +420,7 @@ func main() {
 		externalDist:        extDist,
 		localUIOnly:         strings.EqualFold(strings.TrimSpace(os.Getenv("RTX5_WEB_UI_SOURCE")), "local"),
 		localBrokerID:       localBrokerID,
+		publicTCP:           strings.TrimSpace(*publicTCPFlag),
 		superAdminTCP:       strings.TrimSpace(*saFlag),
 		superAdminAuthority: strings.TrimSpace(*saFlag),
 		directGatewayPush:   true,
@@ -510,6 +517,7 @@ func (c *WebTerminalServer) resolveClientSessionKey(w http.ResponseWriter, r *ht
 			Value:    sid,
 			Path:     "/",
 			HttpOnly: true,
+			Secure:   requestIsHTTPS(r),
 			SameSite: http.SameSiteLaxMode,
 		})
 	}
@@ -526,30 +534,25 @@ func (c *WebTerminalServer) setSessionOrderToken(sessionKey, tok string) {
 		}
 		return
 	}
-	c.cachedOrderAuthToken.Store(tok)
 	if sessionKey == "" {
 		return
 	}
 	c.sessionMu.Lock()
+	if c.sessionTokens == nil {
+		c.sessionTokens = make(map[string]string)
+	}
 	c.sessionTokens[sessionKey] = tok
 	c.sessionMu.Unlock()
 }
 
 func (c *WebTerminalServer) getSessionOrderToken(sessionKey string) string {
-	if sessionKey != "" {
-		c.sessionMu.RLock()
-		tok := c.sessionTokens[sessionKey]
-		c.sessionMu.RUnlock()
-		if tok != "" {
-			return tok
-		}
+	if sessionKey == "" {
+		return ""
 	}
-	if v := c.cachedOrderAuthToken.Load(); v != nil {
-		if s, ok := v.(string); ok {
-			return strings.TrimSpace(s)
-		}
-	}
-	return ""
+	c.sessionMu.RLock()
+	tok := c.sessionTokens[sessionKey]
+	c.sessionMu.RUnlock()
+	return strings.TrimSpace(tok)
 }
 
 func (c *WebTerminalServer) getActiveDistFSForApp(appKind string) fs.FS {
@@ -667,7 +670,8 @@ func (c *WebTerminalServer) superAdminCandidatesForLink(link *brokerLink) []stri
 	}
 
 	hostToSuperAdmin := func(target string) string {
-		if h, _, err := net.SplitHostPort(strings.TrimSpace(target)); err == nil && h != "" && !strings.EqualFold(h, "127.0.0.1") && !strings.EqualFold(h, "localhost") {
+		if h, _, err := net.SplitHostPort(strings.TrimSpace(target)); err == nil && h != "" &&
+			!strings.EqualFold(h, "127.0.0.1") && !strings.EqualFold(h, "localhost") && !strings.EqualFold(strings.Trim(h, "[]"), "::1") {
 			return net.JoinHostPort(h, "9100")
 		}
 		return ""
@@ -681,7 +685,8 @@ func (c *WebTerminalServer) superAdminCandidatesForLink(link *brokerLink) []stri
 		linkHost = hostToSuperAdmin(linkTarget)
 	}
 
-	if sa == "" || strings.EqualFold(sa, "185.126.217.108:9100") || strings.EqualFold(sa, "127.0.0.1:9100") || strings.EqualFold(sa, "localhost:9100") {
+	if sa == "" || strings.EqualFold(sa, "185.126.217.108:9100") ||
+		strings.EqualFold(sa, "127.0.0.1:9100") || strings.EqualFold(sa, "localhost:9100") || strings.EqualFold(sa, "[::1]:9100") {
 		add("127.0.0.1:9100")
 		add(linkHost)
 		add(defHost)
@@ -992,7 +997,7 @@ func (c *WebTerminalServer) refreshBrokerDirectory(initial bool) {
 	}
 }
 
-func (c *WebTerminalServer) getCachedBrokerDirectory(link *brokerLink) []DiscoveredBroker {
+func (c *WebTerminalServer) getCachedBrokerDirectory(r *http.Request, link *brokerLink) []DiscoveredBroker {
 	c.mu.RLock()
 	if len(c.cachedBrokers) > 0 {
 		out := make([]DiscoveredBroker, len(c.cachedBrokers))
@@ -1001,7 +1006,8 @@ func (c *WebTerminalServer) getCachedBrokerDirectory(link *brokerLink) []Discove
 		return out
 	}
 	c.mu.RUnlock()
-	curID, curName, curTCP := c.linkIdentity(link)
+	curID, curName, _ := c.linkIdentity(link)
+	curTCP := c.publicTCPAddrForLink(r, link)
 	if curID == "" {
 		curID = "fxtrust-tcp"
 	}
@@ -1015,6 +1021,45 @@ func (c *WebTerminalServer) getCachedBrokerDirectory(link *brokerLink) []Discove
 		Plan:       "Enterprise",
 		Online:     true,
 	}}
+}
+
+func (c *WebTerminalServer) vaultServerHandleForLink(r *http.Request, link *brokerLink, canonicalID string) string {
+	bid, bnm, rawTarget := c.linkIdentity(link)
+	bid = strings.TrimSpace(bid)
+	bnm = strings.TrimSpace(bnm)
+	rawTarget = strings.TrimSpace(rawTarget)
+	canonID := strings.TrimSpace(canonicalID)
+	if canonID == "" {
+		canonID = strings.TrimSpace(c.canonicalBrokerIDForLink(link))
+	}
+	pubTarget := strings.TrimSpace(c.publicTCPAddrForLink(r, link))
+
+	idMatch := ""
+	for _, b := range c.getCachedBrokerDirectory(r, link) {
+		bName := strings.TrimSpace(b.BrokerName)
+		if bName == "" {
+			continue
+		}
+		bID := strings.TrimSpace(b.BrokerID)
+		matchesID := (canonID != "" && strings.EqualFold(bID, canonID)) ||
+			(bid != "" && strings.EqualFold(bID, bid))
+		if !matchesID {
+			continue
+		}
+		bTCP := strings.TrimSpace(b.TCPAddr)
+		matchesTarget := bTCP != "" && ((rawTarget != "" && strings.EqualFold(bTCP, rawTarget)) ||
+			(pubTarget != "" && strings.EqualFold(bTCP, pubTarget)))
+		if matchesTarget {
+			return bName
+		}
+		if idMatch == "" {
+			idMatch = bName
+		}
+	}
+	if idMatch != "" {
+		return idMatch
+	}
+	return bnm
 }
 
 func requestIsHTTPS(r *http.Request) bool {
@@ -1082,6 +1127,64 @@ func (c *WebTerminalServer) requestOrigin(r *http.Request) (httpOrigin, wsOrigin
 		h = "127.0.0.1"
 	}
 	return scheme + "://" + hostHeader, wsScheme + "://" + hostHeader, h, port
+}
+
+// publicTCPAddrForLink resolves the TCP address advertised to browser clients
+// without mutating link.target (which remains loopback for internal dialing and :8190).
+func (c *WebTerminalServer) publicTCPAddrForLink(r *http.Request, link *brokerLink) string {
+	_, _, rawTarget := c.linkIdentity(link)
+	if rawTarget == "" || !isLoopbackTarget(rawTarget) {
+		return rawTarget
+	}
+	if r == nil {
+		return rawTarget
+	}
+	_, _, hostOnly, _ := c.requestOrigin(r)
+	hostOnly = strings.TrimSpace(hostOnly)
+	if hostOnly == "" || isLoopbackHost(hostOnly) {
+		return rawTarget
+	}
+
+	var linkID string
+	var isLocal bool
+	if link != nil {
+		linkID = strings.TrimSpace(link.id)
+		isLocal = link.local
+	}
+	canonID := strings.TrimSpace(c.canonicalBrokerIDForLink(link))
+	localID := strings.TrimSpace(c.localBrokerID)
+
+	c.mu.RLock()
+	for _, b := range c.cachedBrokers {
+		candAddr := strings.TrimSpace(b.TCPAddr)
+		if candAddr == "" || isLoopbackTarget(candAddr) {
+			continue
+		}
+		bid := strings.TrimSpace(b.BrokerID)
+		if bid == "" {
+			continue
+		}
+		if (linkID != "" && strings.EqualFold(bid, linkID)) ||
+			(canonID != "" && strings.EqualFold(bid, canonID)) ||
+			(isLocal && localID != "" && strings.EqualFold(bid, localID)) {
+			c.mu.RUnlock()
+			return candAddr
+		}
+	}
+	c.mu.RUnlock()
+
+	pubTCP := strings.TrimSpace(c.publicTCP)
+	if pubTCP != "" && !isLoopbackTarget(pubTCP) {
+		if localID == "" || (link != nil && strings.EqualFold(linkID, localID)) {
+			return pubTCP
+		}
+	}
+
+	_, targetPort, err := net.SplitHostPort(strings.TrimSpace(rawTarget))
+	if err != nil || targetPort == "" {
+		targetPort = "4443"
+	}
+	return net.JoinHostPort(strings.Trim(hostOnly, "[]"), targetPort)
 }
 
 func isLoopbackBrowserOrigin(raw string) bool {
@@ -1166,6 +1269,101 @@ func (w *corsProtectedResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, err
 	return nil, nil, fmt.Errorf("hijack not supported")
 }
 
+const loginTargetHeader = "X-RTX5-Login-Target"
+
+type loginTargetVerifiedResponseWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (w *loginTargetVerifiedResponseWriter) applyStatusHeader(statusCode int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader = true
+	if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
+		w.Header().Set(loginTargetHeader, "verified")
+	} else {
+		w.Header().Del(loginTargetHeader)
+	}
+}
+
+func (w *loginTargetVerifiedResponseWriter) WriteHeader(statusCode int) {
+	w.applyStatusHeader(statusCode)
+	w.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (w *loginTargetVerifiedResponseWriter) Write(p []byte) (int, error) {
+	w.applyStatusHeader(http.StatusOK)
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *loginTargetVerifiedResponseWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		w.applyStatusHeader(http.StatusOK)
+		f.Flush()
+	}
+}
+
+func (w *loginTargetVerifiedResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h, ok := w.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return nil, nil, fmt.Errorf("hijack not supported")
+}
+
+func (c *WebTerminalServer) verifyManagerLoginTarget(r *http.Request, link *brokerLink) bool {
+	if r == nil {
+		return false
+	}
+	hdrVals := r.Header.Values(loginTargetHeader)
+	if len(hdrVals) != 1 {
+		return false
+	}
+	unescaped, err := url.PathUnescape(hdrVals[0])
+	if err != nil {
+		return false
+	}
+	var tuple []string
+	if err := json.Unmarshal([]byte(unescaped), &tuple); err != nil || len(tuple) != 3 {
+		return false
+	}
+	bid, _, _ := c.linkIdentity(link)
+	bid = strings.TrimSpace(bid)
+	if canonID := strings.TrimSpace(c.canonicalBrokerIDForLink(link)); canonID != "" && strings.EqualFold(canonID, bid) {
+		bid = canonID
+	}
+	target := strings.TrimSpace(c.publicTCPAddrForLink(r, link))
+	vaultHandle := c.vaultServerHandleForLink(r, link, bid)
+	if bid == "" || vaultHandle == "" || target == "" {
+		return false
+	}
+	if tuple[0] != bid || tuple[1] != vaultHandle || tuple[2] != target {
+		return false
+	}
+	if r.Body != nil {
+		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, (64<<10)+1))
+		_ = r.Body.Close()
+		if err != nil || len(bodyBytes) > 64<<10 {
+			return false
+		}
+		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		r.ContentLength = int64(len(bodyBytes))
+		r.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(bodyBytes)), nil
+		}
+		if len(bytes.TrimSpace(bodyBytes)) > 0 {
+			var payload map[string]any
+			if json.Unmarshal(bodyBytes, &payload) == nil && payload != nil {
+				if srv, ok := payload["server"].(string); ok && srv != "" && srv != tuple[1] {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if allowedOrigin := applyLoopbackCORSHeaders(w, r); allowedOrigin != "" && r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
@@ -1178,6 +1376,18 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	link := c.linkForRequest(r) // this page's broker (per-session broker targets, with X-Broker-ID header lookup for cookieless calls)
 
 	switch p {
+	case "/__rtx5_manager_vault_login":
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		if appKind == "superadmin" || !c.verifyManagerLoginTarget(r, link) {
+			writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "login target mismatch"})
+			return
+		}
+		vw := &loginTargetVerifiedResponseWriter{ResponseWriter: w}
+		c.proxyOverBinaryTCPForApp(vw, r, link, "manager", "manager", "/api/v1/manager/auth/login")
+		return
 	case "/__rtx5_binary_stream":
 		c.serveBinaryMarketStream(w, r)
 		return
@@ -1200,12 +1410,14 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case "/rtx5-tcp-toolbar.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(tcpToolbarJS)
 		return
 
 	case "/tcp-security-drawer.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(securityDrawerJS)
 		return
@@ -1215,7 +1427,8 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		c.mu.RLock()
 		saTarget := c.superAdminTCP
 		c.mu.RUnlock()
-		bid, bnm, target := c.linkIdentity(link)
+		bid, bnm, _ := c.linkIdentity(link)
+		target := c.publicTCPAddrForLink(r, link)
 		if canonID := c.canonicalBrokerIDForLink(link); canonID != "" && strings.EqualFold(canonID, bid) {
 			bid = canonID
 		}
@@ -1252,22 +1465,30 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if appKind == "superadmin" {
 			marketFeed = "superadmin-hub"
 		}
+		vaultHandle := ""
+		managerVaultLogin := false
+		if appKind != "superadmin" {
+			vaultHandle = c.vaultServerHandleForLink(r, link, bid)
+			managerVaultLogin = vaultHandle != "" && strings.TrimSpace(bid) != "" && strings.TrimSpace(target) != ""
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"market_feed":       marketFeed,
-			"app":               appKindToStatusAppName(appKind),
-			"mode":              "web-terminal-tcp",
-			"connected":         connected,
-			"magic":             "RTX\\x05 (0x52 0x54 0x58 0x05) + RTO\\x01 (:8190 Direct RAM)",
-			"cipher":            "X25519 + HKDF-SHA256 + AES-256-GCM",
-			"target_tcp":        target,
-			"fast_order_origin": httpOrigin,
-			"fast_order_ws_url": wsOrigin + "/__rtx5_binary_order_ws",
-			"broker_id":         bid,
-			"broker_name":       bnm,
-			"rtt_ms":            rttMs,
-			"avg_rtt_ms":        avgRttMs,
-			"dll_verified":      true,
-			"ota":               c.getOTAStatusSnapshotForApp(appKind),
+			"market_feed":         marketFeed,
+			"app":                 appKindToStatusAppName(appKind),
+			"mode":                "web-terminal-tcp",
+			"connected":           connected,
+			"magic":               "RTX\\x05 (0x52 0x54 0x58 0x05) + RTO\\x01 (:8190 Direct RAM)",
+			"cipher":              "X25519 + HKDF-SHA256 + AES-256-GCM",
+			"target_tcp":          target,
+			"fast_order_origin":   httpOrigin,
+			"fast_order_ws_url":   wsOrigin + "/__rtx5_binary_order_ws",
+			"broker_id":           bid,
+			"broker_name":         bnm,
+			"manager_vault_login": managerVaultLogin,
+			"vault_server_handle": vaultHandle,
+			"rtt_ms":              rttMs,
+			"avg_rtt_ms":          avgRttMs,
+			"dll_verified":        true,
+			"ota":                 c.getOTAStatusSnapshotForApp(appKind),
 		})
 		return
 
@@ -1340,7 +1561,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case "/api/tcp-client/brokers":
 		c.maybeRefreshBrokerDirectoryOnRequest()
-		writeJSON(w, http.StatusOK, c.getCachedBrokerDirectory(link))
+		writeJSON(w, http.StatusOK, c.getCachedBrokerDirectory(r, link))
 		return
 
 	case "/api/tcp-client/switch-broker":
@@ -1386,7 +1607,8 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		activeID, activeName, activeTCP := c.linkIdentity(switched)
+		activeID, activeName, _ := c.linkIdentity(switched)
+		activeTCP := c.publicTCPAddrForLink(r, switched)
 		if canonID := c.canonicalBrokerIDForLink(switched); canonID != "" && (strings.EqualFold(canonID, activeID) || strings.EqualFold(canonID, bid)) {
 			activeID = canonID
 		}
@@ -1406,6 +1628,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if p == "/runtime-config-validator.js" {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte("/* web-terminal-tcp runtime validator bypass */\n"))
 		return
@@ -1414,6 +1637,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if appKind == "superadmin" {
 		if p == "/runtime-config.js" {
 			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Cache-Control", "no-store")
 			_, _ = w.Write([]byte("/* superadmin web-tcp */\n"))
 			return
@@ -1440,6 +1664,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		normP := strings.TrimPrefix(p, "/ext-api")
 		if brokerID, ok := extractBrokerLogoID(normP); ok {
+			w.Header().Set("X-Content-Type-Options", "nosniff")
 			c.serveDynamicBrokerLogo(w, r, link, brokerID)
 			return
 		}
@@ -1449,7 +1674,8 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		normP := strings.TrimPrefix(p, "/ext-api")
 		if normP == "/health" || normP == "/readiness" {
 			sess, err := c.getOrDialSessionForApp(link, appKind)
-			bid, bnm, tAddr := c.linkIdentity(link)
+			bid, bnm, _ := c.linkIdentity(link)
+			tAddr := c.publicTCPAddrForLink(r, link)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"status":        "ok",
 				"ok":            true,
@@ -1499,7 +1725,9 @@ func envBoolDefault(key string, fallback bool) bool {
 
 func (c *WebTerminalServer) serveBrokerRuntimeConfigJS(w http.ResponseWriter, r *http.Request) {
 	httpOrigin, wsOrigin, _, _ := c.requestOrigin(r)
-	bid, bnm, target := c.linkIdentity(c.linkForRequest(r))
+	link := c.linkForRequest(r)
+	bid, bnm, _ := c.linkIdentity(link)
+	target := c.publicTCPAddrForLink(r, link)
 	if bid == "" {
 		bid = "fxtrust-tcp"
 	}
@@ -1519,8 +1747,12 @@ func (c *WebTerminalServer) serveBrokerRuntimeConfigJS(w http.ResponseWriter, r 
 		"API_HOST":                  httpOrigin,
 		"API_URL":                   httpOrigin,
 		"API_HOST_EXT":              httpOrigin,
-		"BINARY_ORDER_URL":          httpOrigin + "/__rtx5_binary_order",
+		"REPORTS_API_HOST":          httpOrigin,
+		"BINARY_ORDER_URL":          "/__rtx5_binary_order",
 		"BINARY_ORDER_WS_URL":       wsOrigin + "/__rtx5_binary_order_ws",
+		"FEED_STATUS_URL":           httpOrigin + "/ws/feed/status",
+		"FEED_WS_URL":               wsOrigin + "/ws/feed",
+		"MANAGER_WS_HOST":           wsOrigin,
 		"WS_HOST":                   wsOrigin,
 		"WS_URL":                    wsOrigin,
 		"DISCOVERY_BASE_URL":        httpOrigin,
@@ -1541,6 +1773,7 @@ func (c *WebTerminalServer) serveBrokerRuntimeConfigJS(w http.ResponseWriter, r 
 	b, _ := json.Marshal(cfgMap)
 
 	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	js := fmt.Sprintf(
 		"(function(){var cfg=%s;window.__RTX5_RUNTIME_CONFIG__=cfg;window.__RTX_RUNTIME_CONFIG__=cfg;window.RUNTIME_CONFIG=cfg;window.__RUNTIME_CONFIG__=cfg;"+
@@ -1562,8 +1795,8 @@ func (c *WebTerminalServer) serveBrokerDirectoryPayload(w http.ResponseWriter, r
 	if strings.HasPrefix(httpOrigin, "https://") {
 		proto = "https"
 	}
-	list := c.getCachedBrokerDirectory(link)
-	_, _, curTCP := c.linkIdentity(link)
+	list := c.getCachedBrokerDirectory(r, link)
+	curTCP := c.publicTCPAddrForLink(r, link)
 
 	servicesDomain := hostOnly
 	if port > 0 && port != 80 && port != 443 {
@@ -1573,7 +1806,7 @@ func (c *WebTerminalServer) serveBrokerDirectoryPayload(w http.ResponseWriter, r
 	items := make([]map[string]any, 0, len(list))
 	for _, b := range list {
 		tcpAddr := b.TCPAddr
-		if tcpAddr == "" {
+		if tcpAddr == "" || (isLoopbackTarget(tcpAddr) && curTCP != "" && !isLoopbackTarget(curTCP)) {
 			tcpAddr = curTCP
 		}
 		displayServer := b.BrokerName
@@ -1660,9 +1893,18 @@ func (c *WebTerminalServer) proxyOverBinaryTCP(w http.ResponseWriter, r *http.Re
 }
 
 func (c *WebTerminalServer) proxyOverBinaryTCPForApp(w http.ResponseWriter, r *http.Request, link *brokerLink, appKind string, targetService string, rewrittenPath string) {
-	if appKind == "terminal" && !c.matchesTerminalRoute(r.Header, link) {
+	if appKind == "terminal" && !c.matchesTerminalRouteForRequest(r, link) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "The broker connection changed. Please sign in again."})
 		return
+	}
+	if r != nil && r.Method == http.MethodPost && targetService == "manager" && rewrittenPath == "/api/v1/manager/auth/login" && len(r.Header.Values(loginTargetHeader)) > 0 {
+		if _, alreadyVerified := w.(*loginTargetVerifiedResponseWriter); !alreadyVerified {
+			if appKind == "superadmin" || !c.verifyManagerLoginTarget(r, link) {
+				writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "login target mismatch"})
+				return
+			}
+			w = &loginTargetVerifiedResponseWriter{ResponseWriter: w}
+		}
 	}
 	var sess *rtx5tcp.MuxSession
 	var err error
@@ -1682,18 +1924,45 @@ func (c *WebTerminalServer) proxyOverBinaryTCPForApp(w http.ResponseWriter, r *h
 			})
 			return
 		}
-		_, _, targetLabel := c.linkIdentity(link)
+		_, _, rawTarget := c.linkIdentity(link)
+		targetLabel := c.publicTCPAddrForLink(r, link)
 		if appKind == "superadmin" {
 			c.mu.RLock()
-			targetLabel = c.superAdminTCP
+			rawTarget = c.superAdminTCP
 			c.mu.RUnlock()
+			targetLabel = rawTarget
+			if r != nil && isLoopbackTarget(rawTarget) {
+				if _, _, hostOnly, _ := c.requestOrigin(r); hostOnly != "" && !isLoopbackHost(hostOnly) {
+					_, targetPort, perr := net.SplitHostPort(strings.TrimSpace(rawTarget))
+					if perr != nil || targetPort == "" {
+						targetPort = "9100"
+					}
+					targetLabel = net.JoinHostPort(strings.Trim(hostOnly, "[]"), targetPort)
+				}
+			}
 		}
 		if errors.Is(err, errSuperAdminCredential) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Super Admin authentication required"})
 			return
 		}
+		errMsg := "session unavailable"
+		if err != nil {
+			errMsg = err.Error()
+		}
+		if r != nil {
+			if _, _, hostOnly, _ := c.requestOrigin(r); hostOnly != "" && !isLoopbackHost(hostOnly) {
+				if rawTarget != "" && isLoopbackTarget(rawTarget) && targetLabel != "" {
+					errMsg = strings.ReplaceAll(errMsg, rawTarget, targetLabel)
+				}
+				cleanHost := strings.Trim(hostOnly, "[]")
+				errMsg = strings.ReplaceAll(errMsg, "127.0.0.1", cleanHost)
+				errMsg = strings.ReplaceAll(errMsg, "[::1]", "["+cleanHost+"]")
+				errMsg = strings.ReplaceAll(errMsg, "::1", cleanHost)
+				errMsg = strings.ReplaceAll(errMsg, "localhost", cleanHost)
+			}
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{
-			"error": fmt.Sprintf("Encrypted Binary TCP Server (%s) unreachable: %v", targetLabel, err),
+			"error": fmt.Sprintf("Encrypted Binary TCP Server (%s) unreachable: %s", targetLabel, errMsg),
 		})
 		return
 	}
@@ -1701,6 +1970,7 @@ func (c *WebTerminalServer) proxyOverBinaryTCPForApp(w http.ResponseWriter, r *h
 		defer sess.Close()
 	}
 	clone := r.Clone(r.Context())
+	clone.Header.Del(loginTargetHeader)
 	if appKind == "terminal" {
 		clone.Header.Del(expectedBrokerHeader)
 		clone.Header.Del(expectedTCPHeader)
@@ -1823,9 +2093,10 @@ func classifyBrokerRoute(appKind string, r *http.Request) (service string, rewri
 		return "manager", p, true
 	}
 
-	// /api/v2/auth/register (public demo signup) is only on gateway (:8090);
+	// /api/v2/auth/register (public demo signup) and /api/v2/auth/2fa/* are served by gateway (:8090);
 	// other /api/v2/auth/* routes go to manager (:8091) for admin/manager apps and gateway (:8090) for terminal.
-	if p == "/api/v2/auth/register" || strings.HasPrefix(p, "/api/v2/auth/register/") {
+	if p == "/api/v2/auth/register" || strings.HasPrefix(p, "/api/v2/auth/register/") ||
+		p == "/api/v2/auth/2fa" || strings.HasPrefix(p, "/api/v2/auth/2fa/") {
 		return "gateway", p, true
 	}
 	if (appKind == "admin" || appKind == "manager") && strings.HasPrefix(p, "/api/v2/auth/") {
@@ -1915,6 +2186,7 @@ func classifyBrokerRoute(appKind string, r *http.Request) (service string, rewri
 		return "license", p, true
 
 	case p == "/reports/health" ||
+		p == "/api/v1/standard" || strings.HasPrefix(p, "/api/v1/standard/") ||
 		strings.HasPrefix(p, "/api/v1/statement/") ||
 		strings.HasPrefix(p, "/api/v1/equity/") ||
 		p == "/api/v1/daily/all" || strings.HasPrefix(p, "/api/v1/daily/") ||
@@ -1924,7 +2196,7 @@ func classifyBrokerRoute(appKind string, r *http.Request) (service string, rewri
 		return "reports", p, true
 
 	case strings.HasPrefix(p, "/api/"),
-		strings.HasPrefix(p, "/reports/"),
+		p == "/reports/v1" || strings.HasPrefix(p, "/reports/v1/") || p == "/reports/api/v1" || strings.HasPrefix(p, "/reports/api/v1/"),
 		strings.HasPrefix(p, "/uploads/"),
 		strings.HasPrefix(p, "/workspace/"):
 		return "manager", p, true
@@ -1970,6 +2242,7 @@ func (c *WebTerminalServer) serveEmbeddedBrokerLogo(w http.ResponseWriter, r *ht
 		_ = f.Close()
 		if rerr == nil && len(data) > 0 {
 			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 			if w.Header().Get("Access-Control-Allow-Origin") == "" {
 				w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -2024,6 +2297,10 @@ func (c *WebTerminalServer) serveEmbeddedSPA(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if strings.HasPrefix(cleanPath, "assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
 	if ctype := mime.TypeByExtension(path.Ext(cleanPath)); ctype != "" {
 		w.Header().Set("Content-Type", ctype)
 	}
@@ -2067,6 +2344,7 @@ func (c *WebTerminalServer) serveIndexHTML(w http.ResponseWriter, r *http.Reques
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	// The one-time SSO token lives in the URL fragment; the page must never send a Referer.
 	w.Header().Set("Referrer-Policy", "no-referrer")

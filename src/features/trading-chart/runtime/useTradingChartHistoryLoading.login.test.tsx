@@ -174,6 +174,32 @@ describe('current-session live candle while loading initial history', () => {
     expect(harness.options.setHistoryCache).toHaveBeenCalledWith('H4', candles, 0, 'derived-m1');
   });
 
+  it('falls back to D1 aggregation before M1 on W1 when native W1 history returns empty', async () => {
+    const harness = createHarness();
+    harness.options.timeframe = 'W1';
+    harness.options.prevTimeframeRef.current = 'W1';
+    const d1Bars: Candle[] = [
+      { time: Date.UTC(2026, 7, 3) / 1000, open: 100, high: 103, low: 99, close: 102, volume: 10, closed: true },
+      { time: Date.UTC(2026, 7, 10) / 1000, open: 102, high: 105, low: 101, close: 104, volume: 12, closed: true },
+    ];
+    transport.fetch.mockImplementation(async ({ timeframe }: { timeframe: string }) => (
+      timeframe === 'D1' ? d1Bars : []
+    ));
+    const view = renderHook(() => useTradingChartHistoryLoading(harness.options));
+    await act(() => view.result.current.loadHistory('XAUUSD.raw', 'W1'));
+    expect(transport.fetch).toHaveBeenNthCalledWith(1, expect.objectContaining({ timeframe: 'W1', symbol: 'XAUUSD.raw' }));
+    expect(transport.fetch).toHaveBeenNthCalledWith(2, expect.objectContaining({ timeframe: 'D1', symbol: 'XAUUSD.raw' }));
+    expect(transport.derive).not.toHaveBeenCalled();
+    expect(harness.options.setHistoryCache).toHaveBeenCalledWith('W1', d1Bars.map(bar => ({
+      time: bar.time,
+      open: bar.open,
+      high: bar.high,
+      low: bar.low,
+      close: bar.close,
+      volume: bar.volume,
+    })), 0, 'derived-m1');
+  });
+
   it('paints a revisited cache while refresh is pending and retains it after a failed refresh', async () => {
     const harness = createHarness();
     harness.options.timeframe = 'M1';
@@ -230,7 +256,7 @@ describe('current-session live candle while loading initial history', () => {
     harness.options.currentCandleRef.current = forming;
     harness.options.liveCandleMutationGenerationRef.current = 1;
     harness.options.liveCandleMutationGenerationByTimeRef.current.set(forming.time, 1);
-    if (['M1', 'H4', 'D1', 'W1', 'MN'].includes(timeframe)) transport.fetch.mockResolvedValue(history);
+    if (['M1', 'H2', 'H3', 'H4', 'H6', 'H8', 'H12', 'D1', 'W1', 'MN'].includes(timeframe)) transport.fetch.mockResolvedValue(history);
     else transport.derive.mockResolvedValue(derivedResponse(history));
     const view = renderHook(() => useTradingChartHistoryLoading(harness.options));
 

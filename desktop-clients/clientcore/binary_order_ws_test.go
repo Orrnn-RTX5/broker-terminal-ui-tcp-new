@@ -25,6 +25,7 @@ type wsOrderTestHarness struct {
 	fastWSURL    string
 	lastTokenMu  sync.Mutex
 	lastToken    string
+	lastPayload  []byte
 	cleanup      func()
 }
 
@@ -108,6 +109,7 @@ func startWSOrderTestHarness(tb testing.TB) *wsOrderTestHarness {
 					} else {
 						h.lastTokenMu.Lock()
 						h.lastToken = req.AuthToken
+						h.lastPayload = append(h.lastPayload[:0], payload...)
 						h.lastTokenMu.Unlock()
 
 						ticket := req.Ticket
@@ -671,5 +673,260 @@ func TestIsLoopbackOrderOriginEdgeCases(t *testing.T) {
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
+	}
+}
+
+func TestDesktopBinaryOrderBridgeForwardsExtras_ModeA_ModeB_HTTP(t *testing.T) {
+	h := startWSOrderTestHarness(t)
+	defer h.cleanup()
+
+	getLastPayload := func() []byte {
+		h.lastTokenMu.Lock()
+		defer h.lastTokenMu.Unlock()
+		return append([]byte(nil), h.lastPayload...)
+	}
+
+	// 1. HTTP binary path with extras TLV
+	httpReq := rtx5tcp.BinaryOrderFastReq{
+		Action:        rtx5tcp.BinaryOrderActionPlaceMarket,
+		Side:          rtx5tcp.BinaryOrderSideBuy,
+		AccountLogin:  200074,
+		Volume:        0.25,
+		Symbol:        rtx5tcp.PackBinarySymbol("EURUSD"),
+		ClientOrderID: rtx5tcp.PackBinaryClientOrderID("cid-desk-http-1"),
+		AuthToken:     "jwt-desk-http-001",
+		Comment:       "desk-http-comment",
+		Magic:         999003,
+	}
+	httpWire := rtx5tcp.EncodeBinaryOrderFastReq(httpReq)
+	resp, err := h.postBinary(h.fastOrderURL, httpWire)
+	if err != nil {
+		t.Fatalf("HTTP POST failed: %v", err)
+	}
+	respBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	decResp, err := rtx5tcp.DecodeBinaryOrderFastResp(respBytes)
+	if err != nil || !decResp.IsOK() {
+		t.Fatalf("HTTP extras failed: %+v err=%v", decResp, err)
+	}
+	if !bytes.Equal(getLastPayload(), httpWire) {
+		t.Fatalf("HTTP payload stripped extras: got %d bytes want %d bytes", len(getLastPayload()), len(httpWire))
+	}
+
+	// 2. WebSocket Mode A+TLV and Mode B+TLV
+	wsConn, _, err := websocket.DefaultDialer.Dial(h.fastWSURL+"?route_generation="+h.routeGeneration(), http.Header{"Origin": []string{h.localURL}})
+	if err != nil {
+		t.Fatalf("WS dial failed: %v", err)
+	}
+	defer wsConn.Close()
+
+	boundTok := "jwt-desk-ws-prebound"
+	prebind := make([]byte, 6+len(boundTok))
+	binary.LittleEndian.PutUint32(prebind[0:4], 0)
+	binary.LittleEndian.PutUint16(prebind[4:6], uint16(len(boundTok)))
+	copy(prebind[6:], boundTok)
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, prebind); err != nil {
+		t.Fatalf("prebind write failed: %v", err)
+	}
+
+	modeAReq := httpReq
+	modeAReq.AuthToken = ""
+	modeAReq.Comment = "desk-mode-a"
+	modeAReq.Magic = 777001
+	canonicalNoTok := rtx5tcp.EncodeBinaryOrderFastReq(modeAReq)
+	extrasBlock := canonicalNoTok[rtx5tcp.BinaryOrderFastReqHeaderSize+2:]
+	modeAFrame := make([]byte, 4+rtx5tcp.BinaryOrderFastReqHeaderSize+len(extrasBlock))
+	binary.LittleEndian.PutUint32(modeAFrame[0:4], 11)
+	copy(modeAFrame[4:132], canonicalNoTok[:rtx5tcp.BinaryOrderFastReqHeaderSize])
+	copy(modeAFrame[132:], extrasBlock)
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, modeAFrame); err != nil {
+		t.Fatalf("Mode A write failed: %v", err)
+	}
+	_, rawA, err := wsConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("Mode A read failed: %v", err)
+	}
+	if decA, derr := rtx5tcp.DecodeBinaryOrderFastResp(rawA[4:]); derr != nil || !decA.IsOK() {
+		t.Fatalf("Mode A resp failed: %+v err=%v", decA, derr)
+	}
+	gotA, derr := rtx5tcp.DecodeBinaryOrderFastReq(getLastPayload())
+	if derr != nil || gotA.AuthToken != boundTok || gotA.Comment != "desk-mode-a" || gotA.Magic != 777001 {
+		t.Fatalf("Mode A decoded=%+v err=%v", gotA, derr)
+	}
+
+	modeBReq := httpReq
+	modeBReq.AuthToken = "jwt-desk-mode-b"
+	modeBReq.Comment = "desk-mode-b"
+	modeBReq.Magic = 777002
+	modeBWired := rtx5tcp.EncodeBinaryOrderFastReq(modeBReq)
+	modeBFrame := make([]byte, 4+len(modeBWired))
+	binary.LittleEndian.PutUint32(modeBFrame[0:4], 12)
+	copy(modeBFrame[4:], modeBWired)
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, modeBFrame); err != nil {
+		t.Fatalf("Mode B write failed: %v", err)
+	}
+	_, rawB, err := wsConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("Mode B read failed: %v", err)
+	}
+	if decB, derr := rtx5tcp.DecodeBinaryOrderFastResp(rawB[4:]); derr != nil || !decB.IsOK() {
+		t.Fatalf("Mode B resp failed: %+v err=%v", decB, derr)
+	}
+	if !bytes.Equal(getLastPayload(), modeBWired) {
+		t.Fatalf("Mode B payload mismatch")
+	}
+}
+
+func TestBinaryOrderWS_InvalidModeBFrameDoesNotPoisonCachedToken(t *testing.T) {
+	h := startWSOrderTestHarness(t)
+	defer h.cleanup()
+
+	wsConn, _, err := websocket.DefaultDialer.Dial(
+		h.fastWSURL+"?route_generation="+h.routeGeneration(),
+		http.Header{"Origin": []string{h.localURL}},
+	)
+	if err != nil {
+		t.Fatalf("WS dial failed: %v", err)
+	}
+	defer wsConn.Close()
+
+	validReq := rtx5tcp.BinaryOrderFastReq{
+		Action:        rtx5tcp.BinaryOrderActionPlaceMarket,
+		Side:          rtx5tcp.BinaryOrderSideBuy,
+		AccountLogin:  200074,
+		Ticket:        610001,
+		Volume:        0.25,
+		Symbol:        rtx5tcp.PackBinarySymbol("EURUSD"),
+		ClientOrderID: rtx5tcp.PackBinaryClientOrderID("cid-valid-mode-b"),
+	}
+
+	// 1. Fresh connection: Mode B with valid token + invalid order parameters (Volume=0) must fail
+	// and must NOT cache the token in connToken or DesktopClient.cachedOrderAuthToken.
+	invalidParamsReq := validReq
+	invalidParamsReq.Volume = 0
+	invalidParamsReq.AuthToken = "jwt-poison-invalid-params"
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, buildWSModeBFrame(1, invalidParamsReq)); err != nil {
+		t.Fatal(err)
+	}
+	_, raw1, err := wsConn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id1, resp1 := decodeWSOrderResponse(t, raw1)
+	if id1 != 1 || resp1.Status != rtx5tcp.BinaryOrderStatusBadRequest || resp1.ErrorCode != "INVALID_ORDER_PARAMS" {
+		t.Fatalf("expected 400 INVALID_ORDER_PARAMS, got reqId=%d resp=%+v", id1, resp1)
+	}
+	if got := h.client.getCachedOrderAuthToken(); got != "" {
+		t.Fatalf("expected empty cachedOrderAuthToken after invalid Mode B params, got %q", got)
+	}
+
+	// Confirm connToken was also NOT populated: subsequent Mode A must return 401 AUTH_TOKEN_REQUIRED.
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, buildWSModeAFrame(2, validReq)); err != nil {
+		t.Fatal(err)
+	}
+	_, raw2, err := wsConn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, resp2 := decodeWSOrderResponse(t, raw2)
+	if id2 != 2 || resp2.Status != rtx5tcp.BinaryOrderStatusUnauthorized || resp2.ErrorCode != "AUTH_TOKEN_REQUIRED" {
+		t.Fatalf("expected 401 AUTH_TOKEN_REQUIRED (connToken must not be poisoned), got reqId=%d resp=%+v", id2, resp2)
+	}
+
+	// 2. Establish a valid cached token via a valid Mode B frame.
+	goodModeB := validReq
+	goodModeB.AuthToken = "jwt-good-initial"
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, buildWSModeBFrame(3, goodModeB)); err != nil {
+		t.Fatal(err)
+	}
+	_, raw3, err := wsConn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id3, resp3 := decodeWSOrderResponse(t, raw3)
+	if id3 != 3 || !resp3.IsOK() {
+		t.Fatalf("expected valid Mode B frame to succeed, got reqId=%d resp=%+v", id3, resp3)
+	}
+	if got := h.client.getCachedOrderAuthToken(); got != "jwt-good-initial" {
+		t.Fatalf("expected cachedOrderAuthToken=%q, got %q", "jwt-good-initial", got)
+	}
+
+	// 3. Invalid Mode B frame with invalid order params must NOT overwrite cached token.
+	invalidParamsReq.AuthToken = "jwt-poison-overwrite-params"
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, buildWSModeBFrame(4, invalidParamsReq)); err != nil {
+		t.Fatal(err)
+	}
+	_, raw4, err := wsConn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id4, resp4 := decodeWSOrderResponse(t, raw4)
+	if id4 != 4 || resp4.Status != rtx5tcp.BinaryOrderStatusBadRequest || resp4.ErrorCode != "INVALID_ORDER_PARAMS" {
+		t.Fatalf("expected 400 INVALID_ORDER_PARAMS, got reqId=%d resp=%+v", id4, resp4)
+	}
+	if got := h.client.getCachedOrderAuthToken(); got != "jwt-good-initial" {
+		t.Fatalf("cachedOrderAuthToken poisoned after invalid params: got %q want %q", got, "jwt-good-initial")
+	}
+
+	// 4. Invalid Mode B frame with malformed TLV extras must NOT overwrite cached token.
+	malformedExtrasReq := validReq
+	malformedExtrasReq.AuthToken = "jwt-poison-bad-tlv"
+	baseModeB := buildWSModeBFrame(5, malformedExtrasReq)
+	// Set BinaryOrderFlagHasExtras on header and append truncated TLV extras block (claims extrasLen=5, only 2 bytes follow).
+	flags := binary.LittleEndian.Uint16(baseModeB[8:10])
+	binary.LittleEndian.PutUint16(baseModeB[8:10], flags|rtx5tcp.BinaryOrderFlagHasExtras)
+	malformedFrame := append(baseModeB, 0x05, 0x00, 0x01, 0x02)
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, malformedFrame); err != nil {
+		t.Fatal(err)
+	}
+	_, raw5, err := wsConn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id5, resp5 := decodeWSOrderResponse(t, raw5)
+	if id5 != 5 || resp5.Status != rtx5tcp.BinaryOrderStatusBadRequest || resp5.ErrorCode != "INVALID_BINARY_ORDER" {
+		t.Fatalf("expected 400 INVALID_BINARY_ORDER for malformed TLV extras, got reqId=%d resp=%+v", id5, resp5)
+	}
+	if got := h.client.getCachedOrderAuthToken(); got != "jwt-good-initial" {
+		t.Fatalf("cachedOrderAuthToken poisoned after malformed TLV extras: got %q want %q", got, "jwt-good-initial")
+	}
+
+	// 5. Mode B frame with whitespace-only token must fail and NOT overwrite cached token.
+	wsOnlyTokReq := validReq
+	wsOnlyTokReq.AuthToken = "   "
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, buildWSModeBFrame(6, wsOnlyTokReq)); err != nil {
+		t.Fatal(err)
+	}
+	_, raw6, err := wsConn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id6, resp6 := decodeWSOrderResponse(t, raw6)
+	if id6 != 6 || resp6.Status != rtx5tcp.BinaryOrderStatusUnauthorized || resp6.ErrorCode != "AUTH_TOKEN_REQUIRED" {
+		t.Fatalf("expected 401 AUTH_TOKEN_REQUIRED for whitespace token, got reqId=%d resp=%+v", id6, resp6)
+	}
+	if got := h.client.getCachedOrderAuthToken(); got != "jwt-good-initial" {
+		t.Fatalf("cachedOrderAuthToken poisoned after whitespace token: got %q want %q", got, "jwt-good-initial")
+	}
+
+	// 6. Subsequent Mode A frame must still use "jwt-good-initial" (proving connToken was never overwritten).
+	modeACheck := validReq
+	modeACheck.Ticket = 610002
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, buildWSModeAFrame(7, modeACheck)); err != nil {
+		t.Fatal(err)
+	}
+	_, raw7, err := wsConn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id7, resp7 := decodeWSOrderResponse(t, raw7)
+	if id7 != 7 || !resp7.IsOK() {
+		t.Fatalf("expected subsequent Mode A frame to succeed with unpoisoned connToken, got reqId=%d resp=%+v", id7, resp7)
+	}
+	h.lastTokenMu.Lock()
+	observedTok := h.lastToken
+	h.lastTokenMu.Unlock()
+	if observedTok != "jwt-good-initial" {
+		t.Fatalf("expected gateway to receive unpoisoned connToken %q, got %q", "jwt-good-initial", observedTok)
 	}
 }

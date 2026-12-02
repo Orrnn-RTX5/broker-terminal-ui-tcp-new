@@ -4,6 +4,10 @@ import {
   destroyTradeWebSocketClient,
   getTradeWebSocketClient,
   initializeTradeWebSocketClient,
+  TRADE_WS_AUTH_CLOSE_CODES,
+  TRADE_WS_KEEPALIVE_INTERVAL_MS,
+  TRADE_WS_OPEN_TIMEOUT_MS,
+  TRADE_WS_PONG_TIMEOUT_MS,
   TRADE_WS_STABLE_OPEN_MS,
   TradeWebSocketClient,
   type TradeSocketOptions,
@@ -25,9 +29,10 @@ class FakeWebSocket {
   bufferedAmount = 0;
   sent: string[] = [];
   throwOnSend = false;
+  closedWith: { code?: number; reason?: string } | null = null;
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((event?: { code?: number; reason?: string }) => void) | null = null;
   onerror: (() => void) | null = null;
 
   constructor(public readonly url: string) {
@@ -49,9 +54,17 @@ class FakeWebSocket {
     this.bufferedAmount += payload.length;
   }
 
-  close(): void {
+  close(code?: number, reason?: string): void {
+    if (code !== undefined || reason !== undefined) {
+      this.closedWith = { code, reason };
+    }
     this.readyState = FakeWebSocket.CLOSED;
-    this.onclose?.();
+    this.onclose?.(code !== undefined || reason !== undefined ? { code, reason } : undefined);
+  }
+
+  emitClose(code: number, reason = ''): void {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code, reason });
   }
 }
 
@@ -879,5 +892,213 @@ describe('TradeWebSocketClient market orders', () => {
       action: 'auth',
       token: 'persisted-trader-jwt',
     });
+    commitBrokerAccountSessionScope({ authenticated: false, accountId: null });
+  });
+
+  it.each(Array.from(TRADE_WS_AUTH_CLOSE_CODES))(
+    'stops reconnecting on policy/auth close code %d until a rotated token is provided',
+    (closeCode) => {
+      vi.useFakeTimers();
+      const client = new TradeWebSocketClient({
+        url: 'wss://broker.example/ws/v2',
+        token: 'trader-jwt',
+        reconnect: true,
+      });
+
+      client.connect();
+      const firstSocket = FakeWebSocket.instances[0];
+      firstSocket.open();
+      firstSocket.emitClose(closeCode, 'Policy or auth violation');
+
+      expect(client.connectionState).toBe('error');
+      expect(client.isReadyForOrders()).toBe(false);
+
+      vi.advanceTimersByTime(60_000);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+
+      // Re-invoking connect() with the same rejected credential must not loop.
+      client.connect();
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      expect(client.connectionState).toBe('error');
+
+      // Rotating the token clears the policy/auth rejection block.
+      localStorage.setItem('auth_token', 'rotated-trader-jwt');
+      client.connect('rotated-trader-jwt');
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      FakeWebSocket.instances[1].open();
+      expect(client.isReadyForOrders()).toBe(true);
+
+      client.disconnect();
+    },
+  );
+
+  it('prevents visibility/online reconciliation loops on shared client after 1008 until token rotates', async () => {
+    localStorage.setItem('auth_token', 'rejected-jwt');
+    localStorage.setItem('token_expires_at', String(Date.now() + 60_000));
+    commitBrokerAccountSessionScope({
+      authenticated: true,
+      accountId: '200002',
+    });
+
+    initializeTradeWebSocketClient();
+    await Promise.resolve();
+
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    const rejectedSocket = FakeWebSocket.instances[0];
+    rejectedSocket.open();
+    rejectedSocket.emitClose(1008, 'Policy violation');
+
+    expect(getTradeWebSocketClient().connectionState).toBe('error');
+
+    // Foreground/online reconciliation with the same token must not re-dial.
+    window.dispatchEvent(new Event('online'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await Promise.resolve();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    // Token rotation creates a fresh connection.
+    localStorage.setItem('auth_token', 'fresh-jwt');
+    window.dispatchEvent(new Event('auth:token-updated'));
+    await Promise.resolve();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(new URL(FakeWebSocket.instances[1].url).searchParams.get('token')).toBe('fresh-jwt');
+
+    commitBrokerAccountSessionScope({ authenticated: false, accountId: null });
+  });
+
+  it('rejects in-flight orders safely on 1008 close without retrying or reconnecting', async () => {
+    vi.useFakeTimers();
+    const client = new TradeWebSocketClient({
+      url: 'wss://broker.example/ws/v2',
+      token: 'trader-jwt',
+      reconnect: true,
+    });
+
+    client.connect();
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+    socket.bufferedAmount = 0;
+
+    const orderPromise = client.placeOrder(marketOrder);
+    socket.emitClose(1008, 'Policy violation');
+
+    await expect(orderPromise).rejects.toMatchObject({
+      name: 'TradeSocketTransportError',
+      retryable: false,
+      orderWasSent: true,
+    });
+    expect(client.connectionState).toBe('error');
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    client.disconnect();
+  });
+
+  it('closes and reconnects at 30s when a keepalive ping gets no pong or inbound traffic', async () => {
+    vi.useFakeTimers();
+    const client = new TradeWebSocketClient({
+      url: 'wss://broker.example/ws/v2',
+      token: 'trader-jwt',
+      reconnect: true,
+    });
+
+    client.connect();
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+    socket.sent.length = 0;
+
+    expect(TRADE_WS_KEEPALIVE_INTERVAL_MS + TRADE_WS_PONG_TIMEOUT_MS).toBe(30_000);
+
+    // Ping is sent at 20s; socket remains open until the 10s pong deadline expires (30s total).
+    await vi.advanceTimersByTimeAsync(TRADE_WS_KEEPALIVE_INTERVAL_MS);
+    expect(sentMessages(socket)).toEqual([{ action: 'ping' }]);
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN);
+
+    await vi.advanceTimersByTimeAsync(TRADE_WS_PONG_TIMEOUT_MS - 1);
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.closedWith).toEqual({
+      code: 4000,
+      reason: 'Trade socket heartbeat timeout',
+    });
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    client.disconnect();
+  });
+
+  it.each(['action', 'type'] as const)(
+    'cancels the pong deadline when a %s pong or inbound frame arrives before 30s',
+    async (pongField) => {
+      vi.useFakeTimers();
+      const client = new TradeWebSocketClient({
+        url: 'wss://broker.example/ws/v2',
+        token: 'trader-jwt',
+        reconnect: true,
+      });
+
+      client.connect();
+      const socket = FakeWebSocket.instances[0];
+      socket.open();
+      socket.sent.length = 0;
+
+      await vi.advanceTimersByTimeAsync(TRADE_WS_KEEPALIVE_INTERVAL_MS);
+      expect(sentMessages(socket)).toEqual([{ action: 'ping' }]);
+
+      await vi.advanceTimersByTimeAsync(TRADE_WS_PONG_TIMEOUT_MS - 100);
+      socket.emit({ [pongField]: 'pong' });
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(socket.readyState).toBe(FakeWebSocket.OPEN);
+      expect(socket.closedWith).toBeNull();
+      expect(FakeWebSocket.instances).toHaveLength(1);
+
+      // Next keepalive cycle at 40s cleared by an ordinary inbound frame before 50s also keeps the socket alive.
+      await vi.advanceTimersByTimeAsync(TRADE_WS_KEEPALIVE_INTERVAL_MS - TRADE_WS_PONG_TIMEOUT_MS - 900);
+      expect(sentMessages(socket)).toEqual([{ action: 'ping' }, { action: 'ping' }]);
+      await vi.advanceTimersByTimeAsync(TRADE_WS_PONG_TIMEOUT_MS - 100);
+      socket.emit({ channel: 'account.200002', data: { equity: 1000 } });
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(socket.readyState).toBe(FakeWebSocket.OPEN);
+      expect(socket.closedWith).toBeNull();
+      client.disconnect();
+    },
+  );
+
+  it('does not tear down the open socket while hidden and replaces stalled CONNECTING sockets', async () => {
+    vi.useFakeTimers();
+    const client = new TradeWebSocketClient({
+      url: 'wss://broker.example/ws/v2',
+      token: 'trader-jwt',
+      reconnect: true,
+    });
+
+    client.connect();
+    const stalledSocket = FakeWebSocket.instances[0];
+    await vi.advanceTimersByTimeAsync(TRADE_WS_OPEN_TIMEOUT_MS);
+
+    expect(stalledSocket.closedWith).toEqual({
+      code: 4000,
+      reason: 'Trade socket open timeout',
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    const openSocket = FakeWebSocket.instances[1];
+    openSocket.open();
+    setVisibilityState('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(openSocket.readyState).toBe(FakeWebSocket.OPEN);
+    expect(openSocket.closedWith).toBeNull();
+
+    setVisibilityState('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(openSocket.readyState).toBe(FakeWebSocket.OPEN);
+    client.disconnect();
   });
 });

@@ -432,7 +432,12 @@ describe('displaced trade control gestures', () => {
         h.send('pointerup', 150);
       }
       expect(onModify).toHaveBeenCalledOnce();
-      expect(onModify.mock.calls[0][0].detail).toEqual({ ticket: 987, symbol: 'XAUUSD', sessionScope: 'test-only' });
+      expect(onModify.mock.calls[0][0].detail).toEqual({
+        ticket: 987,
+        symbol: 'XAUUSD',
+        sessionScope: 'test-only',
+        kind: 'position',
+      });
       expect(modifyPosition).not.toHaveBeenCalled();
     } finally {
       window.removeEventListener('rtx:chart-position-modify', onModify);

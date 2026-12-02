@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"net"
@@ -362,4 +363,187 @@ func TestDynamicBrokerLogoFallsBackToGatewayWhenSuperAdminUnreachable(t *testing
 	if !bytes.Equal(rec.Body.Bytes(), gatewayLogoPNG) {
 		t.Fatalf("gateway logo payload mismatch")
 	}
+}
+
+func TestUnwrapLargestPNGFromICOOverflowGuard(t *testing.T) {
+	// Craft an ICO with a 16-byte directory entry whose imgOffset + imgSize would overflow signed 32-bit int.
+	var buf bytes.Buffer
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(0)) // reserved
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1)) // type = ICO
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1)) // count = 1
+	buf.Write([]byte{0, 0, 0, 0})                          // 256x256
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(32))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(0x7fffffff)) // imgSize
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(22))         // imgOffset
+	buf.Write(pngMagicBytes)
+
+	if out, ok := unwrapLargestPNGFromICO(buf.Bytes()); ok || out != nil {
+		t.Fatalf("expected oversized ICO entry to be rejected safely, got ok=%v len=%d", ok, len(out))
+	}
+
+	// Also verify large imgOffset + small imgSize overflow wraparound is rejected.
+	raw := buf.Bytes()
+	binary.LittleEndian.PutUint32(raw[6+8:6+12], uint32(len(pngMagicBytes)))
+	binary.LittleEndian.PutUint32(raw[6+12:6+16], uint32(0xffffffff))
+	if out, ok := unwrapLargestPNGFromICO(raw); ok || out != nil {
+		t.Fatalf("expected wrapped ICO offset to be rejected safely, got ok=%v len=%d", ok, len(out))
+	}
+}
+
+func TestDynamicBrokerLogoSVGSecurityHeaders(t *testing.T) {
+	svgPayload := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><circle cx="10" cy="10" r="8"/></svg>`)
+	cpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/brokers/svgbroker/logo" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		w.Header().Set("ETag", `"svg-1"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(svgPayload)
+	}))
+	defer cpSrv.Close()
+
+	hubLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock superadmin hub: %v", err)
+	}
+	defer hubLn.Close()
+
+	go func() {
+		for {
+			raw, aerr := hubLn.Accept()
+			if aerr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				tc, terr := rtx5tcp.AcceptTunnel(conn, 2*time.Second)
+				if terr != nil {
+					return
+				}
+				sess := rtx5tcp.NewMuxSession(tc, true, func(svc, _ string) (string, string, error) {
+					if svc == "control-plane" {
+						return cpSrv.URL, cpSrv.URL, nil
+					}
+					return "", "", http.ErrNotSupported
+				}, nil)
+				_ = sess.ServeLoop()
+			}(raw)
+		}
+	}()
+
+	embeddedFallback := append(append([]byte(nil), pngMagicBytes...), []byte("embedded-terminal-icon")...)
+	srv := &WebTerminalServer{
+		defaultPort:   18403,
+		exeDir:        t.TempDir(),
+		localUIOnly:   true,
+		superAdminTCP: hubLn.Addr().String(),
+		distRoot: fstest.MapFS{
+			"brand/terminal-icon.png": &fstest.MapFile{Data: embeddedFallback},
+		},
+	}
+
+	const wantCSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+
+	// 1. Fresh SVG fetch sets nosniff and sandboxed CSP.
+	req1 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18403/api/v1/brokers/svgbroker/logo", nil)
+	rec1 := httptest.NewRecorder()
+	srv.serveHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("fresh svg status = %d, want 200", rec1.Code)
+	}
+	if got := rec1.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("fresh svg X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := rec1.Header().Get("Content-Security-Policy"); got != wantCSP || !strings.Contains(got, "sandbox") {
+		t.Fatalf("fresh svg Content-Security-Policy = %q, want %q", got, wantCSP)
+	}
+
+	// 2. Cached SVG response also preserves nosniff and sandboxed CSP.
+	req2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18403/api/v1/brokers/svgbroker/logo", nil)
+	rec2 := httptest.NewRecorder()
+	srv.serveHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("cached svg status = %d, want 200", rec2.Code)
+	}
+	if got := rec2.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("cached svg X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := rec2.Header().Get("Content-Security-Policy"); got != wantCSP {
+		t.Fatalf("cached svg Content-Security-Policy = %q, want %q", got, wantCSP)
+	}
+
+	// 3. Default embedded fallback icon sets X-Content-Type-Options: nosniff without SVG CSP.
+	req3 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18403/api/v1/brokers/missing-broker/logo", nil)
+	rec3 := httptest.NewRecorder()
+	srv.serveHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("fallback status = %d, want 200", rec3.Code)
+	}
+	if got := rec3.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("fallback X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := rec3.Header().Get("Content-Security-Policy"); got != "" {
+		t.Fatalf("fallback PNG unexpectedly set Content-Security-Policy = %q", got)
+	}
+}
+
+func TestConcurrentSuperAdminTCPAndBrokerLogoLookupNoRace(t *testing.T) {
+	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve closed port: %v", err)
+	}
+	deadAddr := closedLn.Addr().String()
+	_ = closedLn.Close()
+
+	dummyMux := &rtx5tcp.MuxSession{}
+
+	embeddedFallback := append(append([]byte(nil), pngMagicBytes...), []byte("embedded-terminal-icon")...)
+	srv := &WebTerminalServer{
+		defaultPort: 18403,
+		exeDir:      t.TempDir(),
+		localUIOnly: true,
+		distRoot: fstest.MapFS{
+			"brand/terminal-icon.png": &fstest.MapFile{Data: embeddedFallback},
+		},
+	}
+
+	var wg sync.WaitGroup
+	// Writers concurrently mutating superAdminTCP and superAdminMux under c.mu.Lock()
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				srv.mu.Lock()
+				if (i+id)%2 == 0 {
+					srv.superAdminTCP = deadAddr
+					srv.superAdminMux = dummyMux
+				} else {
+					srv.superAdminTCP = ""
+					srv.superAdminMux = nil
+				}
+				srv.mu.Unlock()
+				time.Sleep(100 * time.Microsecond)
+			}
+		}(w)
+	}
+
+	// Readers concurrently invoking logo lookup and version resolution paths
+	for r := 0; r < 6; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 25; i++ {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+				_, _ = srv.fetchDynamicBrokerLogo(ctx, nil, "alpha-broker", true)
+				_ = srv.getOrRefreshBrokerLogoVersion(ctx, nil, "alpha-broker", "v1", "")
+				cancel()
+			}
+		}()
+	}
+
+	wg.Wait()
 }

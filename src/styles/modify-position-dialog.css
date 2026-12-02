@@ -1379,3 +1379,59 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modi
     justify-self: center;
   }
 }
+
+/* Read-only Volume lock in Modify mode + Switch to Partial Close action */
+.rtx-modify-volume-compound--locked {
+  background: #17191e;
+  border-color: #2b2f39;
+  opacity: 0.78;
+}
+
+.rtx-modify-volume-compound--locked .rtx-modify-volume-input {
+  color: #a9b1be;
+  cursor: default;
+}
+
+.rtx-modify-stepper-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.rtx-modify-partial-close-btn {
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(96, 165, 250, 0.42);
+  border-radius: 5px;
+  color: #93c5fd;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 5px 8px;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  white-space: nowrap;
+}
+
+.rtx-modify-partial-close-btn:hover {
+  background: rgba(59, 130, 246, 0.24);
+  border-color: rgba(147, 197, 253, 0.7);
+  color: #dbeafe;
+}
+
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-volume-compound--locked {
+  background: var(--rtx-light-panel) !important;
+  border-color: var(--rtx-light-border-strong) !important;
+}
+
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-volume-compound--locked .rtx-modify-volume-input {
+  color: var(--rtx-light-text-secondary) !important;
+}
+
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-partial-close-btn {
+  background: var(--rtx-light-panel);
+  border-color: var(--rtx-light-accent, #2457a7);
+  color: var(--rtx-light-accent, #2457a7);
+}
+
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-partial-close-btn:hover {
+  background: var(--rtx-light-hover);
+}

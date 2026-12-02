@@ -46,6 +46,7 @@ import {
   HISTORY_SHOW_MILLISECONDS_STORAGE_KEY,
   HISTORY_SHOW_ON_CHARTS_AUTO_UPDATE_STORAGE_KEY,
   HISTORY_VOLUME_MODE_STORAGE_KEY,
+  isCanceledDeal,
   resolveHistoryRowProfit,
   resolveHistoryRowStatus,
   resolveHistoryRowTypeLabel,
@@ -66,6 +67,87 @@ type HistoryTabProps = {
 type HistoryTableRow =
     | { kind: 'trade'; trade: Trade; sortTime: number; sortId: number; key: string }
     | { kind: 'balance'; operation: HistoryBalanceOperation; sortTime: number; sortId: number; key: string };
+
+type IndexedHistoryTrade = {
+    trade: Trade;
+    openTimeMs: number;
+    closeTimeMs: number;
+    sortTime: number;
+    sortId: number;
+    normalizedSymbol: string;
+    trimmedSymbol: string;
+    isOrderRow: boolean;
+    key: string;
+    tradeRow: Extract<HistoryTableRow, { kind: 'trade' }>;
+};
+
+const fastCompareDesc = (left: { sortTime: number; sortId: number; key: string }, right: { sortTime: number; sortId: number; key: string }): number => {
+    const timeDiff = right.sortTime - left.sortTime;
+    if (timeDiff !== 0) return timeDiff;
+    if (right.sortId !== left.sortId) return right.sortId - left.sortId;
+    return right.key === left.key ? 0 : right.key > left.key ? 1 : -1;
+};
+
+const buildTradeRowKey = (activeScopeKey: string, trade: Trade): string => [
+    activeScopeKey,
+    trade.historySource ?? trade.type,
+    trade.entry ?? '',
+    trade.side ?? '',
+    trade.volume ?? '',
+    trade.openPrice ?? '',
+    trade.closePrice ?? '',
+    trade.positionId ?? '',
+    trade.dealTicket ?? '',
+    trade.orderTicket ?? '',
+    trade.id,
+    trade.openTime,
+    trade.closeTime ?? '',
+].join(':');
+
+const indexHistoryTrades = (
+    trades: readonly Trade[],
+    activeScopeKey: string,
+    mode: HistoryViewMode,
+): IndexedHistoryTrade[] => {
+    const indexed = trades.map((trade): IndexedHistoryTrade => {
+        const openTimeMs = trade.openTime ? Date.parse(trade.openTime) : Number.NaN;
+        const closeTimeMs = trade.closeTime ? Date.parse(trade.closeTime) : Number.NaN;
+        const sortTime = Number.isFinite(closeTimeMs)
+            ? closeTimeMs
+            : (Number.isFinite(openTimeMs) ? openTimeMs : 0);
+        const rawTicket = mode === 'positions'
+            ? (trade.positionId ?? trade.id)
+            : trade.historySource === 'deal'
+                ? (trade.dealTicket ?? trade.id)
+                : trade.historySource === 'order'
+                    ? (trade.orderTicket ?? trade.id)
+                    : trade.id;
+        const numericTicket = Number(rawTicket);
+        const sortId = Number.isFinite(numericTicket) ? numericTicket : 0;
+        const key = buildTradeRowKey(activeScopeKey, trade);
+        const trimmedSymbol = String(trade.symbol ?? '').trim();
+        return {
+            trade,
+            openTimeMs,
+            closeTimeMs,
+            sortTime,
+            sortId,
+            normalizedSymbol: normalizeTradeSymbol(trimmedSymbol),
+            trimmedSymbol,
+            isOrderRow: mode === 'orders' || (mode === 'orders-and-deals' && trade.historySource === 'order'),
+            key,
+            tradeRow: {
+                kind: 'trade',
+                trade,
+                key,
+                sortTime,
+                sortId,
+            },
+        };
+    });
+    indexed.sort(fastCompareDesc);
+    return indexed;
+};
 
 const HISTORY_VIEW_MODES: readonly HistoryViewMode[] = ['positions', 'deals', 'orders', 'orders-and-deals'];
 const HISTORY_PERIOD_FILTERS: readonly HistoryPeriodFilter[] = [
@@ -300,16 +382,38 @@ export function HistoryTab({ formatMoney, instrumentCatalog = [], accountBalance
             : historyData.deals.filter((deal) => !isRawBalanceDeal(deal))
     ), [balanceHistory, historyData.deals]);
 
-    const historyRows = useMemo(() => {
-        const rows = historyView === 'positions'
-            ? historyData.positions
-            : historyView === 'deals'
-                ? visibleDealRows
-                : historyView === 'orders'
-                    ? visibleOrderHistoryRows
-                    : [...visibleOrderHistoryRows, ...visibleDealRows];
-        return [...rows].sort((left, right) => getHistoryRowTime(right) - getHistoryRowTime(left));
-    }, [historyData.positions, historyView, visibleDealRows, visibleOrderHistoryRows]);
+    const indexedPositions = useMemo(
+        () => indexHistoryTrades(historyData.positions, activeScopeKey, 'positions'),
+        [activeScopeKey, historyData.positions],
+    );
+
+    const indexedViewRows = useMemo(() => {
+        if (historyView === 'positions') {
+            return indexedPositions.filter((entry) => !isCanceledDeal(entry.trade));
+        }
+        const rows = historyView === 'deals'
+            ? visibleDealRows
+            : historyView === 'orders'
+                ? visibleOrderHistoryRows
+                : [...visibleOrderHistoryRows, ...visibleDealRows];
+        return indexHistoryTrades(rows, activeScopeKey, historyView);
+    }, [activeScopeKey, historyView, indexedPositions, visibleDealRows, visibleOrderHistoryRows]);
+
+    const indexedFinancialDeals = useMemo(() => {
+        let allDealTimesAvailable = true;
+        const entries: Array<{ deal: Trade; timeMs: number; normalizedSymbol: string }> = new Array(historyData.deals.length);
+        for (let i = 0; i < historyData.deals.length; i += 1) {
+            const deal = historyData.deals[i];
+            const timeMs = getHistoryRowTime(deal);
+            if (!(timeMs > 0)) allDealTimesAvailable = false;
+            entries[i] = {
+                deal,
+                timeMs,
+                normalizedSymbol: normalizeTradeSymbol(deal.symbol),
+            };
+        }
+        return { entries, allDealTimesAvailable };
+    }, [historyData.deals]);
 
     const availableSymbols = useMemo(() => {
         const symbols = new Map<string, string>();
@@ -344,38 +448,51 @@ export function HistoryTab({ formatMoney, instrumentCatalog = [], accountBalance
     }, [instrumentCatalog]);
 
     const currentSymbol = normalizeTradeSymbol(activeChartSymbol);
-    const matchesCurrentHistoryFilters = useCallback((trade: Trade) => {
-        const { start, end } = periodRange;
-        const selectedSymbol = symbolFilter.mode === 'current'
+    const selectedFilterSymbol = useMemo(() => (
+        symbolFilter.mode === 'current'
             ? currentSymbol
             : symbolFilter.mode === 'symbol'
                 ? normalizeTradeSymbol(symbolFilter.symbol)
-                : '';
-        const rowSymbol = normalizeTradeSymbol(trade.symbol);
-        if (symbolFilter.mode !== 'all' && (!selectedSymbol || rowSymbol !== selectedSymbol)) return false;
-        const openTime = Date.parse(trade.openTime || '');
-        const closeTime = Date.parse(trade.closeTime || '');
-        const isOrderRow = historyView === 'orders' || (historyView === 'orders-and-deals' && trade.historySource === 'order');
-        const rowTimes = isOrderRow
-            ? [openTime]
-            : historyView === 'positions'
-                ? [openTime, closeTime]
-                : [closeTime, openTime];
-        const validRowTimes = rowTimes.filter(time => Number.isFinite(time));
-        if (periodFilter === 'custom') {
-            return start !== null
-                && end !== null
-                && validRowTimes.some(time => time >= start && time <= end);
+                : ''
+    ), [currentSymbol, symbolFilter]);
+
+    const matchesIndexedHistoryFilters = useCallback((entry: IndexedHistoryTrade, forcePositionTimes = false) => {
+        if (symbolFilter.mode !== 'all' && (!selectedFilterSymbol || entry.normalizedSymbol !== selectedFilterSymbol)) {
+            return false;
         }
-        return start === null || validRowTimes.some(time => time >= start && end !== null && time <= end);
-    }, [currentSymbol, historyView, periodFilter, periodRange, symbolFilter]);
-    const filteredOrders = useMemo(
-        () => historyRows.filter(matchesCurrentHistoryFilters),
-        [historyRows, matchesCurrentHistoryFilters],
+        if (periodFilter === 'all') return true;
+        const { start, end } = periodRange;
+        if (periodFilter === 'custom') {
+            if (start === null || end === null) return false;
+            if (entry.isOrderRow && !forcePositionTimes) {
+                return Number.isFinite(entry.openTimeMs) && entry.openTimeMs >= start && entry.openTimeMs <= end;
+            }
+            return (
+                (Number.isFinite(entry.openTimeMs) && entry.openTimeMs >= start && entry.openTimeMs <= end)
+                || (Number.isFinite(entry.closeTimeMs) && entry.closeTimeMs >= start && entry.closeTimeMs <= end)
+            );
+        }
+        if (start === null) return true;
+        if (end === null) return false;
+        if (entry.isOrderRow && !forcePositionTimes) {
+            return Number.isFinite(entry.openTimeMs) && entry.openTimeMs >= start && entry.openTimeMs <= end;
+        }
+        return (
+            (Number.isFinite(entry.openTimeMs) && entry.openTimeMs >= start && entry.openTimeMs <= end)
+            || (Number.isFinite(entry.closeTimeMs) && entry.closeTimeMs >= start && entry.closeTimeMs <= end)
+        );
+    }, [periodFilter, periodRange, selectedFilterSymbol, symbolFilter.mode]);
+
+    const filteredIndexedTradeRows = useMemo(
+        () => indexedViewRows.filter((entry) => matchesIndexedHistoryFilters(entry)),
+        [indexedViewRows, matchesIndexedHistoryFilters],
     );
+
     const filteredPositionHistory = useMemo(
-        () => historyData.positions.filter(matchesCurrentHistoryFilters),
-        [historyData.positions, matchesCurrentHistoryFilters],
+        () => indexedPositions
+            .filter((entry) => matchesIndexedHistoryFilters(entry, true))
+            .map((entry) => entry.trade),
+        [indexedPositions, matchesIndexedHistoryFilters],
     );
 
     const filteredBalanceOperations = useMemo(() => {
@@ -393,69 +510,85 @@ export function HistoryTab({ formatMoney, instrumentCatalog = [], accountBalance
         });
     }, [balanceHistory, historyView, periodFilter, periodRange, symbolFilter.mode]);
 
-    const getTradeKey = useCallback((trade: Trade) => [
-        trade.historySource ?? trade.type,
-        trade.positionId ?? '',
-        trade.dealTicket ?? trade.orderTicket ?? trade.id,
-        trade.openTime,
-        trade.closeTime ?? '',
-    ].join(':'), []);
+    const getTradeKey = useCallback(
+        (trade: Trade) => buildTradeRowKey(activeScopeKey, trade),
+        [activeScopeKey],
+    );
 
     const filteredRows = useMemo<HistoryTableRow[]>(() => {
-        const tradeRows: HistoryTableRow[] = filteredOrders.map((trade) => {
-            const rawTicket = historyView === 'positions'
-                ? (trade.positionId ?? trade.id)
-                : trade.historySource === 'deal'
-                    ? (trade.dealTicket ?? trade.id)
-                    : trade.historySource === 'order'
-                        ? (trade.orderTicket ?? trade.id)
-                        : trade.id;
-            const numericTicket = Number(rawTicket);
-            return {
-                kind: 'trade',
-                trade,
-                key: getTradeKey(trade),
-                sortTime: getHistoryRowTime(trade),
-                sortId: Number.isFinite(numericTicket) ? numericTicket : 0,
-            };
-        });
-        const balanceRows: HistoryTableRow[] = filteredBalanceOperations.map((operation) => {
-            const numericId = Number(operation.id);
-            return {
-                kind: 'balance',
-                operation,
-                key: `balance:${operation.type}:${operation.id}:${operation.time ?? 'na'}`,
-                sortTime: operation.time ?? 0,
-                sortId: Number.isFinite(numericId) ? numericId : 0,
-            };
-        });
-        return [...tradeRows, ...balanceRows].sort((left, right) => {
-            const timeDiff = right.sortTime - left.sortTime;
-            if (timeDiff !== 0) return timeDiff;
-            if (right.sortId !== left.sortId) return right.sortId - left.sortId;
-            return right.key.localeCompare(left.key);
-        });
-    }, [filteredBalanceOperations, filteredOrders, getTradeKey, historyView]);
+        const tradeRows: HistoryTableRow[] = filteredIndexedTradeRows.map((entry) => entry.tradeRow);
+        let mergedRows: HistoryTableRow[];
+        if (filteredBalanceOperations.length === 0) {
+            mergedRows = tradeRows;
+        } else {
+            const balanceRows: HistoryTableRow[] = filteredBalanceOperations.map((operation) => {
+                const numericId = Number(operation.id);
+                return {
+                    kind: 'balance',
+                    operation,
+                    key: `${activeScopeKey}:balance:${operation.type}:${operation.id}:${operation.time ?? 'na'}`,
+                    sortTime: operation.time ?? 0,
+                    sortId: Number.isFinite(numericId) ? numericId : 0,
+                };
+            });
+            balanceRows.sort(fastCompareDesc);
+            mergedRows = new Array<HistoryTableRow>(tradeRows.length + balanceRows.length);
+            let tradeIndex = 0;
+            let balanceIndex = 0;
+            let outIndex = 0;
+            while (tradeIndex < tradeRows.length && balanceIndex < balanceRows.length) {
+                if (fastCompareDesc(tradeRows[tradeIndex], balanceRows[balanceIndex]) <= 0) {
+                    mergedRows[outIndex++] = tradeRows[tradeIndex++];
+                } else {
+                    mergedRows[outIndex++] = balanceRows[balanceIndex++];
+                }
+            }
+            while (tradeIndex < tradeRows.length) mergedRows[outIndex++] = tradeRows[tradeIndex++];
+            while (balanceIndex < balanceRows.length) mergedRows[outIndex++] = balanceRows[balanceIndex++];
+        }
+        const seenKeys = new Map<string, number>();
+        for (let i = 0; i < mergedRows.length; i += 1) {
+            const row = mergedRows[i];
+            const count = seenKeys.get(row.key) ?? 0;
+            seenKeys.set(row.key, count + 1);
+            if (count !== 0) {
+                mergedRows[i] = { ...row, key: `${row.key}#${count}` };
+            }
+        }
+        return mergedRows;
+    }, [activeScopeKey, filteredBalanceOperations, filteredIndexedTradeRows]);
 
     const financialSummary = useMemo(() => {
         const { start, end } = periodRange;
         const inPeriod = (time: number | null) => periodFilter === 'all' || (
             time !== null && end !== null && (start === null || time >= start) && time <= end
         );
-        const selectedSymbol = symbolFilter.mode === 'current' ? currentSymbol
-            : symbolFilter.mode === 'symbol' ? normalizeTradeSymbol(symbolFilter.symbol) : '';
         // Execution time governs financial totals in every table view. Position
         // aggregates and orders never contribute again to the deal totals.
-        const dealTimesAvailable = periodFilter === 'all' || historyData.deals.every(deal => getHistoryRowTime(deal) > 0);
-        const deals = financialDealsAvailable && dealTimesAvailable ? historyData.deals.filter(deal => (
-            inPeriod(getHistoryRowTime(deal) || null)
-            && (symbolFilter.mode === 'all' || normalizeTradeSymbol(deal.symbol) === selectedSymbol)
-        )) : null;
+        const dealTimesAvailable = periodFilter === 'all' || indexedFinancialDeals.allDealTimesAvailable;
+        let deals: readonly Trade[] | null = null;
+        if (financialDealsAvailable && dealTimesAvailable) {
+            if (periodFilter === 'all' && symbolFilter.mode === 'all') {
+                deals = historyData.deals;
+            } else {
+                const matched: Trade[] = [];
+                for (let i = 0; i < indexedFinancialDeals.entries.length; i += 1) {
+                    const entry = indexedFinancialDeals.entries[i];
+                    if (
+                        (periodFilter === 'all' || (entry.timeMs > 0 && end !== null && (start === null || entry.timeMs >= start) && entry.timeMs <= end))
+                        && (symbolFilter.mode === 'all' || (selectedFilterSymbol !== '' && entry.normalizedSymbol === selectedFilterSymbol))
+                    ) {
+                        matched.push(entry.deal);
+                    }
+                }
+                deals = matched;
+            }
+        }
         // Cash movements have no instrument; filter them by period only.
         const cashTimesAvailable = periodFilter === 'all' || balanceHistory?.every(operation => operation.time !== null);
         const operations = cashTimesAvailable ? balanceHistory?.filter(operation => inPeriod(operation.time)) ?? null : null;
         return calculateHistoryFinancialSummary(deals, operations);
-    }, [balanceHistory, currentSymbol, financialDealsAvailable, historyData.deals, periodFilter, periodRange, symbolFilter]);
+    }, [balanceHistory, financialDealsAvailable, historyData.deals, indexedFinancialDeals, periodFilter, periodRange, selectedFilterSymbol, symbolFilter.mode]);
 
     const viewError = historyView === 'positions'
         ? historyData.errors.positions
@@ -494,12 +627,24 @@ export function HistoryTab({ formatMoney, instrumentCatalog = [], accountBalance
         return `${date.getFullYear()}.${pad(date.getMonth() + 1)}.${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${milliseconds}`;
     };
 
+    const ticksBySymbol = (useAppStore.getState().ticks ?? {}) as Record<string, { digits?: unknown } | undefined>;
+    const storeCatalogDigitsCache = new Map<string, number | null>();
+
     // Spec digits only (broker catalog, registered spec, then live tick); unknown renders raw (never guessed).
     const lookupHistoryTickDigits = (symbol: string, observedPrice?: number, tradeDigits?: unknown): number | null => {
         const normalized = normalizeTradeSymbol(symbol);
-        const ticks = (useAppStore.getState().ticks ?? {}) as Record<string, { digits?: unknown } | undefined>;
-        const tick = ticks[symbol] ?? ticks[normalized];
-        const catalogDigits = digitsBySymbol.get(normalized) ?? lookupStoreCatalogPriceDigits(normalized || symbol);
+        const tick = ticksBySymbol[symbol] ?? ticksBySymbol[normalized];
+        let catalogDigits = digitsBySymbol.get(normalized);
+        if (catalogDigits === undefined) {
+            const cacheKey = normalized || symbol;
+            if (storeCatalogDigitsCache.has(cacheKey)) {
+                catalogDigits = storeCatalogDigitsCache.get(cacheKey) ?? undefined;
+            } else {
+                const resolvedCatalogDigits = lookupStoreCatalogPriceDigits(cacheKey);
+                storeCatalogDigitsCache.set(cacheKey, resolvedCatalogDigits);
+                catalogDigits = resolvedCatalogDigits ?? undefined;
+            }
+        }
         return resolveMarketWatchPriceDigits(
             normalized || symbol,
             resolveSpecDigits(tradeDigits, catalogDigits),
@@ -774,24 +919,29 @@ ${rows}
 
     useEffect(() => {
         if (!showOnChartsAutoUpdate || filteredPositionHistory.length === 0) return;
-        const symbols = Array.from(new Set(
-            filteredPositionHistory.map(order => String(order.symbol ?? '').trim()).filter(Boolean),
-        ));
-        const needsChartHistory = symbols.some(symbol => {
-            const store = useChartSettingsStore.getState();
+        const store = useChartSettingsStore.getState();
+        const uniqueSymbols = new Set<string>();
+        const missingSymbols: string[] = [];
+        for (let i = 0; i < filteredPositionHistory.length; i += 1) {
+            const symbol = String(filteredPositionHistory[i].symbol ?? '').trim();
+            if (!symbol || uniqueSymbols.has(symbol)) continue;
+            uniqueSymbols.add(symbol);
             const properties = store.symbolProperties[symbol] ?? store.globalProperties;
-            return properties.showTradeHistory !== true || properties.showTradeHistoryArrows !== true;
-        });
+            if (properties.showTradeHistory !== true || properties.showTradeHistoryArrows !== true) {
+                missingSymbols.push(symbol);
+            }
+        }
         // Opening History must not redraw the chart when entry and close
         // markers are already enabled for these symbols.
-        if (!needsChartHistory) return;
+        if (missingSymbols.length === 0) return;
         const frame = window.requestAnimationFrame(() => {
-            const store = useChartSettingsStore.getState();
-            symbols.forEach(symbol => {
-                const properties = store.symbolProperties[symbol] ?? store.globalProperties;
-                if (properties.showTradeHistory !== true) store.updateSymbolProperty(symbol, 'showTradeHistory', true);
-                if (properties.showTradeHistoryArrows !== true) store.updateSymbolProperty(symbol, 'showTradeHistoryArrows', true);
-            });
+            const latestStore = useChartSettingsStore.getState();
+            for (let i = 0; i < missingSymbols.length; i += 1) {
+                const symbol = missingSymbols[i];
+                const properties = latestStore.symbolProperties[symbol] ?? latestStore.globalProperties;
+                if (properties.showTradeHistory !== true) latestStore.updateSymbolProperty(symbol, 'showTradeHistory', true);
+                if (properties.showTradeHistoryArrows !== true) latestStore.updateSymbolProperty(symbol, 'showTradeHistoryArrows', true);
+            }
             window.dispatchEvent(new CustomEvent('rtx:refresh-trade-overlay'));
         });
         return () => window.cancelAnimationFrame(frame);
@@ -816,7 +966,7 @@ ${rows}
         ];
         return [
             {
-                label: 'Pending Order',
+                label: 'New Order',
                 shortcut: 'F9',
                 icon: <Icon name="plus" size="xs" />,
                 disabled: !symbol,
@@ -910,10 +1060,11 @@ ${rows}
         ];
     };
 
-    const handleHistoryContextMenu = (event: React.MouseEvent<HTMLElement>, trade?: Trade) => {
+    const handleHistoryContextMenu = (event: React.MouseEvent<HTMLElement>, trade?: Trade, rowKey?: string) => {
         event.preventDefault();
         event.stopPropagation();
-        if (trade) setSelectedTradeKey(getTradeKey(trade));
+        if (rowKey) setSelectedTradeKey(rowKey);
+        else if (trade) setSelectedTradeKey(getTradeKey(trade));
         setHistoryContextMenu({ x: event.clientX, y: event.clientY, ...(trade ? { trade } : {}) });
     };
 
@@ -938,64 +1089,113 @@ ${rows}
         syncHistorySummaryHorizontalScroll();
     }, [syncHistoryViewport, syncHistorySummaryHorizontalScroll]);
 
-    useLayoutEffect(() => {
+    const summaryLayoutCacheRef = useRef<{
+        gutter: number;
+        tableWidth: number;
+        colWidths: number[];
+    } | null>(null);
+
+    const syncHistorySummaryLayout = useCallback(() => {
         const scroller = historyScrollRef.current;
         const table = historyTableRef.current;
         const summaryBar = historySummaryBarRef.current;
         const summaryTable = historySummaryTableRef.current;
         const colgroup = historySummaryColgroupRef.current;
-        if (!scroller || !table || !summaryBar || !summaryTable || !colgroup) return undefined;
+        if (!scroller || !table || !summaryBar || !summaryTable || !colgroup) return;
 
-        const syncHistorySummaryLayout = () => {
-            const scrollbarGutter = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
+        // Read all layout metrics before applying any style mutations.
+        const scrollbarGutter = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
+        const scrollLeft = scroller.scrollLeft;
+        const headerCells = table.querySelectorAll<HTMLTableCellElement>('thead tr th');
+        const summaryCols = colgroup.querySelectorAll<HTMLTableColElement>('col');
+        const leadingColumnCount = visibleColumnCount - summaryTrailingColumns;
+        const tableWidth = table.getBoundingClientRect().width;
+        const canAlignColumns = tableWidth > 0
+            && headerCells.length === visibleColumnCount
+            && summaryCols.length === summaryTrailingColumns + 1;
+        const nextColWidths: number[] = [];
+        if (canAlignColumns) {
+            let leadingWidth = 0;
+            for (let index = 0; index < leadingColumnCount; index += 1) {
+                leadingWidth += headerCells[index].getBoundingClientRect().width;
+            }
+            nextColWidths.push(leadingWidth);
+            for (let index = 0; index < summaryTrailingColumns; index += 1) {
+                nextColWidths.push(headerCells[leadingColumnCount + index].getBoundingClientRect().width);
+            }
+        }
+
+        const prev = summaryLayoutCacheRef.current;
+        const widthsUnchanged = prev !== null
+            && prev.gutter === scrollbarGutter
+            && prev.tableWidth === (canAlignColumns ? tableWidth : -1)
+            && prev.colWidths.length === nextColWidths.length
+            && prev.colWidths.every((width, idx) => width === nextColWidths[idx]);
+
+        if (!widthsUnchanged) {
             summaryBar.style.paddingRight = scrollbarGutter > 0 ? `${scrollbarGutter}px` : '';
-
-            const headerCells = Array.from(table.querySelectorAll<HTMLTableCellElement>('thead tr th'));
-            const summaryCols = Array.from(colgroup.querySelectorAll<HTMLTableColElement>('col'));
-            const leadingColumnCount = visibleColumnCount - summaryTrailingColumns;
-            const tableWidth = table.getBoundingClientRect().width;
-
-            if (tableWidth > 0 && headerCells.length === visibleColumnCount && summaryCols.length === summaryTrailingColumns + 1) {
+            if (canAlignColumns) {
                 summaryTable.style.width = `${tableWidth}px`;
                 summaryTable.style.minWidth = `${tableWidth}px`;
-
-                let leadingWidth = 0;
-                for (let index = 0; index < leadingColumnCount; index += 1) {
-                    leadingWidth += headerCells[index].getBoundingClientRect().width;
-                }
-                summaryCols[0].style.width = `${leadingWidth}px`;
-                for (let index = 0; index < summaryTrailingColumns; index += 1) {
-                    const colWidth = headerCells[leadingColumnCount + index].getBoundingClientRect().width;
-                    summaryCols[index + 1].style.width = `${colWidth}px`;
+                for (let index = 0; index < summaryCols.length; index += 1) {
+                    summaryCols[index].style.width = `${nextColWidths[index]}px`;
                 }
             } else {
                 summaryTable.style.width = '';
                 summaryTable.style.minWidth = '';
-                for (const col of summaryCols) {
-                    col.style.width = '';
+                for (let index = 0; index < summaryCols.length; index += 1) {
+                    summaryCols[index].style.width = '';
                 }
             }
+            summaryLayoutCacheRef.current = {
+                gutter: scrollbarGutter,
+                tableWidth: canAlignColumns ? tableWidth : -1,
+                colWidths: nextColWidths,
+            };
+        }
 
-            summaryBar.scrollLeft = scroller.scrollLeft;
-        };
+        if (summaryBar.scrollLeft !== scrollLeft) {
+            summaryBar.scrollLeft = scrollLeft;
+        }
+    }, [historyScrollRef, summaryTrailingColumns, visibleColumnCount]);
+
+    const summaryLayoutFrameRef = useRef<number | null>(null);
+    const scheduleHistorySummaryLayout = useCallback(() => {
+        if (summaryLayoutFrameRef.current !== null) return;
+        summaryLayoutFrameRef.current = window.requestAnimationFrame(() => {
+            summaryLayoutFrameRef.current = null;
+            syncHistorySummaryLayout();
+        });
+    }, [syncHistorySummaryLayout]);
+
+    useLayoutEffect(() => {
+        const scroller = historyScrollRef.current;
+        const table = historyTableRef.current;
+        if (!scroller || !table) return undefined;
 
         syncHistorySummaryLayout();
-        const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHistorySummaryLayout) : null;
+        const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleHistorySummaryLayout) : null;
         observer?.observe(scroller);
         observer?.observe(table);
-        return () => observer?.disconnect();
+        return () => {
+            observer?.disconnect();
+            if (summaryLayoutFrameRef.current !== null) {
+                window.cancelAnimationFrame(summaryLayoutFrameRef.current);
+                summaryLayoutFrameRef.current = null;
+            }
+        };
+    }, [autoArrange, historyScrollRef, scheduleHistorySummaryLayout, syncHistorySummaryLayout]);
+
+    useEffect(() => {
+        scheduleHistorySummaryLayout();
     }, [
-        autoArrange,
         columnVisibility,
         filteredRows.length,
         historyLoadedAt,
-        historyScrollRef,
         historyView,
         loading,
         ordersPending,
-        periodFilter,
-        summaryTrailingColumns,
-        visibleColumnCount,
+        scheduleHistorySummaryLayout,
     ]);
     const visibleHistoryRows = filteredRows.slice(historyVirtualWindow.startIndex, historyVirtualWindow.endIndex);
     const historyRowsLoading = filteredRows.length === 0 && (
@@ -1016,7 +1216,7 @@ ${rows}
             onContextMenu={(event) => handleHistoryContextMenu(event)}
         >
             <div className="rtx-history-toolbar rtx-trade-view-bar" role="tablist" aria-label={tr('History time filters')} data-dock-inner-header="true">
-                <div className="rtx-history-toolbar__periods flex h-full min-w-0 flex-1 items-center overflow-x-auto whitespace-nowrap">
+                <div className="rtx-history-toolbar__periods flex h-full min-w-0 flex-1 items-center overflow-x-auto overflow-y-hidden whitespace-nowrap">
                         {HISTORY_PERIOD_PRESETS.map(([period, label]) => (
                             <button
                                 key={period}
@@ -1030,8 +1230,8 @@ ${rows}
                             </button>
                         ))}
                 </div>
-                <div className="rtx-history-toolbar__meta flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap" style={{ marginLeft: 'auto' }}>
-                    <span className="rtx-history-toolbar__summary hidden h-[22px] shrink-0 items-center text-[11.5px] leading-[20px] font-normal text-zinc-400 lg:inline-flex">{activeToolbarSummary}</span>
+                <div className="rtx-history-toolbar__meta ml-auto flex h-full min-w-0 flex-initial shrink items-center gap-1.5 overflow-hidden whitespace-nowrap">
+                    <span className="rtx-history-toolbar__summary hidden h-[22px] min-w-0 shrink items-center truncate text-[11.5px] leading-[20px] font-normal text-zinc-400 xl:inline-flex" title={activeToolbarSummary}>{activeToolbarSummary}</span>
                     <span className="rtx-history-toolbar__count inline-flex h-[22px] shrink-0 items-center whitespace-nowrap text-[11.5px] leading-[20px] font-normal text-zinc-400">{activeToolbarCount} {tr(" records")}</span>
                     <button
                         type="button"
@@ -1105,7 +1305,7 @@ ${rows}
                             </tr>
                         )}
                         {historyVirtualWindow.topSpacerHeight > 0 && (
-                            <tr aria-hidden="true" className="rtx-history-spacer-row" style={{ height: historyVirtualWindow.topSpacerHeight }}>
+                            <tr aria-hidden="true" data-rtx-spacer="true" className="rtx-history-spacer-row" style={{ height: historyVirtualWindow.topSpacerHeight }}>
                                 <td colSpan={Math.max(1, visibleColumnCount)} style={{ height: historyVirtualWindow.topSpacerHeight, padding: 0, border: 0, lineHeight: 0 }} />
                             </tr>
                         )}
@@ -1122,7 +1322,7 @@ ${rows}
                                 const amountWithCurrency = op.currency ? `${amountLabel} ${op.currency}` : amountLabel;
                                 const typeLabel = isDeposit ? 'Deposit' : 'Withdrawal';
                                 return (
-                                    <Fragment key={`${row.key}-${index}`}>
+                                    <Fragment key={row.key}>
                                         <tr
                                             aria-selected={isSelected}
                                             data-history-row-kind={op.type}
@@ -1130,10 +1330,7 @@ ${rows}
                                             className={`rtx-trade-row rtx-history-row rtx-history-row--${op.type} h-[30px] transition-colors cursor-default ${isSelected ? 'rtx-trade-row--selected' : ''}`}
                                             title={note !== '-' ? note : undefined}
                                             onClick={() => setSelectedTradeKey(row.key)}
-                                            onContextMenu={(event) => {
-                                                setSelectedTradeKey(row.key);
-                                                handleHistoryContextMenu(event);
-                                            }}
+                                            onContextMenu={(event) => handleHistoryContextMenu(event, undefined, row.key)}
                                         >
                                             <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Time: {{value0}}", { value0: timeLabel })}>{timeLabel}</td>
                                             <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 whitespace-nowrap`} title={note !== '-' ? note : undefined}>—</td>
@@ -1172,7 +1369,10 @@ ${rows}
                             const order = row.trade;
                             const sideLabel = resolveHistoryRowTypeLabel(order);
                             const tradeKey = row.key;
+                            const openTimeLabel = formatTs(order.openTime);
+                            const closeTimeLabel = formatTs(order.closeTime);
                             const volumeLabel = formatHistoryVolume(order);
+                            const openPriceLabel = formatPriceCell(order.openPrice, order.symbol, order.digits);
                             const marketValue = getHistoryMarketValue(order);
                             const marketValueLabel = marketValue === null ? '\u2014' : formatGroupedNumber(marketValue, 2, 2);
                             const changePercent = getHistoryChangePercent(order);
@@ -1186,6 +1386,9 @@ ${rows}
                                 : formatPriceCell(order.closePrice, order.symbol, order.digits);
                             const slCellLabel = formatLevelCell(order.sl, order.symbol, order.digits);
                             const tpCellLabel = formatLevelCell(order.tp, order.symbol, order.digits);
+                            const commissionLabel = isColumnVisible('commission') ? formatMoney(order.commission) : '';
+                            const swapLabel = isColumnVisible('swap') ? formatMoney(order.swap) : '';
+                            const feeLabel = isColumnVisible('fee') ? formatMoney(order.fee) : '';
                             const commentLower = String(order.comment ?? '').toLowerCase();
                             const hasClosePrice = Number(order.closePrice) > 0;
                             const isTpHit = (order.tp ?? 0) > 0 && hasClosePrice && (
@@ -1197,29 +1400,29 @@ ${rows}
                                 || slCellLabel === closePriceCellLabel
                             );
                             return (
-                                <Fragment key={`${tradeKey}-${index}`}>
+                                <Fragment key={tradeKey}>
                                     <tr
                                         aria-selected={isSelected}
                                         data-row-parity={index % 2 === 0 ? 'odd' : 'even'}
                                         className={`rtx-trade-row rtx-history-row h-[30px] transition-colors cursor-default ${isSelected ? 'rtx-trade-row--selected' : ''}`}
                                         onClick={() => setSelectedTradeKey(tradeKey)}
-                                        onContextMenu={(event) => handleHistoryContextMenu(event, order)}
+                                        onContextMenu={(event) => handleHistoryContextMenu(event, order, tradeKey)}
                                     >
-                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Open time: {{value0}}", { value0: formatTs(order.openTime) })}>{formatTs(order.openTime)}</td>
+                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Open time: {{value0}}", { value0: openTimeLabel })}>{openTimeLabel}</td>
                                         <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal text-zinc-100 whitespace-nowrap`} title={tr("Symbol: {{value0}}", { value0: order.symbol || '-' })}>{order.symbol || '-'}</td>
                                         {isColumnVisible('ticket') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Ticket: {{value0}}", { value0: ticket })}>{ticket}</td>}
                                         <td className={`text-zinc-100 px-1.5 py-[2px] ${cellDividerClass} text-center font-normal text-[13px]`} title={tr("Type: {{value0}}", { value0: tr(sideLabel) })}>
                                             <div className="flex items-center justify-center"><span>{tr(sideLabel)}</span></div>
                                         </td>
                                         <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal text-zinc-100 tabular-nums`} title={tr(volumeMode === 'lots' ? "Volume: {{value0}}" : "Amount: {{value0}}", { value0: volumeLabel })}>{volumeLabel}</td>
-                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums`} title={tr("Open price: {{value0}}", { value0: formatPriceCell(order.openPrice, order.symbol, order.digits) })}>{formatPriceCell(order.openPrice, order.symbol, order.digits)}</td>
+                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums`} title={tr("Open price: {{value0}}", { value0: openPriceLabel })}>{openPriceLabel}</td>
                                         <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums${isSlHit ? ' rtx-history-cell--sl-hit' : ''}`} title={tr("Stop Loss: {{value0}}", { value0: slCellLabel })}>
                                             <span className={(order.sl ?? 0) > 0 && !isSlHit ? "text-[#ff7676] bg-red-950/20 px-1 rounded-sm font-normal" : "text-zinc-100 font-normal"}>{slCellLabel}</span>
                                         </td>
                                         <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums${isTpHit ? ' rtx-history-cell--tp-hit' : ''}`} title={tr("Take Profit: {{value0}}", { value0: tpCellLabel })}>
                                             <span className={(order.tp ?? 0) > 0 && !isTpHit ? "rtx-history-tp-value text-profit px-1 rounded-sm font-normal" : "text-zinc-100 font-normal"}>{tpCellLabel}</span>
                                         </td>
-                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Close time: {{value0}}", { value0: formatTs(order.closeTime) })}>{formatTs(order.closeTime)}</td>
+                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Close time: {{value0}}", { value0: closeTimeLabel })}>{closeTimeLabel}</td>
                                         <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums`} title={tr("Close price: {{value0}}", { value0: closePriceCellLabel })}>{closePriceCellLabel}</td>
                                         {isColumnVisible('status') && (
                                             <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center whitespace-nowrap`} data-testid={`history-row-status-${order.id}`} title={rowStatus === 'FILLED' ? undefined : tr("Status: {{value0}}", { value0: tr(rowStatus) })}>
@@ -1231,9 +1434,9 @@ ${rows}
                                             </td>
                                         )}
                                         {isColumnVisible('marketValue') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums`} title={tr("Market Value: {{value0}}", { value0: marketValueLabel })}>{marketValueLabel}</td>}
-                                        {isColumnVisible('commission') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums ${moneyColor(order.commission)}`} title={tr("Commission: {{value0}}", { value0: formatMoney(order.commission) })}>{formatMoney(order.commission)}</td>}
-                                        {isColumnVisible('swap') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums ${moneyColor(order.swap)}`} title={tr("Swap: {{value0}}", { value0: formatMoney(order.swap) })}>{formatMoney(order.swap)}</td>}
-                                        {isColumnVisible('fee') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums ${moneyColor(order.fee)}`} title={tr("Fee: {{value0}}", { value0: formatMoney(order.fee) })}>{formatMoney(order.fee)}</td>}
+                                        {isColumnVisible('commission') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums ${moneyColor(order.commission)}`} title={tr("Commission: {{value0}}", { value0: commissionLabel })}>{commissionLabel}</td>}
+                                        {isColumnVisible('swap') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums ${moneyColor(order.swap)}`} title={tr("Swap: {{value0}}", { value0: swapLabel })}>{swapLabel}</td>}
+                                        {isColumnVisible('fee') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums ${moneyColor(order.fee)}`} title={tr("Fee: {{value0}}", { value0: feeLabel })}>{feeLabel}</td>}
                                         <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal tabular-nums ${moneyColor(displayProfit)}`} title={tr("Profit: {{value0}}", { value0: profitLabel })}>{profitLabel}</td>
                                         {isColumnVisible('changePercent') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums ${moneyColor(changePercent)}`} title={tr("Change %: {{value0}}", { value0: changePercentLabel })}>{changePercentLabel}</td>}
                                         {isColumnVisible('magicNumber') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums`} title={tr("Magic Number: {{value0}}", { value0: order.magicNumber ?? '-' })}>{order.magicNumber ?? '-'}</td>}
@@ -1243,7 +1446,7 @@ ${rows}
                             );
                         })}
                         {historyVirtualWindow.bottomSpacerHeight > 0 && (
-                            <tr aria-hidden="true" className="rtx-history-spacer-row" style={{ height: historyVirtualWindow.bottomSpacerHeight }}>
+                            <tr aria-hidden="true" data-rtx-spacer="true" className="rtx-history-spacer-row" style={{ height: historyVirtualWindow.bottomSpacerHeight }}>
                                 <td colSpan={Math.max(1, visibleColumnCount)} style={{ height: historyVirtualWindow.bottomSpacerHeight, padding: 0, border: 0, lineHeight: 0 }} />
                             </tr>
                         )}

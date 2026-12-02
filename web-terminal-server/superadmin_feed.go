@@ -235,6 +235,9 @@ func (c *WebTerminalServer) superAdminRedialLoop(ctx context.Context, token stri
 
 // bearerToken returns the token of an "Authorization: Bearer <token>" header, or "".
 func bearerToken(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
 	h := strings.TrimSpace(r.Header.Get("Authorization"))
 	if len(h) > 7 && strings.EqualFold(h[:7], "bearer ") {
 		return strings.TrimSpace(h[7:])
@@ -286,8 +289,25 @@ func (c *WebTerminalServer) superAdminVerdict(r *http.Request) saVerdict {
 	f.flights[key] = fl
 	f.tokMu.Unlock()
 
+	v := saUnavailable
+	defer func() {
+		f.tokMu.Lock()
+		switch v {
+		case saValid:
+			f.cachePutLocked(key, saTokenEntry{ok: true, expires: time.Now().Add(saTokenOKTTL)})
+		case saInvalid:
+			f.cachePutLocked(key, saTokenEntry{ok: false, expires: time.Now().Add(saTokenBadTTL)})
+		}
+		delete(f.flights, key)
+		f.tokMu.Unlock()
+		fl.v = v
+		close(fl.done)
+		<-f.sem
+	}()
+
 	// The check does not depend on the leader's request: followers share its result.
 	ctx, cancel := context.WithTimeout(context.Background(), saTokenVerifyWait)
+	defer cancel()
 	var status int
 	var err error
 	if f.statusFn != nil {
@@ -295,21 +315,7 @@ func (c *WebTerminalServer) superAdminVerdict(r *http.Request) saVerdict {
 	} else {
 		status, err = c.superAdminAuthStatus(ctx, tok)
 	}
-	cancel()
-	v := classifyAuthStatus(status, err)
-
-	f.tokMu.Lock()
-	switch v {
-	case saValid:
-		f.cachePutLocked(key, saTokenEntry{ok: true, expires: time.Now().Add(saTokenOKTTL)})
-	case saInvalid:
-		f.cachePutLocked(key, saTokenEntry{ok: false, expires: time.Now().Add(saTokenBadTTL)})
-	}
-	delete(f.flights, key)
-	f.tokMu.Unlock()
-	fl.v = v
-	close(fl.done)
-	<-f.sem
+	v = classifyAuthStatus(status, err)
 	return v
 }
 

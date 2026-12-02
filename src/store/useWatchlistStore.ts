@@ -5,6 +5,7 @@
 
 import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
+import { storeDevtoolsOptions } from './storeDevtools';
 import { filterSymbolsExactlyInUniverse } from '../utils/accountSymbolUniverse';
 
 export interface Watchlist {
@@ -288,6 +289,6 @@ export const useWatchlistStore = create<WatchlistState>()(
         }
       }
     ),
-    { name: 'watchlist-store' }
+    storeDevtoolsOptions('watchlist-store')
   )
 );

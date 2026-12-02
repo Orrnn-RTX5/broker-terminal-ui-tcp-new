@@ -183,7 +183,7 @@ describe('TradeTab & PendingOrdersPanel — exact symbol digits formatting', () 
       />,
     );
 
-    expect(screen.getByText('75755.50')).toBeInTheDocument();
+    expect(screen.getAllByText('75755.50').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('75500.10')).toBeInTheDocument();
     expect(screen.getByText('76000.80')).toBeInTheDocument();
   });

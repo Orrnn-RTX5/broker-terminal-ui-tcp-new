@@ -1,3 +1,5 @@
+import type { IndicatorUpdatePatch } from '../services/indicatorManager';
+
 /**
  * Command Bus Type Definitions
  * Centralized type-safe command dispatcher for terminal toolbar
@@ -87,6 +89,28 @@ export type Command =
       params: Record<string, unknown>;
       targetContextId?: string;
       symbol?: string;
+    };
+  }
+  | {
+    type: 'UPDATE_INDICATOR';
+    payload: {
+      id: string;
+      patch: IndicatorUpdatePatch;
+      targetContextId?: string;
+    };
+  }
+  | {
+    type: 'REMOVE_INDICATOR';
+    payload: {
+      id: string;
+      targetContextId?: string;
+    };
+  }
+  | {
+    type: 'TOGGLE_INDICATOR';
+    payload: {
+      id: string;
+      targetContextId?: string;
     };
   }
   | {
@@ -194,6 +218,15 @@ export type Command =
     type: 'OPEN_INDICATOR_LIST';
     payload: {
       category?: string;
+      indicatorId?: string;
+      targetContextId?: string;
+      symbol?: string;
+    };
+  }
+  | {
+    type: 'OPEN_INDICATOR_PROPERTIES';
+    payload: {
+      indicatorId: string;
       targetContextId?: string;
       symbol?: string;
     };

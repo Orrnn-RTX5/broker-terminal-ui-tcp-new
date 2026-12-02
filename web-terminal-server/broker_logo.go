@@ -102,12 +102,14 @@ func unwrapLargestPNGFromICO(data []byte) ([]byte, bool) {
 		if h == 0 {
 			h = 256
 		}
-		imgSize := int(binary.LittleEndian.Uint32(data[off+8 : off+12]))
-		imgOffset := int(binary.LittleEndian.Uint32(data[off+12 : off+16]))
-		if imgSize < len(pngMagicBytes) || imgOffset < 6+count*16 || imgOffset+imgSize > len(data) {
+		imgSize := binary.LittleEndian.Uint32(data[off+8 : off+12])
+		imgOffset := binary.LittleEndian.Uint32(data[off+12 : off+16])
+		if imgSize < uint32(len(pngMagicBytes)) || imgOffset < uint32(6+count*16) || uint64(imgOffset)+uint64(imgSize) > uint64(len(data)) {
 			continue
 		}
-		slice := data[imgOffset : imgOffset+imgSize]
+		start := int(imgOffset)
+		end := int(uint64(imgOffset) + uint64(imgSize))
+		slice := data[start:end]
 		if !bytes.HasPrefix(slice, pngMagicBytes) {
 			continue
 		}
@@ -250,6 +252,13 @@ func (c *WebTerminalServer) resolveLinkForBrokerID(fallbackLink *brokerLink, bro
 	return fallbackLink
 }
 
+func (c *WebTerminalServer) hasSuperAdminEndpoint() bool {
+	c.mu.RLock()
+	has := c.superAdminTCP != "" || c.superAdminMux != nil
+	c.mu.RUnlock()
+	return has
+}
+
 // getOrDialSuperAdminForLogo reuses an active SuperAdmin tunnel or dials one with
 // a short per-candidate cap respecting ctx so an unreachable SuperAdmin hub never
 // starves the Broker Gateway (:4443) secondary logo source.
@@ -276,7 +285,7 @@ func (c *WebTerminalServer) fetchDynamicBrokerLogo(ctx context.Context, link *br
 
 	// 1. Primary source: Super Admin Control Plane (:9100 -> control-plane)
 	superAdminReturnedNotFound := false
-	if c.superAdminTCP != "" || c.superAdminMux != nil || targetLink != nil {
+	if c.hasSuperAdminEndpoint() || targetLink != nil {
 		saTimeout := 2200 * time.Millisecond
 		if deadline, ok := ctx.Deadline(); ok {
 			if rem := time.Until(deadline); rem > 0 && rem < saTimeout {
@@ -411,7 +420,7 @@ func (c *WebTerminalServer) getOrRefreshBrokerLogoVersion(ctx context.Context, l
 		return normalizeDirectoryLogoVersion(dirVersion, dirUpdatedAt)
 	}
 
-	if c.superAdminTCP == "" && c.superAdminMux == nil && link == nil {
+	if !c.hasSuperAdminEndpoint() && link == nil {
 		return normalizeDirectoryLogoVersion(dirVersion, dirUpdatedAt)
 	}
 
@@ -489,6 +498,10 @@ func (c *WebTerminalServer) serveDynamicBrokerLogo(w http.ResponseWriter, r *htt
 
 	if entry, ok := c.fetchDynamicBrokerLogo(r.Context(), link, brokerID, forceRefresh); ok && entry != nil && len(entry.data) > 0 {
 		w.Header().Set("Content-Type", entry.contentType)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if strings.Contains(strings.ToLower(entry.contentType), "svg") {
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+		}
 		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 		if w.Header().Get("Access-Control-Allow-Origin") == "" {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -513,5 +526,6 @@ func (c *WebTerminalServer) serveDynamicBrokerLogo(w http.ResponseWriter, r *htt
 		return
 	}
 
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	c.serveEmbeddedBrokerLogo(w, r)
 }

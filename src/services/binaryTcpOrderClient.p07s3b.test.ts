@@ -335,6 +335,9 @@ function loadOrderClientWithRawMetaEnv(
     if (specifier === './dealing/binaryDealingCodec') {
       return dealingCodec;
     }
+    if (specifier === '../features/bar-replay/liveOrderGuard') {
+      return { assertLiveOrdersAllowed: () => {} };
+    }
     throw new Error(`Unexpected require in raw-env test loader: ${specifier}`);
   };
 
@@ -415,9 +418,14 @@ describe('P07-3 R2 (M1): constants pin and zero dealing-codec import in binaryTc
   it('pins BINARY_ORDER_EXTRA_TAG_FILLING and BINARY_ORDER_FILLING_MAX equal to binaryDealingCodec constants', async () => {
     const client = await loadOrderClient();
     expect(client.BINARY_ORDER_EXTRA_TAG_FILLING).toBe(WIRE_EXTRA_TAG_FILLING);
-    expect(client.BINARY_ORDER_EXTRA_TAG_FILLING).toBe(0x07);
+    expect(client.BINARY_ORDER_EXTRA_TAG_FILLING).toBe(0x18);
     expect(client.BINARY_ORDER_FILLING_MAX).toBe(WIRE_ORDER_FILLING_MAX);
-    expect(client.BINARY_ORDER_FILLING_MAX).toBe(2);
+    expect(client.BINARY_ORDER_FILLING_MAX).toBe(4);
+    expect(client.BINARY_ORDER_EXTRA_TAG_EXPIRY_TYPE).toBe(0x19);
+    expect(client.BINARY_ORDER_FILLING_FOK).toBe(1);
+    expect(client.BINARY_ORDER_FILLING_IOC).toBe(2);
+    expect(client.BINARY_ORDER_FILLING_RETURN).toBe(3);
+    expect(client.BINARY_ORDER_FILLING_BOC).toBe(4);
   });
 
   it('binaryTcpOrderClient.ts source has no import or require from binaryDealingCodec', () => {
@@ -442,7 +450,7 @@ describe('P07-3 R2 (L4a, L4b): flag ON invalid filling errors and -0 handling', 
   });
 
   it.each([
-    ['3', 3],
+    ['5', 5],
     ['-1', -1],
     ['1.5', 1.5],
     ['NaN', Number.NaN],
@@ -475,7 +483,7 @@ describe('P07-3 R2 (L4a, L4b): flag ON invalid filling errors and -0 handling', 
     },
   );
 
-  it('sendBinaryTcpOrder rejects invalid filling (3, -1, 1.5, NaN, Infinity, "1", true) with BinaryTcpOrderError(INVALID_FILLING, 400) and sends no frame', async () => {
+  it('sendBinaryTcpOrder rejects invalid filling (5, -1, 1.5, NaN, Infinity, "1", true) with BinaryTcpOrderError(INVALID_FILLING, 400) and sends no frame', async () => {
     const client = await loadOrderClient();
     client.__resetBinaryOrderWsForTests();
 
@@ -502,7 +510,7 @@ describe('P07-3 R2 (L4a, L4b): flag ON invalid filling errors and -0 handling', 
       BINARY_ORDER_WS_URL: 'ws://127.0.0.1:18404/__rtx5_binary_order_ws',
     };
 
-    for (const badFilling of [3, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '1', true]) {
+    for (const badFilling of [5, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '1', true]) {
       let caught: unknown;
       try {
         await client.sendBinaryTcpOrder({
@@ -525,7 +533,7 @@ describe('P07-3 R2 (L4a, L4b): flag ON invalid filling errors and -0 handling', 
     client.__resetBinaryOrderWsForTests();
   });
 
-  it('accepts -0 as 0 and encodes exact 0x07 0x01 0x00 TLV matching filling=0', async () => {
+  it('accepts -0 as 0 and encodes exact 0x18 0x01 0x00 TLV matching filling=0', async () => {
     const client = await loadOrderClient();
 
     for (const base of [marketBareBase(), pendingBareBase()]) {
@@ -556,6 +564,36 @@ describe('P07-3 R2 (L4a, L4b): flag ON invalid filling errors and -0 handling', 
     expect(Array.from(directNegZero)).toEqual([WIRE_EXTRA_TAG_FILLING, 1, 0]);
     expect(Object.is(directNegZero[2], 0)).toBe(true);
   });
+
+  it('maps named fill policies (FOK/IOC/RETURN/BOC and UI/MT5 variants) to wire codes 1..4 without off-by-one', async () => {
+    const client = await loadOrderClient();
+    const cases: Array<[string, number]> = [
+      ['FOK', 1],
+      ['fok', 1],
+      ['ORDER_FILLING_FOK', 1],
+      ['Fill or Kill', 1],
+      ['IOC', 2],
+      ['ioc', 2],
+      ['ORDER_FILLING_IOC', 2],
+      ['Immediate or Cancel', 2],
+      ['RETURN', 3],
+      ['Return', 3],
+      ['ORDER_FILLING_RETURN', 3],
+      ['BOC', 4],
+      ['boc', 4],
+      ['ORDER_FILLING_BOC', 4],
+      ['Book or Cancel', 4],
+    ];
+    for (const [input, expected] of cases) {
+      for (const base of [marketBareBase(), pendingBareBase()]) {
+        const frames = encodeAllFrames(client, { ...base, filling: input });
+        for (const kind of ['http', 'wsA', 'wsB'] as const) {
+          const parsed = extractExtrasSlice(frames[kind], kind);
+          expect(Array.from(parsed.extrasBlock!)).toEqual([3, 0, 0x18, 1, expected]);
+        }
+      }
+    }
+  });
 });
 
 describe('P07-3 R2 (L4c, L4d): flag OFF ignores invalid values and matches BASELINE goldens for all non-deal actions', () => {
@@ -579,7 +617,7 @@ describe('P07-3 R2 (L4c, L4d): flag OFF ignores invalid values and matches BASEL
         { key: 'modifyPositionBare', base: modifyPositionBareBase() },
       ];
 
-      for (const badFilling of [3, Number.NaN, 'x']) {
+      for (const badFilling of [5, Number.NaN, 'x']) {
         for (const tc of cases) {
           // badFilling is a deliberately malformed value (NaN or a string) under test.
           const frames = encodeAllFrames(client, { ...tc.base, filling: badFilling as number });
@@ -622,7 +660,7 @@ describe('P07-3 R2 (L4c, L4d): flag OFF ignores invalid values and matches BASEL
       const client = await loadOrderClient();
 
       for (const tc of cases) {
-        for (const filling of [undefined, 0, 1, 2] as const) {
+        for (const filling of [undefined, 0, 1, 2, 3, 4] as const) {
           const frames = encodeAllFrames(client, { ...tc.base, filling });
           expect(toHex(frames.http)).toBe(BASELINE_GOLDEN_FRAMES[tc.key].http);
           expect(toHex(frames.wsA)).toBe(BASELINE_GOLDEN_FRAMES[tc.key].wsA);
@@ -644,7 +682,7 @@ describe('P07-3 R2 (L4c, L4d): flag OFF ignores invalid values and matches BASEL
   });
 });
 
-describe('P07-3 R2 (L1): flag ON attaches 0x07 ONLY to PLACE_MARKET and PLACE_PENDING, never non-deal actions', () => {
+describe('P07-3 R2 (L1): flag ON attaches 0x18 ONLY to PLACE_MARKET and PLACE_PENDING, never non-deal actions', () => {
   beforeEach(() => {
     vi.stubEnv(FILL_FLAG_ENV, 'true');
   });
@@ -653,7 +691,7 @@ describe('P07-3 R2 (L1): flag ON attaches 0x07 ONLY to PLACE_MARKET and PLACE_PE
     vi.unstubAllEnvs();
   });
 
-  it('non-deal actions (modify position, modify pending, cancel, close, close bulk, close-by) carry NO 0x07 even with flag ON and filling set', async () => {
+  it('non-deal actions (modify position, modify pending, cancel, close, close bulk, close-by) carry NO 0x18 even with flag ON and filling set', async () => {
     const client = await loadOrderClient();
 
     const nonDealCases: Array<{
@@ -673,7 +711,7 @@ describe('P07-3 R2 (L1): flag ON attaches 0x07 ONLY to PLACE_MARKET and PLACE_PE
     ];
 
     for (const tc of nonDealCases) {
-      for (const filling of [0, 1, 2] as const) {
+      for (const filling of [0, 1, 2, 3, 4] as const) {
         const frames = encodeAllFrames(client, { ...tc.base, filling });
         expect(toHex(frames.http)).toBe(BASELINE_GOLDEN_FRAMES[tc.key].http);
         expect(toHex(frames.wsA)).toBe(BASELINE_GOLDEN_FRAMES[tc.key].wsA);
@@ -753,7 +791,7 @@ describe('P07-3 R2 (L2, L4e): shared-buffer safety on encodeBinaryOrderExtrasTlv
       Array.from(client.encodeBinaryOrderExtrasTlv(undefined, undefined, FIXED_UUID, ACTION_PLACE_MARKET, undefined, undefined, 2)),
     ).toEqual([WIRE_EXTRA_TAG_FILLING, 1, 2]);
 
-    for (const filling of [0, 1, 2] as const) {
+    for (const filling of [0, 1, 2, 3, 4] as const) {
       const frames = encodeAllFrames(client, { ...marketBareBase(), filling });
       for (const kind of ['http', 'wsA', 'wsB'] as const) {
         const parsed = extractExtrasSlice(frames[kind], kind);
@@ -853,7 +891,7 @@ describe('P07-3 R2 (L4f): flag ON with dealing client-caps TLV 0x16 present', ()
     hooks.setDealingServerAdvertised(true);
   }
 
-  it('appends both 0x07 and 0x16 over pre-bound WS and skips the 140-byte dealing fast path when filling is set', async () => {
+  it('appends both 0x18 and 0x16 over pre-bound WS and skips the 140-byte dealing fast path when filling is set', async () => {
     const { client, hooks, dealingClient } = await loadOrderClientWithDealing();
     const unreg = dealingClient.installDealingOrderClientHooks();
     const sentFrames: Uint8Array[] = [];
@@ -874,7 +912,7 @@ describe('P07-3 R2 (L4f): flag ON with dealing client-caps TLV 0x16 present', ()
 
       const fastPathSpy = vi.spyOn(hooks.dealingOrderHooks, 'tryPrepareFastWsModeAWithCaps');
 
-      for (const filling of [0, 1, 2] as const) {
+      for (const filling of [0, 1, 2, 3, 4] as const) {
         sentFrames.length = 0;
         fastPathSpy.mockClear();
 
@@ -918,7 +956,7 @@ describe('P07-3 R2 (L4f): flag ON with dealing client-caps TLV 0x16 present', ()
     }
   });
 
-  it('appends both 0x07 and 0x16 over HTTP fallback when WS is closed and dealing gate is open', async () => {
+  it('appends both 0x18 and 0x16 over HTTP fallback when WS is closed and dealing gate is open', async () => {
     const { client, hooks, dealingClient } = await loadOrderClientWithDealing();
     const unreg = dealingClient.installDealingOrderClientHooks();
     globalThis.WebSocket = class ClosedWs {

@@ -5,6 +5,7 @@
 
 import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
+import { storeDevtoolsOptions } from './storeDevtools';
 
 export type NotificationType = 'trading' | 'account' | 'security' | 'system';
 export type NotificationSeverity = 'critical' | 'error' | 'warning' | 'info';
@@ -157,6 +158,7 @@ export const useNotificationStore = create<NotificationState>()(
           };
         },
       }
-    )
+    ),
+    storeDevtoolsOptions('notification-store')
   )
 );

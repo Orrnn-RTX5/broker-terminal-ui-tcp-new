@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"sync"
 	"testing"
 	"time"
 
@@ -99,14 +100,13 @@ func TestFailedPingClosesAccountTunnelAndItRedials(t *testing.T) {
 	tn := e.tun("terminal", 4242, "tok")
 	old := tn.cur.Load()
 
-	prev := keepAlivePing
-	t.Cleanup(func() { keepAlivePing = prev })
-	keepAlivePing = func(*rtx5tcp.MuxSession, time.Duration) (float64, error) { return 0, errPingLost }
+	prev := swapKeepAlivePing(func(*rtx5tcp.MuxSession, time.Duration) (float64, error) { return 0, errPingLost })
+	t.Cleanup(func() { swapKeepAlivePing(prev) })
 	e.link.keepAccountTunnelsWarm()
 	waitFor(t, "tunnel closed by failed ping", func() bool { return !liveSession(old) })
 	waitFor(t, "tunnel marked down", func() bool { return tn.cur.Load() == nil })
 
-	keepAlivePing = prev
+	swapKeepAlivePing(prev)
 	conns := e.fb.connCount()
 	waitFor(t, "redial", func() bool {
 		e.link.keepAccountTunnelsWarm()
@@ -130,9 +130,8 @@ func TestPingOrCloseKeepsHealthySessionAndIgnoresQuietMarket(t *testing.T) {
 	if !liveSession(sess) {
 		t.Fatal("healthy session must stay open")
 	}
-	prev := keepAlivePing
-	t.Cleanup(func() { keepAlivePing = prev })
-	keepAlivePing = func(*rtx5tcp.MuxSession, time.Duration) (float64, error) { return 0, errPingLost }
+	prev := swapKeepAlivePing(func(*rtx5tcp.MuxSession, time.Duration) (float64, error) { return 0, errPingLost })
+	t.Cleanup(func() { swapKeepAlivePing(prev) })
 	if _, err := pingOrClose(sess, time.Second); err == nil {
 		t.Fatal("want error")
 	}
@@ -195,11 +194,19 @@ func TestRenewSubNeverWritesChangedPayload(t *testing.T) {
 	orig := tn.sub
 	tn.sub = append(append([]byte(nil), orig...), 0x7F) // setAccountSub stored a new payload; sendLatest not run yet
 	tn.mu.Unlock()
-	sent := tn.sentPayload
+	tn.sendMu.Lock()
+	sent := append([]byte(nil), tn.sentPayload...)
+	tn.sendMu.Unlock()
+	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
-		go tn.renewSub()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tn.renewSub()
+		}()
 	}
 	tn.renewSub()
+	wg.Wait()
 	time.Sleep(150 * time.Millisecond)
 	if c.subs.Load() != base {
 		t.Fatalf("renewSub wrote a changed 0x3B: subs %d -> %d", base, c.subs.Load())
@@ -226,23 +233,22 @@ func TestPingStrikesClosesOnlyAfterConsecutiveFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prev := keepAlivePing
-	t.Cleanup(func() { keepAlivePing = prev })
 	fail := func(*rtx5tcp.MuxSession, time.Duration) (float64, error) { return 0, errPingLost }
+	prev := swapKeepAlivePing(fail)
+	t.Cleanup(func() { swapKeepAlivePing(prev) })
 	var p pingStrikes
 
-	keepAlivePing = fail
 	if _, err := p.ping(sess, time.Second, sessionPingFailLimit); err == nil {
 		t.Fatal("want error")
 	}
 	if !liveSession(sess) {
 		t.Fatal("one failed ping must not close the session")
 	}
-	keepAlivePing = prev
+	swapKeepAlivePing(prev)
 	if _, err := p.ping(sess, time.Second, sessionPingFailLimit); err != nil {
 		t.Fatal(err)
 	}
-	keepAlivePing = fail
+	swapKeepAlivePing(fail)
 	_, _ = p.ping(sess, time.Second, sessionPingFailLimit)
 	if !liveSession(sess) {
 		t.Fatal("a success in between must reset the failure count")

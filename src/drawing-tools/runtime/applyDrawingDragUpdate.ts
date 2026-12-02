@@ -132,8 +132,7 @@ export function applyDrawingDragUpdate(options: DrawingDragUpdateOptions): void 
       ));
     }
   } else if (
-    drawing.type === 'shapes'
-    && drawing.subtype === 'rectangle'
+    ((drawing.type === 'shapes' && drawing.subtype === 'rectangle') || drawing.type === 'rectangle')
     && nodeIndex !== null
     && nodeIndex <= -100
   ) {

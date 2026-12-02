@@ -64,6 +64,8 @@ const toggleFloatToolboxDockPanel = (): void => {
 const CalendarTab = lazy(() => import('./layout/CalendarTab').then(module => ({ default: module.CalendarTab })));
 const CompanyTab = lazy(() => import('./layout/CompanyTab').then(module => ({ default: module.CompanyTab })));
 const NewsTab = lazy(() => import('./layout/NewsTab').then(module => ({ default: module.NewsTab })));
+const AlertsTab = lazy(() => import('../features/bottom-dock/alerts/AlertsTab').then(module => ({ default: module.AlertsTab })));
+const MailboxTab = lazy(() => import('../features/bottom-dock/mailbox/MailboxTab').then(module => ({ default: module.MailboxTab })));
 const journalTabFeature = createPreloadableFeature(() => import('./layout/JournalTab').then(module => ({ default: module.JournalTab })));
 const JournalTab = journalTabFeature.Component;
 const historyFeature = createPreloadableFeature(() => import('../features/bottom-dock/history/HistoryTab').then(module => ({ default: module.HistoryTab })));
@@ -74,7 +76,11 @@ const MemoHistoryTab = memo(historyFeature.Component);
 const MemoCalendarTab = memo(CalendarTab);
 const MemoCompanyTab = memo(CompanyTab);
 const MemoNewsTab = memo(NewsTab);
+const MemoAlertsTab = memo(AlertsTab);
+const MemoMailboxTab = memo(MailboxTab);
 const MemoJournalTab = memo(JournalTab);
+
+const isMailboxTabEnabled = (): boolean => !isUnavailableDockSection('Mailbox');
 
 const HIDDEN_TAB_ROWS: never[] = [];
 
@@ -97,13 +103,13 @@ type TabType = 'Toolbox' | 'Trade' | 'Exposure' | 'History' | 'News' | 'Mailbox'
 const TABS: { id: TabType; locked?: boolean }[] = [
   { id: 'Trade' },
   { id: 'History' },
-  { id: 'Exposure', locked: true },
+  { id: 'Exposure' },
   { id: 'Toolbox' },
   { id: 'News' },
   { id: 'Mailbox', locked: true },
   { id: 'Calendar', locked: true },
   { id: 'Company' },
-  { id: 'Alerts', locked: true },
+  { id: 'Alerts' },
   { id: 'Journal' },
 ];
 
@@ -174,7 +180,7 @@ export function BottomDock({
     const [isResizing, setIsResizing] = useState(false);
 
     const handleTradeClosePosition = useCallback((id: number, volume?: number) => {
-        onClosePosition(id, volume);
+        return onClosePosition(id, volume);
     }, [onClosePosition]);
 
     const handleTradeCloseBulk = useCallback((type: 'ALL' | 'WINNERS' | 'LOSERS', symbol?: string) => {
@@ -436,6 +442,14 @@ export function BottomDock({
                     <RetainedLazyFeature active={activeTab === 'Company'}><MemoCompanyTab active={activeTab === 'Company'} /></RetainedLazyFeature>
                 </div>
 
+                <div
+                    className="h-full min-h-0"
+                    hidden={activeTab !== 'Alerts'}
+                    aria-hidden={activeTab !== 'Alerts'}
+                >
+                    <RetainedLazyFeature active={activeTab === 'Alerts'}><MemoAlertsTab active={activeTab === 'Alerts'} /></RetainedLazyFeature>
+                </div>
+
                 {isReplayTradingEnabled() && (
                     <div
                         className="h-full min-h-0"
@@ -446,19 +460,26 @@ export function BottomDock({
                     </div>
                 )}
 
-                {/* Placeholder Tabs */}
-                {['Mailbox', 'Alerts'].includes(activeTab) && (
-                    <PlaceholderTab title={activeTab} />
+                {isMailboxTabEnabled() && (
+                    <div
+                        className="h-full min-h-0"
+                        hidden={activeTab !== 'Mailbox'}
+                        aria-hidden={activeTab !== 'Mailbox'}
+                    >
+                        <RetainedLazyFeature active={activeTab === 'Mailbox'}>
+                            <MemoMailboxTab active={activeTab === 'Mailbox'} />
+                        </RetainedLazyFeature>
+                    </div>
                 )}
             </div>
 
             {/* Bottom Tabs */}
             <div
-                className="rtx-bottom-dock__tabs relative flex h-[30px] min-h-[30px] max-h-[30px] flex-nowrap items-stretch overflow-x-hidden overflow-y-visible bg-[#080c18] border-t border-zinc-700/80 select-none p-0"
+                className="rtx-bottom-dock__tabs relative flex h-[30px] min-h-[30px] max-h-[30px] flex-nowrap items-stretch overflow-hidden bg-[#080c18] border-t border-zinc-700/80 select-none p-0"
                 data-dock-inner-header="true"
             >
-                <div className="rtx-bottom-dock__tab-content flex h-full min-w-0 items-stretch overflow-x-hidden overflow-y-visible">
-                <div className="rtx-dock-tab-scroller flex h-full min-w-0 flex-nowrap items-stretch overflow-x-auto overflow-y-visible">
+                <div className="rtx-bottom-dock__tab-content flex h-full w-full flex-1 min-w-0 items-stretch overflow-hidden">
+                <div className="rtx-dock-tab-scroller flex h-full flex-1 min-w-0 flex-nowrap items-stretch overflow-x-auto overflow-y-hidden">
                     {getVisibleBottomDockTabs().map((tab) => {
                         const unavailableReason = tab.locked && tab.id !== 'Replay' && isUnavailableDockSection(tab.id)
                             ? unavailableDockSections[tab.id]
@@ -485,7 +506,7 @@ export function BottomDock({
                                     if (unavailableReason) return;
                                     selectTab(tab.id);
                                 }}
-                                className={`rtx-dock-tab inline-flex h-full items-center justify-center gap-1 px-4 text-[12px] font-normal leading-none whitespace-nowrap rounded-none border-r border-zinc-800 border-t-0 transition-colors duration-75 relative
+                                className={`rtx-dock-tab inline-flex shrink-0 h-full items-center justify-center gap-1 px-4 text-[12px] font-normal leading-none whitespace-nowrap rounded-none border-r border-zinc-800 border-t-0 transition-colors duration-75 relative
                         ${unavailableReason ? 'rtx-dock-tab--locked cursor-not-allowed' : ''}
                         ${activeBulkCloseType === null && activeTab === tab.id
                                     ? 'active-tab'
@@ -534,48 +555,6 @@ export function BottomDock({
                         <span className="rtx-bulk-close__label">{tr("Close All")}</span>
                     </button>
                 </div>
-                </div>
-            </div>
-        </div>
-    );
-}
-
-function PlaceholderTab({ title }: { title: string }) {
-    const tr = useUiTranslation();
-    return (
-        <div
-            className="rtx-placeholder-tab flex-1 h-full flex flex-col select-none overflow-hidden"
-            style={{
-                background: 'var(--bg-secondary, #131316)',
-                color: 'var(--text-tertiary, #808088)',
-            }}
-        >
-            <div className="rtx-trade-view-bar" data-dock-inner-header="true">
-                <span className="rtx-trade-subtab-btn" aria-selected="true" style={{ cursor: 'default' }}>
-                    {tr(title)}
-                </span>
-            </div>
-            <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-4">
-                <div
-                    className="flex flex-col items-center justify-center rounded-sm px-6 py-4 text-center"
-                    style={{
-                        background: 'var(--bg-tertiary, #191a1e)',
-                        border: '1px solid var(--border-primary, #28282e)',
-                    }}
-                >
-                    <Icon name="briefcase" size="lg" className="mb-2 opacity-40" />
-                    <div
-                        className="text-[13px] leading-[19.5px] font-normal mb-0.5"
-                        style={{ color: 'var(--text-primary, #e2e2e8)' }}
-                    >
-                        {tr(title)}
-                    </div>
-                    <div
-                        className="text-[12px] leading-[18px] font-normal"
-                        style={{ color: 'var(--text-tertiary, #808088)' }}
-                    >
-                        {tr("No active items to display")}
-                    </div>
                 </div>
             </div>
         </div>

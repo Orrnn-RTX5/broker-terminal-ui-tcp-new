@@ -1,10 +1,10 @@
-import { useMemo, type RefObject } from 'react';
+import { useEffect, useMemo, useState, type RefObject } from 'react';
 import { readCurrentMarketWatchDailyChangePrice } from '../../services/marketWatchDailyChangeCache';
 import { useClosedMarketDailyChanges } from '../../hooks/useClosedMarketDailyChanges';
 import { useLastMarketWatchQuotes } from '../../hooks/useLastMarketWatchQuotes';
 import { useVisibleSymbolRows } from '../../hooks/useVisibleSymbolRows';
 import { getChartPanels } from '../../services/chartPanelNavigation';
-import { resolveTickFromLookup, selectTickCount, useAppStore } from '../../store/useAppStore';
+import { resolveTickFromLookup, useAppStore } from '../../store/useAppStore';
 import { useDockLayoutStore } from '../../store/useDockLayoutStore';
 import {
   getMarketWatchDisplayMetadata,
@@ -50,6 +50,15 @@ type TradeProtectionState = Pick<ReturnType<typeof useAppStore.getState>, 'posit
 
 /** Rows drawn in full above and below the visible Market Watch rows. */
 export const MARKET_WATCH_ROW_OVERSCAN = 10;
+const SORT_TICK_THROTTLE_MS = 300;
+const EMPTY_SORT_TICK_LOOKUP: Record<string, string> = {};
+
+const hasAnyTickSelector = (state: { ticks: Record<string, unknown> }): boolean => {
+  for (const key in state.ticks) {
+    if (key) return true;
+  }
+  return false;
+};
 
 const createProtectedTradeSymbolSelector = () => {
   let previousPositions: TradeProtectionState['positions'] | undefined;
@@ -127,7 +136,7 @@ export const useMarketWatchPanelModel = ({
   selectedSymbolGroupKey,
   sortMode,
 }: UseMarketWatchPanelModelOptions) => {
-  const liveTickCount = useAppStore(selectTickCount);
+  const hasLiveTicks = useAppStore(hasAnyTickSelector);
   const sortsDailyValues = sortMode === 'gainers' || sortMode === 'losers' || sortMode === 'change-asc' || sortMode === 'change-desc';
   const liveDisplayMetadataRevision = useMarketWatchDisplayMetadataRevision(sortsDailyValues);
   const selectProtectedTradeSymbols = useMemo(() => createProtectedTradeSymbolSelector(), []);
@@ -219,7 +228,7 @@ export const useMarketWatchPanelModel = ({
   const closedDailySortSymbols = useMemo(() => {
     void liveDisplayMetadataRevision;
     if (!usesClosedDailySort || !dailyChangeScopeKey || (!canIdentifyClosedSymbols && !isTraditionalMarketWeekend)) return [];
-    void liveTickCount;
+    void hasLiveTicks;
     return baseRows.filter((symbol) => {
       if (canIdentifyClosedSymbols && activeSymbolSet.has(symbol)) return false;
       const display = resolveMarketWatchDisplayMetadata(
@@ -234,9 +243,9 @@ export const useMarketWatchPanelModel = ({
     baseRows,
     canIdentifyClosedSymbols,
     dailyChangeScopeKey,
+    hasLiveTicks,
     isTraditionalMarketWeekend,
     liveDisplayMetadataRevision,
-    liveTickCount,
     usesClosedDailySort,
   ]);
   const closedDailySortChanges = useClosedMarketDailyChanges({
@@ -248,14 +257,36 @@ export const useMarketWatchPanelModel = ({
   });
   const usesAmountSort = sortMode === 'change-asc' || sortMode === 'change-desc';
   const usesDynamicSort = usesClosedDailySort || usesAmountSort || sortMode === 'volume';
-  const sortTickSnapshot = useAppStore((state) => usesDynamicSort ? state.ticks : EMPTY_SORT_TICKS);
+  const [sortTickRevision, setSortTickRevision] = useState(0);
+  useEffect(() => {
+    if (!usesDynamicSort) return undefined;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let lastTicks = useAppStore.getState().ticks;
+    const unsubscribe = useAppStore.subscribe((state) => {
+      if (state.ticks === lastTicks) return;
+      lastTicks = state.ticks;
+      if (timerId !== null) return;
+      timerId = setTimeout(() => {
+        timerId = null;
+        setSortTickRevision((revision) => revision + 1);
+      }, SORT_TICK_THROTTLE_MS);
+    });
+    return () => {
+      unsubscribe();
+      if (timerId !== null) clearTimeout(timerId);
+    };
+  }, [usesDynamicSort]);
   const rows = useMemo(() => {
     void liveDisplayMetadataRevision;
+    void sortTickRevision;
+    const appState = usesDynamicSort ? useAppStore.getState() : null;
+    const sortTickSnapshot = appState ? appState.ticks : EMPTY_SORT_TICKS;
+    const sortTickLookup = appState ? appState.tickLookup : EMPTY_SORT_TICK_LOOKUP;
     return sortMarketWatchSymbols(
       baseRows,
       sortMode,
       (symbol) => {
-        const tick = resolveTickFromLookup(sortTickSnapshot, useAppStore.getState().tickLookup, symbol);
+        const tick = resolveTickFromLookup(sortTickSnapshot, sortTickLookup, symbol);
         if (!usesClosedDailySort && !usesAmountSort) return tick;
         const display = resolveMarketWatchDisplayMetadata(tick, getMarketWatchDisplayMetadata(symbol));
         const liveDailyChange = readFiniteDailyChange(display.dailyChange);
@@ -272,9 +303,10 @@ export const useMarketWatchPanelModel = ({
     liveDisplayMetadataRevision,
     sortMetadata,
     sortMode,
-    sortTickSnapshot,
+    sortTickRevision,
     usesClosedDailySort,
     usesAmountSort,
+    usesDynamicSort,
   ]);
   const {
     visibleSymbols: visibleRowSymbols,
@@ -287,28 +319,6 @@ export const useMarketWatchPanelModel = ({
     [rows],
   );
   const marketWatchSymbolSet = useMemo(() => new Set(rows), [rows]);
-  // Rows drawn in full: the visible rows plus an overscan band. The grid draws every other row
-  // as a cheap placeholder (same height and ref, no store subscriptions), so per-tick store
-  // writes no longer run one selector per symbol. null = no visibility report yet (first frame,
-  // or no layout available): draw every row in full.
-  const fullRowSymbolSet = useMemo<ReadonlySet<string> | null>(() => {
-    if (visibleRowSymbols.length === 0 || rows.length === 0) return null;
-    let first = Number.POSITIVE_INFINITY;
-    let last = Number.NEGATIVE_INFINITY;
-    for (const symbol of visibleRowSymbols) {
-      const index = marketWatchSymbolOrder.get(symbol);
-      if (index === undefined) continue;
-      if (index < first) first = index;
-      if (index > last) last = index;
-    }
-    if (!Number.isFinite(first)) return null;
-    const from = Math.max(0, first - MARKET_WATCH_ROW_OVERSCAN);
-    const to = Math.min(rows.length - 1, last + MARKET_WATCH_ROW_OVERSCAN);
-    if (to - from + 1 >= rows.length) return null;
-    const drawn = new Set<string>();
-    for (let index = from; index <= to; index += 1) drawn.add(rows[index]);
-    return drawn;
-  }, [marketWatchSymbolOrder, rows, visibleRowSymbols]);
   const marketWatchRowRefCallbacks = useMemo(
     () => new Map(
       (marketWatchRowsKey ? marketWatchRowsKey.split('\u0000') : []).map((symbol) => [
@@ -376,10 +386,10 @@ export const useMarketWatchPanelModel = ({
       : [...baseSymbols, detailsSymbol];
   }, [detailsSymbol, popupPricesOpen, rows, visibleRowSymbols]);
   const missingQuoteSymbols = useMemo(() => {
-    void liveTickCount;
+    void hasLiveTicks;
     if (!dailyChangeScopeKey) return [];
     return fallbackRowSymbols.filter((symbol) => !hasMarketWatchQuote(getTickSnapshot(symbol)));
-  }, [dailyChangeScopeKey, fallbackRowSymbols, liveTickCount]);
+  }, [dailyChangeScopeKey, fallbackRowSymbols, hasLiveTicks]);
   const candleFallbackSymbols = useMemo(() => {
     if (!canIdentifyClosedSymbols && !isTraditionalMarketWeekend) return [];
     return missingQuoteSymbols.filter((symbol) => {
@@ -397,7 +407,7 @@ export const useMarketWatchPanelModel = ({
   const closedDailyChangeSymbols = useMemo(() => {
     void liveDisplayMetadataRevision;
     if (!dailyChangeScopeKey || (!canIdentifyClosedSymbols && !isTraditionalMarketWeekend)) return [];
-    void liveTickCount;
+    void hasLiveTicks;
     return fallbackRowSymbols.filter((symbol) => {
       if (canIdentifyClosedSymbols && activeSymbolSet.has(symbol)) return false;
       const display = resolveMarketWatchDisplayMetadata(
@@ -413,9 +423,9 @@ export const useMarketWatchPanelModel = ({
     canIdentifyClosedSymbols,
     dailyChangeScopeKey,
     fallbackRowSymbols,
+    hasLiveTicks,
     isTraditionalMarketWeekend,
     liveDisplayMetadataRevision,
-    liveTickCount,
     symbolGroupKeyByName,
   ]);
   const visibleClosedDailyChanges = useClosedMarketDailyChanges({
@@ -454,10 +464,9 @@ export const useMarketWatchPanelModel = ({
     hiddenSymbolSet,
     isTraditionalMarketWeekend,
     lastPrices,
+    hasLiveTicks,
     liveDisplayMetadataRevision,
     liveQuoteSymbolSet,
-    liveTickCount,
-    fullRowSymbolSet,
     marketWatchRowRefCallbacks,
     marketWatchSymbolSet,
     persistedSymbols,

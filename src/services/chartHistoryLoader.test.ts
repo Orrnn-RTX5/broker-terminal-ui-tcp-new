@@ -257,13 +257,30 @@ describe('chart history loader', () => {
     expect(result.usedDerivedFallback).toBe(false);
   });
 
-  it.each(['H4', 'D1', 'W1', 'MN'])('requests native %s older history without paging through M1 first', async timeframe => {
+  it.each(['H2', 'H3', 'H4', 'H6', 'H8', 'H12', 'D1', 'W1', 'MN'])('requests native %s older history without paging through M1 first', async timeframe => {
     const fetchCandles = vi.fn(async () => [candle(3600)]);
     const result = await fetchOlderHistoryPage({ symbol: 'XAUUSD.raw', timeframe, olderThanRaw: 7200, fetchCandles });
     expect(fetchCandles).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       symbol: 'XAUUSD.raw', timeframe, to: 7199,
     }));
     expect(result).toMatchObject({ source: 'backend', attempts: 1, usedDerivedFallback: false });
+  });
+
+  it('falls back to H1 aggregation for H2/H3/H6/H8/H12 older history when native returns empty', async () => {
+    const start = 0;
+    const h1Bars = [candle(start), candle(start + 3600), candle(start + 7200)];
+    const fetchCandles = vi.fn(async (options: FetchCandlesOptions) => (
+      options.timeframe === 'H1' ? h1Bars : []
+    ));
+    const result = await fetchOlderHistoryPage({
+      symbol: 'EURUSD',
+      timeframe: 'H3',
+      olderThanRaw: 10800,
+      fetchCandles,
+    });
+    expect(result.usedDerivedFallback).toBe(true);
+    expect(result.source).toBe('derived-m1');
+    expect(result.candles.map(item => item.time)).toEqual([0]);
   });
 
   it('finds bounded recent M1 gaps and prioritizes the newest visible holes', () => {

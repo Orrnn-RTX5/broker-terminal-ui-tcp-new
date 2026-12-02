@@ -106,6 +106,9 @@ function aggregateSortedOHLCV(ticks: Tick[], timeframeMs: number): OHLCV[] {
 }
 
 function calculateSMA(prices: number[], period: number): number[] {
+  if (!Number.isFinite(period) || period <= 0) {
+    return Array(prices.length).fill(NaN);
+  }
   const result: number[] = [];
 
   for (let i = 0; i < prices.length; i++) {
@@ -123,6 +126,9 @@ function calculateSMA(prices: number[], period: number): number[] {
 }
 
 function calculateEMA(prices: number[], period: number, prevEMA?: number): number[] {
+  if (!Number.isFinite(period) || period <= 0) {
+    return Array(prices.length).fill(NaN);
+  }
   const result: number[] = [];
   const multiplier = 2 / (period + 1);
 
@@ -133,12 +139,13 @@ function calculateEMA(prices: number[], period: number, prevEMA?: number): numbe
     }
 
     if (i === period - 1) {
-      
       const slice = prices.slice(0, i + 1);
       const sum = slice.reduce((acc, price) => acc + price, 0);
       result.push(sum / period);
     } else {
-      const prevValue = result[i - 1] || prevEMA || prices[i];
+      const prevValue = Number.isFinite(result[i - 1])
+        ? result[i - 1]
+        : (Number.isFinite(prevEMA) ? (prevEMA as number) : prices[i]);
       const ema = (prices[i] - prevValue) * multiplier + prevValue;
       result.push(ema);
     }
@@ -163,8 +170,17 @@ function calculateVWAP(ticks: Tick[]): number {
   return totalVolume > 0 ? totalValue / totalVolume : 0;
 }
 
+function toWilderRSI(avgGain: number, avgLoss: number): number {
+  if (avgGain === 0 && avgLoss === 0) return 50;
+  if (avgLoss === 0) return 100;
+  return 100 - 100 / (1 + avgGain / avgLoss);
+}
+
 function calculateRSI(prices: number[], period = 14): number[] {
-  const result: number[] = [];
+  if (!Number.isFinite(period) || period <= 0 || prices.length <= period) {
+    return Array(prices.length).fill(NaN);
+  }
+
   const gains: number[] = [];
   const losses: number[] = [];
 
@@ -174,25 +190,24 @@ function calculateRSI(prices: number[], period = 14): number[] {
     losses.push(change < 0 ? Math.abs(change) : 0);
   }
 
-  for (let i = 0; i < gains.length; i++) {
-    if (i < period - 1) {
-      result.push(NaN);
-      continue;
-    }
+  const result: number[] = Array(period).fill(NaN);
+  let avgGain = 0;
+  let avgLoss = 0;
+  for (let i = 0; i < period; i++) {
+    avgGain += gains[i];
+    avgLoss += losses[i];
+  }
+  avgGain /= period;
+  avgLoss /= period;
+  result.push(toWilderRSI(avgGain, avgLoss));
 
-    const avgGain = gains.slice(i - period + 1, i + 1).reduce((a, b) => a + b, 0) / period;
-    const avgLoss = losses.slice(i - period + 1, i + 1).reduce((a, b) => a + b, 0) / period;
-
-    if (avgLoss === 0) {
-      result.push(100);
-    } else {
-      const rs = avgGain / avgLoss;
-      const rsi = 100 - 100 / (1 + rs);
-      result.push(rsi);
-    }
+  for (let i = period; i < gains.length; i++) {
+    avgGain = (avgGain * (period - 1) + gains[i]) / period;
+    avgLoss = (avgLoss * (period - 1) + losses[i]) / period;
+    result.push(toWilderRSI(avgGain, avgLoss));
   }
 
-  return [NaN, ...result]; 
+  return result;
 }
 
 function calculateBollingerBands(
@@ -233,12 +248,17 @@ function calculateMACD(
   const slowEMA = calculateEMA(prices, slowPeriod);
 
   const macd = fastEMA.map((fast, i) => fast - slowEMA[i]);
-  const signal = calculateEMA(macd.filter((v) => !isNaN(v)), signalPeriod);
+  const firstValidIdx = macd.findIndex((v) => Number.isFinite(v));
+  if (firstValidIdx === -1) {
+    const empty = Array(macd.length).fill(NaN);
+    return { macd, signal: empty, histogram: [...empty] };
+  }
 
- 
-  const signalPadded = [...Array(macd.length - signal.length).fill(NaN), ...signal];
-
-  const histogram = macd.map((m, i) => m - signalPadded[i]);
+  const signalSlice = calculateSMA(macd.slice(firstValidIdx), signalPeriod);
+  const signalPadded = [...Array(firstValidIdx).fill(NaN), ...signalSlice];
+  const histogram = macd.map((m, i) => (
+    Number.isFinite(m) && Number.isFinite(signalPadded[i]) ? m - signalPadded[i] : NaN
+  ));
 
   return { macd, signal: signalPadded, histogram };
 }

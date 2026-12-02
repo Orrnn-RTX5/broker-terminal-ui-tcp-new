@@ -122,7 +122,7 @@ class QuoteSocketManager {
       if (isDesktopBackendTarget()) {
         if (reason === 'broker_url_change') {
           binaryTcpMarketStream.forceReconnect();
-        } else if (reason === 'login' || reason === 'account_change' || reason === 'logout') {
+        } else if (reason === 'login' || reason === 'account_change') {
           // Re-seed demanded symbols immediately so account group spread markup updates in 0 ms
           this.seedDemandedSymbolsFromBinaryCache([...this.activeSymbols]);
         }
@@ -163,39 +163,53 @@ class QuoteSocketManager {
   }
 
   private attachBinaryTcpFastPath(): void {
-    if (this.unsubBinaryTick) return;
+    if (this.disposed) return;
+    if (this.unsubBinaryTick && this.unsubBinaryState) return;
     this.activeTransport = 'feed';
     this.fallbackActive = false;
 
-    this.unsubBinaryState = binaryTcpMarketStream.onStateChange((connected) => {
-      this.binaryConnected = connected;
-      try {
-        useWebSocketStore.getState().setConnectionState(
-          connected ? 'connected' : 'reconnecting',
-          'fix_socket',
-        );
-        useWebSocketStore.getState().setQuoteTransportState?.(
-          connected ? 'feed' : 'none',
-          false,
-        );
-      } catch { /* store not ready */ }
+    if (!this.unsubBinaryState) {
+      this.unsubBinaryState = binaryTcpMarketStream.onStateChange((connected) => {
+        if (this.disposed) return;
+        this.binaryConnected = connected;
+        try {
+          useWebSocketStore.getState().setConnectionState(
+            connected ? 'connected' : 'reconnecting',
+            'fix_socket',
+          );
+          useWebSocketStore.getState().setQuoteTransportState?.(
+            connected ? 'feed' : 'none',
+            false,
+          );
+        } catch { /* store not ready */ }
 
-      if (connected && this.activeSymbols.size > 0) {
-        this.seedDemandedSymbolsFromBinaryCache([...this.activeSymbols]);
-      }
-    });
+        if (!connected) {
+          this.subscribedSymbols.clear();
+          return;
+        }
 
-    this.unsubBinaryTick = binaryTcpMarketStream.onTick((bt) => {
-      if (this.disposed) return;
-      const sym = bt.symbol;
-      const hasDemand = (
-        this.activeSymbols.has(sym)
-        || this.symbolListeners.has(sym)
-        || this.globalListeners.size > 0
-      );
-      if (!hasDemand) return;
-      this.dispatchNormalizedTick(toNormalizedQuoteTick(bt));
-    });
+        this.activeSymbols.forEach((s) => this.subscribedSymbols.add(s));
+        const symbolsToSeed = new Set<string>(this.activeSymbols);
+        this.symbolListeners.forEach((_, sym) => symbolsToSeed.add(sym));
+        if (symbolsToSeed.size > 0) {
+          this.seedDemandedSymbolsFromBinaryCache([...symbolsToSeed]);
+        }
+      });
+    }
+
+    if (!this.unsubBinaryTick) {
+      this.unsubBinaryTick = binaryTcpMarketStream.onTick((bt) => {
+        if (this.disposed) return;
+        const sym = bt.symbol;
+        const hasDemand = (
+          this.activeSymbols.has(sym)
+          || this.symbolListeners.has(sym)
+          || this.globalListeners.size > 0
+        );
+        if (!hasDemand) return;
+        this.dispatchNormalizedTick(toNormalizedQuoteTick(bt));
+      });
+    }
   }
 
   private seedDemandedSymbolsFromBinaryCache(symbols: readonly string[]): void {

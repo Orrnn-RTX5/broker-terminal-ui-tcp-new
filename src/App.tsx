@@ -92,6 +92,7 @@ import { readKnownPriceDigits } from './utils/tradeLevelDrag';
 import { readRegisteredSymbolPriceSpec } from './services/dailyChangePriceModeRegistry';
 import {
   CHART_POSITION_ACTION_EVENT,
+  dispatchChartPositionModify,
   type ChartPositionActionDetail,
 } from './utils/chartTradeControls';
 import { getSharedChartTrade } from './utils/tradeShareLink';
@@ -160,7 +161,7 @@ import { OneClickDisclaimerDialog } from './components/ui/OneClickDisclaimerDial
 import { confirmBulkCloseForSession } from './features/trading/mutations/confirmBulkCloseForSession';
 import { useBulkCloseConfirmStore } from './store/useBulkCloseConfirmStore';
 import { useConfirmStore } from './store/useConfirmStore';
-import { useOneClickDisclaimerStore } from './store/useOneClickDisclaimerStore';
+import { isOneClickTradingAccepted, useOneClickDisclaimerStore } from './store/useOneClickDisclaimerStore';
 import { useChartSettingsStore } from './store/useChartSettingsStore';
 import {
   getActiveChartCommandTarget,
@@ -668,7 +669,11 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     const sharedTrade = getSharedChartTrade();
     if (!sharedTrade) return;
     sharedTradeLinkAppliedRef.current = true;
-    const validTimeframes: Timeframe[] = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN'];
+    const validTimeframes: Timeframe[] = [
+      'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M10', 'M12', 'M15', 'M20', 'M30',
+      'H1', 'H2', 'H3', 'H4', 'H6', 'H8', 'H12',
+      'D1', 'W1', 'MN',
+    ];
     if ((validTimeframes as string[]).includes(sharedTrade.timeframe)) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- applies one-time #share= deep-link timeframe once account symbols and layout restore settle
       commitSelectedTimeframe(sharedTrade.timeframe);
@@ -984,11 +989,14 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
 
   const handleClosePosition = async (
     id: number,
-    {
+    volumeOrOptions?: number | { showFailureFeedback?: boolean; intentAtMs?: number },
+    maybeOptions: { showFailureFeedback?: boolean; intentAtMs?: number } = {},
+  ): Promise<boolean> => {
+    const requestedVolume = typeof volumeOrOptions === 'number' ? volumeOrOptions : undefined;
+    const {
       showFailureFeedback = true,
       intentAtMs: providedIntentAtMs,
-    }: { showFailureFeedback?: boolean; intentAtMs?: number } = {},
-  ): Promise<boolean> => {
+    } = (typeof volumeOrOptions === 'object' && volumeOrOptions !== null ? volumeOrOptions : maybeOptions);
     const intentAtMs = typeof providedIntentAtMs === 'number' && Number.isFinite(providedIntentAtMs)
       ? providedIntentAtMs
       : captureTradeOrderIntent();
@@ -1014,6 +1022,14 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     closingTicketsRef.current.add(closeTicketKey);
 
     const closingPositions = useAppStore.getState().positions.filter((position) => position.id === id) as Position[];
+    const existingPos = closingPositions[0];
+    const existingPosVolume = Number(existingPos?.volume ?? (existingPos as { quantity?: unknown } | undefined)?.quantity ?? 0);
+    const partialVol = typeof requestedVolume === 'number'
+      && Number.isFinite(requestedVolume)
+      && requestedVolume > 0
+      && (!(existingPosVolume > 0) || requestedVolume < existingPosVolume - 1e-8)
+      ? requestedVolume
+      : undefined;
     const closeSnapshots = buildTradeOverlayCloseSnapshots(closingPositions);
     const closeMarkerScope = getPositionCloseScope();
     const isCurrentCloseSession = () => Boolean(
@@ -1033,7 +1049,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
 
     const useBinaryFastClose = isBinaryTcpOrderEnabled();
     const fastClosePromise = useBinaryFastClose
-      ? api.positions.closePosition(id, undefined, {
+      ? api.positions.closePosition(id, partialVol, {
           account_login: closeLogin,
           intentAtMs,
         })
@@ -1042,13 +1058,43 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     // MT5 behaviour: the row stays in the table and on the chart until the
     // backend confirms the close; a rejected close never hides the position.
     try {
+      let closeResult: Awaited<ReturnType<typeof api.positions.closePosition>> | undefined;
       if (fastClosePromise) {
-        await fastClosePromise;
+        closeResult = await fastClosePromise;
+      } else if (partialVol !== undefined) {
+        closeResult = await api.positions.closePosition(String(id), partialVol, { account_login: closeLogin });
       } else {
-        await api.positions.closePosition(String(id), { account_login: closeLogin });
+        closeResult = await api.positions.closePosition(String(id), { account_login: closeLogin });
       }
       if (!isCurrentCloseSession()) {
         return false;
+      }
+      const resultObj = closeResult && typeof closeResult === 'object' ? closeResult : undefined;
+      const closedVol = Number(resultObj?.closed_volume ?? resultObj?.volume ?? partialVol ?? 0);
+      const isPartialClosed = resultObj?.status === 'partial_closed'
+        || (partialVol !== undefined && existingPosVolume > 0 && existingPosVolume - (closedVol > 0 ? closedVol : partialVol) > 1e-8);
+      if (isPartialClosed && existingPosVolume > 0) {
+        const appliedCloseVol = closedVol > 0 && closedVol < existingPosVolume ? closedVol : (partialVol ?? 0);
+        const remainingVol = Math.max(0, Math.round((existingPosVolume - appliedCloseVol) * 1e8) / 1e8);
+        if (remainingVol > 1e-8) {
+          useAppStore.getState().setPositions(
+            useAppStore.getState().positions.map((position) => (
+              position.id === id ? { ...position, volume: remainingVol } : position
+            )),
+            { touchedTickets: [id] },
+          );
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('rtx:force-refresh-positions'));
+          }
+          import('./utils/audio').then(m => m.playSystemSound('close-single')).catch(() => undefined);
+          if (useBinaryFastClose) {
+            scheduleIdlePostTradeSync(closeLogin, true);
+          } else {
+            postTradeRefresh.refreshPositions(closeLogin, { allowWsCommit: true });
+            refreshHistoryAfterFill(closeLogin);
+          }
+          return true;
+        }
       }
       // Backend confirmed: remove the row and convert into a tombstone so
       // a lagging position snapshot cannot restore the closed ticket.
@@ -1113,6 +1159,14 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     const isBuySide = String(position.side ?? '').trim().toUpperCase() === 'BUY';
     const reverseSide = isBuySide ? 'sell' : 'buy';
     const { symbol: positionSymbol, volume: positionVolume } = position;
+    if (!isOneClickTradingAccepted()) {
+      const confirmed = await useConfirmStore.getState().showConfirm(
+        translateUi('Reverse Position'),
+        `${translateUi('Reverse position')} #${ticket} (${positionSymbol} ${positionVolume} → ${reverseSide.toUpperCase()})?`,
+        { confirmLabel: translateUi('Reverse'), danger: true },
+      );
+      if (!confirmed) return;
+    }
     chartPositionActionBusyRef.current.add(actionKey);
     try {
       const closed = await handleClosePosition(ticket, { showFailureFeedback: false });
@@ -1195,6 +1249,22 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
       const ticket = Number(detail?.ticket);
       if (!Number.isFinite(ticket) || ticket <= 0) return;
       if (detail.action === 'close') {
+        if (!isOneClickTradingAccepted()) {
+          const matchedPos = (useAppStore.getState().positions as Position[])
+            .find((candidate) => Number(candidate.id ?? (candidate as { ticket?: unknown }).ticket) === ticket);
+          const closeSymbol = String(detail.symbol || matchedPos?.symbol || '').trim();
+          const sessionScope = getCommittedBrokerAccountSessionScopeKey(getCommittedBrokerAccountSessionScope());
+          if (closeSymbol && sessionScope) {
+            dispatchChartPositionModify({
+              ticket,
+              symbol: closeSymbol,
+              sessionScope,
+              kind: 'position',
+              mode: 'close',
+            });
+            return;
+          }
+        }
         void handleClosePosition(ticket);
       } else if (detail.action === 'reverse') {
         void handleReversePosition(ticket);
@@ -1456,7 +1526,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
         dispatchTradeOverlayCloseState(candidateIds, 'pending', { snapshots });
 
         try {
-          await api.positions.closeBulk(accId, type, symbol, {
+          const result = await api.positions.closeBulk(accId, type, symbol, {
             intentAtMs,
             expectedCount: candidateIds.length,
           });
@@ -1464,19 +1534,57 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
             clearOptimisticClosedTickets(candidateIds, closeMarkerScope);
             return;
           }
-          const ticketSet = new Set(candidateIds);
-          useAppStore.getState().setPositions(
-            useAppStore.getState().positions.filter((position) => !ticketSet.has(position.id)),
-            { removedTickets: candidateIds, closedTickets: candidateIds },
-          );
-          dispatchTradeOverlayCloseState(candidateIds, 'confirmed', { snapshots });
-          const bulkCloseSound = type === 'WINNERS'
-            ? 'close-profit'
-            : type === 'LOSERS'
-              ? 'close-loss'
-              : 'close-all';
-          import('./utils/audio').then((m) => m.playSystemSound(bulkCloseSound)).catch(() => undefined);
-          scheduleIdlePostTradeSync(accId, true);
+          const confirmedIds = result.closedTickets ?? (result.partial ? [] : candidateIds);
+          const confirmedSet = new Set(confirmedIds);
+          const unclosedIds = candidateIds.filter((id) => !confirmedSet.has(id));
+
+          if (confirmedIds.length > 0) {
+            const confirmedSnapshots = buildTradeOverlayCloseSnapshots(
+              localCandidates.filter((p) => confirmedSet.has(Number(p.id))),
+            );
+            useAppStore.getState().setPositions(
+              useAppStore.getState().positions.filter((position) => !confirmedSet.has(position.id)),
+              { removedTickets: confirmedIds, closedTickets: confirmedIds },
+            );
+            dispatchTradeOverlayCloseState(confirmedIds, 'confirmed', { snapshots: confirmedSnapshots });
+          }
+
+          if (unclosedIds.length > 0) {
+            clearOptimisticClosedTickets(unclosedIds, closeMarkerScope);
+            dispatchTradeOverlayCloseState(unclosedIds, 'failed');
+          }
+
+          if (result.closed > 0) {
+            const bulkCloseSound = type === 'WINNERS'
+              ? 'close-profit'
+              : type === 'LOSERS'
+                ? 'close-loss'
+                : 'close-all';
+            import('./utils/audio').then((m) => m.playSystemSound(bulkCloseSound)).catch(() => undefined);
+          }
+
+          if (result.partial || (result.failedMembers?.length ?? 0) > 0 || unclosedIds.length > 0) {
+            const firstFailure = result.failedMembers?.[0];
+            const failureDetail = firstFailure
+              ? ` (#${firstFailure.position_ticket}${firstFailure.symbol ? ` ${firstFailure.symbol}` : ''}${firstFailure.error_code ? ` ${firstFailure.error_code}` : firstFailure.message ? ` ${firstFailure.message}` : ''})`
+              : '';
+            const totalCount = result.total ?? candidateIds.length;
+            const failCount = result.failedMembers?.length ?? unclosedIds.length;
+            publishOrderFeedback(
+              [
+                feedbackLabel('Positions'),
+                feedbackValue(': '),
+                feedbackLabel('closed'),
+                feedbackValue(` ${result.closed}/${totalCount}`),
+                ...(failCount > 0 ? [feedbackValue(' · '), feedbackLabel('Failed'), feedbackValue(`: ${failCount}${failureDetail}`)] : []),
+              ],
+              'error',
+            );
+            postTradeRefresh.refreshPositions(accId, { allowWsCommit: true });
+            scheduleIdlePostTradeSync(accId, result.closed > 0);
+          } else {
+            scheduleIdlePostTradeSync(accId, true);
+          }
         } catch (err) {
           clearOptimisticClosedTickets(candidateIds, closeMarkerScope);
           dispatchTradeOverlayCloseState(candidateIds, 'failed');
@@ -2002,15 +2110,11 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
       : String(window.localStorage.getItem('broker_theme_color') || '');
 
     if (isAuthenticated && accountId) {
-      const tfLabel: Record<string, string> = {
-        '1m': 'M1', '5m': 'M5', '15m': 'M15', '30m': 'M30',
-        '1h': 'H1', '4h': 'H4', '1d': 'D1',
-      };
       const accountName = window.electron?.window ? terminalBrokerInfo.accountName : '';
       const accountLabel = accountName ? `${accountId} - ${accountName}` : accountId;
       const marginMode = terminalBrokerInfo.marginMode;
       const broker = getWebTerminalTitle();
-      const tf         = tfLabel[timeframe] ?? timeframe.toUpperCase();
+      const tf         = toV2Timeframe(timeframe);
       // FIX: Browser/Electron chrome follows the rendered active dock tab, not a
       // stale Market Watch or pre-restore selection.
       // Broker display name (discovery/runtime-config) renders once: the server
@@ -2153,7 +2257,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     const dialogSymbol = getChartEligibleSymbol(targetSymbol) || getAllowedSymbol(targetSymbol);
 
     if (!dialogSymbol) {
-      publishOrderFeedback([feedbackSymbol(targetSymbol), feedbackValue(' · '), feedbackLabel('Pending Order'), feedbackValue(': '), feedbackLabel('Unavailable')]);
+      publishOrderFeedback([feedbackSymbol(targetSymbol), feedbackValue(' · '), feedbackLabel('New Order'), feedbackValue(': '), feedbackLabel('Unavailable')]);
       return false;
     }
 
@@ -2193,14 +2297,22 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
   const handleQuickBuy = useCallback((requestedSymbol?: string) => {
     const targetSymbol = requestedSymbol || getActiveChartCommandTarget().symbol || selectedSymbol;
     if (!targetSymbol) return;
+    if (!isOneClickTradingAccepted()) {
+      openOrderPanelForSymbol(targetSymbol, undefined, { side: 'BUY' });
+      return;
+    }
     void placeOrder('BUY', targetSymbol);
-  }, [selectedSymbol, placeOrder]);
+  }, [openOrderPanelForSymbol, placeOrder, selectedSymbol]);
 
   const handleQuickSell = useCallback((requestedSymbol?: string) => {
     const targetSymbol = requestedSymbol || getActiveChartCommandTarget().symbol || selectedSymbol;
     if (!targetSymbol) return;
+    if (!isOneClickTradingAccepted()) {
+      openOrderPanelForSymbol(targetSymbol, undefined, { side: 'SELL' });
+      return;
+    }
     void placeOrder('SELL', targetSymbol);
-  }, [selectedSymbol, placeOrder]);
+  }, [openOrderPanelForSymbol, placeOrder, selectedSymbol]);
 
   const handleOpenDOM = useCallback((symbolOrEvent: string | CustomEvent) => {
     const activeSymbol = getActiveChartCommandTarget().symbol;

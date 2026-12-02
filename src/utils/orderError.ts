@@ -15,9 +15,18 @@ import { protectionLevelViolation } from './tradeLevelDrag';
 import { DEALING_OUTCOME_PENDING_CODE, DEALING_OUTCOME_PENDING_MESSAGE } from '../services/dealing/dealingRuntimeHooks';
 // dealing end
 
-const URL_LIKE_RE = /\b(?:wss?|https?):\/\/\S+/gi;
-const HOST_PORT_RE = /\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g;
+const URL_LIKE_RE = /\b(?:wss?|https?|tcp|tls|ssl):\/\/[^\s)\]]+/gi;
+const HOST_PORT_RE = /\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:\/[^\s)\]]*)?/g;
+const NAMED_HOST_PORT_RE = /\b(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+):\d+(?:\/[^\s)\]]*)?/gi;
+const IPV6_HOST_PORT_RE = /\[[0-9a-f:]+\](?::\d+)?(?:\/[^\s)\]]*)?/gi;
+const BEARER_TOKEN_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi;
+const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)?\b/g;
+const QUERY_SECRET_RE = /([?&])(?:access_token|refresh_token|id_token|auth_token|token|api_key|apikey|client_secret|secret|password|passwd|jwt|signature)=[^&\s)\]]+/gi;
+const KV_SECRET_RE = /\b(?:authorization|access_token|refresh_token|id_token|auth_token|api_key|apikey|client_secret|secret|password|passwd|x-api-key|token)(?:\s*=\s*['"]?[^\s,;'"&)\]]+['"]?|\s*:\s*['"]?[A-Za-z0-9\-._~+/=]{8,}['"]?)/gi;
+const STACK_TRACE_TAIL_RE = /(?:\r?\n|\s{2,})at\s+\S+(?:\s+\([^)]+\))?[\s\S]*$|(?:\r?\n)(?:goroutine \d+|Traceback \(most recent call last\):)[\s\S]*$/i;
+const FILE_PATH_RE = /(?:[A-Za-z]:\\[^\s:)]+(?::\d+(?::\d+)?)?|\/(?:Users|home|app|srv|var|usr|opt)\/[^\s:)]+(?::\d+(?::\d+)?)?)/g;
 const ERROR_CODE_RE = /\b([A-Z][A-Z0-9_]{3,})\b/;
+const ERROR_CODE_GLOBAL_RE = /\b([A-Z][A-Z0-9_]{3,})\b/g;
 
 const LOCAL_TRADING_ERROR_MESSAGES: Record<string, string> = {
   MARKET_CLOSED: 'the market is currently closed for this symbol.',
@@ -73,6 +82,58 @@ const LOCAL_TRADING_ERROR_MESSAGES: Record<string, string> = {
   ACCOUNT_NOT_SELECTED: 'no trading account is selected. Please sign in again.',
   INVALID_LOGIN: 'the trading account login is invalid. Please sign in again.',
   UNAUTHORIZED: 'your session is no longer authorized. Please sign in again.',
+  SESSION_CHANGED: 'the trading account session changed during the request. Please try again.',
+  BROKER_MISMATCH: 'the active broker session changed before the order was sent. Please try again.',
+  REQUEST_ABORTED: 'the order request was cancelled before it was sent.',
+  LICENSE_EXPIRED: 'the trading license has expired.',
+  INVALID_FILLING: 'the selected fill policy is not supported for this order or symbol.',
+  UNSUPPORTED_FILLING: 'the selected fill policy is not supported for this order or symbol.',
+  INVALID_FILL: 'the selected fill policy is not supported for this order or symbol.',
+  INVALID_EXPIRY_TYPE: 'the selected order expiration type is invalid for this order.',
+  INVALID_EXPIRATION: 'the order expiration time is invalid or already in the past.',
+  INVALID_EXPIRY: 'the order expiration time is invalid or already in the past.',
+  INVALID_ORDER_TYPE: 'the selected order type is not valid for this symbol.',
+  INVALID_SIDE: 'the order side is invalid. Choose BUY or SELL.',
+  INVALID_TICKET: 'the position or order ticket could not be found.',
+  INVALID_PARAMETERS: 'one or more order parameters are invalid.',
+  INVALID_COMMENT: 'the order comment is invalid or exceeds the allowed length.',
+  INVALID_MAGIC: 'the order magic number is invalid.',
+  INVALID_EXTRAS: 'the order request metadata exceeds the allowed limit.',
+  INVALID_ACTION: 'the requested order action is not supported.',
+  RETCODE_REQUOTE: 'market price changed (requote). Please try placing the order again.',
+  RETCODE_REJECT: 'the order was rejected by the trading server.',
+  RETCODE_CANCEL: 'the order was cancelled.',
+  RETCODE_TIMEOUT: 'the order request timed out before confirmation.',
+  RETCODE_INVALID: 'the order request is invalid.',
+  RETCODE_INVALID_VOLUME: 'the volume is invalid. Check the lot size and try again.',
+  RETCODE_INVALID_PRICE: 'the requested order price is invalid or out of range.',
+  RETCODE_INVALID_STOPS: 'the Stop Loss or Take Profit level is invalid or too close to the market price.',
+  RETCODE_TRADE_DISABLED: 'trading is disabled for this symbol on the current account.',
+  RETCODE_MARKET_CLOSED: 'the market is currently closed for this symbol.',
+  RETCODE_NO_MONEY: 'insufficient account balance or free margin to place this order.',
+  RETCODE_PRICE_CHANGED: 'market price moved outside the allowed deviation. Please try again.',
+  RETCODE_PRICE_OFF: 'no live quote is available for this symbol right now.',
+  RETCODE_INVALID_EXPIRATION: 'the order expiration time is invalid or already in the past.',
+  RETCODE_ORDER_CHANGED: 'the order state changed before your update could be applied.',
+  RETCODE_TOO_MANY_REQUESTS: 'too many order requests were sent. Please slow down and try again.',
+  RETCODE_NO_CHANGES: 'no changes were made to the order or position.',
+  RETCODE_CONNECTION: 'lost connection to the trading server. Please try again.',
+  RETCODE_ONLY_REAL: 'this operation is only permitted on real trading accounts.',
+  RETCODE_LIMIT_ORDERS: 'maximum pending order limit reached for this account.',
+  RETCODE_LIMIT_VOLUME: 'order volume exceeds the maximum allowed lot size.',
+  RETCODE_INVALID_ORDER: 'the order ticket is invalid or no longer active.',
+  RETCODE_POSITION_CLOSED: 'this position is already closed.',
+  RETCODE_INVALID_CLOSE_VOLUME: 'the close volume is invalid or exceeds the position volume.',
+  RETCODE_CLOSE_ORDER_EXIST: 'a close order already exists for this position.',
+  RETCODE_LIMIT_POSITIONS: 'maximum open position limit reached for this account.',
+  RETCODE_REJECT_CANCEL: 'the pending order cancellation was rejected.',
+  RETCODE_LONG_ONLY: 'only BUY orders are permitted for this symbol.',
+  RETCODE_SHORT_ONLY: 'only SELL orders are permitted for this symbol.',
+  RETCODE_CLOSE_ONLY: 'this symbol is set to Close-Only mode — new positions cannot be opened.',
+  RETCODE_INVALID_FILL: 'the selected fill policy is not supported for this order or symbol.',
+  RETCODE_FROZEN: 'the order or position is frozen and cannot be modified right now.',
+  RETCODE_SERVER_DISABLES_AT: 'automated trading is disabled by the server.',
+  RETCODE_CLIENT_DISABLES_AT: 'automated trading is disabled on the client.',
 
   // dealing begin
   DEALER_REJECTED: 'order rejected by dealer.',
@@ -133,6 +194,48 @@ const TRADER_EXPLAINED_REJECTION_CODES = new Set([
   'CLOSE_ONLY',
   'LONG_ONLY',
   'SHORT_ONLY',
+  'SESSION_CHANGED',
+  'BROKER_MISMATCH',
+  'INVALID_FILLING',
+  'UNSUPPORTED_FILLING',
+  'INVALID_FILL',
+  'INVALID_EXPIRY_TYPE',
+  'INVALID_EXPIRATION',
+  'INVALID_EXPIRY',
+  'RETCODE_REQUOTE',
+  'RETCODE_REJECT',
+  'RETCODE_CANCEL',
+  'RETCODE_TIMEOUT',
+  'RETCODE_INVALID',
+  'RETCODE_INVALID_VOLUME',
+  'RETCODE_INVALID_PRICE',
+  'RETCODE_INVALID_STOPS',
+  'RETCODE_TRADE_DISABLED',
+  'RETCODE_MARKET_CLOSED',
+  'RETCODE_NO_MONEY',
+  'RETCODE_PRICE_CHANGED',
+  'RETCODE_PRICE_OFF',
+  'RETCODE_INVALID_EXPIRATION',
+  'RETCODE_ORDER_CHANGED',
+  'RETCODE_TOO_MANY_REQUESTS',
+  'RETCODE_NO_CHANGES',
+  'RETCODE_CONNECTION',
+  'RETCODE_ONLY_REAL',
+  'RETCODE_LIMIT_ORDERS',
+  'RETCODE_LIMIT_VOLUME',
+  'RETCODE_INVALID_ORDER',
+  'RETCODE_POSITION_CLOSED',
+  'RETCODE_INVALID_CLOSE_VOLUME',
+  'RETCODE_CLOSE_ORDER_EXIST',
+  'RETCODE_LIMIT_POSITIONS',
+  'RETCODE_REJECT_CANCEL',
+  'RETCODE_LONG_ONLY',
+  'RETCODE_SHORT_ONLY',
+  'RETCODE_CLOSE_ONLY',
+  'RETCODE_INVALID_FILL',
+  'RETCODE_FROZEN',
+  'RETCODE_SERVER_DISABLES_AT',
+  'RETCODE_CLIENT_DISABLES_AT',
 
   // dealing begin
   'DEALER_REJECTED',
@@ -188,12 +291,34 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const scrub = (message: string): string =>
   message
+    .replace(STACK_TRACE_TAIL_RE, '')
     .replace(URL_LIKE_RE, '[server]')
     .replace(HOST_PORT_RE, '[server]')
+    .replace(NAMED_HOST_PORT_RE, '[server]')
+    .replace(IPV6_HOST_PORT_RE, '[server]')
+    .replace(BEARER_TOKEN_RE, '[redacted]')
+    .replace(JWT_RE, '[redacted]')
+    .replace(QUERY_SECRET_RE, '$1[redacted]')
+    .replace(KV_SECRET_RE, '[redacted]')
+    .replace(FILE_PATH_RE, '')
+    .replace(/\s+/g, ' ')
     .trim();
 
 const readString = (value: unknown): string =>
   typeof value === 'string' ? value.trim() : '';
+
+const findErrorCodeInMessage = (message: string): string => {
+  if (!message) return '';
+  let firstCandidate = '';
+  for (const match of message.matchAll(ERROR_CODE_GLOBAL_RE)) {
+    const token = match[1];
+    if (!firstCandidate) firstCandidate = token;
+    if (token.toUpperCase() === 'ORDER_REJECTED' || mapKnownTradingCode(token)) {
+      return token;
+    }
+  }
+  return firstCandidate || (message.match(ERROR_CODE_RE)?.[1] ?? '');
+};
 
 const extractErrorCode = (err: unknown): string => {
   if (!isRecord(err)) return '';
@@ -205,6 +330,7 @@ const extractErrorCode = (err: unknown): string => {
     data.code,
     data.error_code,
     data.reason,
+    data.retcode,
     nested.code,
     nested.error,
     err.code,
@@ -215,15 +341,19 @@ const extractErrorCode = (err: unknown): string => {
     if (value && /^[A-Z][A-Z0-9_]+$/.test(value)) return value;
   }
 
-  const message = readString(err.message);
-  const match = message.match(ERROR_CODE_RE);
-  return match?.[1] || '';
+  return findErrorCodeInMessage(readString(err.message));
 };
 
 const mapKnownTradingCode = (code: string): string => {
   const normalized = code.toUpperCase();
   if (LOCAL_TRADING_ERROR_MESSAGES[normalized]) {
     return LOCAL_TRADING_ERROR_MESSAGES[normalized];
+  }
+  if (normalized.startsWith('TRADE_RETCODE_')) {
+    const shortRetcode = normalized.slice('TRADE_'.length);
+    if (LOCAL_TRADING_ERROR_MESSAGES[shortRetcode]) {
+      return LOCAL_TRADING_ERROR_MESSAGES[shortRetcode];
+    }
   }
 
   const mapped = mapBrokerError(normalized);
@@ -286,19 +416,21 @@ const readStructuredBackendError = (
   const data = isRecord(err.data) ? err.data : isRecord(err.body) ? err.body : null;
   if (!data) return null;
   const nested = isRecord(data.error) ? data.error : null;
-  const code = readString(
+  const code = scrub(readString(
     nested?.code
       ?? data.code
       ?? data.error_code
       ?? (typeof data.error === 'string' ? data.error : ''),
-  );
-  const message = readString(
+  ));
+  const message = scrub(readString(
     nested?.message
       ?? data.message
-      ?? data.error_message,
-  );
+      ?? data.error_message
+      ?? data.detail
+      ?? data.error_description,
+  ));
   if (!code || !message || code.toUpperCase() === message.toUpperCase() || /^HTTP Error:\s*\d+$/i.test(message)) return null;
-  return { code, message: scrub(message) };
+  return { code, message };
 };
 
 const TOO_MANY_ORDERS_MESSAGE = 'Account busy — previous orders are still processing. Please retry.';
@@ -326,8 +458,9 @@ export const formatOrderError = (err: unknown): string => {
   // dealing end
 
   if (isRecord(err) && err.preserveBackendOrderError === true) {
-    const code = readString(err.code);
+    const code = scrub(readString(err.code));
     const backendMessage = readString(err.backendMessage);
+    const cleanDetail = scrub(backendMessage);
     const upperCode = code.toUpperCase();
 
     if (
@@ -342,27 +475,26 @@ export const formatOrderError = (err: unknown): string => {
       if (mapped) {
         const base = formatMappedFailure(mapped);
         if (
-          !backendMessage
-          || backendMessage.toUpperCase() === upperCode
+          !cleanDetail
+          || cleanDetail.toUpperCase() === upperCode
           || /^binary tcp order failed/i.test(backendMessage)
           || BACKEND_UNREACHABLE_RE.test(backendMessage)
-          || backendMessage.toLowerCase() === mapped.toLowerCase()
+          || cleanDetail.toLowerCase() === mapped.toLowerCase()
         ) {
           return base;
         }
-        const cleanDetail = scrub(backendMessage);
         return `${base.replace(/\.$/, '')} (${cleanDetail}).`;
       }
     }
 
-    if (code && (!backendMessage || backendMessage.toUpperCase() === upperCode)) {
+    if (code && (!cleanDetail || cleanDetail.toUpperCase() === upperCode)) {
       const mapped = mapKnownTradingCode(upperCode);
       if (mapped) return formatMappedFailure(mapped);
       return code;
     }
 
-    if (code && backendMessage) return `${code}: ${backendMessage}`;
-    if (code || backendMessage) return code || backendMessage;
+    if (code && cleanDetail) return `${code}: ${cleanDetail}`;
+    if (code || cleanDetail) return code || cleanDetail;
   }
 
   const structuredBackendError = readStructuredBackendError(err);
@@ -444,12 +576,12 @@ export const formatOrderError = (err: unknown): string => {
     return 'Order failed: order routing failed — no execution route is available for this symbol.';
   }
 
-  const codeMatch = detail.match(ERROR_CODE_RE);
-  if (codeMatch) {
-    if (codeMatch[1].toUpperCase() === 'ORDER_REJECTED') {
+  const matchedCode = findErrorCodeInMessage(detail);
+  if (matchedCode) {
+    if (matchedCode.toUpperCase() === 'ORDER_REJECTED') {
       return inferGenericRejectionReasonFromAccount() || 'Order failed: the order was rejected by the trading engine.';
     }
-    const mapped = mapKnownTradingCode(codeMatch[1]);
+    const mapped = mapKnownTradingCode(matchedCode);
     if (mapped) return formatMappedFailure(mapped);
   }
 

@@ -3,7 +3,9 @@ import { api } from '../../services/api';
 import {
   getActiveBinaryTcpOrderCount,
   isBinaryTcpOrderEnabled,
+  normalizeBinaryOrderFillPolicy,
   resolvePlacePendingExpiryType,
+  type BinaryOrderFillPolicyInput,
 } from '../../services/binaryTcpOrderClient';
 import type { DepthOrderRequest } from '../../components/DepthOfMarket';
 import type { SymbolMarketStatusState } from '../../hooks/useSymbolMarketStatus';
@@ -94,7 +96,8 @@ export interface OrderPanelSubmission {
   priceTp?: number;
   sl?: number;
   tp?: number;
-  fillPolicy?: 'Fill or Kill' | 'Immediate or Cancel' | 'Return';
+  fillPolicy?: 'Fill or Kill' | 'Immediate or Cancel' | 'Return' | 'Book or Cancel';
+  filling?: BinaryOrderFillPolicyInput;
   expiration?: string;
   expirationTimestamp?: number;
   expiry?: number;
@@ -520,6 +523,10 @@ export const useOrderExecution = ({
 
       const resolvedSl = order.priceSl ?? order.sl;
       const resolvedTp = order.priceTp ?? order.tp;
+      const rawFilling = order.filling ?? order.fillPolicy;
+      const resolvedFilling = rawFilling !== undefined && rawFilling !== null
+        ? normalizeBinaryOrderFillPolicy(rawFilling)
+        : null;
       const orderPromise = api.orders.placeMarketOrder({
         symbol: submitSymbol,
         side,
@@ -527,6 +534,7 @@ export const useOrderExecution = ({
         login: loginId,
         ...(resolvedSl && resolvedSl > 0 ? { price_sl: resolvedSl } : {}),
         ...(resolvedTp && resolvedTp > 0 ? { price_tp: resolvedTp } : {}),
+        ...(resolvedFilling !== null && resolvedFilling > 0 ? { filling: resolvedFilling } : {}),
         ...(order.comment ? { comment: order.comment } : {}),
       }, { intentAtMs });
       const chartEntryPrice = getChartEntryPriceForSymbol(submitSymbol, side);

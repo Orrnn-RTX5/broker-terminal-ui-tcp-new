@@ -12,8 +12,17 @@
  */
 
 import { useWebSocketStore } from '../store/useWebSocketStore';
+import { useAppStore } from '../store/useAppStore';
+import { readStoredActiveAccountLogin } from '../app/session/sessionIdentity';
+import { isSessionChangedError, isTerminalTokenRefreshError } from '../api/client';
 import { enqueueLiveTick } from './liveTickDispatcher';
-import { buildBrokerWsV2Uri, getAccessToken, onSessionChange } from './brokerSession';
+import {
+  buildBrokerWsV2Uri,
+  getAccessToken,
+  getCommittedBrokerAccountSessionGeneration,
+  getRefreshToken,
+  onSessionChange,
+} from './brokerSession';
 import { normalizeWsUrl as normalizeRuntimeWsUrl } from '../config/api';
 import { isDesktopBackendTarget } from '../config/backendTarget.js';
 import {
@@ -261,6 +270,8 @@ export class EnhancedWebSocketService {
   private subscribers: Map<string, Set<SubscriptionCallback>> = new Map();
   private binaryTickUnsubs: Map<string, () => void> = new Map();
   private unsubBinaryTradeEvents: (() => void) | null = null;
+  private unsubBinaryState: (() => void) | null = null;
+  private sawBinaryStreamConnected = false;
   private lastSyncedDesktopLogin = 0;
   private lastSyncedDesktopToken = '';
   private stateListeners: Set<ConnectionStateCallback> = new Set();
@@ -270,6 +281,7 @@ export class EnhancedWebSocketService {
   private eventListeners: Map<string, Set<(...args: unknown[]) => void>> = new Map();
   private connectionState: ConnectionState = ConnectionState.DISCONNECTED;
   private disposed = false;
+  private sessionEpoch = 0;
   private unsubSessionChange: (() => void) | null = null;
 
   private messageQueue: QueuedMessage[] = [];
@@ -298,14 +310,21 @@ export class EnhancedWebSocketService {
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
 
       this.unsubSessionChange = onSessionChange((reason) => {
-        if (reason === 'logout' || reason === 'login' || reason === 'broker_url_change' || reason === 'account_change') {
+        if (reason === 'logout' || reason === 'account_change' || reason === 'broker_url_change') {
+          this.sessionEpoch += 1;
+          this.messageQueue = [];
+          this.lastSyncedDesktopLogin = 0;
+          this.lastSyncedDesktopToken = '';
+          this.clearPrivateAccountSubscriptions();
+        } else if (reason === 'login') {
+          this.sessionEpoch += 1;
           this.messageQueue = [];
           this.lastSyncedDesktopLogin = 0;
           this.lastSyncedDesktopToken = '';
         }
         if (reason === 'logout') {
           if (isDesktopBackendTarget() && !this.isMarketFeedOnlyEndpoint()) {
-            binaryTcpMarketStream.syncAccountSubscription(0);
+            binaryTcpMarketStream.syncAccountSubscription(0, true);
           }
           this.disconnect();
         } else if (
@@ -319,6 +338,19 @@ export class EnhancedWebSocketService {
           this.forceReconnect();
         }
       });
+    }
+  }
+
+  private clearPrivateAccountSubscriptions(): void {
+    for (const channel of Array.from(this.subscribers.keys())) {
+      if (PRIVATE_ACCOUNT_CHANNEL_RE.test(channel)) {
+        this.subscribers.delete(channel);
+      }
+    }
+    for (const eventKey of Array.from(this.eventListeners.keys())) {
+      if (PRIVATE_ACCOUNT_CHANNEL_RE.test(eventKey)) {
+        this.eventListeners.delete(eventKey);
+      }
     }
   }
 
@@ -348,7 +380,7 @@ export class EnhancedWebSocketService {
       if (!binaryTcpMarketStream.isConnected()) {
         binaryTcpMarketStream.forceReconnect();
       }
-      this.connect();
+      this.connect(true);
       return;
     }
     if (this.isRuntimeSuspended()) {
@@ -407,7 +439,7 @@ export class EnhancedWebSocketService {
     }
   };
 
-  public connect(): void {
+  public connect(forceDesktopAccountSync = false): void {
     if (this.disposed) return;
 
     // 100% Zero-WebSocket Pure Binary TCP in Desktop Mode:
@@ -428,7 +460,7 @@ export class EnhancedWebSocketService {
       binaryTcpMarketStream.start();
       if (!this.isMarketFeedOnlyEndpoint()) {
         this.attachBinaryTradeEvents();
-        this.syncDesktopAccountSubscription(undefined, !wasConnected);
+        this.syncDesktopAccountSubscription(undefined, forceDesktopAccountSync || !wasConnected);
       }
 
       const now = Date.now();
@@ -477,6 +509,14 @@ export class EnhancedWebSocketService {
     if (isDesktopBackendTarget()) {
       return;
     }
+
+    const closeToken = token;
+    const closeSessionEpoch = this.sessionEpoch;
+    const closeSessionGeneration =
+      typeof getCommittedBrokerAccountSessionGeneration === 'function'
+        ? getCommittedBrokerAccountSessionGeneration()
+        : 0;
+    const closeConfiguredUrl = configuredUrl;
 
     try {
       const socket = new WebSocket(urlWithAuth);
@@ -531,14 +571,12 @@ export class EnhancedWebSocketService {
         this.notifyMetricsListeners();
 
         if ([1008, 4001, 4003, 4401, 4403].includes(event.code) || event.code === 401) {
-          localStorage.removeItem('auth_token');
-          localStorage.removeItem('refresh_token');
-          localStorage.removeItem('token_expires_at');
-          sessionStorage.removeItem('auth_token');
-          sessionStorage.removeItem('refresh_token');
-          sessionStorage.removeItem('token_expires_at');
-          window.dispatchEvent(new CustomEvent('ws-auth-failed'));
-          window.dispatchEvent(new CustomEvent('auth:unauthorized', { detail: { reason: 'websocket_auth_failed' } }));
+          void this.handleWebSocketAuthFailureClose(
+            closeToken,
+            closeSessionEpoch,
+            closeSessionGeneration,
+            closeConfiguredUrl,
+          );
           return;
         }
 
@@ -549,6 +587,96 @@ export class EnhancedWebSocketService {
       this.updateState('error');
       this.attemptReconnect();
     }
+  }
+
+  private async handleWebSocketAuthFailureClose(
+    closeToken: string,
+    closeSessionEpoch: number,
+    closeSessionGeneration: number,
+    closeConfiguredUrl: string,
+  ): Promise<void> {
+    const normalizeAccountId = (value: unknown): string => String(value ?? '').trim();
+    const readCurrentStoredAccountId = (): string => {
+      const activeSsoLogin = normalizeAccountId(readStoredActiveAccountLogin());
+      if (activeSsoLogin) return activeSsoLogin;
+      if (typeof window === 'undefined') return '';
+      try {
+        return normalizeAccountId(localStorage.getItem('account_login') || sessionStorage.getItem('account_login'));
+      } catch {
+        return '';
+      }
+    };
+    const closeAccountId = normalizeAccountId(
+      readStoredActiveAccountLogin()
+      || useAppStore.getState().accountId
+      || readCurrentStoredAccountId(),
+    );
+
+    const isSameSession = (): boolean => {
+      if (this.disposed) return false;
+      if (this.sessionEpoch !== closeSessionEpoch) return false;
+      if (this.url !== closeConfiguredUrl) return false;
+      if (
+        typeof getCommittedBrokerAccountSessionGeneration === 'function'
+        && getCommittedBrokerAccountSessionGeneration() !== closeSessionGeneration
+      ) {
+        return false;
+      }
+      if (closeAccountId) {
+        const currentStoredAccountId = readCurrentStoredAccountId();
+        const currentStoreAccountId = normalizeAccountId(useAppStore.getState().accountId);
+        if (
+          (currentStoredAccountId && currentStoredAccountId !== closeAccountId)
+          || (currentStoreAccountId && currentStoreAccountId !== closeAccountId)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    if (!isSameSession()) return;
+
+    let refreshedToken: string | null = null;
+    let refreshError: unknown = null;
+    let refreshThrew = false;
+    try {
+      const { brokerApi } = await import('../api/brokerApi');
+      refreshedToken = await brokerApi.refreshTokenAhead();
+    } catch (error) {
+      refreshError = error;
+      refreshThrew = true;
+    }
+
+    if (!isSameSession() || isSessionChangedError(refreshError) || this.ws !== null) return;
+
+    const latestToken = getAccessToken();
+    const hasRotatedToken = Boolean(
+      (refreshedToken && refreshedToken !== closeToken)
+      || (latestToken && latestToken !== closeToken),
+    );
+    if (hasRotatedToken) {
+      if (this.reconnectTimeout === null) {
+        this.attemptReconnect();
+      }
+      return;
+    }
+
+    if (refreshThrew && !isTerminalTokenRefreshError(refreshError) && getRefreshToken()) {
+      if (this.reconnectTimeout === null) {
+        this.attemptReconnect();
+      }
+      return;
+    }
+
+    localStorage.removeItem('auth_token');
+    localStorage.removeItem('refresh_token');
+    localStorage.removeItem('token_expires_at');
+    sessionStorage.removeItem('auth_token');
+    sessionStorage.removeItem('refresh_token');
+    sessionStorage.removeItem('token_expires_at');
+    window.dispatchEvent(new CustomEvent('ws-auth-failed'));
+    window.dispatchEvent(new CustomEvent('auth:unauthorized', { detail: { reason: 'websocket_auth_failed' } }));
   }
 
   public disconnect(): void {
@@ -579,17 +707,49 @@ export class EnhancedWebSocketService {
   }
 
   private attachBinaryTradeEvents(): void {
-    if (this.unsubBinaryTradeEvents || this.disposed || !isDesktopBackendTarget()) return;
-    this.unsubBinaryTradeEvents = binaryTcpMarketStream.subscribeTradeEvents((ev) => {
-      this.handleBinaryTradeEvent(ev);
-    });
+    if (this.disposed || !isDesktopBackendTarget()) return;
+    if (!this.unsubBinaryTradeEvents) {
+      this.unsubBinaryTradeEvents = binaryTcpMarketStream.subscribeTradeEvents((ev) => {
+        this.handleBinaryTradeEvent(ev);
+      });
+    }
+    if (!this.unsubBinaryState && !this.isMarketFeedOnlyEndpoint()) {
+      this.unsubBinaryState = binaryTcpMarketStream.onStateChange((connected) => {
+        if (this.disposed) return;
+        if (connected) {
+          const recoveringFromDrop =
+            this.sawBinaryStreamConnected
+            && this.connectionState !== ConnectionState.CONNECTED;
+          this.sawBinaryStreamConnected = true;
+          if (recoveringFromDrop) {
+            this.syncDesktopAccountSubscription(undefined, true);
+            this.metrics.lastConnectedAt = Date.now();
+            this.updateState(ConnectionState.CONNECTED);
+            this.notifyMetricsListeners();
+          }
+          return;
+        }
+        if (this.sawBinaryStreamConnected && this.connectionState === ConnectionState.CONNECTED) {
+          this.metrics.lastDisconnectedAt = Date.now();
+          this.updateState(ConnectionState.RECONNECTING);
+          this.notifyMetricsListeners();
+        }
+      });
+    }
   }
 
   private detachBinaryTradeEvents(): void {
-    if (!this.unsubBinaryTradeEvents) return;
-    const unsub = this.unsubBinaryTradeEvents;
-    this.unsubBinaryTradeEvents = null;
-    unsub();
+    if (this.unsubBinaryTradeEvents) {
+      const unsub = this.unsubBinaryTradeEvents;
+      this.unsubBinaryTradeEvents = null;
+      unsub();
+    }
+    if (this.unsubBinaryState) {
+      const unsubState = this.unsubBinaryState;
+      this.unsubBinaryState = null;
+      unsubState();
+    }
+    this.sawBinaryStreamConnected = false;
   }
 
   private resolveSubscribedAccountLogin(): number | undefined {
@@ -610,6 +770,16 @@ export class EnhancedWebSocketService {
     if (!isDesktopBackendTarget() || this.isMarketFeedOnlyEndpoint()) return;
 
     const token = getAccessToken() ?? '';
+    if (!token) {
+      if (!force && this.lastSyncedDesktopLogin === -1 && this.lastSyncedDesktopToken === '') {
+        return;
+      }
+      this.lastSyncedDesktopLogin = -1;
+      this.lastSyncedDesktopToken = '';
+      binaryTcpMarketStream.syncAccountSubscription(0, force);
+      return;
+    }
+
     const candidateLogin = (typeof explicitLogin === 'number' && Number.isFinite(explicitLogin) && explicitLogin > 0)
       ? Math.trunc(explicitLogin)
       : (this.resolveSubscribedAccountLogin() ?? 0);
@@ -633,11 +803,12 @@ export class EnhancedWebSocketService {
 
     this.lastSyncedDesktopLogin = candidateLogin > 0 ? candidateLogin : -1;
     this.lastSyncedDesktopToken = token;
-    binaryTcpMarketStream.syncAccountSubscription(candidateLogin > 0 ? candidateLogin : undefined);
+    binaryTcpMarketStream.syncAccountSubscription(candidateLogin > 0 ? candidateLogin : undefined, force);
   }
 
   private handleBinaryTradeEvent(ev: DecodedBinaryTradeEvent): void {
     if (this.disposed) return;
+    if (!(getAccessToken() ?? '').trim()) return;
 
     const channel = resolveBinaryTradeEventChannel(ev);
     if (!channel) return;
@@ -1579,6 +1750,7 @@ export class EnhancedWebSocketService {
 
   public destroy(): void {
     this.disposed = true;
+    this.sessionEpoch += 1;
     this.disconnect();
     this.binaryTickUnsubs.forEach((unsub) => unsub());
     this.binaryTickUnsubs.clear();

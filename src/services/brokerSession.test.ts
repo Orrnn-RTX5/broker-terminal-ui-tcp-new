@@ -5,8 +5,11 @@ import {
   buildBrokerWsFeedUri,
   buildBrokerWsV2Uri,
   commitBrokerAccountSessionScope,
+  credentialsAreBoundToDeployment,
+  getAccessToken,
   getAccountLogin,
   getBrokerWsHost,
+  getRefreshToken,
   getServerUrl,
   isLocalDevNativeRelayOrigin,
   onSessionChange,
@@ -709,5 +712,54 @@ describe('broker websocket URL builder', () => {
     expect(isLocalDevNativeRelayOrigin('https://127.0.0.1:18403', 'http://127.0.0.1:18403', true)).toBe(false);
     expect(isLocalDevNativeRelayOrigin('https://evil.example', 'http://127.0.0.1:18403', true)).toBe(false);
     expect(isLocalDevNativeRelayOrigin('http://127.0.0.1:18403/api', 'http://127.0.0.1:18403', true)).toBe(false);
+  });
+
+  it('preserves web-tcp tokens across TCP_SERVER_ADDR restarts and normalizes BROKER_ID case when native generation is absent', () => {
+    const origin = window.location.origin;
+    (window as RuntimeWindow).__RTX_RUNTIME_CONFIG__ = {
+      BACKEND_TARGET: 'desktop',
+      BROKER_ID: 'BULLDAK',
+      API_HOST: origin,
+      TCP_SERVER_ADDR: '10.0.0.1:4443',
+    };
+    localStorage.setItem('broker_id', 'bulldak');
+    localStorage.setItem('rtx_broker_id', 'bulldak');
+    localStorage.setItem('server_url', origin);
+    localStorage.setItem('auth_token', 'valid-access');
+    localStorage.setItem('refresh_token', 'valid-refresh');
+    localStorage.setItem('rtx_native_credential_target_v1', '10.0.0.2:4443');
+
+    expect(credentialsAreBoundToDeployment()).toBe(true);
+    expect(getAccessToken()).toBe('valid-access');
+    expect(getRefreshToken()).toBe('valid-refresh');
+
+    persistBrokerSessionDiscovery({
+      broker_id: 'bulldak',
+      server_url: origin,
+      access_token: 'rotated-access',
+    });
+
+    expect(localStorage.getItem('auth_token')).toBe('rotated-access');
+    expect(localStorage.getItem('refresh_token')).toBe('valid-refresh');
+  });
+
+  it('still requires matching rtx_native_credential_target_v1 when native TCP_ROUTE_GENERATION is present', () => {
+    const origin = window.location.origin;
+    (window as RuntimeWindow).__RTX_RUNTIME_CONFIG__ = {
+      BACKEND_TARGET: 'desktop',
+      BROKER_ID: 'BULLDAK',
+      API_HOST: origin,
+      TCP_SERVER_ADDR: '10.0.0.1:4443',
+      TCP_ROUTE_GENERATION: 'gen-2',
+    };
+    localStorage.setItem('broker_id', 'bulldak');
+    localStorage.setItem('server_url', origin);
+    localStorage.setItem('auth_token', 'stale-access');
+    localStorage.setItem('refresh_token', 'stale-refresh');
+    localStorage.setItem('rtx_native_credential_target_v1', '10.0.0.2:4443');
+
+    expect(credentialsAreBoundToDeployment()).toBe(false);
+    expect(getAccessToken()).toBeNull();
+    expect(getRefreshToken()).toBeNull();
   });
 });

@@ -28,6 +28,7 @@ vi.mock('../hooks/useSymbolMarketStatus', () => ({
 import { useAppStore, type Position } from '../store/useAppStore';
 import { useLastSymbolStore } from '../store/useLastSymbolStore';
 import { useSettingsStore } from '../store/useSettingsStore';
+import { useOneClickDisclaimerStore } from '../store/useOneClickDisclaimerStore';
 import {
   ACK_HISTORY_FALLBACK_MS,
   bindDefaultHistoryFreshnessOwner,
@@ -66,6 +67,7 @@ describe('LastSymbolPanel close path history refresh', () => {
     useLastSymbolStore.setState({ lastSymbol: 'EURUSD', volume: 0.01, autoSLTP: false, useRiskSizing: false });
     act(() => {
       useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: true } }));
+      useOneClickDisclaimerStore.getState().setAcceptedInSession(true);
     });
     mocks.placeMarketOrder.mockReset();
     mocks.closePosition.mockReset();
@@ -78,6 +80,7 @@ describe('LastSymbolPanel close path history refresh', () => {
     cleanup();
     unbind();
     document.body.replaceChildren();
+    useOneClickDisclaimerStore.getState().resetSessionAcceptance();
     useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: false } }));
   });
 

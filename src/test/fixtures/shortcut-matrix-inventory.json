@@ -53,7 +53,7 @@
   {
     "id": "tools.new-order",
     "key": "F9",
-    "description": "Pending Order",
+    "description": "New Order",
     "category": "Trading",
     "priority": 100,
     "allowInInput": true,

@@ -1,14 +1,47 @@
-export type BoundaryTimeframe = 'M1' | 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'D1' | 'W1' | 'MN';
+export type BoundaryTimeframe =
+  | 'M1'
+  | 'M2'
+  | 'M3'
+  | 'M4'
+  | 'M5'
+  | 'M6'
+  | 'M10'
+  | 'M12'
+  | 'M15'
+  | 'M20'
+  | 'M30'
+  | 'H1'
+  | 'H2'
+  | 'H3'
+  | 'H4'
+  | 'H6'
+  | 'H8'
+  | 'H12'
+  | 'D1'
+  | 'W1'
+  | 'MN';
 
 const SECONDS_PER_DAY = 24 * 60 * 60;
 
 export const CANDLE_TIMEFRAMES: readonly BoundaryTimeframe[] = [
   'M1',
+  'M2',
+  'M3',
+  'M4',
   'M5',
+  'M6',
+  'M10',
+  'M12',
   'M15',
+  'M20',
   'M30',
   'H1',
+  'H2',
+  'H3',
   'H4',
+  'H6',
+  'H8',
+  'H12',
   'D1',
   'W1',
   'MN',
@@ -21,11 +54,23 @@ export const CANDLE_TIMEFRAMES: readonly BoundaryTimeframe[] = [
  */
 export const TIMEFRAME_SECONDS: Readonly<Record<BoundaryTimeframe, number>> = {
   M1: 60,
+  M2: 2 * 60,
+  M3: 3 * 60,
+  M4: 4 * 60,
   M5: 5 * 60,
+  M6: 6 * 60,
+  M10: 10 * 60,
+  M12: 12 * 60,
   M15: 15 * 60,
+  M20: 20 * 60,
   M30: 30 * 60,
   H1: 60 * 60,
+  H2: 2 * 60 * 60,
+  H3: 3 * 60 * 60,
   H4: 4 * 60 * 60,
+  H6: 6 * 60 * 60,
+  H8: 8 * 60 * 60,
+  H12: 12 * 60 * 60,
   D1: SECONDS_PER_DAY,
   W1: 7 * SECONDS_PER_DAY,
   MN: 30 * SECONDS_PER_DAY,

@@ -26,16 +26,27 @@ import {
   REQ_HEADER_SIZE,
   RESP_HEADER_SIZE,
   sendBinaryTcpOrder,
+  syncBinaryOrderAuthToken,
   WS_FAST_ORDER_FRAME_SIZE,
 } from '../binaryTcpOrderClient';
+
+const sessionMock = vi.hoisted(() => ({
+  token: 'test-jwt-token',
+  listener: null as null | ((reason: 'token_rotation' | 'login' | 'logout' | 'broker_url_change' | 'account_change') => void),
+}));
 
 vi.mock('../../config/backendTarget.js', () => ({
   isDesktopBackendTarget: () => true,
 }));
 
 vi.mock('../brokerSession', () => ({
-  getAccessToken: () => 'test-jwt-token',
-  onSessionChange: () => () => {},
+  getAccessToken: () => sessionMock.token,
+  onSessionChange: (cb: (reason: 'token_rotation' | 'login' | 'logout' | 'broker_url_change' | 'account_change') => void) => {
+    sessionMock.listener = cb;
+    return () => {
+      if (sessionMock.listener === cb) sessionMock.listener = null;
+    };
+  },
 }));
 
 type RuntimeConfigGlobal = typeof globalThis & {
@@ -580,5 +591,116 @@ describe('binaryTcpOrderClient AUTH_TOKEN_REQUIRED retry settles and releases th
     const err = await outcome;
     expect(err?.code).toBe('REQUEST_ABORTED');
     expect(getActiveBinaryTcpOrderCount()).toBe(0);
+  });
+});
+
+describe('binaryTcpOrderClient session reset on logout, account_change, and broker_url_change', () => {
+  const originalWebSocket = globalThis.WebSocket;
+
+  class SessionMockWebSocket {
+    static readonly OPEN = 1;
+    static instances: SessionMockWebSocket[] = [];
+    readyState = 1;
+    binaryType = 'arraybuffer';
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: { data: ArrayBuffer }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+    send = vi.fn();
+    close = vi.fn(() => {
+      this.readyState = 3;
+    });
+    constructor(public url: string) {
+      SessionMockWebSocket.instances.push(this);
+    }
+  }
+
+  beforeEach(() => {
+    sessionMock.token = 'test-jwt-token';
+    __resetBinaryOrderWsForTests();
+    SessionMockWebSocket.instances = [];
+    globalThis.WebSocket = SessionMockWebSocket as unknown as typeof WebSocket;
+    (globalThis as RuntimeConfigGlobal).__RTX5_RUNTIME_CONFIG__ = {
+      BINARY_ORDER_WS_URL: 'ws://127.0.0.1:18404/__rtx5_binary_order_ws',
+    };
+    window.dispatchEvent(new Event('auth:token-updated'));
+  });
+
+  afterEach(() => {
+    sessionMock.token = 'test-jwt-token';
+    __resetBinaryOrderWsForTests();
+    globalThis.WebSocket = originalWebSocket;
+    delete (globalThis as RuntimeConfigGlobal).__RTX5_RUNTIME_CONFIG__;
+    window.dispatchEvent(new Event('auth:token-updated'));
+  });
+
+  it('closes the WS, fails in-flight orders, and does not reopen while logged out', async () => {
+    const sock = ensureBinaryOrderWebSocket() as unknown as SessionMockWebSocket;
+    sock.onopen?.();
+    const pendingOrder = sendBinaryTcpOrder({
+      action: BINARY_ORDER_ACTION_PLACE_MARKET,
+      accountLogin: 5058375,
+      symbol: 'EURUSD',
+      side: 'BUY',
+      volume: 0.1,
+    });
+    expect(getActiveBinaryTcpOrderCount()).toBe(1);
+
+    sessionMock.token = '';
+    sessionMock.listener?.('logout');
+
+    await expect(pendingOrder).rejects.toMatchObject({
+      status: 503,
+      code: 'BINARY_TRANSPORT_UNREACHABLE',
+    });
+    expect(sock.close).toHaveBeenCalled();
+    expect(getActiveBinaryTcpOrderCount()).toBe(0);
+
+    // Explicit empty sync while logged out must not open a new socket
+    const countBefore = SessionMockWebSocket.instances.length;
+    syncBinaryOrderAuthToken('');
+    expect(SessionMockWebSocket.instances.length).toBe(countBefore);
+  });
+
+  it('fails in-flight orders and prewarms a fresh WS on account_change and broker_url_change', async () => {
+    const firstSock = ensureBinaryOrderWebSocket() as unknown as SessionMockWebSocket;
+    firstSock.onopen?.();
+    const pending = sendBinaryTcpOrder({
+      action: BINARY_ORDER_ACTION_PLACE_MARKET,
+      accountLogin: 5058375,
+      symbol: 'EURUSD',
+      side: 'BUY',
+      volume: 0.1,
+    });
+
+    sessionMock.token = 'account-b-token';
+    sessionMock.listener?.('account_change');
+
+    await expect(pending).rejects.toMatchObject({
+      status: 503,
+      code: 'BINARY_TRANSPORT_UNREACHABLE',
+    });
+    expect(firstSock.close).toHaveBeenCalled();
+    expect(SessionMockWebSocket.instances.length).toBe(2);
+
+    const secondSock = SessionMockWebSocket.instances[1];
+    secondSock.onopen?.();
+    const pendingBrokerSwitch = sendBinaryTcpOrder({
+      action: BINARY_ORDER_ACTION_PLACE_MARKET,
+      accountLogin: 5058376,
+      symbol: 'EURUSD',
+      side: 'BUY',
+      volume: 0.1,
+    });
+
+    sessionMock.token = 'broker-b-token';
+    sessionMock.listener?.('broker_url_change');
+
+    await expect(pendingBrokerSwitch).rejects.toMatchObject({
+      status: 503,
+      code: 'BINARY_TRANSPORT_UNREACHABLE',
+    });
+    expect(secondSock.close).toHaveBeenCalled();
+    expect(SessionMockWebSocket.instances.length).toBe(3);
   });
 });

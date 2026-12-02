@@ -38,6 +38,7 @@ import {
   getAccessToken,
   getCommittedBrokerAccountSessionScope,
   getCommittedBrokerAccountSessionScopeKey,
+  onCommittedBrokerAccountSessionScopeChange,
 } from '../services/brokerSession';
 import { normalizeBrokerTimestampSeconds } from '../utils/brokerStreamSemantics';
 import {
@@ -59,7 +60,19 @@ import { buildOrderTicketSymbolOptions } from '../utils/accountSymbolUniverse';
 import { resolveSymbolDescription } from '../utils/symbolDescription';
 import { resolveSpecDigits, stripFloatPrecisionNoise } from '../utils/symbolUtils';
 import { inferObservedPriceDigits } from '../utils/chartPriceScale';
-import { readRegisteredSymbolPriceSpec, readRegisteredSymbolStopsLevel } from '../services/dailyChangePriceModeRegistry';
+import {
+  readRegisteredSymbolPriceSpec,
+  readRegisteredSymbolStopsLevel,
+  readRegisteredSymbolVolumeSpec,
+} from '../services/dailyChangePriceModeRegistry';
+import {
+  formatTradeVolume,
+  isTradeVolumeValid,
+  normalizeTradeVolume,
+  parseTradeVolumeDraft,
+  resolveTradeVolumeConstraints,
+} from '../utils/tradeVolume';
+import { useDialogFocusScope } from '../hooks/useDialogFocusScope';
 import { depthExecutionForLevel } from './depthOfMarketModel';
 import { captureTradeOrderIntent } from '../services/orderLatencyTelemetry';
 import { accountMetricProvided } from '../services/accountMetrics';
@@ -117,8 +130,107 @@ const alignOrderTypeToSide = (type: OrderType, submitSide: 'buy' | 'sell'): Orde
   return type;
 };
 
-export type FillPolicy = 'Fill or Kill' | 'Immediate or Cancel' | 'Return';
+export type FillPolicy = 'Fill or Kill' | 'Immediate or Cancel' | 'Return' | 'Book or Cancel';
 export type ExpirationType = 'GTC' | 'Today' | 'Specified' | 'Specified day';
+
+const BASE_MARKET_FILL_POLICIES: readonly FillPolicy[] = [
+  'Fill or Kill',
+  'Immediate or Cancel',
+  'Return',
+];
+const ALL_FILL_POLICIES: readonly FillPolicy[] = [
+  'Fill or Kill',
+  'Immediate or Cancel',
+  'Return',
+  'Book or Cancel',
+];
+const FILL_POLICY_BY_TOKEN = new Map<string, FillPolicy>([
+  ['FOK', 'Fill or Kill'],
+  ['ORDER_FILLING_FOK', 'Fill or Kill'],
+  ['FILL OR KILL', 'Fill or Kill'],
+  ['FILL_OR_KILL', 'Fill or Kill'],
+  ['IOC', 'Immediate or Cancel'],
+  ['ORDER_FILLING_IOC', 'Immediate or Cancel'],
+  ['IMMEDIATE OR CANCEL', 'Immediate or Cancel'],
+  ['IMMEDIATE_OR_CANCEL', 'Immediate or Cancel'],
+  ['RETURN', 'Return'],
+  ['ORDER_FILLING_RETURN', 'Return'],
+  ['BOC', 'Book or Cancel'],
+  ['ORDER_FILLING_BOC', 'Book or Cancel'],
+  ['BOOK OR CANCEL', 'Book or Cancel'],
+  ['BOOK_OR_CANCEL', 'Book or Cancel'],
+]);
+
+const asSpecRecord = (value: unknown): Record<string, unknown> | null => (
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+);
+
+/**
+ * Resolves the fill policies permitted by a symbol's specification/fill flags.
+ * Bitmask layout matches gateway `rtxFillFlag*` (`1=FOK, 2=IOC, 4=RETURN, 8=BOC`).
+ * Absent or zero flags keep the standard market policies (`FOK`, `IOC`, `Return`);
+ * `Book or Cancel` is included only when explicitly permitted (e.g. bit 8 or `BOC`/`ALL`).
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- helper exported alongside OrderPanelDialog for callers and tests; kept here to preserve external imports
+export function resolveAllowedFillPolicies(
+  instrument?: Partial<OrderPanelInstrumentRow> | null,
+): FillPolicy[] {
+  if (!instrument) return [...BASE_MARKET_FILL_POLICIES];
+  const brokerSpec = asSpecRecord(instrument.brokerSpecification);
+  const directSpec = asSpecRecord(instrument.specification);
+  const nestedSpec = asSpecRecord(brokerSpec?.specification);
+  const sources = [instrument as Record<string, unknown>, brokerSpec, directSpec, nestedSpec];
+  const keys = ['fill_flags', 'fillFlags', 'filling_mode', 'fillingMode', 'trade_fill_flags', 'tradeFillFlags'] as const;
+
+  let rawFlags: unknown;
+  for (const src of sources) {
+    if (!src) continue;
+    for (const key of keys) {
+      if (src[key] !== undefined && src[key] !== null && src[key] !== '') {
+        rawFlags = src[key];
+        break;
+      }
+    }
+    if (rawFlags !== undefined) break;
+  }
+
+  if (rawFlags === undefined) return [...BASE_MARKET_FILL_POLICIES];
+
+  const numeric = typeof rawFlags === 'number'
+    ? rawFlags
+    : typeof rawFlags === 'string' && /^\d+$/.test(rawFlags.trim())
+      ? Number(rawFlags.trim())
+      : Number.NaN;
+  if (Number.isFinite(numeric)) {
+    if (numeric <= 0) return [...BASE_MARKET_FILL_POLICIES];
+    const mask = Math.trunc(numeric);
+    const resolved: FillPolicy[] = [];
+    if ((mask & 1) !== 0) resolved.push('Fill or Kill');
+    if ((mask & 2) !== 0) resolved.push('Immediate or Cancel');
+    if ((mask & 4) !== 0) resolved.push('Return');
+    if ((mask & 8) !== 0) resolved.push('Book or Cancel');
+    return resolved.length > 0 ? resolved : [...BASE_MARKET_FILL_POLICIES];
+  }
+
+  const tokens = Array.isArray(rawFlags)
+    ? rawFlags.map((item) => String(item ?? '').trim().toUpperCase())
+    : String(rawFlags)
+        .split(/[,|]/)
+        .map((item) => item.trim().toUpperCase());
+  const matched = new Set<FillPolicy>();
+  for (const token of tokens) {
+    if (!token) continue;
+    if (token === 'ALL') {
+      return [...ALL_FILL_POLICIES];
+    }
+    const policy = FILL_POLICY_BY_TOKEN.get(token);
+    if (policy) matched.add(policy);
+  }
+  if (matched.size === 0) return [...BASE_MARKET_FILL_POLICIES];
+  return ALL_FILL_POLICIES.filter((policy) => matched.has(policy));
+}
 
 type OrderPanelOrderPayload = OrderPanelSubmission & { deviation?: number };
 
@@ -159,6 +271,22 @@ export interface OrderPanelInstrumentRow {
   contractSize?: number;
   stops_level?: number;
   stopsLevel?: number;
+  minVolume?: number;
+  maxVolume?: number;
+  volumeStep?: number;
+  min_volume?: number;
+  max_volume?: number;
+  volume_step?: number;
+  volume_min?: number;
+  volume_max?: number;
+  filling_mode?: number | string | readonly string[];
+  fillingMode?: number | string | readonly string[];
+  fill_flags?: number | string | readonly string[];
+  fillFlags?: number | string | readonly string[];
+  trade_fill_flags?: number | string | readonly string[];
+  tradeFillFlags?: number | string | readonly string[];
+  brokerSpecification?: Readonly<Record<string, unknown>>;
+  specification?: Readonly<Record<string, unknown>>;
 }
 
 export interface OrderPanelInstrumentConfig {
@@ -352,7 +480,7 @@ export const resolveDialogExpirationTimestamp = (
   if (expiration === 'GTC') return undefined;
   if (expiration === 'Today') {
     const end = new Date(nowMs);
-    end.setHours(23, 59, 59, 0);
+    end.setUTCHours(23, 59, 59, 0);
     const seconds = Math.floor(end.getTime() / 1000);
     if (!(seconds * 1000 > nowMs)) throw new Error('Expiration must be in the future');
     return seconds;
@@ -808,6 +936,7 @@ function MiniTickChart({
   volumeText,
   sideHint,
   orderType,
+  sessionScopeKey = '',
 }: {
   symbol: string;
   bid: number;
@@ -825,6 +954,7 @@ function MiniTickChart({
   volumeText?: string;
   sideHint?: 'buy' | 'sell' | null;
   orderType?: OrderType;
+  sessionScopeKey?: string;
 }) {
   const tr = useUiTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -834,6 +964,9 @@ function MiniTickChart({
   const frameRef = useRef<number | null>(null);
   const hoverPosRef = useRef<{ x: number; y: number } | null>(null);
   const scheduleDrawRef = useRef<() => void>(() => undefined);
+  const sessionScopeKeyRef = useRef(sessionScopeKey);
+  // eslint-disable-next-line react-hooks/refs -- keep latest sessionScopeKey for async order-bar callbacks without changing callback identities
+  sessionScopeKeyRef.current = sessionScopeKey;
   const ohlcOpenRef = useRef<HTMLSpanElement>(null);
   const ohlcHighRef = useRef<HTMLSpanElement>(null);
   const ohlcLowRef = useRef<HTMLSpanElement>(null);
@@ -1129,16 +1262,20 @@ function MiniTickChart({
   const handleCloseOrCancelBar = useCallback((item: MiniChartTradeBarItem) => {
     if (!item.ticket) return;
     if (item.kind === 'pending') {
+      const capturedScopeKey = sessionScopeKeyRef.current;
       void api.orders.cancelOrder(String(item.ticket))
         .then(() => {
+          if (sessionScopeKeyRef.current !== capturedScopeKey) return;
           const loginId = Number.parseInt(String(useAppStore.getState().accountId ?? ''), 10);
           if (Number.isFinite(loginId) && loginId > 0) {
             return api.orders.getPendingOrders(loginId).then((orders) => {
+              if (sessionScopeKeyRef.current !== capturedScopeKey) return;
               useAppStore.getState().setOrders(orders as unknown as Parameters<ReturnType<typeof useAppStore.getState>['setOrders']>[0]);
             });
           }
         })
         .catch((err) => {
+          if (sessionScopeKeyRef.current !== capturedScopeKey) return;
           window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
             detail: { message: formatOrderError(err), type: 'error' },
           }));
@@ -1153,13 +1290,17 @@ function MiniTickChart({
   useEffect(() => {
     tickHistoryRef.current = [];
     hoverPosRef.current = null;
-  }, [symbol]);
+  }, [symbol, sessionScopeKey]);
+
+  useEffect(() => {
+    fetchedCandlesByKeyRef.current.clear();
+  }, [sessionScopeKey]);
 
   useEffect(() => {
     const normalizedSym = symbol.trim();
     if (!normalizedSym) return;
     const cacheScope = resolveMiniChartCandleCacheScope();
-    const historyKey = `${cacheScope}\u001f${normalizedSym.toUpperCase()}\u001f${activeTimeframe}`;
+    const historyKey = `${cacheScope}\u001f${sessionScopeKey}\u001f${normalizedSym.toUpperCase()}\u001f${activeTimeframe}`;
     if (fetchedCandlesByKeyRef.current.has(historyKey) || inFlightHistoryKeysRef.current.has(historyKey)) {
       return;
     }
@@ -1182,19 +1323,29 @@ function MiniTickChart({
 
     const loadCandles = async () => {
       try {
-        const raw = await tradeApi.market.getCandles(normalizedSym, {
-          timeframe: activeTimeframe,
-          limit: 120,
-        });
-        let normalized = normalizeDialogCandles(raw, activeTimeframe);
-        if (!cancelled && normalized.length === 0 && (activeTimeframe === 'W1' || activeTimeframe === 'MN')) {
-          const d1Raw = await tradeApi.market.getCandles(normalizedSym, {
-            timeframe: 'D1',
+        let normalized: OHLCV[] = [];
+        try {
+          const raw = await tradeApi.market.getCandles(normalizedSym, {
+            timeframe: activeTimeframe,
+            limit: 120,
+          });
+          normalized = normalizeDialogCandles(raw, activeTimeframe);
+        } catch {
+          normalized = [];
+        }
+        if (!cancelled && normalized.length === 0 && activeTimeframe !== 'M1') {
+          const fallbackBaseTf = (activeTimeframe === 'W1' || activeTimeframe === 'MN')
+            ? 'D1'
+            : (activeTimeframe === 'H2' || activeTimeframe === 'H3' || activeTimeframe === 'H4' || activeTimeframe === 'H6' || activeTimeframe === 'H8' || activeTimeframe === 'H12')
+              ? 'H1'
+              : 'M1';
+          const baseRaw = await tradeApi.market.getCandles(normalizedSym, {
+            timeframe: fallbackBaseTf,
             limit: 500,
           });
-          const d1Candles = normalizeDialogCandles(d1Raw, 'D1');
-          if (d1Candles.length > 0) {
-            normalized = aggregateM1CandlesToTimeframe(d1Candles, activeTimeframe);
+          const baseCandles = normalizeDialogCandles(baseRaw, fallbackBaseTf);
+          if (baseCandles.length > 0) {
+            normalized = aggregateM1CandlesToTimeframe(baseCandles, activeTimeframe);
           }
         }
         if (cancelled) return;
@@ -1213,7 +1364,7 @@ function MiniTickChart({
     return () => {
       cancelled = true;
     };
-  }, [activeTimeframe, symbol]);
+  }, [activeTimeframe, sessionScopeKey, symbol]);
 
   useEffect(() => {
     if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask <= 0) return;
@@ -1346,7 +1497,7 @@ function MiniTickChart({
         }
       }
       const cacheScope = resolveMiniChartCandleCacheScope();
-      const historyKey = `${cacheScope}\u001f${symbol.trim().toUpperCase()}\u001f${activeTimeframe}`;
+      const historyKey = `${cacheScope}\u001f${sessionScopeKey}\u001f${symbol.trim().toUpperCase()}\u001f${activeTimeframe}`;
       const cachedEntry = candleCache.getLatestForSymbolTimeframe(cacheScope, symbol, activeTimeframe);
       const cachedCandles: OHLCV[] = cachedEntry
         ? cachedEntry.candles.map((c) => ({
@@ -2213,6 +2364,7 @@ function MiniTickChart({
     miniChartType,
     orderPrice,
     priceStep,
+    sessionScopeKey,
     showPriceLines,
     stopLossPrice,
     symbol,
@@ -2882,12 +3034,17 @@ export function OrderPanelDialog({
   const [isStopLimitPriceFocused, setIsStopLimitPriceFocused] = useState(false);
   const [stopLossStr, setStopLossStr] = useState('');
   const [takeProfitStr, setTakeProfitStr] = useState('');
-  const [fillPolicy, setFillPolicy] = useState<FillPolicy>('Fill or Kill');
+  const [fillPolicy, setFillPolicy] = useState<FillPolicy>(() => {
+    const target = initialSymbol.trim().toUpperCase();
+    const initialInstrument = instruments?.find((row) => String(row?.symbol ?? '').trim().toUpperCase() === target) ?? null;
+    return resolveAllowedFillPolicies(initialInstrument)[0];
+  });
   const [expiration, setExpiration] = useState<ExpirationType>('GTC');
   const [expirationDateStr, setExpirationDateStr] = useState(formatDefaultExpirationDate);
   const [comment, setComment] = useState('');
   const [isPlacing, setIsPlacing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const errorTimeoutRef = useRef<number | null>(null);
   const [requiredMargin, setRequiredMargin] = useState<number | null>(null);
   const [marginCurrency, setMarginCurrency] = useState('');
 
@@ -2927,6 +3084,13 @@ export function OrderPanelDialog({
   const [showTickChart, setShowTickChart] = useState(true);
   const [showDom, setShowDom] = useState(true);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocusScope({
+    isOpen,
+    dialogRef,
+    onClose,
+  });
+
   const liveMarketStatus = useSymbolMarketStatus(symbol, {
     enabled: isOpen && Boolean(symbol),
   });
@@ -2934,7 +3098,29 @@ export function OrderPanelDialog({
   const tick = useAppStore((s) => s.ticks[symbol]);
   const account = useAppStore((s) => s.account);
   const storeAccountId = useAppStore((s) => s.accountId);
+  const storeIsAuthenticated = useAppStore((s) => s.isAuthenticated);
+  const [committedScopeKey, setCommittedScopeKey] = useState(() => (
+    getCommittedBrokerAccountSessionScopeKey(getCommittedBrokerAccountSessionScope())
+  ));
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- syncs committed broker session scope on mount and subscribes to account/logout changes
+    setCommittedScopeKey(getCommittedBrokerAccountSessionScopeKey(getCommittedBrokerAccountSessionScope()));
+    return onCommittedBrokerAccountSessionScopeChange((nextScope) => {
+      setCommittedScopeKey(getCommittedBrokerAccountSessionScopeKey(nextScope));
+    });
+  }, []);
+  const accountSessionScopeKey = `${committedScopeKey}|${storeIsAuthenticated ? '1' : '0'}|${String(storeAccountId ?? '').trim()}`;
+  const accountSessionScopeKeyRef = useRef(accountSessionScopeKey);
+  // eslint-disable-next-line react-hooks/refs -- keep latest session scope key readable across async submit/margin handlers
+  accountSessionScopeKeyRef.current = accountSessionScopeKey;
   const lastImmediateMarginTargetRef = useRef<string>('');
+  const clearErrorTimeout = useCallback(() => {
+    if (errorTimeoutRef.current !== null) {
+      window.clearTimeout(errorTimeoutRef.current);
+      errorTimeoutRef.current = null;
+    }
+  }, []);
+  useEffect(() => clearErrorTimeout, [clearErrorTimeout]);
   const tickSymbolsKey = useAppStore((s) => (accountSymbols ? '' : Object.keys(s.ticks).join('|')));
   const chartSettings = useChartSettingsStore((state) => (
     state.symbolProperties[symbol] || state.globalProperties
@@ -2990,6 +3176,24 @@ export function OrderPanelDialog({
     const target = symbol.trim().toUpperCase();
     return instruments?.find((row) => String(row?.symbol ?? '').trim().toUpperCase() === target) ?? null;
   }, [instruments, symbol]);
+  const allowedFillPolicies = useMemo(
+    () => resolveAllowedFillPolicies(catalogInstrument),
+    [catalogInstrument],
+  );
+  const displayedFillPolicies = useMemo<readonly FillPolicy[]>(() => (
+    allowedFillPolicies.includes('Book or Cancel')
+      ? ALL_FILL_POLICIES
+      : BASE_MARKET_FILL_POLICIES
+  ), [allowedFillPolicies]);
+  const effectiveFillPolicy: FillPolicy = allowedFillPolicies.includes(fillPolicy)
+    ? fillPolicy
+    : allowedFillPolicies[0];
+  useEffect(() => {
+    if (!allowedFillPolicies.includes(fillPolicy)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- keeps selected fillPolicy valid when symbol spec/instruments restrict allowed policies
+      setFillPolicy(allowedFillPolicies[0]);
+    }
+  }, [allowedFillPolicies, fillPolicy]);
   const bid = tick?.bid || currentPrice.bid || 0;
   const ask = tick?.ask || currentPrice.ask || 0;
   const {
@@ -3025,20 +3229,111 @@ export function OrderPanelDialog({
     window.addEventListener('mouseup', onUp);
   };
 
+  const prevOpenRef = useRef(isOpen);
+  const prevScopeKeyRef = useRef(accountSessionScopeKey);
+  const prevInitialSymbolRef = useRef(initialSymbol);
+
   useEffect(() => {
-    if (isOpen) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- resets one-click section and re-seeds symbol, error, and trade defaults when dialog reopens via isOpen prop without unmounting
-      setIsOneClickSectionOpen(false);
-      setSymbol(initialSymbol);
-      setError(null);
-      // SUI-T8: re-seed ticket defaults from Options on every open so the
-      // dialog follows settings edits made while it was closed. Drafts
-      // edited while the dialog is open are intentionally left untouched.
+    const wasOpen = prevOpenRef.current;
+    const scopeChanged = prevScopeKeyRef.current !== accountSessionScopeKey;
+    const initialSymbolChanged = prevInitialSymbolRef.current !== initialSymbol;
+    prevOpenRef.current = isOpen;
+    prevScopeKeyRef.current = accountSessionScopeKey;
+    prevInitialSymbolRef.current = initialSymbol;
+
+    if (!isOpen) {
+      if (wasOpen || scopeChanged) {
+        clearErrorTimeout();
+        setIsOneClickSectionOpen(false);
+        setError(null);
+        setIsPlacing(false);
+        setStopLossStr('');
+        setTakeProfitStr('');
+        setComment('');
+        setPriceStr('');
+        setStopLimitPriceStr('');
+        setIsPriceEdited(false);
+        setIsStopLimitPriceEdited(false);
+        setIsPriceFocused(false);
+        setIsStopLimitPriceFocused(false);
+        setExpiration('GTC');
+        setExpirationDateStr(formatDefaultExpirationDate());
+        setOrderType(initialOrderType ?? 'Market Execution');
+        setRequiredMargin(null);
+        setMarginCurrency('');
+        lastImmediateMarginTargetRef.current = '';
+      }
+      return;
+    }
+
+    if (!wasOpen || scopeChanged || initialSymbolChanged) {
+      clearErrorTimeout();
+      const targetSymbol = accountSymbols && accountSymbols.length > 0 && !accountSymbols.includes(initialSymbol)
+        ? accountSymbols[0]
+        : initialSymbol;
+      const targetUpper = targetSymbol.trim().toUpperCase();
+      const targetInstrument = instruments?.find((row) => String(row?.symbol ?? '').trim().toUpperCase() === targetUpper) ?? null;
+      const targetFillPolicies = resolveAllowedFillPolicies(targetInstrument);
       const latestTrade = useSettingsStore.getState().trade;
+
+      setIsOneClickSectionOpen(false);
+      setSymbol(targetSymbol);
+      setSelectedSide(normalizeInitialDialogSide(initialSide) ?? resolveSideForOrderType(initialOrderType));
+      setOrderType(initialOrderType ?? 'Market Execution');
+      setFillPolicy(targetFillPolicies[0]);
+      setError(null);
+      setIsPlacing(false);
+      setStopLossStr('');
+      setTakeProfitStr('');
+      setComment('');
+      setStopLimitPriceStr('');
+      setIsStopLimitPriceEdited(false);
+      setIsPriceFocused(false);
+      setIsStopLimitPriceFocused(false);
+      setExpiration('GTC');
+      setExpirationDateStr(formatDefaultExpirationDate());
+      setRequiredMargin(null);
+      setMarginCurrency('');
+      lastImmediateMarginTargetRef.current = '';
+      if (initialPrice !== undefined && Number.isFinite(initialPrice) && initialPrice > 0) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- resets dialog drafts and seeds initialPrice when reopening or switching account session scope
+        setIsPriceEdited(true);
+        setPriceStr(specDigits === null ? String(initialPrice) : initialPrice.toFixed(specDigits));
+      } else {
+        setIsPriceEdited(false);
+        setPriceStr('');
+      }
+      // SUI-T8: re-seed ticket defaults from Options on every open / account switch.
       setVolumeStr(String(resolveDefaultTradeVolume(latestTrade, { lastUsedVolume: readStoredLotSize() })));
       setDeviationStr(String(resolveDefaultTradeDeviation(latestTrade)));
     }
-  }, [isOpen, initialSymbol]);
+  }, [
+    accountSessionScopeKey,
+    accountSymbols,
+    clearErrorTimeout,
+    initialOrderType,
+    initialPrice,
+    initialSide,
+    initialSymbol,
+    instruments,
+    isOpen,
+    specDigits,
+  ]);
+
+  useEffect(() => {
+    if (!isOpen || !accountSymbols || accountSymbols.length === 0) return;
+    if (accountSymbols.includes(symbol)) return;
+    const fallbackSymbol = accountSymbols.includes(initialSymbol) ? initialSymbol : accountSymbols[0];
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- drops stale symbol if account symbol universe changes while dialog is open
+    setSymbol(fallbackSymbol);
+    setError(null);
+    setIsPriceEdited(false);
+    setIsStopLimitPriceEdited(false);
+    setPriceStr('');
+    setStopLimitPriceStr('');
+    setStopLossStr('');
+    setTakeProfitStr('');
+  }, [accountSymbols, initialSymbol, isOpen, symbol]);
 
   // ITEM 2 (T10 side preselection): re-seed the default submit path on every
   // open so the dialog follows the latest chart entry point. Manual switches
@@ -3155,20 +3450,23 @@ export function OrderPanelDialog({
   useEffect(() => {
     if (!isOpen) {
       lastImmediateMarginTargetRef.current = '';
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- clears cached requiredMargin immediately when dialog closes via isOpen without unmounting
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- clears cached requiredMargin/currency immediately when dialog closes via isOpen without unmounting
       setRequiredMargin(null);
+      setMarginCurrency('');
       return;
     }
     const parsedStoreLogin = Number.parseInt(String(storeAccountId ?? ''), 10);
     const login = (Number.isFinite(parsedStoreLogin) && parsedStoreLogin > 0 ? parsedStoreLogin : null)
-      ?? getStoredAccountLogin();
+      ?? (storeIsAuthenticated ? getStoredAccountLogin() : null);
     const volume = parseFloat(volumeStr);
     if (!login || !symbol || !Number.isFinite(volume) || volume <= 0) {
       setRequiredMargin(null);
+      setMarginCurrency('');
       return;
     }
     let cancelled = false;
-    const targetKey = `${login}:${symbol}`;
+    const capturedScopeKey = accountSessionScopeKey;
+    const targetKey = `${capturedScopeKey}:${login}:${symbol}`;
     const isImmediateFetch = lastImmediateMarginTargetRef.current !== targetKey;
     lastImmediateMarginTargetRef.current = targetKey;
     const timer = window.setTimeout(() => {
@@ -3178,25 +3476,37 @@ export function OrderPanelDialog({
         side: 'buy',
         volume,
       }).then((data) => {
-        if (cancelled) return;
+        if (cancelled || accountSessionScopeKeyRef.current !== capturedScopeKey) return;
         const required = Number(data?.required_margin);
         setRequiredMargin(Number.isFinite(required) ? required : null);
         const currency = typeof data?.currency === 'string' && data.currency.trim() ? data.currency : '';
         setMarginCurrency(currency);
       }).catch(() => {
-        if (!cancelled) setRequiredMargin(null);
+        if (!cancelled && accountSessionScopeKeyRef.current === capturedScopeKey) {
+          setRequiredMargin(null);
+          setMarginCurrency('');
+        }
       });
     }, isImmediateFetch ? 0 : 120);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [isOpen, storeAccountId, symbol, volumeStr]);
+  }, [accountSessionScopeKey, isOpen, storeAccountId, storeIsAuthenticated, symbol, volumeStr]);
 
-  const adjustVolume = (delta: number) => {
-    const current = parseFloat(volumeStr) || 0;
-    const next = Math.max(0.01, Math.round((current + delta) * 100) / 100);
-    setVolumeStr(next.toString());
+  const registeredVolumeSpec = readRegisteredSymbolVolumeSpec(symbol);
+  const volumeConstraints = useMemo(() => resolveTradeVolumeConstraints({
+    minVolume: catalogInstrument?.minVolume ?? catalogInstrument?.min_volume ?? catalogInstrument?.volume_min ?? registeredVolumeSpec.minVolume,
+    maxVolume: catalogInstrument?.maxVolume ?? catalogInstrument?.max_volume ?? catalogInstrument?.volume_max ?? registeredVolumeSpec.maxVolume,
+    volumeStep: catalogInstrument?.volumeStep ?? catalogInstrument?.volume_step ?? registeredVolumeSpec.volumeStep,
+  }), [catalogInstrument, registeredVolumeSpec.minVolume, registeredVolumeSpec.maxVolume, registeredVolumeSpec.volumeStep]);
+
+  const adjustVolume = (direction: 1 | -1) => {
+    const current = parseTradeVolumeDraft(volumeStr);
+    const seed = current !== null && current > 0 ? current : volumeConstraints.min;
+    const rawNext = current !== null && current > 0 ? seed + direction * volumeConstraints.step : seed;
+    const normalized = normalizeTradeVolume(rawNext, volumeConstraints);
+    setVolumeStr(formatTradeVolume(normalized, volumeConstraints));
   };
 
   const stepPriceField = (
@@ -3239,10 +3549,13 @@ export function OrderPanelDialog({
     if (orderType === 'Market Execution') return true;
     const explicitSide = resolveSideForOrderType(orderType);
     if (explicitSide && explicitSide !== side) return false;
-    if (!Number.isFinite(parsedVol) || parsedVol < 0.01) return false;
+    if (!Number.isFinite(parsedVol) || !isTradeVolumeValid(parsedVol, volumeConstraints)) return false;
     if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) return false;
-    if (isStopLimitOrderType(orderType) && (!Number.isFinite(parsedStopLimitPrice) || parsedStopLimitPrice <= 0)) {
-      return false;
+    if (isStopLimitOrderType(orderType)) {
+      if (!Number.isFinite(parsedStopLimitPrice) || parsedStopLimitPrice <= 0) return false;
+      // MT5 Stop-Limit geometry: Buy Stop Limit limits execution below trigger; Sell Stop Limit above trigger.
+      if (side === 'buy' && parsedStopLimitPrice >= parsedPrice) return false;
+      if (side === 'sell' && parsedStopLimitPrice <= parsedPrice) return false;
     }
 
     // Stops level is points (10^-digits), the same distance handleSubmit uses.
@@ -3295,10 +3608,13 @@ export function OrderPanelDialog({
     parsedVol,
     specDigits,
     specStopsLevel,
+    volumeConstraints,
   ]);
 
   const handleOrderTypeChange = useCallback((nextType: OrderType) => {
+    const crossingMarketPending = (orderType === 'Market Execution') !== (nextType === 'Market Execution');
     setOrderType(nextType);
+    setError(null);
     const impliedSide = resolveSideForOrderType(nextType);
     if (impliedSide) {
       setSelectedSide(impliedSide);
@@ -3306,22 +3622,35 @@ export function OrderPanelDialog({
     if (nextType === 'Market Execution') {
       setIsPriceEdited(false);
       setIsStopLimitPriceEdited(false);
+      setPriceStr('');
+      setStopLimitPriceStr('');
+      if (crossingMarketPending) {
+        setStopLossStr('');
+        setTakeProfitStr('');
+      }
       return;
+    }
+    if (crossingMarketPending) {
+      setStopLossStr('');
+      setTakeProfitStr('');
     }
     const effectiveSide = impliedSide ?? selectedSide;
     const refPrice = effectiveSide === 'sell' ? (bid || ask) : (ask || bid);
-    if (refPrice > 0) {
-      const formattedRef = formatDialogPrice(refPrice, specDigits);
-      if (!isPriceEdited || priceStr.trim() === '') {
-        setIsPriceEdited(false);
-        setPriceStr(formattedRef);
-      }
-      if (isStopLimitOrderType(nextType) && (!isStopLimitPriceEdited || stopLimitPriceStr.trim() === '')) {
+    const formattedRef = refPrice > 0 ? formatDialogPrice(refPrice, specDigits) : '';
+    if (crossingMarketPending || !isPriceEdited || priceStr.trim() === '') {
+      setIsPriceEdited(false);
+      setPriceStr(formattedRef);
+    }
+    if (isStopLimitOrderType(nextType)) {
+      if (crossingMarketPending || !isStopLimitPriceEdited || stopLimitPriceStr.trim() === '') {
         setIsStopLimitPriceEdited(false);
         setStopLimitPriceStr(formattedRef);
       }
+    } else if (crossingMarketPending) {
+      setIsStopLimitPriceEdited(false);
+      setStopLimitPriceStr('');
     }
-  }, [ask, bid, isPriceEdited, isStopLimitPriceEdited, priceStr, selectedSide, specDigits, stopLimitPriceStr]);
+  }, [ask, bid, isPriceEdited, isStopLimitPriceEdited, orderType, priceStr, selectedSide, specDigits, stopLimitPriceStr]);
 
   const handleSubmit = useCallback(async (
     side: 'buy' | 'sell',
@@ -3338,12 +3667,45 @@ export function OrderPanelDialog({
       setError(marketBlockedMessage || tr('Market is closed for {{value0}}.', { value0: symbol }));
       return;
     }
+    const parsedInputVolume = parseTradeVolumeDraft(volumeStr);
+    if (parsedInputVolume === null || parsedInputVolume <= 0) {
+      setError(tr('Enter a valid volume greater than 0.'));
+      return;
+    }
+    if (parsedInputVolume < volumeConstraints.min) {
+      setError(tr('Volume must be at least {{value0}} lots.', { value0: volumeConstraints.min }));
+      return;
+    }
+    if (volumeConstraints.max !== undefined && parsedInputVolume > volumeConstraints.max) {
+      setError(tr('Volume cannot exceed {{value0}} lots.', { value0: volumeConstraints.max }));
+      return;
+    }
+    if (!isTradeVolumeValid(parsedInputVolume, volumeConstraints)) {
+      setError(tr('Volume must match step size {{value0}}.', { value0: volumeConstraints.step }));
+      return;
+    }
+    if (isStopLimitOrderType(effectiveOrderType)) {
+      if (!Number.isFinite(parsedPrice) || parsedPrice <= 0 || !Number.isFinite(parsedStopLimitPrice) || parsedStopLimitPrice <= 0) {
+        setError(tr('Enter valid trigger Price and Stop Limit price.'));
+        return;
+      }
+      if (side === 'buy' && !(parsedStopLimitPrice < parsedPrice)) {
+        setError(tr('For Buy Stop Limit, Stop Limit price must be below trigger Price.'));
+        return;
+      }
+      if (side === 'sell' && !(parsedStopLimitPrice > parsedPrice)) {
+        setError(tr('For Sell Stop Limit, Stop Limit price must be above trigger Price.'));
+        return;
+      }
+    }
+
+    const submitScopeKey = accountSessionScopeKeyRef.current;
+    clearErrorTimeout();
     setIsPlacing(true);
     setError(null);
 
     try {
-      const volume = parseFloat(volumeStr) || 0.01;
-      localStorage.setItem('lastLotSize', volume.toString());
+      const volume = parsedInputVolume;
 
       const slVal = overrideProtection?.priceSl !== undefined
         ? overrideProtection.priceSl
@@ -3422,9 +3784,12 @@ export function OrderPanelDialog({
         type: side,
         volume,
         symbol,
-        ...(effectiveOrderType === 'Market Execution' && Number.isFinite(parsedDeviation) && parsedDeviation >= 0
-          ? { deviation: parsedDeviation }
-          : {}),
+        ...(effectiveOrderType === 'Market Execution' ? {
+          fillPolicy: effectiveFillPolicy,
+          ...(Number.isFinite(parsedDeviation) && parsedDeviation >= 0
+            ? { deviation: parsedDeviation }
+            : {}),
+        } : {}),
         ...(effectiveOrderType !== 'Market Execution' ? {
           orderType: effectiveOrderType,
           price: Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : undefined,
@@ -3440,21 +3805,36 @@ export function OrderPanelDialog({
         intentAtMs,
       });
 
+      if (accountSessionScopeKeyRef.current !== submitScopeKey) {
+        return;
+      }
+      localStorage.setItem('lastLotSize', volume.toString());
       useLastSymbolStore.getState().setLastSymbol(symbol, side.toUpperCase() as 'BUY' | 'SELL');
       onClose();
     } catch (err: unknown) {
+      if (accountSessionScopeKeyRef.current !== submitScopeKey) {
+        return;
+      }
       const maybeMessage = (err as { message?: unknown } | null | undefined)?.message;
       const rawMsg = typeof maybeMessage === 'string' ? maybeMessage.trim() : '';
       const formattedMsg = /^(?:Order (?:failed|status unknown):|Account busy|[A-Z][A-Z0-9_]{2,}:\s)/.test(rawMsg)
         ? rawMsg
         : formatOrderError(err);
       setError(formattedMsg || 'Order failed');
-      setTimeout(() => setError(null), 5000);
+      clearErrorTimeout();
+      errorTimeoutRef.current = window.setTimeout(() => {
+        errorTimeoutRef.current = null;
+        setError(null);
+      }, 5000);
     } finally {
-      setIsPlacing(false);
+      if (accountSessionScopeKeyRef.current === submitScopeKey) {
+        setIsPlacing(false);
+      }
     }
   }, [
+    clearErrorTimeout,
     comment,
+    effectiveFillPolicy,
     effectiveMarketStatus,
     expiration,
     expirationDateStr,
@@ -3474,6 +3854,7 @@ export function OrderPanelDialog({
     specStopsLevel,
     symbol,
     tr,
+    volumeConstraints,
     volumeStr,
   ]);
 
@@ -3585,6 +3966,8 @@ export function OrderPanelDialog({
       onContextMenu={(e) => e.stopPropagation()}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="rtx-order-dialog"
         role="dialog"
         aria-modal="true"
@@ -3912,9 +4295,15 @@ export function OrderPanelDialog({
                     id={symbolFieldId}
                     value={symbol}
                     onChange={(e) => {
+                      clearErrorTimeout();
                       setSymbol(e.target.value);
+                      setError(null);
                       setIsPriceEdited(false);
                       setIsStopLimitPriceEdited(false);
+                      setPriceStr('');
+                      setStopLimitPriceStr('');
+                      setStopLossStr('');
+                      setTakeProfitStr('');
                     }}
                     className="rtx-order-dialog__control rtx-order-dialog__symbol-select"
                   >
@@ -3979,11 +4368,9 @@ export function OrderPanelDialog({
                         }
                       }}
                       onBlur={() => {
-                        const parsed = parseFloat(volumeStr);
-                        if (isNaN(parsed) || parsed < 0.01) {
-                          setVolumeStr('0.01');
-                        } else {
-                          setVolumeStr(parsed.toString());
+                        const parsed = parseTradeVolumeDraft(volumeStr);
+                        if (parsed !== null && parsed > 0) {
+                          setVolumeStr(String(parsed));
                         }
                       }}
                       className="rtx-order-dialog__volume-input"
@@ -3992,13 +4379,13 @@ export function OrderPanelDialog({
                       <button
                         type="button"
                         aria-label={tr("Increase volume")}
-                        onClick={() => adjustVolume(0.01)}
+                        onClick={() => adjustVolume(1)}
                         className="rtx-order-dialog__spinner-button"
                       >▲</button>
                       <button
                         type="button"
                         aria-label={tr("Decrease volume")}
-                        onClick={() => adjustVolume(-0.01)}
+                        onClick={() => adjustVolume(-1)}
                         className="rtx-order-dialog__spinner-button"
                       >▼</button>
                     </div>
@@ -4243,47 +4630,48 @@ export function OrderPanelDialog({
               {orderType === 'Market Execution' ? (
                 <div className="rtx-order-dialog__field">
                   <label className="rtx-order-dialog__label" htmlFor={fillPolicyFieldId}>{tr("Fill policy")}</label>
-                  <div
-                    className="rtx-order-dialog__fill-policy-wrap"
-                    title={tr("Fill policy is not supported by the execution venue and is not sent")}
-                  >
+                  <div className="rtx-order-dialog__fill-policy-wrap">
                     <div className="rtx-order-dialog__fill-tabs" role="tablist">
-                      {(['Fill or Kill', 'Immediate or Cancel', 'Return'] as const).map((policy) => (
-                        <button
-                          key={policy}
-                          type="button"
-                          role="tab"
-                          aria-selected={fillPolicy === policy}
-                          className={`rtx-order-dialog__fill-tab ${fillPolicy === policy ? 'rtx-order-dialog__fill-tab--active' : ''}`}
-                          onClick={() => setFillPolicy(policy)}
-                          disabled
-                          title={tr("Fill policy is not supported by the execution venue and is not sent")}
-                          aria-describedby={`${fillPolicyFieldId}-unsupported-reason`}
-                        >
-                          {tr(policy)}
-                        </button>
-                      ))}
+                      {displayedFillPolicies.map((policy) => {
+                        const isAllowed = allowedFillPolicies.includes(policy);
+                        return (
+                          <button
+                            key={policy}
+                            type="button"
+                            role="tab"
+                            aria-selected={effectiveFillPolicy === policy}
+                            className={`rtx-order-dialog__fill-tab ${effectiveFillPolicy === policy ? 'rtx-order-dialog__fill-tab--active' : ''}`}
+                            onClick={() => {
+                              if (isAllowed) setFillPolicy(policy);
+                            }}
+                            disabled={!isAllowed}
+                          >
+                            {tr(policy)}
+                          </button>
+                        );
+                      })}
                     </div>
                     <select
                       id={fillPolicyFieldId}
-                      value={fillPolicy}
-                      onChange={(e) => setFillPolicy(e.target.value as FillPolicy)}
+                      value={effectiveFillPolicy}
+                      onChange={(e) => {
+                        const next = e.target.value as FillPolicy;
+                        if (allowedFillPolicies.includes(next)) {
+                          setFillPolicy(next);
+                        }
+                      }}
                       className="rtx-order-dialog__fill-select-sr"
-                      disabled
-                      title={tr("Fill policy is not supported by the execution venue and is not sent")}
-                      aria-describedby={`${fillPolicyFieldId}-unsupported-reason`}
                     >
-                      <option value="Fill or Kill">{tr("Fill or Kill")}</option>
-                      <option value="Immediate or Cancel">{tr("Immediate or Cancel")}</option>
-                      <option value="Return">{tr("Return")}</option>
+                      {displayedFillPolicies.map((policy) => (
+                        <option
+                          key={policy}
+                          value={policy}
+                          disabled={!allowedFillPolicies.includes(policy)}
+                        >
+                          {tr(policy)}
+                        </option>
+                      ))}
                     </select>
-                    <div
-                      id={`${fillPolicyFieldId}-unsupported-reason`}
-                      role="note"
-                      className="rtx-order-dialog__margin"
-                    >
-                      {tr("Fill policy is not supported by the execution venue and is not sent")}
-                    </div>
                   </div>
                 </div>
               ) : (
@@ -4543,6 +4931,7 @@ export function OrderPanelDialog({
                 volumeText={volumeStr}
                 sideHint={selectedSide}
                 orderType={orderType}
+                sessionScopeKey={accountSessionScopeKey}
               />
             </div>
           )}

@@ -4,12 +4,12 @@
  *
  * Proves:
  * - Switch OFF: TODAY, SPECIFIED, GTC-clear, and price-only modifications produce frames byte-identical to tui-127base
- *   (no 0x08, no HAS_EXTRAS).
+ *   (no 0x19, no HAS_EXTRAS).
  * - Switch ON:
- *   - TODAY (`time_in_force: 'DAY'` + expiry) emits `HAS_EXPIRATION` and TLV `08 01 01`.
- *   - SPECIFIED (`time_in_force: 'GTD'` + expiry) emits `HAS_EXPIRATION` and TLV `08 01 02`.
- *   - Price/SL/TP-only modification (no expiration set) omits `0x08` and `HAS_EXPIRATION`.
- *   - Clear-expiration-to-GTC (`time_in_force: 'GTC', expiry: null`) omits `0x08` and clears `HAS_EXPIRATION`.
+ *   - TODAY (`time_in_force: 'DAY'` + expiry) emits `HAS_EXPIRATION` and TLV `19 01 01`.
+ *   - SPECIFIED (`time_in_force: 'GTD'` + expiry) emits `HAS_EXPIRATION` and TLV `19 01 02`.
+ *   - Price/SL/TP-only modification (no expiration set) omits `0x19` and `HAS_EXPIRATION`.
+ *   - Clear-expiration-to-GTC (`time_in_force: 'GTC', expiry: null`) omits `0x19` and clears `HAS_EXPIRATION`.
  *
  * Notice the switch-ON TODAY and SPECIFIED cases are expected RED until api.ts maps `time_in_force` to `expiryType`.
  */
@@ -23,7 +23,7 @@ const TICKET = 34671;
 const ACTION_MODIFY_PENDING = 5;
 const FLAG_HAS_EXPIRATION = 0x0080;
 const FLAG_HAS_EXTRAS = 0x0400;
-const TAG_EXPIRY_TYPE = 0x08;
+const TAG_EXPIRY_TYPE = 0x19;
 
 function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -269,19 +269,24 @@ async function runModifyDialogE2E(flagEnabled: boolean, scenario: Scenario) {
     await Promise.resolve();
   });
 
-  const expectedExpiration =
-    scenario === 'TODAY'
-      ? Math.floor(new Date(2026, 5, 10, 23, 59, 59, 0).getTime() / 1000)
-      : scenario === 'SPECIFIED'
-        ? Math.floor(new Date(2026, 5, 15, 14, 30, 0, 0).getTime() / 1000)
-        : 0;
+  const expectedExpiration = (() => {
+    if (scenario === 'TODAY') {
+      const utcEnd = new Date(Date.now());
+      utcEnd.setUTCHours(23, 59, 59, 0);
+      return Math.floor(utcEnd.getTime() / 1000);
+    }
+    if (scenario === 'SPECIFIED') {
+      return Math.floor(new Date(2026, 5, 15, 14, 30, 0, 0).getTime() / 1000);
+    }
+    return 0;
+  })();
 
   return { frame: sentFrames[0], expectedExpiration };
 }
 
 describe('P07-7b T50d E2E: ModifyPositionDialog -> api.orders.modifyPendingOrder -> binaryTcpOrderClient', () => {
   it.each<Scenario>(['TODAY', 'SPECIFIED', 'PRICE_ONLY', 'CLEAR_TO_GTC'])(
-    'switch OFF: %s modify emits a frame byte-identical to tui-127base (no 0x08)',
+    'switch OFF: %s modify emits a frame byte-identical to tui-127base (no 0x19)',
     async (scenario) => {
       const { frame, expectedExpiration } = await runModifyDialogE2E(false, scenario);
       const decoded = inspectModifyFrame(frame);
@@ -313,7 +318,7 @@ describe('P07-7b T50d E2E: ModifyPositionDialog -> api.orders.modifyPendingOrder
     },
   );
 
-  it('switch ON: TODAY modify sets HAS_EXPIRATION and emits TLV 08 01 01', async () => {
+  it('switch ON: TODAY modify sets HAS_EXPIRATION and emits TLV 19 01 01', async () => {
     const { frame, expectedExpiration } = await runModifyDialogE2E(true, 'TODAY');
     const decoded = inspectModifyFrame(frame);
     expect(decoded.action).toBe(ACTION_MODIFY_PENDING);
@@ -324,7 +329,7 @@ describe('P07-7b T50d E2E: ModifyPositionDialog -> api.orders.modifyPendingOrder
     expect(decoded.extrasBlock).toEqual([3, 0, TAG_EXPIRY_TYPE, 1, 1]);
   });
 
-  it('switch ON: SPECIFIED modify sets HAS_EXPIRATION and emits TLV 08 01 02', async () => {
+  it('switch ON: SPECIFIED modify sets HAS_EXPIRATION and emits TLV 19 01 02', async () => {
     const { frame, expectedExpiration } = await runModifyDialogE2E(true, 'SPECIFIED');
     const decoded = inspectModifyFrame(frame);
     expect(decoded.action).toBe(ACTION_MODIFY_PENDING);
@@ -335,7 +340,7 @@ describe('P07-7b T50d E2E: ModifyPositionDialog -> api.orders.modifyPendingOrder
     expect(decoded.extrasBlock).toEqual([3, 0, TAG_EXPIRY_TYPE, 1, 2]);
   });
 
-  it('switch ON: price/SL/TP-only modify sets NO HAS_EXPIRATION and emits NO 0x08', async () => {
+  it('switch ON: price/SL/TP-only modify sets NO HAS_EXPIRATION and emits NO 0x19', async () => {
     const { frame } = await runModifyDialogE2E(true, 'PRICE_ONLY');
     const decoded = inspectModifyFrame(frame);
     expect(decoded.action).toBe(ACTION_MODIFY_PENDING);
@@ -346,7 +351,7 @@ describe('P07-7b T50d E2E: ModifyPositionDialog -> api.orders.modifyPendingOrder
     expect(decoded.extrasBlock).toBeNull();
   });
 
-  it('switch ON: clearing expiry back to GTC omits HAS_EXPIRATION and emits NO 0x08', async () => {
+  it('switch ON: clearing expiry back to GTC omits HAS_EXPIRATION and emits NO 0x19', async () => {
     const { frame } = await runModifyDialogE2E(true, 'CLEAR_TO_GTC');
     const decoded = inspectModifyFrame(frame);
     expect(decoded.action).toBe(ACTION_MODIFY_PENDING);

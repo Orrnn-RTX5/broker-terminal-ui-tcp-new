@@ -24,7 +24,17 @@ export const WIRE_ORDER_COMMENT_MAX_BYTES = 64;
 export const WIRE_ORDER_MAGIC_BYTE_LEN = 8;
 export const WIRE_ORDER_TRAILING_BYTE_LEN = 4;
 export const WIRE_ORDER_TRAILING_MAX_POINTS = 100_000;
-export const WIRE_ORDER_FILLING_MAX = 2;
+export const WIRE_ORDER_FILLING_MAX = 4;
+export const WIRE_FILL_POLICY_UNSPECIFIED = 0;
+export const WIRE_FILL_POLICY_FOK = 1;
+export const WIRE_FILL_POLICY_IOC = 2;
+export const WIRE_FILL_POLICY_RETURN = 3;
+export const WIRE_FILL_POLICY_BOC = 4;
+export const WIRE_ORDER_TIME_TYPE_MAX = 3;
+export const WIRE_TIME_TYPE_GTC = 0;
+export const WIRE_TIME_TYPE_DAY = 1;
+export const WIRE_TIME_TYPE_SPECIFIED = 2;
+export const WIRE_TIME_TYPE_SPECIFIED_DAY = 3;
 
 // ─── 0x38 Wire Actions ───────────────────────────────────────────────────────
 
@@ -53,7 +63,6 @@ export const WIRE_EXTRA_TAG_TRAILING_STOP = 0x03;
 export const WIRE_EXTRA_TAG_TRAILING_STEP = 0x04;
 export const WIRE_EXTRA_TAG_ACTIVATION_FLAGS = 0x05;
 export const WIRE_EXTRA_TAG_REASON = 0x06;
-export const WIRE_EXTRA_TAG_FILLING = 0x07;
 export const WIRE_EXTRA_TAG_PRICE_DEVIATION = 0x13;
 /** Raw 16-byte dealing request UUID v4. */
 export const WIRE_EXTRA_TAG_DEALING_REQUEST_UUID = 0x14;
@@ -61,6 +70,10 @@ export const WIRE_EXTRA_TAG_DEALING_REQUEST_UUID = 0x14;
 export const WIRE_EXTRA_TAG_DEALING_REQUOTE_UUID = 0x15;
 /** Client capability bitset (4-byte uint32 LE). Sent on EVERY order by upgraded terminals (D4). */
 export const WIRE_EXTRA_TAG_CLIENT_CAPS = 0x16;
+/** Order fill policy (1 byte: 0=unspecified, 1=FOK, 2=IOC, 3=RETURN, 4=BOC). */
+export const WIRE_EXTRA_TAG_FILLING = 0x18;
+/** Pending order time type (1 byte: 0=GTC, 1=DAY, 2=SPECIFIED, 3=SPECIFIED_DAY). */
+export const WIRE_EXTRA_TAG_TIME_TYPE = 0x19;
 
 export const CLIENT_CAP_DEALING_V1 = 0x0000_0001;
 
@@ -183,6 +196,8 @@ export interface WireReqExtrasInput {
   hasReason?: boolean;
   filling?: number;
   hasFilling?: boolean;
+  timeType?: number;
+  hasTimeType?: boolean;
   priceDeviation?: number | bigint;
   hasPriceDeviation?: boolean;
   dealingRequestUuid?: string;
@@ -202,6 +217,8 @@ export interface DecodedWireReqExtras {
   hasReason: boolean;
   filling: number;
   hasFilling: boolean;
+  timeType?: number;
+  hasTimeType?: boolean;
   priceDeviation: number;
   hasPriceDeviation: boolean;
   dealingRequestUuid: string;
@@ -421,6 +438,23 @@ export const CLIENT_CAPS_DEALING_V1_TLV: Readonly<Uint8Array> = new Uint8Array([
   0,
 ]);
 
+/** Pre-encoded 3-byte FillPolicy TLV 0x18 slices for valid fill policy codes 0..4 (zero heap allocations). */
+export const PREENCODED_FILL_POLICY_TLVS: readonly Readonly<Uint8Array>[] = [
+  new Uint8Array([WIRE_EXTRA_TAG_FILLING, 1, WIRE_FILL_POLICY_UNSPECIFIED]),
+  new Uint8Array([WIRE_EXTRA_TAG_FILLING, 1, WIRE_FILL_POLICY_FOK]),
+  new Uint8Array([WIRE_EXTRA_TAG_FILLING, 1, WIRE_FILL_POLICY_IOC]),
+  new Uint8Array([WIRE_EXTRA_TAG_FILLING, 1, WIRE_FILL_POLICY_RETURN]),
+  new Uint8Array([WIRE_EXTRA_TAG_FILLING, 1, WIRE_FILL_POLICY_BOC]),
+];
+
+/** Pre-encoded 3-byte TimeType TLV 0x19 slices for valid time types 0..3 (zero heap allocations). */
+export const PREENCODED_TIME_TYPE_TLVS: readonly Readonly<Uint8Array>[] = [
+  new Uint8Array([WIRE_EXTRA_TAG_TIME_TYPE, 1, WIRE_TIME_TYPE_GTC]),
+  new Uint8Array([WIRE_EXTRA_TAG_TIME_TYPE, 1, WIRE_TIME_TYPE_DAY]),
+  new Uint8Array([WIRE_EXTRA_TAG_TIME_TYPE, 1, WIRE_TIME_TYPE_SPECIFIED]),
+  new Uint8Array([WIRE_EXTRA_TAG_TIME_TYPE, 1, WIRE_TIME_TYPE_SPECIFIED_DAY]),
+];
+
 const HEX_PAIRS: readonly string[] = (() => {
   const table: string[] = new Array(256);
   for (let i = 0; i < 256; i++) {
@@ -467,6 +501,8 @@ function resetExtras(out: DecodedWireReqExtras): void {
   out.hasReason = false;
   out.filling = 0;
   out.hasFilling = false;
+  out.timeType = 0;
+  out.hasTimeType = false;
   out.priceDeviation = 0;
   out.hasPriceDeviation = false;
   out.dealingRequestUuid = '';
@@ -913,6 +949,8 @@ interface ComputedReqExtrasLayout {
   reason: number;
   hasFilling: boolean;
   filling: number;
+  hasTimeType: boolean;
+  timeType: number;
   hasPriceDeviation: boolean;
   priceDeviationBig: bigint;
   hasRequestUuid: boolean;
@@ -985,6 +1023,15 @@ function measureReqExtras(ex: WireReqExtrasInput): ComputedReqExtrasLayout {
     payloadLen += 3;
   }
 
+  const hasTimeType = Boolean(ex.hasTimeType);
+  const timeType = ex.timeType ?? 0;
+  if (hasTimeType) {
+    if (!Number.isInteger(timeType) || timeType < 0 || timeType > WIRE_ORDER_TIME_TYPE_MAX) {
+      throw new DealingWireCodecError('INVALID_WIRE_FRAME', 'Invalid time type');
+    }
+    payloadLen += 3;
+  }
+
   const hasPriceDeviation = Boolean(ex.hasPriceDeviation);
   const priceDeviationBig = hasPriceDeviation
     ? (typeof ex.priceDeviation === 'bigint' ? ex.priceDeviation : BigInt(Math.trunc(ex.priceDeviation ?? 0)))
@@ -1037,6 +1084,8 @@ function measureReqExtras(ex: WireReqExtrasInput): ComputedReqExtrasLayout {
     reason,
     hasFilling,
     filling,
+    hasTimeType,
+    timeType,
     hasPriceDeviation,
     priceDeviationBig,
     hasRequestUuid,
@@ -1092,6 +1141,12 @@ function writeReqExtrasMeasured(dst: Uint8Array, offset: number, layout: Compute
     dst[offset + pos] = WIRE_EXTRA_TAG_FILLING;
     dst[offset + pos + 1] = 1;
     dst[offset + pos + 2] = layout.filling & 0xff;
+    pos += 3;
+  }
+  if (layout.hasTimeType) {
+    dst[offset + pos] = WIRE_EXTRA_TAG_TIME_TYPE;
+    dst[offset + pos + 1] = 1;
+    dst[offset + pos + 2] = layout.timeType & 0xff;
     pos += 3;
   }
   if (layout.hasPriceDeviation) {
@@ -1251,6 +1306,14 @@ export function decodeReqExtrasBlockInto(
         }
         out.filling = block[valStart];
         out.hasFilling = true;
+        break;
+      }
+      case WIRE_EXTRA_TAG_TIME_TYPE: {
+        if (valLen !== 1 || block[valStart] > WIRE_ORDER_TIME_TYPE_MAX) {
+          throw new DealingWireCodecError('INVALID_WIRE_FRAME', 'Invalid time type TLV');
+        }
+        out.timeType = block[valStart];
+        out.hasTimeType = true;
         break;
       }
       case WIRE_EXTRA_TAG_PRICE_DEVIATION: {

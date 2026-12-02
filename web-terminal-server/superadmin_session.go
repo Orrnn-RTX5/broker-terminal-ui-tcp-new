@@ -79,7 +79,7 @@ func (c *WebTerminalServer) dialSuperAdmin(ctx context.Context, target, token st
 		return nil, err
 	}
 	timeout := 5 * time.Second
-	if strings.HasPrefix(target, "127.0.0.1:") || strings.HasPrefix(target, "localhost:") {
+	if isLoopbackTarget(strings.ToLower(target)) || strings.HasPrefix(target, "[::1]:") {
 		timeout = 1500 * time.Millisecond
 	}
 	if deadline, ok := ctx.Deadline(); ok {

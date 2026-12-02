@@ -26,12 +26,20 @@ import { handleStalePositionRefusal, requestPositionsRefresh } from '../utils/st
 import { refreshHistoryAfterFill } from '../app/trading/tradeHistoryFreshness';
 import {
     defaultProtectionLevel,
+    isOnTickGrid,
+    pendingOrderPriceViolation,
     protectionLevelViolation,
     readKnownPriceDigits,
     roundProtectionLevelToGrid,
 } from '../utils/tradeLevelDrag';
 import { readTradeValidationQuote } from '../services/tradeValidationQuote';
-import { readRegisteredSymbolContractSpec, readRegisteredSymbolPriceSpec, readRegisteredSymbolStopsLevel } from '../services/dailyChangePriceModeRegistry';
+import {
+    readRegisteredSymbolContractSpec,
+    readRegisteredSymbolPriceSpec,
+    readRegisteredSymbolStopsLevel,
+    readRegisteredSymbolVolumeSpec,
+} from '../services/dailyChangePriceModeRegistry';
+import { normalizeTradeVolume, resolveTradeVolumeConstraints } from '../utils/tradeVolume';
 import { getFallbackSymbolDescription } from '../utils/symbolDescription';
 import {
     getCommittedBrokerAccountSessionScope,
@@ -43,7 +51,8 @@ interface ModifyPositionDialogProps {
     isOpen: boolean;
     onClose: (modifiedSl?: number, modifiedTp?: number, modifiedComment?: string) => void;
     /** Shared App close coordinator; keeps every single-close entry point consistent. */
-    onClosePosition?: (id: number) => Promise<boolean> | boolean | void;
+    onClosePosition?: (id: number, volume?: number) => Promise<boolean> | boolean | void;
+    initialMode?: 'modify' | 'close';
     kind?: 'position' | 'pending-order';
     position: {
         id: number;
@@ -68,11 +77,24 @@ type ModifyPosition = NonNullable<ModifyPositionDialogProps['position']>;
 type ModifyDialogSessionContext = {
     dialogKey: string;
     sessionScope: string;
+    accountId: unknown;
+    isAuthenticated: unknown;
 };
 
 const getCurrentBrokerAccountSessionScopeKey = (): string => (
     getCommittedBrokerAccountSessionScopeKey(getCommittedBrokerAccountSessionScope())
 );
+
+const readStoreSessionSnapshot = (): { accountId: unknown; isAuthenticated: unknown } => {
+    const storeApi = useAppStore as unknown as {
+        getState?: () => { accountId?: unknown; isAuthenticated?: unknown };
+    };
+    const state = typeof storeApi?.getState === 'function' ? storeApi.getState() : undefined;
+    return {
+        accountId: state?.accountId,
+        isAuthenticated: state?.isAuthenticated,
+    };
+};
 
 const getModifyDialogKey = (position: ModifyPosition, kind: ModifyDialogKind): string => (
     `${kind}:${position.id}:${String(position.symbol).trim().toUpperCase()}`
@@ -295,13 +317,13 @@ export function ModifyPositionDialog(props: ModifyPositionDialogProps) {
     // A new opening or position identity owns a fresh draft before its first
     // commit. Quote/position refreshes for the same identity preserve edits.
     return <ModifyPositionDialogContent
-        key={getModifyDialogKey(props.position, props.kind ?? 'position')}
+        key={`${getModifyDialogKey(props.position, props.kind ?? 'position')}:${props.initialMode ?? 'modify'}`}
         {...props}
         position={props.position}
     />;
 }
 
-function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'position' }: Omit<ModifyPositionDialogProps, 'position'> & { position: ModifyPosition }) {
+function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initialMode = 'modify', position, kind = 'position' }: Omit<ModifyPositionDialogProps, 'position'> & { position: ModifyPosition }) {
     const tr = useUiTranslation();
     // Same tick Market Watch rows display (app store, tick lookup). The fresh
     // quote (null when stale or missing) drives seeding and red marking; submit
@@ -318,7 +340,27 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
     const registeredPriceSpec = readRegisteredSymbolPriceSpec(position.symbol);
     const specDigits = registeredPriceSpec.digits
         ?? readKnownPriceDigits((position as { digits?: unknown })?.digits);
-    const specTickSize = registeredPriceSpec.digits === null ? null : registeredPriceSpec.tickSize;
+    const specTickSize = (registeredPriceSpec.digits === null ? null : registeredPriceSpec.tickSize)
+        ?? readPositiveContractNumber((position as { tickSize?: unknown; tick_size?: unknown })?.tickSize ?? (position as { tick_size?: unknown })?.tick_size);
+    const registeredVolumeSpec = readRegisteredSymbolVolumeSpec(position.symbol);
+    const resolvedVolumeStep = readPositiveContractNumber(
+        (position as { volumeStep?: unknown; volume_step?: unknown; stepVolume?: unknown }).volumeStep
+        ?? (position as { volume_step?: unknown }).volume_step
+        ?? (position as { stepVolume?: unknown }).stepVolume,
+    ) ?? registeredVolumeSpec?.volumeStep ?? 0.01;
+    const dialogVolumeConstraints = resolveTradeVolumeConstraints({
+        minVolume: registeredVolumeSpec?.minVolume ?? resolvedVolumeStep,
+        maxVolume: kind === 'position' && initialMode === 'close' ? position.volume : registeredVolumeSpec?.maxVolume,
+        volumeStep: resolvedVolumeStep,
+    });
+    const formatPositionVolume = (value: number): string => value.toFixed(dialogVolumeConstraints.precision);
+    const resolvedStopsLevelTicks = Number(
+        (position as { stopsLevel?: unknown })?.stopsLevel
+        ?? (position as { stops_level?: unknown })?.stops_level
+        ?? (tick as { stopsLevel?: unknown } | null)?.stopsLevel
+        ?? (tick as { stops_level?: unknown } | null)?.stops_level
+        ?? readRegisteredSymbolStopsLevel(position.symbol),
+    ) || 0;
     // Seed an empty SL/TP on the VALID side (never '0.00'), from the FRESH live quote
     // only. Without a fresh quote the field stays blank: the open price is an entry,
     // not a close, and is never used as one. Inputs are disabled only when there is
@@ -377,7 +419,10 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
       }
       return '';
     });
-    const [volumeStr, setVolumeStr] = useState(() => position.volume.toFixed(2));
+    const [volumeStr, setVolumeStr] = useState(() => formatPositionVolume(position.volume));
+    const [dialogMode, setDialogMode] = useState<'modify' | 'close'>(() => (
+      kind === 'position' && initialMode === 'close' ? 'close' : 'modify'
+    ));
     const [comment, setComment] = useState(() => position.comment ?? '');
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -390,6 +435,15 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
     const { dragStyle, dragHandleProps } = useDraggableSheet({ isOpen, elementRef: dialogRef });
     const onCloseRef = useRef(onClose);
     const initialLevelsRef = useRef({ sl: Number.parseFloat(sl) || 0, tp: Number.parseFloat(tp) || 0 });
+    const [initialDialogState] = useState(() => ({
+        sl,
+        tp,
+        priceStr,
+        limitPriceStr,
+        pendingExpiryMode,
+        expiryStr,
+        comment: (position.comment ?? '').trim(),
+    }));
     const isDialogVisible = isOpen && position !== null;
     const dialogKey = isDialogVisible && position ? getModifyDialogKey(position, kind) : null;
     const dialogSessionContextRef = useRef<ModifyDialogSessionContext | null>(null);
@@ -401,11 +455,14 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
         scheduledCloseTimerRef.current = null;
     }, []);
 
-    const isCurrentDialogSession = useCallback((context: ModifyDialogSessionContext | null): context is ModifyDialogSessionContext => (
-        context !== null
-        && dialogSessionContextRef.current === context
-        && getCurrentBrokerAccountSessionScopeKey() === context.sessionScope
-    ), []);
+    const isCurrentDialogSession = useCallback((context: ModifyDialogSessionContext | null): context is ModifyDialogSessionContext => {
+        if (context === null || dialogSessionContextRef.current !== context) return false;
+        if (getCurrentBrokerAccountSessionScopeKey() !== context.sessionScope) return false;
+        const currentStore = readStoreSessionSnapshot();
+        if (context.accountId !== undefined && currentStore.accountId !== context.accountId) return false;
+        if (context.isAuthenticated === true && currentStore.isAuthenticated === false) return false;
+        return true;
+    }, []);
 
     const getCurrentMutationContext = useCallback((): ModifyDialogSessionContext | null => {
         const context = dialogSessionContextRef.current;
@@ -443,9 +500,12 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
             return;
         }
 
+        const storeSnapshot = readStoreSessionSnapshot();
         const context: ModifyDialogSessionContext = {
             dialogKey,
             sessionScope: getCurrentBrokerAccountSessionScopeKey(),
+            accountId: storeSnapshot.accountId,
+            isAuthenticated: storeSnapshot.isAuthenticated,
         };
         dialogSessionContextRef.current = context;
 
@@ -457,10 +517,36 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
         };
     }, [clearScheduledClose, dialogKey]);
 
-    useEffect(() => onCommittedBrokerAccountSessionScopeChange(() => {
-        clearScheduledClose();
-        dialogSessionContextRef.current = null;
-    }), [clearScheduledClose]);
+    useEffect(() => {
+        const invalidateForSessionTransition = () => {
+            clearScheduledClose();
+            dialogSessionContextRef.current = null;
+            setIsSubmitting(false);
+            setSuccessMessage(null);
+            setError(null);
+        };
+
+        const unsubScope = onCommittedBrokerAccountSessionScopeChange(invalidateForSessionTransition);
+        const storeApi = useAppStore as unknown as {
+            getState?: () => { accountId?: unknown; isAuthenticated?: unknown };
+            subscribe?: (listener: (state: { accountId?: unknown; isAuthenticated?: unknown }) => void) => () => void;
+        };
+        if (typeof storeApi?.subscribe !== 'function' || typeof storeApi?.getState !== 'function') {
+            return unsubScope;
+        }
+        let prevAccountId = storeApi.getState().accountId;
+        let prevIsAuthenticated = storeApi.getState().isAuthenticated;
+        const unsubStore = storeApi.subscribe((state) => {
+            if (state.accountId === prevAccountId && state.isAuthenticated === prevIsAuthenticated) return;
+            prevAccountId = state.accountId;
+            prevIsAuthenticated = state.isAuthenticated;
+            invalidateForSessionTransition();
+        });
+        return () => {
+            unsubScope();
+            unsubStore();
+        };
+    }, [clearScheduledClose]);
 
     useEffect(() => {
         const container = chartContainerRef.current;
@@ -634,16 +720,88 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
     // Live red marking while typing: a level on the broker-invalid side or
     // off the price grid is marked with the reason before submit.
     const dialogSide = String(position.side).toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+    const isStopLimitOrder = kind === 'pending-order'
+        && String(position.orderType ?? '').toLowerCase().includes('stop_limit');
+    const parseFiniteInput = (raw: string): number | null => {
+        if (raw.trim() === '') return null;
+        const parsed = Number.parseFloat(raw);
+        return Number.isFinite(parsed) ? parsed : null;
+    };
+    const parsedSlInput = parseFiniteInput(sl);
+    const parsedTpInput = parseFiniteInput(tp);
+    const slNegativeError = parsedSlInput !== null && parsedSlInput < 0 ? 'Stop Loss cannot be negative' : null;
+    const tpNegativeError = parsedTpInput !== null && parsedTpInput < 0 ? 'Take Profit cannot be negative' : null;
+    const parsedPendingPrice = Number.parseFloat(priceStr) || 0;
+    const parsedPendingLimitPrice = isStopLimitOrder ? (Number.parseFloat(limitPriceStr) || 0) : 0;
+    const pendingValidationRef = (isStopLimitOrder && parsedPendingLimitPrice > 0)
+        ? parsedPendingLimitPrice
+        : (parsedPendingPrice > 0 ? parsedPendingPrice : position.openPrice);
+    const validatePendingProtectionField = (role: 'SL' | 'TP', rawValue: string): string | null => {
+        const level = parseFiniteInput(rawValue);
+        if (level === null) return null;
+        if (level < 0) return `${role === 'SL' ? 'Stop Loss' : 'Take Profit'} cannot be negative`;
+        if (level === 0) return null;
+        if (specDigits !== null && !isOnTickGrid(level, specDigits, specTickSize)) {
+            return `${role} ${level.toFixed(specDigits)} must be on the ${specDigits}-digit price grid`;
+        }
+        return pendingOrderPriceViolation({
+            orderType: '',
+            side: dialogSide,
+            price: pendingValidationRef,
+            sl: role === 'SL' ? level : undefined,
+            tp: role === 'TP' ? level : undefined,
+            bid: 0,
+            ask: 0,
+            digits: specDigits,
+            tickSize: specTickSize,
+            stopsLevelTicks: resolvedStopsLevelTicks,
+        });
+    };
+    const pendingPriceViolation = kind === 'pending-order' && parsedPendingPrice > 0
+        ? (
+            specDigits !== null && !isOnTickGrid(parsedPendingPrice, specDigits, specTickSize)
+                ? `Price ${parsedPendingPrice.toFixed(specDigits)} must be on the ${specDigits}-digit price grid`
+                : pendingOrderPriceViolation({
+                    orderType: String(position.orderType ?? ''),
+                    side: dialogSide,
+                    price: parsedPendingPrice,
+                    limitPrice: isStopLimitOrder ? parsedPendingLimitPrice : undefined,
+                    bid: liveQuote?.bid ?? 0,
+                    ask: liveQuote?.ask ?? 0,
+                    digits: specDigits,
+                    tickSize: specTickSize,
+                    stopsLevelTicks: resolvedStopsLevelTicks,
+                })
+        )
+        : null;
     // Marking uses the fresh quote only; without one nothing is marked here and
     // submit sends the changed levels for the server to decide.
-    const slViolation = kind === 'position' && liveQuote ? protectionLevelViolation({
-        side: dialogSide, role: 'SL', price: parseFloat(sl) || 0,
-        bid: liveQuote.bid, ask: liveQuote.ask, digits: specDigits, tickSize: specTickSize,
-    }) : null;
-    const tpViolation = kind === 'position' && liveQuote ? protectionLevelViolation({
-        side: dialogSide, role: 'TP', price: parseFloat(tp) || 0,
-        bid: liveQuote.bid, ask: liveQuote.ask, digits: specDigits, tickSize: specTickSize,
-    }) : null;
+    const slViolation = slNegativeError ?? (kind === 'pending-order'
+        ? validatePendingProtectionField('SL', sl)
+        : (kind === 'position' && liveQuote ? protectionLevelViolation({
+            side: dialogSide, role: 'SL', price: parseFloat(sl) || 0,
+            bid: liveQuote.bid, ask: liveQuote.ask, digits: specDigits, tickSize: specTickSize,
+        }) : null));
+    const tpViolation = tpNegativeError ?? (kind === 'pending-order'
+        ? validatePendingProtectionField('TP', tp)
+        : (kind === 'position' && liveQuote ? protectionLevelViolation({
+            side: dialogSide, role: 'TP', price: parseFloat(tp) || 0,
+            bid: liveQuote.bid, ask: liveQuote.ask, digits: specDigits, tickSize: specTickSize,
+        }) : null));
+    const isDirty = kind === 'pending-order'
+        ? (
+            sl !== initialDialogState.sl
+            || tp !== initialDialogState.tp
+            || priceStr !== initialDialogState.priceStr
+            || limitPriceStr !== initialDialogState.limitPriceStr
+            || pendingExpiryMode !== initialDialogState.pendingExpiryMode
+            || (pendingExpiryMode === 'SPECIFIED' && expiryStr !== initialDialogState.expiryStr)
+        )
+        : (
+            sl !== initialDialogState.sl
+            || tp !== initialDialogState.tp
+            || comment.trim() !== initialDialogState.comment
+        );
     const dialogTitleId = `modify-position-${position.id}-title`;
     const symbolFieldId = `modify-position-${position.id}-symbol`;
     const typeLabelId = `modify-position-${position.id}-type-label`;
@@ -672,6 +830,10 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
         // blocked (fail-closed — never send a blind zero).
         if (!hasProtectionReference) {
             setError(tr("No live price is available to place Stop Loss or Take Profit levels"));
+            return;
+        }
+        if (slNegativeError || tpNegativeError) {
+            setError(slNegativeError ?? tpNegativeError);
             return;
         }
         // Re-validate every changed level against the latest fresh quote at send time.
@@ -725,8 +887,6 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
                 ...(tpVal !== initialLevelsRef.current.tp ? { price_tp: tpVal } : {}),
             };
 
-            // Pending-order modify is not checked locally: its SL/TP rule is relative to the
-            // pending price, not the live close (out of scope; follow-up).
             if (kind === 'pending-order') {
                 const priceVal = parseFloat(priceStr) || 0;
                 if (!(priceVal > 0)) {
@@ -741,6 +901,59 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
                     setIsSubmitting(false);
                     return;
                 }
+                if (isStopLimit && limitPriceVal && (
+                    (dialogSide === 'BUY' && limitPriceVal >= priceVal)
+                    || (dialogSide === 'SELL' && limitPriceVal <= priceVal)
+                )) {
+                    setError(dialogSide === 'BUY'
+                        ? 'Stop-limit execution price must be below trigger price'
+                        : 'Stop-limit execution price must be above trigger price');
+                    setIsSubmitting(false);
+                    return;
+                }
+                const rawSlInput = Number.parseFloat(sl) || 0;
+                const rawTpInput = Number.parseFloat(tp) || 0;
+                if (specDigits !== null) {
+                    if (!isOnTickGrid(priceVal, specDigits, specTickSize)) {
+                        setError(`Price ${priceVal.toFixed(specDigits)} must be on the ${specDigits}-digit price grid`);
+                        setIsSubmitting(false);
+                        return;
+                    }
+                    if (isStopLimit && limitPriceVal && !isOnTickGrid(limitPriceVal, specDigits, specTickSize)) {
+                        setError(`Limit price ${limitPriceVal.toFixed(specDigits)} must be on the ${specDigits}-digit price grid`);
+                        setIsSubmitting(false);
+                        return;
+                    }
+                    if (rawSlInput > 0 && !isOnTickGrid(rawSlInput, specDigits, specTickSize)) {
+                        setError(`SL ${rawSlInput.toFixed(specDigits)} must be on the ${specDigits}-digit price grid`);
+                        setIsSubmitting(false);
+                        return;
+                    }
+                    if (rawTpInput > 0 && !isOnTickGrid(rawTpInput, specDigits, specTickSize)) {
+                        setError(`TP ${rawTpInput.toFixed(specDigits)} must be on the ${specDigits}-digit price grid`);
+                        setIsSubmitting(false);
+                        return;
+                    }
+                }
+                const sendQuote = readTradeValidationQuote(position.symbol);
+                const pendingViolation = pendingOrderPriceViolation({
+                    orderType: String(position.orderType ?? ''),
+                    side: dialogSide,
+                    price: priceVal,
+                    limitPrice: limitPriceVal,
+                    sl: rawSlInput > 0 ? slVal : 0,
+                    tp: rawTpInput > 0 ? tpVal : 0,
+                    bid: sendQuote?.bid ?? 0,
+                    ask: sendQuote?.ask ?? 0,
+                    digits: specDigits,
+                    tickSize: specTickSize,
+                    stopsLevelTicks: resolvedStopsLevelTicks,
+                });
+                if (pendingViolation) {
+                    setError(pendingViolation);
+                    setIsSubmitting(false);
+                    return;
+                }
                 let modifyExpiryPayload: { time_in_force?: 'GTC' | 'DAY' | 'GTD'; expiry?: number | null } = {};
                 const trimmedExpiry = expiryStr.trim();
                 if (pendingExpiryMode === 'GTC') {
@@ -749,7 +962,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
                     }
                 } else if (pendingExpiryMode === 'TODAY') {
                     const end = new Date();
-                    end.setHours(23, 59, 59, 0);
+                    end.setUTCHours(23, 59, 59, 0);
                     modifyExpiryPayload = { time_in_force: 'DAY', expiry: Math.floor(end.getTime() / 1000) };
                 } else if (pendingExpiryMode === 'SPECIFIED' && trimmedExpiry) {
                     const numeric = /^\d+$/.test(trimmedExpiry) ? Number.parseInt(trimmedExpiry, 10) : Number.NaN;
@@ -774,6 +987,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
                     const loginId = Number.parseInt(String(useAppStore.getState().accountId ?? ''), 10);
                     if (Number.isFinite(loginId) && loginId > 0) {
                         const latest = await api.orders.getPendingOrders(loginId);
+                        if (!isCurrentDialogSession(mutationContext)) return;
                         useAppStore.getState().setOrders(latest as unknown as Parameters<ReturnType<typeof useAppStore.getState>['setOrders']>[0]);
                     }
                 } catch {
@@ -832,21 +1046,93 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
         }
     };
 
-    const parsedVolume = Number.parseFloat(volumeStr);
+    const isCloseMode = kind === 'position' && dialogMode === 'close';
+    const isVolumeReadOnly = !isCloseMode;
+    const displayedVolumeStr = isVolumeReadOnly ? formatPositionVolume(position.volume) : volumeStr;
+    const parsedVolume = Number.parseFloat(displayedVolumeStr);
     const actionVolume = Number.isFinite(parsedVolume) && parsedVolume > 0 ? parsedVolume : 0;
     const contractSpec = resolvePositionContractSpec(position);
     const volumeDescription = formatPositionVolumeDescription(actionVolume, contractSpec.contractSize, contractSpec.contractUnit);
+    const volumeStep = resolvedVolumeStep;
+    const closeVolumeError = (() => {
+      if (!isCloseMode) return null;
+      if (!Number.isFinite(parsedVolume) || parsedVolume <= 0) {
+        return 'Close volume must be greater than zero';
+      }
+      if (parsedVolume > position.volume + 1e-8) {
+        return `Close volume cannot exceed position volume (${formatPositionVolume(position.volume)})`;
+      }
+      const isExactFull = Math.abs(parsedVolume - position.volume) <= 1e-8;
+      if (!isExactFull && dialogVolumeConstraints.min > 0 && parsedVolume < dialogVolumeConstraints.min - 1e-8) {
+        return `Close volume must be at least ${formatPositionVolume(dialogVolumeConstraints.min)}`;
+      }
+      if (!isExactFull && volumeStep > 0) {
+        const nearest = normalizeTradeVolume(parsedVolume, dialogVolumeConstraints);
+        const tolerance = 1 / (10 ** (dialogVolumeConstraints.precision + 2));
+        if (Math.abs(nearest - parsedVolume) > tolerance) {
+          return `Close volume must be a multiple of ${volumeStep}`;
+        }
+      }
+      return null;
+    })();
 
     const normalizeVolume = (value: string) => {
         const parsed = Number.parseFloat(value);
-        if (!Number.isFinite(parsed) || parsed <= 0) return '0.01';
-        return Math.max(0.01, Math.round(parsed * 100) / 100).toFixed(2);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+            return formatPositionVolume(isCloseMode ? position.volume : dialogVolumeConstraints.min);
+        }
+        if (isCloseMode && parsed >= position.volume - 1e-8) {
+            return formatPositionVolume(position.volume);
+        }
+        const stepped = normalizeTradeVolume(parsed, dialogVolumeConstraints);
+        const bounded = isCloseMode ? Math.min(position.volume, stepped) : stepped;
+        return formatPositionVolume(bounded);
     };
 
     const adjustVolume = (delta: number) => {
-        const current = Number.parseFloat(volumeStr) || 0.01;
-        const next = Math.max(0.01, Math.round((current + delta) * 100) / 100);
-        setVolumeStr(next.toFixed(2));
+        if (!isCloseMode) return;
+        const parsed = Number.parseFloat(volumeStr);
+        const hasPositiveCurrent = Number.isFinite(parsed) && parsed > 0;
+        const base = hasPositiveCurrent
+            ? parsed
+            : (isCloseMode ? position.volume : dialogVolumeConstraints.min);
+        const signedDelta = delta >= 0 ? volumeStep : -volumeStep;
+        const candidate = hasPositiveCurrent ? base + signedDelta : base;
+        const stepped = normalizeTradeVolume(candidate, dialogVolumeConstraints);
+        const next = isCloseMode ? Math.min(position.volume, stepped) : stepped;
+        setVolumeStr(formatPositionVolume(next));
+    };
+
+    const handleCloseSubmit = async () => {
+        if (isSubmitting) return;
+        const mutationContext = getCurrentMutationContext();
+        if (!mutationContext) return;
+        if (closeVolumeError) {
+            setError(closeVolumeError);
+            return;
+        }
+        setIsSubmitting(true);
+        setError(null);
+        setSuccessMessage(null);
+        const partialVolume = actionVolume < position.volume - 1e-8 ? actionVolume : undefined;
+        try {
+            if (onClosePosition) {
+                const ok = await onClosePosition(position.id, partialVolume);
+                if (!isCurrentDialogSession(mutationContext)) return;
+                if (ok === false) {
+                    setIsSubmitting(false);
+                    return;
+                }
+            } else {
+                await api.positions.closePosition(position.id, partialVolume);
+                if (!isCurrentDialogSession(mutationContext)) return;
+            }
+            onCloseRef.current();
+        } catch (err: unknown) {
+            if (!isCurrentDialogSession(mutationContext)) return;
+            setError(getErrorMessage(err));
+            setIsSubmitting(false);
+        }
     };
 
     const refreshPositionsAfterTrade = () => {
@@ -863,6 +1149,26 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
         const intentAtMs = captureTradeOrderIntent();
         if (actionVolume <= 0) {
             setError('Volume must be greater than zero');
+            return;
+        }
+        if (dialogVolumeConstraints.min > 0 && actionVolume < dialogVolumeConstraints.min - 1e-8) {
+            setError(`Volume must be at least ${formatPositionVolume(dialogVolumeConstraints.min)}`);
+            return;
+        }
+        if (dialogVolumeConstraints.max > 0 && actionVolume > dialogVolumeConstraints.max + 1e-8) {
+            setError(`Volume cannot exceed ${formatPositionVolume(dialogVolumeConstraints.max)}`);
+            return;
+        }
+        if (volumeStep > 0) {
+            const nearest = normalizeTradeVolume(actionVolume, dialogVolumeConstraints);
+            const tolerance = 1 / (10 ** (dialogVolumeConstraints.precision + 2));
+            if (Math.abs(nearest - actionVolume) > tolerance) {
+                setError(`Volume must be a multiple of ${volumeStep}`);
+                return;
+            }
+        }
+        if (slNegativeError || tpNegativeError) {
+            setError(slNegativeError ?? tpNegativeError);
             return;
         }
         // Hedge SL/TP: the same local side check as a modify, against the fresh
@@ -909,9 +1215,9 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
                 price_tp: tpVal > 0 ? tpVal : undefined,
                 comment: comment.trim() || undefined,
             }, { intentAtMs });
+            if (!isCurrentDialogSession(mutationContext)) return;
             import('../utils/audio').then((m) => m.playSystemSound(side === 'SELL' ? 'sell' : 'buy')).catch(() => undefined);
             refreshHistoryAfterFill(Number(useAppStore.getState().accountId));
-            if (!isCurrentDialogSession(mutationContext)) return;
             setSuccessMessage(`${side === 'BUY' ? 'Buy' : 'Sell'} market order placed successfully`);
             refreshPositionsAfterTrade();
             scheduleClose(mutationContext, () => onCloseRef.current());
@@ -1360,33 +1666,43 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
         );
     };
 
-    // Calculate SL/TP in points from current price
+    // Calculate SL/TP in points from current price (or pending price for pending orders).
+    // BUY positions close on Bid (both SL and TP); SELL positions close on Ask.
     // Points math needs real digits; unknown precision shows 0 and disables
     // the points inputs (the price inputs stay usable; submit sends raw).
     const pointsDigitsKnown = digits !== null;
-    const slPoints = pointsDigitsKnown && sl && parseFloat(sl) > 0
-        ? Math.abs(Math.round((parseFloat(sl) - (position.side === 'BUY' ? bid : ask)) * Math.pow(10, digits as number)))
+    const protectionPointsRef = kind === 'pending-order'
+        ? (parsedPendingPrice > 0 ? parsedPendingPrice : position.openPrice)
+        : (dialogSide === 'BUY' ? bid : ask);
+    const slPoints = pointsDigitsKnown && sl && parseFloat(sl) > 0 && protectionPointsRef > 0
+        ? Math.abs(Math.round((parseFloat(sl) - protectionPointsRef) * Math.pow(10, digits as number)))
         : 0;
-    const tpPoints = pointsDigitsKnown && tp && parseFloat(tp) > 0
-        ? Math.abs(Math.round((parseFloat(tp) - (position.side === 'BUY' ? ask : bid)) * Math.pow(10, digits as number)))
+    const tpPoints = pointsDigitsKnown && tp && parseFloat(tp) > 0 && protectionPointsRef > 0
+        ? Math.abs(Math.round((parseFloat(tp) - protectionPointsRef) * Math.pow(10, digits as number)))
         : 0;
 
     // Update SL/TP from points input
     const handleSlPointsChange = (points: number) => {
-        if (points <= 0) { setSl(''); return; }
-        if (digits === null) return;
+        if (!Number.isFinite(points) || points <= 0) { setSl(''); return; }
+        if (digits === null || !(protectionPointsRef > 0)) return;
         const step = Math.pow(10, -digits);
-        const ref = position.side === 'BUY' ? bid : ask;
-        const val = position.side === 'BUY' ? ref - points * step : ref + points * step;
+        const val = dialogSide === 'BUY' ? protectionPointsRef - points * step : protectionPointsRef + points * step;
+        if (val <= 0) {
+            setSl(protectionPointsRef > step ? fmtPrice(step) : '');
+            return;
+        }
         setSl(fmtPrice(val));
     };
 
     const handleTpPointsChange = (points: number) => {
-        if (points <= 0) { setTp(''); return; }
-        if (digits === null) return;
+        if (!Number.isFinite(points) || points <= 0) { setTp(''); return; }
+        if (digits === null || !(protectionPointsRef > 0)) return;
         const step = Math.pow(10, -digits);
-        const ref = position.side === 'BUY' ? ask : bid;
-        const val = position.side === 'BUY' ? ref + points * step : ref - points * step;
+        const val = dialogSide === 'BUY' ? protectionPointsRef + points * step : protectionPointsRef - points * step;
+        if (val <= 0) {
+            setTp(protectionPointsRef > step ? fmtPrice(step) : '');
+            return;
+        }
         setTp(fmtPrice(val));
     };
 
@@ -1416,7 +1732,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
                             {position.side}
                         </span>
                         <span className="rtx-modify-meta-detail">
-                            {position.volume.toFixed(2)}
+                            {formatPositionVolume(position.volume)}
                         </span>
                     </div>
                     <button
@@ -1472,33 +1788,60 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
                         {/* Type */}
                         <div className="rtx-modify-field-row">
                             <span id={typeLabelId} className="rtx-modify-label text-[14px] font-normal">{tr("Type:")}</span>
-                            <div id={typeValueId} aria-labelledby={`${typeLabelId} ${typeValueId}`} className="rtx-modify-input rtx-modify-input--static">
-                                {kind === 'pending-order' ? tr("Modify Pending Order") : tr("Modify Position")}
-                            </div>
+                            {kind === 'pending-order' ? (
+                                <div id={typeValueId} aria-labelledby={`${typeLabelId} ${typeValueId}`} className="rtx-modify-input rtx-modify-input--static">
+                                    {tr("Modify Pending Order")}
+                                </div>
+                            ) : (
+                                <select
+                                    id={typeValueId}
+                                    aria-labelledby={typeLabelId}
+                                    value={dialogMode}
+                                    onChange={(e) => {
+                                        const nextMode = e.target.value === 'close' ? 'close' : 'modify';
+                                        setDialogMode(nextMode);
+                                        setVolumeStr(formatPositionVolume(position.volume));
+                                        setError(null);
+                                        setSuccessMessage(null);
+                                    }}
+                                    className="rtx-modify-input"
+                                >
+                                    <option value="modify">{tr("Modify Position")}</option>
+                                    <option value="close">{tr("Close Position")}</option>
+                                </select>
+                            )}
                         </div>
 
                         {/* Volume */}
                         <div className="rtx-modify-field-row">
                             <label htmlFor={volumeFieldId} className="rtx-modify-label text-[14px] font-normal">{tr("Volume:")}</label>
                             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                                <div className="rtx-modify-volume-compound">
+                                <div className={`rtx-modify-volume-compound${isVolumeReadOnly ? ' rtx-modify-volume-compound--locked' : ''}`}>
                                     <input
                                         id={volumeFieldId}
                                         type="text"
                                         inputMode="decimal"
-                                        value={volumeStr}
+                                        value={displayedVolumeStr}
+                                        readOnly={isVolumeReadOnly}
+                                        aria-readonly={isVolumeReadOnly ? true : undefined}
+                                        title={isVolumeReadOnly && kind === 'position' ? tr("Switch to Partial Close") : undefined}
                                         onChange={(e) => {
+                                            if (isVolumeReadOnly) return;
                                             const value = e.target.value;
                                             if (value === '' || /^\d*\.?\d*$/.test(value)) {
                                                 setVolumeStr(value);
                                             }
                                         }}
-                                        onBlur={() => setVolumeStr(normalizeVolume(volumeStr))}
+                                        onBlur={() => {
+                                            if (isVolumeReadOnly) return;
+                                            setVolumeStr(normalizeVolume(volumeStr));
+                                        }}
                                         className="rtx-modify-volume-input"
                                     />
                                     <div className="rtx-modify-volume-stepper">
                                         <button
                                             type="button"
+                                            disabled={isVolumeReadOnly}
                                             onClick={() => adjustVolume(0.01)}
                                             className="rtx-modify-stepper-btn"
                                             aria-label={tr("Increase volume")}
@@ -1507,6 +1850,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
                                         </button>
                                         <button
                                             type="button"
+                                            disabled={isVolumeReadOnly}
                                             onClick={() => adjustVolume(-0.01)}
                                             className="rtx-modify-stepper-btn"
                                             aria-label={tr("Decrease volume")}
@@ -1516,75 +1860,103 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
                                     </div>
                                 </div>
                                 <span className="rtx-modify-volume-desc text-[12px] font-normal">{volumeDescription}</span>
+                                {kind === 'position' && !isCloseMode && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setDialogMode('close');
+                                            setVolumeStr(formatPositionVolume(position.volume));
+                                            setError(null);
+                                            setSuccessMessage(null);
+                                        }}
+                                        className="rtx-modify-partial-close-btn"
+                                    >
+                                        {tr("Switch to Partial Close")}
+                                    </button>
+                                )}
                             </div>
                         </div>
 
-                        {/* Stop Loss with Points */}
-                        <div className="rtx-modify-field-row">
-                            <label htmlFor={slFieldId} className="rtx-modify-label rtx-modify-label--sl text-[13px] font-normal">
-                                {tr("Stop Loss:")}
-                            </label>
-                            <div className="rtx-modify-points-group">
-                                <input
-                                    id={slFieldId}
-                                    type="number"
-                                    step={priceStepAttr}
-                                    value={sl}
-                                    onChange={(e) => setSl(e.target.value)}
-                                    disabled={!hasProtectionReference}
-                                    title={slViolation ?? (!hasProtectionReference ? tr("No live price is available to place this level") : undefined)}
-                                    aria-invalid={slViolation ? true : undefined}
-                                    className={`rtx-modify-input rtx-modify-input--mono rtx-modify-input--price${slViolation ? ' rtx-modify-input--invalid' : ''}`}
-                                />
-                                <input
-                                    id={slPointsFieldId}
-                                    aria-label={tr("Stop Loss points")}
-                                    type="number"
-                                    value={slPoints}
-                                    onChange={(e) => handleSlPointsChange(parseInt(e.target.value) || 0)}
-                                    disabled={!hasProtectionReference || !pointsDigitsKnown}
-                                    title={!pointsDigitsKnown ? tr("Points need known symbol precision") : undefined}
-                                    className="rtx-modify-input rtx-modify-input--mono rtx-modify-input--points"
-                                />
-                                <span className="rtx-modify-points-label text-[12px] font-normal">{tr("points")}</span>
-                            </div>
-                        </div>
-                        {!hasProtectionReference && (
+                        {/* Stop Loss & Take Profit (modify mode or pending order) */}
+                        {!isCloseMode && (
+                            <>
+                                {/* Stop Loss with Points */}
+                                <div className="rtx-modify-field-row">
+                                    <label htmlFor={slFieldId} className="rtx-modify-label rtx-modify-label--sl text-[13px] font-normal">
+                                        {tr("Stop Loss:")}
+                                    </label>
+                                    <div className="rtx-modify-points-group">
+                                        <input
+                                            id={slFieldId}
+                                            type="number"
+                                            min={0}
+                                            step={priceStepAttr}
+                                            value={sl}
+                                            onChange={(e) => setSl(e.target.value)}
+                                            disabled={!hasProtectionReference}
+                                            title={slViolation ?? (!hasProtectionReference ? tr("No live price is available to place this level") : undefined)}
+                                            aria-invalid={slViolation ? true : undefined}
+                                            className={`rtx-modify-input rtx-modify-input--mono rtx-modify-input--price${slViolation ? ' rtx-modify-input--invalid' : ''}`}
+                                        />
+                                        <input
+                                            id={slPointsFieldId}
+                                            aria-label={tr("Stop Loss points")}
+                                            type="number"
+                                            min={0}
+                                            value={slPoints}
+                                            onChange={(e) => handleSlPointsChange(parseInt(e.target.value, 10) || 0)}
+                                            disabled={!hasProtectionReference || !pointsDigitsKnown}
+                                            title={!pointsDigitsKnown ? tr("Points need known symbol precision") : undefined}
+                                            className="rtx-modify-input rtx-modify-input--mono rtx-modify-input--points"
+                                        />
+                                        <span className="rtx-modify-points-label text-[12px] font-normal">{tr("points")}</span>
+                                    </div>
+                                </div>
+                                {!hasProtectionReference && (
+                                    <div className="rtx-modify-alert rtx-modify-alert--error">
+                                        {tr("No live price is available to place Stop Loss or Take Profit levels")}
+                                    </div>
+                                )}
+
+                                {/* Take Profit with Points */}
+                                <div className="rtx-modify-field-row">
+                                    <label htmlFor={tpFieldId} className="rtx-modify-label rtx-modify-label--tp text-[13px] font-normal">
+                                        {tr("Take Profit:")}
+                                    </label>
+                                    <div className="rtx-modify-points-group">
+                                        <input
+                                            id={tpFieldId}
+                                            type="number"
+                                            min={0}
+                                            step={priceStepAttr}
+                                            value={tp}
+                                            onChange={(e) => setTp(e.target.value)}
+                                            disabled={!hasProtectionReference}
+                                            title={tpViolation ?? (!hasProtectionReference ? tr("No live price is available to place this level") : undefined)}
+                                            aria-invalid={tpViolation ? true : undefined}
+                                            className={`rtx-modify-input rtx-modify-input--mono rtx-modify-input--price${tpViolation ? ' rtx-modify-input--invalid' : ''}`}
+                                        />
+                                        <input
+                                            id={tpPointsFieldId}
+                                            aria-label={tr("Take Profit points")}
+                                            type="number"
+                                            min={0}
+                                            value={tpPoints}
+                                            onChange={(e) => handleTpPointsChange(parseInt(e.target.value, 10) || 0)}
+                                            disabled={!hasProtectionReference || !pointsDigitsKnown}
+                                            title={!pointsDigitsKnown ? tr("Points need known symbol precision") : undefined}
+                                            className="rtx-modify-input rtx-modify-input--mono rtx-modify-input--points"
+                                        />
+                                        <span className="rtx-modify-points-label text-[12px] font-normal">{tr("points")}</span>
+                                    </div>
+                                </div>
+                            </>
+                        )}
+                        {isCloseMode && closeVolumeError && (
                             <div className="rtx-modify-alert rtx-modify-alert--error">
-                                {tr("No live price is available to place Stop Loss or Take Profit levels")}
+                                {closeVolumeError}
                             </div>
                         )}
-
-                        {/* Take Profit with Points */}
-                        <div className="rtx-modify-field-row">
-                            <label htmlFor={tpFieldId} className="rtx-modify-label rtx-modify-label--tp text-[13px] font-normal">
-                                {tr("Take Profit:")}
-                            </label>
-                            <div className="rtx-modify-points-group">
-                                <input
-                                    id={tpFieldId}
-                                    type="number"
-                                    step={priceStepAttr}
-                                    value={tp}
-                                    onChange={(e) => setTp(e.target.value)}
-                                    disabled={!hasProtectionReference}
-                                    title={tpViolation ?? (!hasProtectionReference ? tr("No live price is available to place this level") : undefined)}
-                                    aria-invalid={tpViolation ? true : undefined}
-                                    className={`rtx-modify-input rtx-modify-input--mono rtx-modify-input--price${tpViolation ? ' rtx-modify-input--invalid' : ''}`}
-                                />
-                                <input
-                                    id={tpPointsFieldId}
-                                    aria-label={tr("Take Profit points")}
-                                    type="number"
-                                    value={tpPoints}
-                                    onChange={(e) => handleTpPointsChange(parseInt(e.target.value) || 0)}
-                                    disabled={!hasProtectionReference || !pointsDigitsKnown}
-                                    title={!pointsDigitsKnown ? tr("Points need known symbol precision") : undefined}
-                                    className="rtx-modify-input rtx-modify-input--mono rtx-modify-input--points"
-                                />
-                                <span className="rtx-modify-points-label text-[12px] font-normal">{tr("points")}</span>
-                            </div>
-                        </div>
 
                         {kind === 'pending-order' && (
                             <>
@@ -1594,10 +1966,13 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
                                     <input
                                         id={priceFieldId}
                                         type="number"
+                                        min={0}
                                         step={priceStepAttr}
                                         value={priceStr}
                                         onChange={(e) => setPriceStr(e.target.value)}
-                                        className="rtx-modify-input rtx-modify-input--mono rtx-modify-input--price"
+                                        title={pendingPriceViolation ?? undefined}
+                                        aria-invalid={pendingPriceViolation ? true : undefined}
+                                        className={`rtx-modify-input rtx-modify-input--mono rtx-modify-input--price${pendingPriceViolation ? ' rtx-modify-input--invalid' : ''}`}
                                     />
                                 </div>
 
@@ -1608,6 +1983,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
                                         <input
                                             id={`${priceFieldId}-limit`}
                                             type="number"
+                                            min={0}
                                             step={priceStepAttr}
                                             value={limitPriceStr}
                                             onChange={(e) => setLimitPriceStr(e.target.value)}
@@ -1681,35 +2057,50 @@ function ModifyPositionDialogContent({ isOpen, onClose, position, kind = 'positi
 
                         {/* Action Buttons */}
                         <div className="rtx-modify-actions-stack">
-                            {kind === 'pending-order' ? (
-                                /* Modify Button (pending orders only) */
+                            {isCloseMode ? (
                                 <button
                                     type="button"
-                                    onClick={handleSubmit}
-                                    disabled={isSubmitting}
-                                    className="rtx-modify-btn--submit"
+                                    onClick={handleCloseSubmit}
+                                    disabled={isSubmitting || Boolean(closeVolumeError)}
+                                    className="rtx-modify-btn--close"
                                 >
-                                    {isSubmitting ? tr("Processing...") : tr("Modify #{{value0}} {{value1}} {{value2}} {{value3}} {{value4}}", { value0: position.id, value1: position.side.toLowerCase(), value2: position.volume.toFixed(2), value3: position.symbol, value4: fmtPrice(position.openPrice) })}
+                                    {isSubmitting
+                                        ? tr("Processing...")
+                                        : `${tr("Close")} #${position.id} ${position.side.toLowerCase()} ${formatPositionVolume(actionVolume > 0 ? actionVolume : position.volume)} ${position.symbol}`}
                                 </button>
                             ) : (
-                                <div className="rtx-modify-market-grid">
+                                <>
                                     <button
                                         type="button"
-                                        onClick={() => handleMarketOrder('SELL')}
-                                        disabled={isSubmitting || bid <= 0}
-                                        className="rtx-modify-btn--market rtx-modify-btn--sell"
+                                        onClick={handleSubmit}
+                                        disabled={isSubmitting || !isDirty || (kind === 'position' && !hasProtectionReference)}
+                                        className="rtx-modify-btn--submit"
                                     >
-                                        {tr("Sell by Market")}
+                                        {isSubmitting
+                                            ? tr("Processing...")
+                                            : tr("Modify #{{value0}} {{value1}} {{value2}} {{value3}} {{value4}}", { value0: position.id, value1: position.side.toLowerCase(), value2: formatPositionVolume(position.volume), value3: position.symbol, value4: fmtPrice(position.openPrice) })}
                                     </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => handleMarketOrder('BUY')}
-                                        disabled={isSubmitting || ask <= 0}
-                                        className="rtx-modify-btn--market rtx-modify-btn--buy"
-                                    >
-                                        {tr("Buy by Market")}
-                                    </button>
-                                </div>
+                                    {kind === 'position' && (
+                                        <div className="rtx-modify-market-grid">
+                                            <button
+                                                type="button"
+                                                onClick={() => handleMarketOrder('SELL')}
+                                                disabled={isSubmitting || bid <= 0}
+                                                className="rtx-modify-btn--market rtx-modify-btn--sell"
+                                            >
+                                                {tr("Sell by Market")}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleMarketOrder('BUY')}
+                                                disabled={isSubmitting || ask <= 0}
+                                                className="rtx-modify-btn--market rtx-modify-btn--buy"
+                                            >
+                                                {tr("Buy by Market")}
+                                            </button>
+                                        </div>
+                                    )}
+                                </>
                             )}
                         </div>
 

@@ -7,8 +7,9 @@ import { getRefreshToken } from '../services/brokerSession';
 import { debugDebug, debugLog, redactUrlForDebugLog } from '../utils/debugLogging';
 import { normalizeCandleApiQueryParams } from '../utils/candleApi';
 import { resolveSpecDigits } from '../utils/symbolUtils';
-import { createTradeOrderUuid, isTradeOrderUuidV4 } from './tradeSocket';
+import { createTradeOrderUuid, isValidClientOrderId } from './tradeSocket';
 import { tradingV2Api, type ClosePositionRequestOptions } from './trade';
+import type { BinaryOrderFillPolicyInput } from '../services/binaryTcpOrderClient';
 import type { AccountClassificationFields } from '../types/api';
 
 const resolveV2BaseUrl = (baseUrl?: string): string => {
@@ -95,23 +96,85 @@ const requireTicket = (ticket: unknown, context: string): number => {
 
 const normalizeSide = (side: string): 'buy' | 'sell' => side.toLowerCase() === 'sell' ? 'sell' : 'buy';
 
-const normalizeOrderPayload = (order: CreateOrderRequest): CreateOrderRequest & { login: number; side: 'buy' | 'sell'; volume: number } => {
+export type OrderFillPolicy = 'FOK' | 'IOC' | 'RETURN' | 'BOC';
+
+const ORDER_FILL_POLICY_BY_TOKEN = new Map<string, OrderFillPolicy | null>([
+  ['UNSPECIFIED', null],
+  ['0', null],
+  ['FOK', 'FOK'],
+  ['1', 'FOK'],
+  ['ORDER_FILLING_FOK', 'FOK'],
+  ['FILL OR KILL', 'FOK'],
+  ['FILL_OR_KILL', 'FOK'],
+  ['IOC', 'IOC'],
+  ['2', 'IOC'],
+  ['ORDER_FILLING_IOC', 'IOC'],
+  ['IMMEDIATE OR CANCEL', 'IOC'],
+  ['IMMEDIATE_OR_CANCEL', 'IOC'],
+  ['RETURN', 'RETURN'],
+  ['3', 'RETURN'],
+  ['ORDER_FILLING_RETURN', 'RETURN'],
+  ['BOC', 'BOC'],
+  ['4', 'BOC'],
+  ['ORDER_FILLING_BOC', 'BOC'],
+  ['BOOK OR CANCEL', 'BOC'],
+  ['BOOK_OR_CANCEL', 'BOC'],
+]);
+
+/**
+ * Normalizes order fill policy inputs (enum code 0..4, UI label, or wire name)
+ * to canonical uppercase wire policy ('FOK' | 'IOC' | 'RETURN' | 'BOC'),
+ * omitting unspecified/empty values and failing closed on invalid inputs.
+ */
+export const normalizeOrderFillPolicy = (raw: unknown): OrderFillPolicy | undefined => {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 0 || raw > 4) {
+      throw new Error('fill_policy must be FOK, IOC, RETURN, BOC, or an integer in 0..4');
+    }
+    if (raw === 0) return undefined;
+    return raw === 1 ? 'FOK' : raw === 2 ? 'IOC' : raw === 3 ? 'RETURN' : 'BOC';
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const mapped = ORDER_FILL_POLICY_BY_TOKEN.get(trimmed.toUpperCase());
+    if (mapped !== undefined) {
+      return mapped === null ? undefined : mapped;
+    }
+  }
+  throw new Error('fill_policy must be FOK, IOC, RETURN, BOC, or an integer in 0..4');
+};
+
+const normalizeOrderPayload = (order: CreateOrderRequest): Omit<CreateOrderRequest, 'fill_policy' | 'filling'> & { login: number; side: 'buy' | 'sell'; volume: number; fill_policy?: OrderFillPolicy } => {
   const login = requireLogin(order.login ?? order.account_login, '/api/v2/orders');
   const volume = order.volume ?? order.quantity;
   if (!volume || volume <= 0) {
     throw new Error('Missing order volume for /api/v2/orders');
   }
 
-  const rest = { ...order };
   const suppliedClientOrderId = String(order.client_order_id ?? '').trim();
-  if (suppliedClientOrderId && !isTradeOrderUuidV4(suppliedClientOrderId)) {
+  if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
     throw new Error('client_order_id must be a UUID v4');
   }
-  delete rest.account_login;
-  delete rest.quantity;
-  delete rest.sl;
-  delete rest.tp;
-  delete rest.type;
+  const normalizedFillPolicy = normalizeOrderFillPolicy(order.fill_policy ?? order.filling);
+  const {
+    account_login: _accountLogin,
+    quantity: _quantity,
+    sl: _sl,
+    tp: _tp,
+    type: _type,
+    fill_policy: _fillPolicy,
+    filling: _filling,
+    ...rest
+  } = order;
+  void _accountLogin;
+  void _quantity;
+  void _sl;
+  void _tp;
+  void _type;
+  void _fillPolicy;
+  void _filling;
 
   return {
     ...rest,
@@ -121,6 +184,7 @@ const normalizeOrderPayload = (order: CreateOrderRequest): CreateOrderRequest & 
     volume,
     price_sl: order.price_sl ?? order.sl,
     price_tp: order.price_tp ?? order.tp,
+    ...(normalizedFillPolicy ? { fill_policy: normalizedFillPolicy } : {}),
   };
 };
 
@@ -144,11 +208,11 @@ export const normalizePendingExpiryToEpochSeconds = (value: unknown): number | u
   return seconds > 0 ? seconds : undefined;
 };
 
-const normalizePendingOrderPayload = (order: PendingOrderRequest): PendingOrderRequest & { account_login: number; side: 'buy' | 'sell'; sl?: number; tp?: number; expiry?: number } => {
+const normalizePendingOrderPayload = (order: PendingOrderRequest): Omit<PendingOrderRequest, 'fill_policy' | 'filling'> & { account_login: number; side: 'buy' | 'sell'; sl?: number; tp?: number; expiry?: number; fill_policy?: OrderFillPolicy } => {
   const login = requireLogin(order.login ?? order.account_login, '/api/v2/orders/pending');
   // The gateway requires an idempotency key for every order command (CLIENT_ORDER_ID_REQUIRED).
   const suppliedClientOrderId = String(order.client_order_id ?? '').trim();
-  if (suppliedClientOrderId && !isTradeOrderUuidV4(suppliedClientOrderId)) {
+  if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
     throw new Error('client_order_id must be a UUID v4');
   }
   const pendingType = String(order.type || '').trim().toLowerCase();
@@ -159,15 +223,30 @@ const normalizePendingOrderPayload = (order: PendingOrderRequest): PendingOrderR
       throw new Error('Stop limit price must be a positive number for stop limit orders');
     }
   }
-  const rest = { ...order };
-  delete rest.login;
-  delete rest.account_login;
-  delete rest.price_sl;
-  delete rest.price_tp;
-  delete rest.sl;
-  delete rest.tp;
-  delete rest.expiration;
-  delete rest.expiry;
+  const normalizedFillPolicy = normalizeOrderFillPolicy(order.fill_policy ?? order.filling);
+  const {
+    login: _login,
+    account_login: _accountLogin,
+    price_sl: _priceSl,
+    price_tp: _priceTp,
+    sl: _sl,
+    tp: _tp,
+    expiration: _expiration,
+    expiry: _expiry,
+    fill_policy: _fillPolicy,
+    filling: _filling,
+    ...rest
+  } = order;
+  void _login;
+  void _accountLogin;
+  void _priceSl;
+  void _priceTp;
+  void _sl;
+  void _tp;
+  void _expiration;
+  void _expiry;
+  void _fillPolicy;
+  void _filling;
 
   const expiry = normalizePendingExpiryToEpochSeconds(order.expiry ?? order.expiration);
 
@@ -180,6 +259,7 @@ const normalizePendingOrderPayload = (order: PendingOrderRequest): PendingOrderR
     sl: order.sl ?? order.price_sl,
     tp: order.tp ?? order.price_tp,
     ...(expiry !== undefined ? { expiry } : {}),
+    ...(normalizedFillPolicy ? { fill_policy: normalizedFillPolicy } : {}),
   };
 };
 
@@ -189,7 +269,7 @@ const normalizePendingProtectionPatch = (value: number | null | undefined): numb
   return Number.isFinite(value) && value > 0 ? value : null;
 };
 
-const normalizeModifyPendingOrderPayload = (data: ModifyPendingOrderRequest): ModifyPendingOrderRequest & { account_login?: number; sl?: number | null; tp?: number | null; expiry?: number | null; client_order_id: string } => {
+const normalizeModifyPendingOrderPayload = (data: ModifyPendingOrderRequest): ModifyPendingOrderRequest & { account_login?: number; sl?: number | null; tp?: number | null; expiry?: number | null; fill_policy?: OrderFillPolicy; client_order_id: string } => {
   const {
     login,
     account_login,
@@ -199,6 +279,8 @@ const normalizeModifyPendingOrderPayload = (data: ModifyPendingOrderRequest): Mo
     tp,
     expiration,
     expiry,
+    fill_policy,
+    filling,
     comment: _comment,
     state_version: _stateVersion,
     trailing_stop: _trailingStop,
@@ -211,11 +293,8 @@ const normalizeModifyPendingOrderPayload = (data: ModifyPendingOrderRequest): Mo
   void _trailingStop;
   void _trailingStep;
   const clientOrderId = String(supplied ?? '').trim();
-  if (clientOrderId && !isTradeOrderUuidV4(clientOrderId)) throw new Error('client_order_id must be a UUID v4');
-  // No fill_policy wire field exists on the gateway decoder: strip it even if
-  // a caller passes one (defense in depth; the UI never sends it on modify).
-  const { fill_policy: _droppedFillPolicy, ...cleanRest } = rest as Record<string, unknown>;
-  void _droppedFillPolicy;
+  if (clientOrderId && !isValidClientOrderId(clientOrderId)) throw new Error('client_order_id must be a UUID v4');
+  const normalizedFillPolicy = normalizeOrderFillPolicy(fill_policy ?? filling);
   // Same epoch-seconds normalization as PLACE: a ms value would decode as a
   // far-future seconds value (the backend does no ms→s conversion).
   const clearExpiry = expiry === null || expiration === null || data.time_in_force === 'GTC';
@@ -224,11 +303,12 @@ const normalizeModifyPendingOrderPayload = (data: ModifyPendingOrderRequest): Mo
   const normalizedSl = normalizePendingProtectionPatch(sl ?? price_sl);
   const normalizedTp = normalizePendingProtectionPatch(tp ?? price_tp);
   return {
-    ...cleanRest,
+    ...rest,
     ...(typeof resolvedLogin === 'number' && Number.isFinite(resolvedLogin) && resolvedLogin > 0 ? { account_login: resolvedLogin } : {}),
     client_order_id: clientOrderId || createTradeOrderUuid(),
     ...(normalizedSl !== undefined ? { sl: normalizedSl } : {}),
     ...(normalizedTp !== undefined ? { tp: normalizedTp } : {}),
+    ...(normalizedFillPolicy ? { fill_policy: normalizedFillPolicy } : {}),
     ...(clearExpiry ? { time_in_force: 'GTC', expiry: null } : modifyExpiry !== undefined ? { expiry: modifyExpiry } : {}),
   };
 };
@@ -371,6 +451,8 @@ export interface CreateOrderRequest {
   sl?: number;
   tp?: number;
   comment?: string;
+  fill_policy?: OrderFillPolicy | BinaryOrderFillPolicyInput;
+  filling?: BinaryOrderFillPolicyInput;
   trailing_stop?: number;
   trailing_step?: number;
   magic?: number;
@@ -397,10 +479,8 @@ export interface PendingOrderRequest {
   expiration?: number;
   expiry?: number;
   comment?: string;
-  // NOTE: there is deliberately NO fill_policy wire field. The gateway REST
-  // place decoder has no fill-policy concept (IOC/FOK are explicitly refused
-  // in decodePendingRESTTimeInForce); sending one would be silently dropped,
-  // so the UI must not send it. Kept out of the modify path the same way.
+  fill_policy?: OrderFillPolicy | BinaryOrderFillPolicyInput;
+  filling?: BinaryOrderFillPolicyInput;
   trailing_stop?: number;
   trailing_step?: number;
   magic?: number;
@@ -424,6 +504,8 @@ export interface ModifyPendingOrderRequest extends ModifyPositionRequest {
   time_in_force?: 'GTC' | 'DAY' | 'GTD';
   expiration?: number | null;
   expiry?: number | null;
+  fill_policy?: OrderFillPolicy | BinaryOrderFillPolicyInput;
+  filling?: BinaryOrderFillPolicyInput;
   state_version?: number;
   sl?: number | null;
   tp?: number | null;
@@ -658,7 +740,7 @@ export const tradingApi = {
 
   cancelOrder: (orderId: string | number, clientOrderId?: string): Promise<{ message?: string }> => {
     const supplied = String(clientOrderId ?? '').trim();
-    if (supplied && !isTradeOrderUuidV4(supplied)) throw new Error('client_order_id must be a UUID v4');
+    if (supplied && !isValidClientOrderId(supplied)) throw new Error('client_order_id must be a UUID v4');
     const idempotencyKey = supplied || createTradeOrderUuid();
     const resolvedLogin = resolveStoredLogin();
     const hasLogin = typeof resolvedLogin === 'number' && Number.isFinite(resolvedLogin) && resolvedLogin > 0;

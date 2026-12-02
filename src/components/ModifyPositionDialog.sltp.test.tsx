@@ -108,12 +108,12 @@ describe('ModifyPositionDialog SL/TP seeding (no fake 0.00)', () => {
         expect(screen.getByText('No live price is available to place Stop Loss or Take Profit levels')).not.toBeNull();
     });
 
-    it('shows the position volume in the header and omits Modify and Close buttons for positions', () => {
+    it('shows the position volume in the header, renders Modify # and market buttons, and omits Close # for positions', () => {
         render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={makePosition()} />);
         expect(screen.getByText('0.01')).not.toBeNull();
+        expect(screen.getByRole('button', { name: /modify #201/i })).not.toBeNull();
         expect(screen.getByRole('button', { name: /sell by market/i })).not.toBeNull();
         expect(screen.getByRole('button', { name: /buy by market/i })).not.toBeNull();
-        expect(screen.queryByRole('button', { name: /modify #201/i })).toBeNull();
         expect(screen.queryByRole('button', { name: /close #201/i })).toBeNull();
     });
 

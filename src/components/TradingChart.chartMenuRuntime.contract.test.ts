@@ -53,7 +53,7 @@ describe('TradingChart Charts-menu runtime contract', () => {
     expect(chartRuntimeSource).toContain('else if (!userHiddenOneClickRef.current) setShowOneClick(true);');
     expect(chartRuntimeSource).toContain('data-testid="chart-hud-one-click-toggle"');
     expect(chartRuntimeSource).toContain('visible={chartSettings.showQuickTradingButtons && showOneClick}');
-    expect(chartRuntimeSource).toContain('style={{ zIndex: chartSettings.chartOnForeground ? 11 : 0 }}');
+    expect(chartRuntimeSource).toContain('zIndex: chartSettings.chartOnForeground ? 11 : 0,');
     expect(chartRuntimeSource).toContain('getChartGridRenderingOptions(chartSettings, chartTheme)');
     expect(chartRuntimeSource).toContain('grid: gridRenderingOptions.nativeGrid,');
     expect(chartRuntimeSource).toContain('squareGridPrimitiveRef.current?.applyOptions(gridRenderingOptions.fixedGrid)');

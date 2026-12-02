@@ -11,7 +11,7 @@ const source = [
 describe('App position stream admission contract', () => {
   it('never fabricates a position ticket from its array index', () => {
     expect(source).toContain(
-      "raw.ticket ?? raw.position_id ?? raw.position_ticket ?? raw.id ?? ''",
+      "raw.position_ticket ?? raw.position_id ?? raw.ticket ?? raw.id ?? ''",
     );
     expect(source).toContain('if (!Number.isFinite(parsedId) || parsedId <= 0) return [];');
     expect(source).not.toContain('raw.ticket ?? raw.id ?? index + 1');

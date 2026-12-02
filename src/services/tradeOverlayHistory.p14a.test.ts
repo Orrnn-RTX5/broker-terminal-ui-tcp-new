@@ -215,7 +215,7 @@ describe('tradeOverlayHistory P14-A MT5 deal entry classification', () => {
     ]);
   });
 
-  it.each(['entry_out_by', 'out_by'])('sums partial exit volumes across entry_out and %j', (closeByEntry) => {
+  it.each(['entry_out_by', 'out_by'])('emits separate snapshots for each partial exit across entry_out and %j', (closeByEntry) => {
     const snapshots = build([
       {
         historySource: 'deal',
@@ -254,15 +254,23 @@ describe('tradeOverlayHistory P14-A MT5 deal entry classification', () => {
       },
     ]);
 
-    expect(snapshots).toHaveLength(1);
+    expect(snapshots).toHaveLength(2);
     expect(snapshots[0]).toMatchObject({
-      key: 'trade:6190',
-      exitPrice: 1.105,
-      exitTime: 1760000400,
-      profit: 19,
+      key: 'trade:6190:deal:3042',
+      exitPrice: 1.102,
+      exitTime: 1760000200,
+      volume: 0.2,
+      profit: 4,
       source: 'mt5-history',
     });
-    expect(snapshots[0].volume).toBeCloseTo(0.5, 8);
+    expect(snapshots[1]).toMatchObject({
+      key: 'trade:6190:deal:3043',
+      exitPrice: 1.105,
+      exitTime: 1760000400,
+      volume: 0.3,
+      profit: 15,
+      source: 'mt5-history',
+    });
   });
 
   it('builds closed snapshots for both legs of a two-leg MT5 close-by pair', () => {

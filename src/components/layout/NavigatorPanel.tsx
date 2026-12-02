@@ -50,6 +50,9 @@ import { createCommittedBrokerAccountSessionScope, getCommittedBrokerAccountSess
 import { migrateLegacyAccountSessionPasswords } from '../../services/accountSessionCache';
 import { loadSavedLogin, readSavedLoginRevision, runAtSavedLoginRevision, subscribeToSavedLoginRevision, supportsSavedLogins } from '../../services/savedLogins';
 import { getBrokerSavedAccountTypes, resolveDisplayAccountType, resolveTradingAccountType, type TradingAccountType } from '../../services/tradingAccountType';
+import { commandBus } from '../../services/commandBus';
+import { getActiveChartCommandTarget } from '../../services/chartCommandTarget';
+import { isIndicatorSupported } from '../../utils/indicatorSupport';
 import './NavigatorPanel.css';
 
 const LoginDialog = lazy(() => import('../LoginDialog').then(module => ({ default: module.LoginDialog })));
@@ -547,10 +550,6 @@ export const NavigatorPanel: React.FC = () => {
             return;
         }
 
-        localStorage.setItem('rtx_saved_username', String(acc.login));
-        localStorage.setItem('rtx_last_login', String(acc.login));
-        localStorage.removeItem('rtx_saved_password');
-
         const store = useAppStore.getState?.();
         const scope = getCommittedBrokerAccountSessionScope();
         const brokerId = acc.brokerId;
@@ -591,6 +590,9 @@ export const NavigatorPanel: React.FC = () => {
                 if (value) localStorage.setItem(key, String(value));
                 else localStorage.removeItem(key);
             }
+            localStorage.setItem('rtx_saved_username', login);
+            localStorage.setItem('rtx_last_login', login);
+            localStorage.removeItem('rtx_saved_password');
             store.setAuthenticated(true, login, token, refreshToken, expiresAt, { ...account, lastUsed: Date.now() });
             window.dispatchEvent(new Event('auth:token-updated'));
         };
@@ -742,6 +744,38 @@ export const NavigatorPanel: React.FC = () => {
         },
     ];
 
+    const openIndicatorList = (category?: string) => {
+        const target = getActiveChartCommandTarget();
+        commandBus.dispatch({
+            type: 'OPEN_INDICATOR_LIST',
+            payload: {
+                ...(category ? { category } : {}),
+                ...(target.targetContextId ? { targetContextId: target.targetContextId } : {}),
+                ...(target.symbol ? { symbol: target.symbol } : {}),
+            },
+        });
+    };
+
+    const addBuiltInIndicator = (
+        indicatorType: string,
+        name: string,
+        params: Record<string, unknown>,
+    ) => {
+        if (!isIndicatorSupported(indicatorType)) return;
+        const target = getActiveChartCommandTarget();
+        commandBus.dispatch({
+            type: 'ADD_INDICATOR',
+            payload: {
+                id: `${indicatorType}-${Date.now()}`,
+                name,
+                indicatorType,
+                params,
+                ...(target.targetContextId ? { targetContextId: target.targetContextId } : {}),
+                ...(target.symbol ? { symbol: target.symbol } : {}),
+            },
+        });
+    };
+
     const showLoggedOutLoginRow = !isAuthenticated && visibleAccounts.length > 0;
     const loginRowIcon = (
         <svg width={14} height={14} viewBox="0 0 16 16" fill="none" className="inline-block flex-shrink-0">
@@ -889,18 +923,65 @@ export const NavigatorPanel: React.FC = () => {
                 </section>
 
                 {/* Indicators */}
-                <TreeItem label={tr("Indicators")} icon={<Icon name="trending-up" size="sm" />} defaultOpen disabled>
-                    <TreeItem label={tr("Trend")} icon={<Icon name="folder" size="sm" className="text-amber-300" />}>
-                        <TreeItem label={tr("Moving Average")} icon={<Icon name="trending-up" size="sm" />} />
-                        <TreeItem label={tr("Bollinger Bands")} icon={<Icon name="trending-up" size="sm" />} isLast />
+                <TreeItem
+                    label={tr("Indicators")}
+                    icon={<Icon name="trending-up" size="sm" />}
+                    defaultOpen
+                    tooltip={tr("Double-click to open Indicator List")}
+                    onItemDoubleClick={() => openIndicatorList()}
+                >
+                    <TreeItem
+                        label={tr("Trend")}
+                        icon={<Icon name="folder" size="sm" className="text-amber-300" />}
+                        tooltip={tr("Double-click to browse Trend indicators")}
+                        onItemDoubleClick={() => openIndicatorList('Trend')}
+                    >
+                        <TreeItem
+                            label={tr("Moving Average")}
+                            icon={<Icon name="trending-up" size="sm" />}
+                            onItemClick={() => addBuiltInIndicator('ma', 'Moving Average', { period: 20, type: 'SMA' })}
+                        />
+                        <TreeItem
+                            label={tr("Bollinger Bands")}
+                            icon={<Icon name="trending-up" size="sm" />}
+                            isLast
+                            onItemClick={() => addBuiltInIndicator('bb', 'Bollinger Bands', { period: 20, deviation: 2 })}
+                        />
                     </TreeItem>
-                    <TreeItem label={tr("Oscillators")} icon={<Icon name="folder" size="sm" className="text-amber-300" />}>
-                        <TreeItem label={tr("RSI")} icon={<Icon name="trending-up" size="sm" />} />
-                        <TreeItem label={tr("MACD")} icon={<Icon name="trending-up" size="sm" />} />
-                        <TreeItem label={tr("Stochastic")} icon={<Icon name="trending-up" size="sm" />} isLast />
+                    <TreeItem
+                        label={tr("Oscillators")}
+                        icon={<Icon name="folder" size="sm" className="text-amber-300" />}
+                        tooltip={tr("Double-click to browse Oscillators")}
+                        onItemDoubleClick={() => openIndicatorList('Oscillators')}
+                    >
+                        <TreeItem
+                            label={tr("RSI")}
+                            icon={<Icon name="trending-up" size="sm" />}
+                            onItemClick={() => addBuiltInIndicator('rsi', 'RSI', { period: 14 })}
+                        />
+                        <TreeItem
+                            label={tr("MACD")}
+                            icon={<Icon name="trending-up" size="sm" />}
+                            onItemClick={() => addBuiltInIndicator('macd', 'MACD', { fast: 12, slow: 26, signal: 9 })}
+                        />
+                        <TreeItem
+                            label={tr("Stochastic")}
+                            icon={<Icon name="trending-up" size="sm" />}
+                            disabled={!isIndicatorSupported('stochastic')}
+                            isLast
+                        />
                     </TreeItem>
-                    <TreeItem label={tr("Volumes")} icon={<Icon name="folder" size="sm" className="text-amber-300" />} />
-                    <TreeItem label={tr("Bill Williams")} icon={<Icon name="folder" size="sm" className="text-amber-300" />} isLast />
+                    <TreeItem
+                        label={tr("Volumes")}
+                        icon={<Icon name="folder" size="sm" className="text-amber-300" />}
+                        onItemClick={() => openIndicatorList('Volume')}
+                    />
+                    <TreeItem
+                        label={tr("Bill Williams")}
+                        icon={<Icon name="folder" size="sm" className="text-amber-300" />}
+                        isLast
+                        onItemClick={() => openIndicatorList('Bill Williams')}
+                    />
                 </TreeItem>
 
                 {/* Expert Advisors */}

@@ -24,10 +24,19 @@ import {
   WIRE_EXTRA_TAG_CLIENT_CAPS,
   WIRE_EXTRA_TAG_DEALING_REQUEST_UUID,
   WIRE_EXTRA_TAG_DEALING_REQUOTE_UUID,
+  WIRE_EXTRA_TAG_FILLING,
+  WIRE_EXTRA_TAG_TIME_TYPE,
+  WIRE_FILL_POLICY_BOC,
+  WIRE_FILL_POLICY_FOK,
+  WIRE_FILL_POLICY_IOC,
+  WIRE_FILL_POLICY_RETURN,
+  WIRE_FILL_POLICY_UNSPECIFIED,
   WIRE_FLAG_HAS_EXTRAS,
   WIRE_ORDER_EXTRAS_MAX_BYTES,
+  WIRE_ORDER_FILLING_MAX,
   WIRE_ORDER_REQ_HEADER_SIZE,
   WIRE_ORDER_RESP_HEADER_SIZE,
+  WIRE_ORDER_TIME_TYPE_MAX,
   WIRE_RESP_TAG_DEALING_ENABLED,
   WIRE_RESP_TAG_RETCODE,
   WIRE_SIDE_BUY,
@@ -35,7 +44,13 @@ import {
   WIRE_SIDE_SELL,
   WIRE_STATUS_ACCEPTED,
   WIRE_STATUS_OK,
+  WIRE_TIME_TYPE_DAY,
+  WIRE_TIME_TYPE_GTC,
+  WIRE_TIME_TYPE_SPECIFIED,
+  WIRE_TIME_TYPE_SPECIFIED_DAY,
   WIRE_TRADE_EVENT_KIND_DEALING,
+  PREENCODED_FILL_POLICY_TLVS,
+  PREENCODED_TIME_TYPE_TLVS,
   appendClientCapsToExtrasTlv,
   createEmptyDealingStatusEvent,
   createEmptyExecWire,
@@ -843,5 +858,80 @@ describe('binaryDealingCodec (byte-exact parity with Go wire_codec.go)', () => {
     decodeTradeEventKind7EnvelopeIntoRange(padded, 12, env.byteLength, rangeOut);
     expect(rangeOut.accountLogin).toBe(200042);
     expect(rangeOut.event.requestId).toBe(testUuid(0x74));
+  });
+
+  it('encodes and decodes FillPolicy TLV 0x18 (1=FOK..4=BOC, 0=unspecified) and TimeType TLV 0x19 (0=GTC..3=SPECIFIED_DAY)', () => {
+    expect(WIRE_EXTRA_TAG_FILLING).toBe(0x18);
+    expect(WIRE_EXTRA_TAG_TIME_TYPE).toBe(0x19);
+    expect(WIRE_ORDER_FILLING_MAX).toBe(4);
+    expect(WIRE_ORDER_TIME_TYPE_MAX).toBe(3);
+
+    expect([
+      WIRE_FILL_POLICY_UNSPECIFIED,
+      WIRE_FILL_POLICY_FOK,
+      WIRE_FILL_POLICY_IOC,
+      WIRE_FILL_POLICY_RETURN,
+      WIRE_FILL_POLICY_BOC,
+    ]).toEqual([0, 1, 2, 3, 4]);
+    expect([
+      WIRE_TIME_TYPE_GTC,
+      WIRE_TIME_TYPE_DAY,
+      WIRE_TIME_TYPE_SPECIFIED,
+      WIRE_TIME_TYPE_SPECIFIED_DAY,
+    ]).toEqual([0, 1, 2, 3]);
+
+    for (let fill = 0; fill <= WIRE_ORDER_FILLING_MAX; fill++) {
+      expect(Array.from(PREENCODED_FILL_POLICY_TLVS[fill])).toEqual([0x18, 1, fill]);
+      const blk = encodeReqExtrasBlock({ hasFilling: true, filling: fill });
+      expect(Array.from(blk)).toEqual([3, 0, 0x18, 1, fill]);
+      const { extras } = decodeReqExtrasBlock(blk);
+      expect(extras.hasFilling).toBe(true);
+      expect(extras.filling).toBe(fill);
+      expect(extras.hasTimeType).toBe(false);
+    }
+
+    for (let tt = 0; tt <= WIRE_ORDER_TIME_TYPE_MAX; tt++) {
+      expect(Array.from(PREENCODED_TIME_TYPE_TLVS[tt])).toEqual([0x19, 1, tt]);
+      const blk = encodeReqExtrasBlock({ hasTimeType: true, timeType: tt });
+      expect(Array.from(blk)).toEqual([3, 0, 0x19, 1, tt]);
+      const { extras } = decodeReqExtrasBlock(blk);
+      expect(extras.hasTimeType).toBe(true);
+      expect(extras.timeType).toBe(tt);
+      expect(extras.hasFilling).toBe(false);
+    }
+
+    const combined = encodeReqExtrasBlock({
+      hasFilling: true,
+      filling: WIRE_FILL_POLICY_BOC,
+      hasTimeType: true,
+      timeType: WIRE_TIME_TYPE_SPECIFIED_DAY,
+    });
+    expect(Array.from(combined)).toEqual([6, 0, 0x18, 1, 4, 0x19, 1, 3]);
+    const decodedCombined = decodeReqExtrasBlock(combined).extras;
+    expect(decodedCombined.hasFilling).toBe(true);
+    expect(decodedCombined.filling).toBe(4);
+    expect(decodedCombined.hasTimeType).toBe(true);
+    expect(decodedCombined.timeType).toBe(3);
+
+    // Reject out-of-range values on encode and decode
+    for (const badFill of [-1, 5, 1.5]) {
+      expect(() => encodeReqExtrasBlock({ hasFilling: true, filling: badFill })).toThrow(DealingWireCodecError);
+    }
+    for (const badTt of [-1, 4, 1.5]) {
+      expect(() => encodeReqExtrasBlock({ hasTimeType: true, timeType: badTt })).toThrow(DealingWireCodecError);
+    }
+    expect(() => decodeReqExtrasBlock(new Uint8Array([3, 0, 0x18, 1, 5]))).toThrow(DealingWireCodecError);
+    expect(() => decodeReqExtrasBlock(new Uint8Array([3, 0, 0x19, 1, 4]))).toThrow(DealingWireCodecError);
+
+    // *Into resets filling & timeType when omitted
+    const dirty = createEmptyExtras();
+    decodeReqExtrasBlockInto(combined, dirty);
+    expect(dirty.hasFilling).toBe(true);
+    expect(dirty.hasTimeType).toBe(true);
+    decodeReqExtrasBlockInto(encodeReqExtrasBlock({ hasReason: true, reason: ORDER_REASON_CLIENT }), dirty);
+    expect(dirty.hasFilling).toBe(false);
+    expect(dirty.filling).toBe(0);
+    expect(dirty.hasTimeType).toBe(false);
+    expect(dirty.timeType).toBe(0);
   });
 });

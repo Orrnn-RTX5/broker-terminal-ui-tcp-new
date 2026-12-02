@@ -36,7 +36,9 @@ describe('App market-order feedback source contract', () => {
       'const dialogSymbol = getChartEligibleSymbol(targetSymbol) || getAllowedSymbol(targetSymbol);',
     );
     expect(source).toContain('setOrderPanelOpen(true);');
-    expect(source).toContain('openOrderPanelForSymbol(event.detail?.symbol, undefined, event.detail?.draft)) as EventListener');
+    expect(source).toContain("['openOrderDialog', handleOpenOrderEvent as EventListener]");
+    expect(source).toContain("['openNewOrder', handleOpenOrderEvent as EventListener]");
+    expect(source).toContain('openOrderPanelForSymbol(detail?.symbol, undefined, draft);');
     expect(source).toContain('const submitSymbol = getAllowedSymbol(requestedOrderPanelSymbol);');
   });
 

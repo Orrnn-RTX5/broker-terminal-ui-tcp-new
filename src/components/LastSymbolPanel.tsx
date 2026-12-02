@@ -22,7 +22,8 @@ import { useQuoteTickDirection } from '../hooks/useQuoteTickDirection';
 import { Icon } from './ui/Icon';
 import { DailyChangeSummary } from './market-watch/DailyChangeSummary';
 import { useLastSymbolStore } from '../store/useLastSymbolStore';
-import { useSettingsStore } from '../store/useSettingsStore';
+import { isOneClickTradingAccepted } from '../store/useOneClickDisclaimerStore';
+import { useConfirmStore } from '../store/useConfirmStore';
 import { useAppStore } from '../store/useAppStore';
 import { refreshHistoryAfterFill } from '../app/trading/tradeHistoryFreshness';
 import { api } from '../services/api';
@@ -72,8 +73,7 @@ const clampPanelPosition = (position: { x: number; y: number }, panel: HTMLDivEl
 // Fail-closed: any unreadable setting disables instant send and forces confirm.
 const isOneClickTradingEnabledFailClosed = (): boolean => {
     try {
-        const trade = useSettingsStore.getState()?.trade as { oneClickTrading?: unknown } | undefined;
-        return trade?.oneClickTrading === true;
+        return isOneClickTradingAccepted();
     } catch {
         return false;
     }
@@ -312,26 +312,49 @@ const accountCurrencyDigits = resolveAccountCurrencyDigits(account);
             if (targetPositions.length === 0) flash(`${tr('No open positions')} · ${lastSymbol}`, 'info');
             return;
         }
+        if (!isOneClickTradingEnabledFailClosed()) {
+            const confirmed = await useConfirmStore.getState().showConfirm(
+                tr('Close positions'),
+                tr('Close {{value0}} open {{value1}} position(s)?', { value0: targetPositions.length, value1: lastSymbol }),
+                { confirmLabel: tr('Close'), danger: true },
+            );
+            if (!confirmed) return;
+        }
 
         const intentAtMs = captureTradeOrderIntent();
         setIsClosing(true);
         try {
             if (isBinaryTcpOrderEnabled() && accountId) {
                 const candidateIds = targetPositions.map((pos) => pos.id);
-                const closedIdSet = new Set<number>(candidateIds);
-                await api.positions.closeBulk(Number(accountId), 'ALL', exactLastSymbol, {
+                const result = await api.positions.closeBulk(Number(accountId), 'ALL', exactLastSymbol, {
                     intentAtMs,
                     expectedCount: targetPositions.length,
                 });
-                useAppStore.getState().setPositions(
-                    useAppStore.getState().positions.filter((position) => !closedIdSet.has(position.id)),
-                    { removedTickets: candidateIds, closedTickets: candidateIds },
-                );
-                import('../utils/audio')
-                    .then((m) => m.playSystemSound(candidateIds.length > 1 ? 'close-all' : 'close-single'))
-                    .catch(() => undefined);
-                refreshHistoryAfterFill(Number(accountId));
-                flash(`${tr('closed')}: ${candidateIds.length} · ${lastSymbol} ✓`, 'success');
+                const confirmedIds = result.closedTickets ?? (result.partial ? [] : candidateIds);
+                const confirmedSet = new Set<number>(confirmedIds);
+                if (confirmedIds.length > 0) {
+                    useAppStore.getState().setPositions(
+                        useAppStore.getState().positions.filter((position) => !confirmedSet.has(position.id)),
+                        { removedTickets: confirmedIds, closedTickets: confirmedIds },
+                    );
+                }
+                if (result.closed > 0) {
+                    import('../utils/audio')
+                        .then((m) => m.playSystemSound(result.closed > 1 ? 'close-all' : 'close-single'))
+                        .catch(() => undefined);
+                    refreshHistoryAfterFill(Number(accountId));
+                }
+                if (result.partial || (result.failedMembers?.length ?? 0) > 0 || confirmedIds.length < candidateIds.length) {
+                    const firstFailure = result.failedMembers?.[0];
+                    const failureDetail = firstFailure
+                        ? ` (#${firstFailure.position_ticket}${firstFailure.symbol ? ` ${firstFailure.symbol}` : ''}${firstFailure.error_code ? ` ${firstFailure.error_code}` : ''})`
+                        : '';
+                    const totalCount = result.total ?? candidateIds.length;
+                    flash(`${tr('closed')}: ${result.closed}/${totalCount} · ${lastSymbol}${failureDetail}`, 'error');
+                    window.dispatchEvent(new Event('rtx:force-refresh-positions'));
+                } else {
+                    flash(`${tr('closed')}: ${result.closed} · ${lastSymbol} ✓`, 'success');
+                }
                 return;
             }
 

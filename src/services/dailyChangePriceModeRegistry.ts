@@ -20,6 +20,15 @@ export interface DailyChangePriceModeCatalogRow {
   /** Catalog minimum SL/TP distance in points (stops level), when the broker publishes one. */
   stopsLevel?: unknown;
   contractSize?: unknown;
+  minVolume?: unknown;
+  maxVolume?: unknown;
+  volumeStep?: unknown;
+}
+
+export interface RegisteredSymbolVolumeSpec {
+  minVolume?: number;
+  maxVolume?: number;
+  volumeStep?: number;
 }
 
 let activeScopeKey = '';
@@ -29,6 +38,7 @@ let tickSizeBySymbol = new Map<string, number>();
 let stopsLevelBySymbol = new Map<string, number>();
 let contractSizeBySymbol = new Map<string, number>();
 let contractUnitBySymbol = new Map<string, string>();
+let volumeSpecBySymbol = new Map<string, RegisteredSymbolVolumeSpec>();
 
 const normalizeSymbol = (value: unknown): string => String(value ?? '').trim().toUpperCase();
 
@@ -49,6 +59,7 @@ const resetForScope = (scope: CommittedBrokerAccountSessionScope): void => {
   stopsLevelBySymbol = new Map();
   contractSizeBySymbol = new Map();
   contractUnitBySymbol = new Map();
+  volumeSpecBySymbol = new Map();
 };
 
 resetForScope(getCommittedBrokerAccountSessionScope());
@@ -151,6 +162,29 @@ const readCatalogContractUnit = (specification: Record<string, unknown> | undefi
   return null;
 };
 
+const readCatalogVolumeSpec = (
+  row: DailyChangePriceModeCatalogRow,
+  specification: Record<string, unknown> | undefined,
+): RegisteredSymbolVolumeSpec | null => {
+  const nested = asRecord(specification?.specification);
+  const pickPositive = (direct: unknown, keys: readonly string[]): number | undefined => {
+    const fromRow = readPositiveNumber(direct);
+    if (fromRow !== null) return fromRow;
+    for (const source of [specification, nested]) {
+      for (const key of keys) {
+        const parsed = readPositiveNumber(source?.[key]);
+        if (parsed !== null) return parsed;
+      }
+    }
+    return undefined;
+  };
+  const minVolume = pickPositive(row.minVolume, ['volume_min', 'min_volume', 'minVolume', 'min_lot', 'minLot']);
+  const maxVolume = pickPositive(row.maxVolume, ['volume_max', 'max_volume', 'maxVolume', 'max_lot', 'maxLot']);
+  const volumeStep = pickPositive(row.volumeStep, ['volume_step', 'volumeStep', 'lot_step', 'lotStep']);
+  if (minVolume === undefined && maxVolume === undefined && volumeStep === undefined) return null;
+  return { minVolume, maxVolume, volumeStep };
+};
+
 /**
  * Replace chart modes with one complete, currently published catalog. A late
  * response captured under another broker/account is rejected rather than
@@ -169,6 +203,7 @@ export const registerDailyChangePriceModes = (
   const nextStopsLevels = new Map<string, number>();
   const nextContractSizes = new Map<string, number>();
   const nextContractUnits = new Map<string, string>();
+  const nextVolumeSpecs = new Map<string, RegisteredSymbolVolumeSpec>();
   rows.forEach((row) => {
     const symbol = normalizeSymbol(row.symbol);
     const mode = readCatalogMode(row);
@@ -189,6 +224,8 @@ export const registerDailyChangePriceModes = (
     if (symbol && contractSize !== null) nextContractSizes.set(symbol, contractSize);
     const contractUnit = readCatalogContractUnit(specification);
     if (symbol && contractUnit !== null) nextContractUnits.set(symbol, contractUnit);
+    const volumeSpec = readCatalogVolumeSpec(row, specification);
+    if (symbol && volumeSpec !== null) nextVolumeSpecs.set(symbol, volumeSpec);
   });
   activeScopeKey = currentScopeKey;
   modesBySymbol = next;
@@ -197,7 +234,16 @@ export const registerDailyChangePriceModes = (
   stopsLevelBySymbol = nextStopsLevels;
   contractSizeBySymbol = nextContractSizes;
   contractUnitBySymbol = nextContractUnits;
+  volumeSpecBySymbol = nextVolumeSpecs;
   return true;
+};
+
+/** Broker-published volume limits/step for one symbol in scope; missing values stay undefined. */
+export const readRegisteredSymbolVolumeSpec = (symbol: unknown): RegisteredSymbolVolumeSpec => {
+  const currentScopeKey = getCurrentDailyChangePriceModeScopeKey();
+  const normalizedSymbol = normalizeSymbol(symbol);
+  if (!currentScopeKey || currentScopeKey !== activeScopeKey || !normalizedSymbol) return {};
+  return volumeSpecBySymbol.get(normalizedSymbol) ?? {};
 };
 
 /** Catalog stops level in points for the symbol, or null when the catalog publishes none (scoped like the price spec). */

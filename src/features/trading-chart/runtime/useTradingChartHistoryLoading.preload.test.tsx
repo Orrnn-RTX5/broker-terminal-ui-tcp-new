@@ -171,7 +171,9 @@ describe('background M1-to-MN timeframe preloading', () => {
     const m1FirstPaint = makeSeries(500, 60, Date.UTC(2026, 9, 1, 0, 0) / 1000);
     const m1Full = makeSeries(2_400, 60, Date.UTC(2026, 8, 29, 16, 20) / 1000);
     const stepByTf: Record<string, number> = {
-      M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400, W1: 604800, MN: 2592000,
+      M1: 60, M2: 120, M3: 180, M4: 240, M5: 300, M6: 360, M10: 600, M12: 720, M15: 900, M20: 1200, M30: 1800,
+      H1: 3600, H2: 7200, H3: 10800, H4: 14400, H6: 21600, H8: 28800, H12: 43200,
+      D1: 86400, W1: 604800, MN: 2592000,
     };
 
     transport.fetch.mockImplementation(async ({ timeframe, count }: { timeframe: string; count: number }) => {
@@ -204,7 +206,8 @@ describe('background M1-to-MN timeframe preloading', () => {
   it('derives M5-H1 from preloaded M1 and warms remaining frames when starting on H4', async () => {
     const m1Full = makeSeries(2_400, 60, Date.UTC(2026, 8, 29, 16, 20) / 1000);
     const stepByTf: Record<string, number> = {
-      H4: 14400, D1: 86400, W1: 604800, MN: 2592000,
+      H2: 7200, H3: 10800, H4: 14400, H6: 21600, H8: 28800, H12: 43200,
+      D1: 86400, W1: 604800, MN: 2592000,
     };
 
     transport.fetch.mockImplementation(async ({ timeframe }: { timeframe: string }) => {
@@ -223,8 +226,8 @@ describe('background M1-to-MN timeframe preloading', () => {
     }
 
     const fetchedTimeframes = transport.fetch.mock.calls.map(([req]) => req.timeframe);
-    expect(fetchedTimeframes).toHaveLength(5);
-    expect(fetchedTimeframes).toEqual(expect.arrayContaining(['H4', 'M1', 'D1', 'W1', 'MN']));
+    expect(fetchedTimeframes).toHaveLength(10);
+    expect(fetchedTimeframes).toEqual(expect.arrayContaining(['H2', 'H3', 'H4', 'H6', 'H8', 'H12', 'M1', 'D1', 'W1', 'MN']));
   });
 
   it('skips redundant history fetches on fresh cache hits while syncing the live quote tail', async () => {

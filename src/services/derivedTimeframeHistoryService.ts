@@ -18,6 +18,8 @@ type FetchCandlesPage = (options: FetchCandlesOptions) => Promise<OHLCData[]>;
 type YieldToMainThread = (signal?: AbortSignal) => Promise<void>;
 type YieldBetweenPages = (signal: AbortSignal) => Promise<void> | void;
 
+export type DerivedBaseTimeframe = 'M1' | 'H1' | 'D1';
+
 export interface FetchDerivedTimeframeCandlesFromM1Options {
   symbol: string;
   targetTimeframe: string;
@@ -31,6 +33,10 @@ export interface FetchDerivedTimeframeCandlesFromM1Options {
   fetchCandles?: FetchCandlesPage;
   yieldBetweenPages?: YieldBetweenPages;
   yieldToMainThread?: YieldToMainThread;
+}
+
+export interface FetchDerivedTimeframeCandlesFromBaseOptions extends FetchDerivedTimeframeCandlesFromM1Options {
+  baseTimeframe?: DerivedBaseTimeframe;
 }
 
 export interface FetchDerivedTimeframeCandlesFromM1Result {
@@ -333,15 +339,42 @@ export const isM1DerivedFallbackTimeframe = (timeframe: string): boolean => {
   return normalized !== null && normalized !== 'M1';
 };
 
-/** 4-hour and calendar frames span multiple days, beyond one bounded M1 page. */
+/** 2-hour+ and calendar frames span multiple days, beyond one bounded M1 page. */
 export const prefersNativeTimeframeHistory = (timeframe: string): boolean => {
   const normalized = normalizeTimeframe(timeframe);
   return (
-    normalized === 'H4'
+    normalized === 'H2'
+    || normalized === 'H3'
+    || normalized === 'H4'
+    || normalized === 'H6'
+    || normalized === 'H8'
+    || normalized === 'H12'
     || normalized === 'D1'
     || normalized === 'W1'
     || normalized === 'MN'
   );
+};
+
+export const getPreferredAggregationBaseTimeframe = (
+  targetTimeframe: string,
+): DerivedBaseTimeframe | null => {
+  const normalized = normalizeTimeframe(targetTimeframe);
+  if (!normalized || normalized === 'M1') return null;
+  switch (normalized) {
+    case 'H2':
+    case 'H3':
+    case 'H4':
+    case 'H6':
+    case 'H8':
+    case 'H12':
+    case 'D1':
+      return 'H1';
+    case 'W1':
+    case 'MN':
+      return 'D1';
+    default:
+      return 'M1';
+  }
 };
 
 export const getDerivedM1MaxPages = (targetTimeframe: string): number => {
@@ -353,11 +386,23 @@ export const getDerivedM1MaxPages = (targetTimeframe: string): number => {
       return 4;
     case 'MN':
       return 10;
+    case 'M2':
+    case 'M3':
+    case 'M4':
     case 'M5':
+    case 'M6':
+    case 'M10':
+    case 'M12':
     case 'M15':
+    case 'M20':
     case 'M30':
     case 'H1':
+    case 'H2':
+    case 'H3':
     case 'H4':
+    case 'H6':
+    case 'H8':
+    case 'H12':
       return 2;
     default:
       return 0;
@@ -371,11 +416,23 @@ export const getDerivedM1InitialTargetCandleLimit = (targetTimeframe: string): n
       return 2;
     case 'MN':
       return 1;
+    case 'M2':
+    case 'M3':
+    case 'M4':
     case 'M5':
+    case 'M6':
+    case 'M10':
+    case 'M12':
     case 'M15':
+    case 'M20':
     case 'M30':
     case 'H1':
+    case 'H2':
+    case 'H3':
     case 'H4':
+    case 'H6':
+    case 'H8':
+    case 'H12':
       return 30;
     case 'D1':
       return 10;
@@ -384,17 +441,17 @@ export const getDerivedM1InitialTargetCandleLimit = (targetTimeframe: string): n
   }
 };
 
-export const aggregateM1CandlesToTimeframe = (
-  m1Candles: readonly OHLCData[],
+export const aggregateCandlesToTimeframe = (
+  sourceCandles: readonly OHLCData[],
   targetTimeframe: string,
   boundaryOffsetSeconds = 0,
 ): OHLCData[] => {
   const targetTf = normalizeTimeframe(targetTimeframe);
   if (!targetTf) return [];
-  if (targetTf === 'M1') return normalizeCandlePageAscending(m1Candles);
+  if (targetTf === 'M1') return normalizeCandlePageAscending(sourceCandles);
 
   const buckets = new Map<number, OHLCData>();
-  for (const candle of normalizeCandlePageAscending(m1Candles)) {
+  for (const candle of normalizeCandlePageAscending(sourceCandles)) {
     const bucketTime = getTimeframePeriodSeconds(candle.time, targetTf, boundaryOffsetSeconds)?.startTime;
     if (bucketTime === undefined) continue;
     const existing = buckets.get(bucketTime);
@@ -439,12 +496,26 @@ export const aggregateM1CandlesToTimeframe = (
   return normalizeCandlePageAscending(Array.from(buckets.values()));
 };
 
-export const fetchDerivedTimeframeCandlesFromM1 = async ({
+export const aggregateM1CandlesToTimeframe = aggregateCandlesToTimeframe;
+
+const getDefaultBasePageSize = (baseTimeframe: DerivedBaseTimeframe): number => {
+  switch (baseTimeframe) {
+    case 'D1':
+      return 500;
+    case 'H1':
+      return 1500;
+    default:
+      return DERIVED_M1_PAGE_SIZE;
+  }
+};
+
+export const fetchDerivedTimeframeCandlesFromBase = async ({
   symbol,
   targetTimeframe,
+  baseTimeframe = 'M1',
   olderThanRaw,
   signal,
-  pageSize = DERIVED_M1_PAGE_SIZE,
+  pageSize = getDefaultBasePageSize(baseTimeframe),
   maxM1Pages = getDerivedM1MaxPages(targetTimeframe),
   targetCandleLimit,
   processingChunkSize = DERIVED_M1_PROCESSING_CHUNK_SIZE,
@@ -452,10 +523,10 @@ export const fetchDerivedTimeframeCandlesFromM1 = async ({
   fetchCandles = chartDataService.fetchCandles.bind(chartDataService),
   yieldBetweenPages,
   yieldToMainThread = defaultYieldToMainThread,
-}: FetchDerivedTimeframeCandlesFromM1Options): Promise<FetchDerivedTimeframeCandlesFromM1Result> => {
+}: FetchDerivedTimeframeCandlesFromBaseOptions): Promise<FetchDerivedTimeframeCandlesFromM1Result> => {
   const targetTf = normalizeTimeframe(targetTimeframe);
   const requestedTo = isFiniteNumber(olderThanRaw) ? Math.floor(olderThanRaw) - 1 : null;
-  const normalizedPageSize = toPositiveInteger(pageSize, DERIVED_M1_PAGE_SIZE);
+  const normalizedPageSize = toPositiveInteger(pageSize, getDefaultBasePageSize(baseTimeframe));
   const normalizedMaxPages = toPositiveInteger(maxM1Pages, getDerivedM1MaxPages(targetTimeframe));
   const normalizedProcessingChunkSize = Math.max(1, toPositiveInteger(
     processingChunkSize,
@@ -467,7 +538,7 @@ export const fetchDerivedTimeframeCandlesFromM1 = async ({
   );
   const targetCandlesToStop = requestedTo === null ? normalizedTargetCandleLimit : 1;
 
-  if (!targetTf || targetTf === 'M1' || normalizedMaxPages <= 0 || normalizedPageSize <= 0) {
+  if (!targetTf || targetTf === baseTimeframe || normalizedMaxPages <= 0 || normalizedPageSize <= 0) {
     return emptyDerivedResult(requestedTo, targetTf);
   }
   if (requestedTo !== null && requestedTo < 0) {
@@ -514,7 +585,7 @@ export const fetchDerivedTimeframeCandlesFromM1 = async ({
 
     const request: FetchCandlesOptions = {
       symbol,
-      timeframe: 'M1',
+      timeframe: baseTimeframe,
       count: normalizedPageSize,
       signal,
     };
@@ -597,3 +668,9 @@ export const fetchDerivedTimeframeCandlesFromM1 = async ({
 
   return buildResult(signal?.aborted ?? false);
 };
+
+export const fetchDerivedTimeframeCandlesFromM1 = (
+  options: FetchDerivedTimeframeCandlesFromM1Options,
+): Promise<FetchDerivedTimeframeCandlesFromM1Result> => (
+  fetchDerivedTimeframeCandlesFromBase({ ...options, baseTimeframe: 'M1' })
+);

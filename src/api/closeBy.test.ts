@@ -198,3 +198,83 @@ describe('close-by counterpart gating', () => {
     expect(buildCloseByPairKey('1001', '1002')).toBe(buildCloseByPairKey('1002', '1001'));
   });
 });
+
+describe('close-by 202 in_flight polling (BUG-0089)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ ok: true })));
+    localStorage.clear();
+    sessionStorage.clear();
+    removeToken();
+    (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__ = {
+      BACKEND_TARGET: 'web', API_HOST: 'https://broker.example', WS_HOST: 'wss://broker.example',
+      BROKER_ID: 'Fixture', DEFAULT_MT5_SERVER: 'Fixture-Live',
+    };
+    localStorage.setItem('server_url', 'https://broker.example');
+    localStorage.setItem('broker_id', 'Fixture');
+    updateDynamicUrls();
+  });
+  afterEach(() => {
+    delete (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__;
+    localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals();
+  });
+
+  it('polls POST /positions/close-by with the exact same client_order_id until terminal 200', async () => {
+    const fetchMock = vi.mocked(fetch);
+    const seenCoids: string[] = [];
+    let attempt = 0;
+    fetchMock.mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      const sent = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seenCoids.push(String(sent.client_order_id ?? ''));
+      attempt += 1;
+      if (attempt < 3) {
+        return jsonResponse({ status: 'in_flight', client_order_id: sent.client_order_id }, { status: 202 });
+      }
+      return jsonResponse({ status: 'closed', closed: sent.position_ticket, client_order_id: sent.client_order_id }, { status: 200 });
+    });
+
+    const result = await closePositionsBy(buy(1001, 'EURUSD', '3'), sell(1002, 'EURUSD', '4'), {
+      account_login: 200101,
+    });
+
+    expect(attempt).toBe(3);
+    expect(seenCoids).toHaveLength(3);
+    expect(new Set(seenCoids).size).toBe(1);
+    expect(result).toMatchObject({ status: 'closed', closed: '1001' });
+  });
+
+  it('rejects cleanly if a subsequent poll returns terminal 409 LP_CLOSE_BY_INCOMPLETE', async () => {
+    const fetchMock = vi.mocked(fetch);
+    let attempt = 0;
+    fetchMock.mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      const sent = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      attempt += 1;
+      if (attempt === 1) {
+        return jsonResponse({ status: 'in_flight', client_order_id: sent.client_order_id }, { status: 202 });
+      }
+      return jsonResponse({ code: 'LP_CLOSE_BY_INCOMPLETE', error: 'LP_CLOSE_BY_INCOMPLETE', message: 'LP close-by leg incomplete' }, { status: 409 });
+    });
+
+    await expect(closePositionsBy(buy(1001, 'EURUSD', '3'), sell(1002, 'EURUSD', '4'), {
+      account_login: 200101,
+    })).rejects.toThrow(/LP close-by leg incomplete/);
+    expect(attempt).toBe(2);
+  });
+
+  it('honors AbortSignal during 202 in_flight backoff polling', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      const sent = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return jsonResponse({ status: 'in_flight', client_order_id: sent.client_order_id }, { status: 202 });
+    });
+
+    const pending = closePositionsBy(buy(1001, 'EURUSD', '3'), sell(1002, 'EURUSD', '4'), {
+      account_login: 200101,
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 30);
+
+    await expect(pending).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

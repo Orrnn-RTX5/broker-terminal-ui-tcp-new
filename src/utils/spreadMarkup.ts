@@ -476,7 +476,8 @@ const stripSpreadMarkupTag = <T extends QuoteLike>(quote: T): T => {
   const ask = rawAsk ?? (quote.ask as number);
   const next = { ...rest, bid, ask } as T;
   if (isPositiveFinite(bid) && isPositiveFinite(ask)) {
-    (next as QuoteLike).spread = Math.max(0, ask - bid);
+    const spreadDigits = Math.max(countDecimals(bid), countDecimals(ask));
+    (next as QuoteLike).spread = roundPriceToDigits(Math.max(0, ask - bid), spreadDigits);
   }
   return next;
 };

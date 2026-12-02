@@ -1004,8 +1004,8 @@ export const buildSymbolSpecificationSnapshot = (
       0: 'Good till cancelled', 1: 'Good till today including SL/TP', 2: 'Good till today excluding SL/TP',
     }),
     fillingMode: rawFillingMode === undefined ? null : decodeFlags(rawFillingMode, [
-      [1, 'Fill or Kill'], [2, 'Immediate or Cancel'], [4, 'Book or Cancel'],
-    ], { zeroLabel: null }),
+      [1, 'Fill or Kill'], [2, 'Immediate or Cancel'], [4, 'Return'], [8, 'Book or Cancel'],
+    ], { allMask: 15, zeroLabel: null }),
     expirationMode: rawExpirationMode === undefined ? null : decodeFlags(rawExpirationMode, [
       [1, 'GTC'], [2, 'Intraday'], [4, 'Specified time'], [8, 'Date'],
     ], { allMask: 15 }),

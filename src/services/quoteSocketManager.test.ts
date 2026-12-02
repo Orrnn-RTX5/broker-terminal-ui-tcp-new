@@ -1255,3 +1255,74 @@ describe('QuoteSocketManager public v2 per-symbol protocol', () => {
     manager.destroy();
   });
 });
+
+describe('QuoteSocketManager desktop binaryTcpMarketStream onStateChange recovery', () => {
+  afterEach(() => {
+    delete (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__;
+    vi.restoreAllMocks();
+  });
+
+  it('re-seeds active symbols and symbolListeners when binaryTcpMarketStream transitions false -> true after a drop', async () => {
+    (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__ = {
+      BACKEND_TARGET: 'desktop',
+      API_HOST: 'http://127.0.0.1:8080',
+      WS_HOST: 'ws://127.0.0.1:8080',
+    };
+    setConnectionState.mockClear();
+    enqueueLiveTick.mockClear();
+
+    const { binaryTcpMarketStream } = await import('./binaryTcpMarketStream');
+    vi.spyOn(binaryTcpMarketStream, 'ensureStarted').mockImplementation(() => {});
+    vi.spyOn(binaryTcpMarketStream, 'onTick').mockImplementation(() => () => {});
+    let capturedStateCb: ((connected: boolean) => void) | null = null;
+    vi.spyOn(binaryTcpMarketStream, 'onStateChange').mockImplementation((cb) => {
+      capturedStateCb = cb;
+      cb(false);
+      return () => { capturedStateCb = null; };
+    });
+    vi.spyOn(binaryTcpMarketStream, 'getLatestTick').mockImplementation((sym: string) => ({
+      symbol: sym,
+      bid: 1.1,
+      ask: 1.1002,
+      spread: 0.0002,
+      timestamp: 1_760_000_000_000,
+      sourceTimestamp: 1_760_000_000_000,
+      sequence: 1,
+    }));
+
+    const manager = new QuoteSocketManager();
+    const snapshotCb = vi.fn();
+    manager.setDemand('watchlist', ['EURUSD']);
+    manager.onQuoteSnapshot('GBPUSD', snapshotCb);
+
+    // Initial connect: false -> true
+    capturedStateCb?.(true);
+    expect(manager.isConnected()).toBe(true);
+    expect(internals(manager).subscribedSymbols.has('EURUSD')).toBe(true);
+    expect(setConnectionState).toHaveBeenLastCalledWith('connected', 'fix_socket');
+
+    enqueueLiveTick.mockClear();
+    snapshotCb.mockClear();
+
+    // Stream drop: true -> false
+    capturedStateCb?.(false);
+    expect(manager.isConnected()).toBe(false);
+    expect(internals(manager).subscribedSymbols.has('EURUSD')).toBe(false);
+    expect(setConnectionState).toHaveBeenLastCalledWith('reconnecting', 'fix_socket');
+
+    // Stream reconnect: false -> true must re-sync subscribedSymbols & re-seed active + snapshot symbols
+    capturedStateCb?.(true);
+    expect(manager.isConnected()).toBe(true);
+    expect(internals(manager).subscribedSymbols.has('EURUSD')).toBe(true);
+    expect(enqueueLiveTick).toHaveBeenCalledWith('EURUSD', expect.objectContaining({ symbol: 'EURUSD', bid: 1.1 }));
+    expect(enqueueLiveTick).toHaveBeenCalledWith('GBPUSD', expect.objectContaining({ symbol: 'GBPUSD', bid: 1.1 }));
+    expect(snapshotCb).toHaveBeenCalledWith(expect.objectContaining({ symbol: 'GBPUSD', bid: 1.1 }));
+
+    // Logout session change must NOT re-seed stale quotes
+    enqueueLiveTick.mockClear();
+    brokerSessionMock.sessionListener?.('logout');
+    expect(enqueueLiveTick).not.toHaveBeenCalled();
+
+    manager.destroy();
+  });
+});

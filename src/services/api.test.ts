@@ -378,6 +378,30 @@ describe('analytics export endpoint wiring', () => {
     expect(request.url).toBe(`${RTX5_API_URL}/api/v2/deals/100001?limit=500&offset=0`);
     expect(request.url).not.toContain('/api/trades');
   });
+
+  it('neutralizes CSV formula injection while preserving numeric negatives and RFC-4180 quoting', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({
+      positions: [
+        {
+          ticket: 31,
+          symbol: '=CMD|/C calc!A0',
+          comment: '  +SUM(1,2)',
+          note: '-1+1',
+          tag: '@malicious',
+          tabbed: '\t=1+1',
+          profit: -12.34,
+          swap: '-0.42',
+          quoted: 'Bid, "Ask"',
+        },
+      ],
+    }));
+
+    const csv = await api.analytics.exportCSV('100001', '2026-01-01', '2026-01-31', 'positions');
+    const [, dataRow] = csv.split('\n');
+    expect(dataRow).toBe(
+      `31,'=CMD|/C calc!A0,"'  +SUM(1,2)",'-1+1,'@malicious,'\t=1+1,-12.34,-0.42,"Bid, ""Ask"""`,
+    );
+  });
 });
 
 // fe-webterminal-ui-06: journalApi.getLogs must authenticate (Bearer JWT) and
@@ -692,5 +716,83 @@ describe('normalizeJournalResponse', () => {
       latency_ms: 12.5,
       message: 'Order sell XAUUSD 0.01 filled',
     }));
+  });
+});
+
+describe('order filling / fill_policy pass-through', () => {
+  afterEach(() => {
+    vi.doUnmock('./binaryTcpOrderClient');
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it('forwards filling and fill_policy onto binaryParams.filling for market and pending orders', async () => {
+    const sendBinaryTcpOrderMock = vi.fn().mockImplementation(async (params) => ({
+      version: 1,
+      action: params.action,
+      status: 200,
+      ok: true,
+      execMicros: 120,
+      orderTicket: 88001,
+      positionTicket: 99001,
+      dealTicket: 77001,
+      fillPrice: 1.1,
+      volume: params.volume ?? 0.1,
+      profit: 0,
+      commission: 0,
+      sl: 0,
+      tp: 0,
+      symbol: params.symbol ?? 'EURUSD',
+      clientOrderId: params.clientOrderId ?? '123e4567-e89b-42d3-a456-426614174000',
+      errorCode: '',
+      message: '',
+    }));
+
+    vi.resetModules();
+    vi.doMock('./binaryTcpOrderClient', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('./binaryTcpOrderClient')>();
+      return {
+        ...actual,
+        isBinaryTcpOrderEnabled: () => true,
+        sendBinaryTcpOrder: sendBinaryTcpOrderMock,
+      };
+    });
+
+    const { api: mockedApi } = await import('./api');
+
+    await mockedApi.orders.placeMarketOrder({
+      login: 100001,
+      symbol: 'EURUSD',
+      side: 'buy',
+      volume: 0.1,
+      fill_policy: 'IOC',
+    });
+    expect(sendBinaryTcpOrderMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ filling: 'IOC' }),
+    );
+
+    await mockedApi.orders.placeMarketOrder({
+      login: 100001,
+      symbol: 'EURUSD',
+      side: 'sell',
+      volume: 0.1,
+      filling: 1,
+    });
+    expect(sendBinaryTcpOrderMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ filling: 1 }),
+    );
+
+    await mockedApi.orders.placePendingOrder({
+      login: 100001,
+      symbol: 'XAUUSD',
+      side: 'buy',
+      volume: 0.1,
+      type: 'buy_limit',
+      price: 2300,
+      fill_policy: 'RETURN',
+    });
+    expect(sendBinaryTcpOrderMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ filling: 'RETURN' }),
+    );
   });
 });

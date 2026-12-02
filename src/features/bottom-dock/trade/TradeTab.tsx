@@ -4,8 +4,12 @@ import { applyLiveQuoteToPosition, getLivePositionProfit } from '../../../servic
 import { getPositionAggregatesForArray } from '../../../services/livePositionAggregates';
 import { RetainedLazyFeature } from '../../../startup/RetainedLazyFeature';
 import { translateUi, useUiTranslation } from '../../../hooks/useUiTranslation';
+import { useDialogFocusScope } from '../../../hooks/useDialogFocusScope';
+import { useDraggableSheet } from '../../../hooks/useDraggableSheet';
 import { useAppStore, type Account } from '../../../store/useAppStore';
 import { useChartSettingsStore } from '../../../store/useChartSettingsStore';
+import { useOneClickTrading } from '../../../store/useSettingsStore';
+import { isOneClickTradingAccepted, useOneClickDisclaimerStore } from '../../../store/useOneClickDisclaimerStore';
 import type { ToolboxTradePosition } from '../../../hooks/useToolboxTradeData';
 import { ContextMenu, type ContextMenuItemConfig } from '../../../components/ui/ContextMenu';
 import { Icon } from '../../../components/ui/Icon';
@@ -43,6 +47,8 @@ import { publishOrderFeedback } from '../../../app/trading/orderFeedback';
 import { useConfirmStore } from '../../../store/useConfirmStore';
 import { feedbackLabel, feedbackValue } from '../../../utils/uiFeedback';
 import { formatOrderError } from '../../../utils/orderError';
+import { dispatchChartPositionAction } from '../../../utils/chartTradeControls';
+import { BINARY_ORDER_TRAILING_MAX_POINTS } from '../../../services/binaryTcpOrderClient';
 import { api } from '../../../services/api';
 import {
   ALL_TRADE_COLUMNS,
@@ -75,11 +81,19 @@ import {
 
 const ModifyPositionDialog = lazy(() => import('../../../components/ModifyPositionDialog').then(module => ({ default: module.ModifyPositionDialog })));
 const EMPTY_PENDING_POSITIONS: ToolboxTradePosition[] = [];
+const TRAILING_STOP_PRESETS = [50, 55, 60, 65, 70, 75, 80, 85, 90, 95] as const;
 
 type ModifyPositionContext = {
   position: ToolboxTradePosition;
   sessionScope: string;
   kind: 'position' | 'pending-order';
+  mode?: 'modify' | 'close';
+};
+
+type CustomTrailingContext = {
+  ticket: number;
+  symbol: string;
+  sessionScope: string;
 };
 
 type TradeTabProps = {
@@ -102,6 +116,49 @@ type TradeTabProps = {
 const noopSubscribe = () => () => {};
 const zeroSnapshot = () => 0;
 
+const readPositionKeyToken = (value: unknown): string => {
+    if (value === undefined || value === null) return '';
+    const text = String(value).trim();
+    if (!text) return '';
+    const numeric = Number(text);
+    return Number.isFinite(numeric) && numeric === 0 ? '' : text;
+};
+
+const resolvePositionTicket = (pos?: ToolboxTradePosition | null): number | null => {
+    if (!pos) return null;
+    const idNum = Number(pos.id);
+    if (Number.isSafeInteger(idNum) && idNum > 0) return idNum;
+    const ticketNum = Number(pos.ticket);
+    if (Number.isSafeInteger(ticketNum) && ticketNum > 0) return ticketNum;
+    return null;
+};
+
+const isSupportedOpenPosition = (pos?: ToolboxTradePosition | null): pos is ToolboxTradePosition => {
+    if (!pos) return false;
+    const placementState = pos.placementState;
+    if (placementState && !['filled', 'confirmed'].includes(placementState)) return false;
+    return resolvePositionTicket(pos) !== null;
+};
+
+const readPositionTrailingStop = (pos?: ToolboxTradePosition | null): number => {
+    if (!pos) return 0;
+    const raw = (pos as { trailing_stop?: unknown; trailingStop?: unknown }).trailing_stop
+        ?? (pos as { trailingStop?: unknown }).trailingStop
+        ?? 0;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+};
+
+const canReverseOpenPosition = (pos?: ToolboxTradePosition | null): boolean => {
+    if (!isSupportedOpenPosition(pos)) return false;
+    const symbol = String(pos.symbol ?? '').trim();
+    if (!symbol || symbol === '-') return false;
+    const side = String(pos.side ?? '').trim().toUpperCase();
+    if (side !== 'BUY' && side !== 'SELL') return false;
+    const volume = Number(pos.volume ?? (pos as { quantity?: unknown }).quantity);
+    return Number.isFinite(volume) && volume > 0;
+};
+
 export const TradeTab = memo(function TradeTab({
     positions,
     pendingPositions = EMPTY_PENDING_POSITIONS,
@@ -117,6 +174,9 @@ export const TradeTab = memo(function TradeTab({
 }: TradeTabProps) {
     const tr = useUiTranslation();
     const accountId = useAppStore(s => s.accountId);
+    const oneClickTradingSetting = useOneClickTrading();
+    const acceptedInSession = useOneClickDisclaimerStore(s => s.acceptedInSession);
+    const oneClickTrading = oneClickTradingSetting && acceptedInSession;
     const [modifyPositionContext, setModifyPositionContext] = useState<ModifyPositionContext | null>(null);
     const modifyPosition = modifyPositionContext?.position ?? null;
     const [sortState, setSortState] = useState<TradeSortState>(null);
@@ -133,7 +193,32 @@ export const TradeTab = memo(function TradeTab({
     const [volumeMode, setVolumeMode] = useState<TradeVolumeMode>(() => safeReadString(TRADE_VOLUME_MODE_STORAGE_KEY, ['lots', 'amounts'] as const, 'lots'));
     const [showOnChartsAutoUpdate, setShowOnChartsAutoUpdate] = useState<boolean>(() => safeReadBoolean(TRADE_SHOW_ON_CHARTS_AUTO_UPDATE_STORAGE_KEY, true));
     const [selectedPositionKey, setSelectedPositionKey] = useState<string | null>(null);
+    const [customTrailingContext, setCustomTrailingContext] = useState<CustomTrailingContext | null>(null);
+    const [customTrailingDraft, setCustomTrailingDraft] = useState('');
+    const [customTrailingError, setCustomTrailingError] = useState<string | null>(null);
+    const [isSubmittingCustomTrailing, setIsSubmittingCustomTrailing] = useState(false);
+    const customTrailingDialogRef = useRef<HTMLFormElement>(null);
+    const customTrailingInputRef = useRef<HTMLInputElement>(null);
     const tradeTabRef = useRef<HTMLDivElement>(null);
+
+    const closeCustomTrailingDialog = useCallback(() => {
+        setCustomTrailingContext(null);
+        setCustomTrailingDraft('');
+        setCustomTrailingError(null);
+        setIsSubmittingCustomTrailing(false);
+    }, []);
+
+    useDialogFocusScope({
+        isOpen: customTrailingContext !== null,
+        dialogRef: customTrailingDialogRef,
+        initialFocusRef: customTrailingInputRef,
+        onClose: closeCustomTrailingDialog,
+    });
+
+    const customTrailingDrag = useDraggableSheet({
+        isOpen: customTrailingContext !== null,
+        elementRef: customTrailingDialogRef,
+    });
     const [resizingColumn, setResizingColumn] = useState<TradeColumnWidthKey | null>(null);
     const columnResizeRef = useRef<{ key: TradeColumnWidthKey; startX: number; startWidth: number } | null>(null);
 
@@ -152,6 +237,16 @@ export const TradeTab = memo(function TradeTab({
             position,
             sessionScope: getCurrentBrokerAccountSessionScopeKey(),
             kind: 'position',
+            mode: 'modify',
+        });
+    }, []);
+
+    const openClosePosition = useCallback((position: ToolboxTradePosition) => {
+        setModifyPositionContext({
+            position,
+            sessionScope: getCurrentBrokerAccountSessionScopeKey(),
+            kind: 'position',
+            mode: 'close',
         });
     }, []);
 
@@ -168,7 +263,7 @@ export const TradeTab = memo(function TradeTab({
     const pendingCount = useAppStore((s) => s.orders?.length ?? 0);
 
     const openModifyPendingOrder = useCallback((order: PendingOrderView) => {
-        const position: ToolboxTradePosition = {
+        const position = {
             id: order.ticket,
             symbol: order.symbol,
             side: order.side,
@@ -176,8 +271,12 @@ export const TradeTab = memo(function TradeTab({
             openPrice: order.price,
             sl: order.sl,
             tp: order.tp,
+            orderType: order.orderType,
+            limitPrice: order.limitPrice ?? null,
+            expiry: order.expiry ?? null,
+            timeInForce: order.timeInForce ?? 'GTC',
             ...(order.digits !== undefined ? { digits: order.digits } : {}),
-        } as ToolboxTradePosition;
+        } as unknown as ToolboxTradePosition;
         setModifyPositionContext({
             position,
             sessionScope: getCurrentBrokerAccountSessionScopeKey(),
@@ -265,10 +364,11 @@ export const TradeTab = memo(function TradeTab({
 
     useEffect(() => onCommittedBrokerAccountSessionScopeChange(() => {
         setModifyPositionContext(null);
+        closeCustomTrailingDialog();
         setTradeOverrides({});
         setSelectedPositionKey(null);
         setTradeContextMenu(null);
-    }), []);
+    }), [closeCustomTrailingDialog]);
 
     useEffect(() => {
         window.localStorage.setItem(TRADE_COLUMN_STORAGE_KEY, JSON.stringify(columnVisibility));
@@ -352,8 +452,8 @@ export const TradeTab = memo(function TradeTab({
         return () => { window.cancelAnimationFrame(frame); window.cancelAnimationFrame(nextFrame); };
     }, [account?.publicationToken, account?.metricsScope]);
 
-    const formatMarginLevel = useCallback((value: number | null) => {
-        if (value === null) return METRIC_UNAVAILABLE;
+    const formatMarginLevel = useCallback((value: number | null | undefined) => {
+        if (typeof value !== 'number' || !Number.isFinite(value)) return METRIC_UNAVAILABLE;
         return `${value.toFixed(2)}%`;
     }, []);
 
@@ -400,8 +500,10 @@ export const TradeTab = memo(function TradeTab({
                 return Number(pos.ticket ?? pos.id ?? 0);
             case 'time_create':
                 return getTradeTimeValue(pos.time_create ?? pos.openTime ?? pos.open_time ?? pos.time);
-            case 'profit':
-                return getLivePositionProfit(pos) ?? Number(pos.profit ?? pos.unrealizedPnL ?? 0);
+            case 'profit': {
+                const fallbackProfit = Number(pos.profit ?? pos.unrealizedPnL ?? 0);
+                return getLivePositionProfit(pos) ?? (Number.isFinite(fallbackProfit) ? fallbackProfit : 0);
+            }
             default:
                 return '';
         }
@@ -534,9 +636,17 @@ export const TradeTab = memo(function TradeTab({
         };
     }, [resizingColumn]);
 
-    const getPositionKey = useCallback((pos: ToolboxTradePosition) => (
-        String(pos.id ?? pos.ticket ?? `${pos.symbol ?? ''}-${pos.time_create ?? ''}`)
-    ), []);
+    const getPositionKey = useCallback((pos: ToolboxTradePosition) => {
+        const primaryId = readPositionKeyToken(pos.id) || readPositionKeyToken(pos.ticket);
+        return [
+            pos.account_login ?? '',
+            pos.clientOrderId ?? '',
+            primaryId,
+            pos.symbol ?? '',
+            pos.side ?? '',
+            pos.time_create ?? pos.openTime ?? '',
+        ].join(':');
+    }, []);
 
     // Subscribe to liveQuotes inside TradeTab ONLY while Sort-by-Profit is active.
     const isProfitSortActive = sortState?.column === 'profit' && activeCount > 0;
@@ -615,9 +725,19 @@ export const TradeTab = memo(function TradeTab({
         }).replace(/,/g, ' ');
     }, [getTradePointsValue]);
 
-    const formatTradeVolume = useCallback((pos: ToolboxTradePosition) => (
-        typeof pos.volume === 'number' ? pos.volume.toFixed(2) : pos.volume ?? '0.00'
-    ), []);
+    const formatTradeVolume = useCallback((pos: ToolboxTradePosition) => {
+        const rawVolume: unknown = pos?.volume;
+        if (typeof rawVolume === 'number') {
+            return Number.isFinite(rawVolume) ? rawVolume.toFixed(2) : '0.00';
+        }
+        if (typeof rawVolume === 'string') {
+            const trimmed = rawVolume.trim();
+            if (!trimmed) return '0.00';
+            const parsed = Number(trimmed);
+            return Number.isFinite(parsed) ? parsed.toFixed(2) : '0.00';
+        }
+        return '0.00';
+    }, []);
 
     const downloadTextFile = useCallback((content: string, filename: string, type: string) => {
         const url = URL.createObjectURL(new Blob([content], { type }));
@@ -802,6 +922,95 @@ ${rows}
         }
     }, [positions, accountId]);
 
+    const applyPositionTrailingStop = useCallback(async (
+        targetPosition: ToolboxTradePosition,
+        points: number,
+    ): Promise<{ ok: boolean; error?: string }> => {
+        const ticketId = resolvePositionTicket(targetPosition);
+        if (ticketId === null || !isSupportedOpenPosition(targetPosition)) {
+            return { ok: false, error: 'Position is unavailable for trailing stop.' };
+        }
+        if (!Number.isInteger(points) || points < 0 || points > BINARY_ORDER_TRAILING_MAX_POINTS) {
+            return { ok: false, error: `Enter a whole number between 0 and ${BINARY_ORDER_TRAILING_MAX_POINTS} points.` };
+        }
+        try {
+            await api.positions.modifyPosition(ticketId, {
+                trailing_stop: points,
+                trailing_step: 0,
+            });
+            window.dispatchEvent(new Event('rtx:force-refresh-positions'));
+            return { ok: true };
+        } catch (err) {
+            const message = formatOrderError(err);
+            publishOrderFeedback(
+                [feedbackLabel('Trailing Stop'), feedbackValue(` #${ticketId}: `), feedbackLabel('Failed'), feedbackValue(` — ${message}`)],
+                'error',
+            );
+            return { ok: false, error: message };
+        }
+    }, []);
+
+    const clearAllTrailingStops = useCallback(async () => {
+        for (const p of positions) {
+            if (!isSupportedOpenPosition(p)) continue;
+            const ticketId = resolvePositionTicket(p);
+            if (ticketId === null) continue;
+            if (readPositionTrailingStop(p) > 0) {
+                try {
+                    await api.positions.modifyPosition(ticketId, { trailing_stop: 0, trailing_step: 0 });
+                } catch {
+                    // best-effort clear across positions
+                }
+            }
+        }
+        window.dispatchEvent(new Event('rtx:force-refresh-positions'));
+    }, [positions]);
+
+    const openCustomTrailingDialog = useCallback((position: ToolboxTradePosition) => {
+        const ticket = resolvePositionTicket(position);
+        if (ticket === null || !isSupportedOpenPosition(position)) return;
+        const currentTrail = readPositionTrailingStop(position);
+        setCustomTrailingContext({
+            ticket,
+            symbol: String(position.symbol ?? '').trim(),
+            sessionScope: getCurrentBrokerAccountSessionScopeKey(),
+        });
+        setCustomTrailingDraft(currentTrail > 0 ? String(Math.round(currentTrail)) : '');
+        setCustomTrailingError(null);
+        setIsSubmittingCustomTrailing(false);
+    }, []);
+
+    const submitCustomTrailingStop = useCallback(async () => {
+        if (!customTrailingContext || isSubmittingCustomTrailing) return;
+        if (customTrailingContext.sessionScope !== getCurrentBrokerAccountSessionScopeKey()) {
+            closeCustomTrailingDialog();
+            return;
+        }
+        const currentPosition = positions.find((p) => resolvePositionTicket(p) === customTrailingContext.ticket);
+        if (!currentPosition || !isSupportedOpenPosition(currentPosition)) {
+            setCustomTrailingError('Position is no longer open.');
+            return;
+        }
+        const trimmed = customTrailingDraft.trim();
+        const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+        if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > BINARY_ORDER_TRAILING_MAX_POINTS) {
+            setCustomTrailingError(`Enter a whole number between 1 and ${BINARY_ORDER_TRAILING_MAX_POINTS} points.`);
+            return;
+        }
+        setCustomTrailingError(null);
+        setIsSubmittingCustomTrailing(true);
+        try {
+            const result = await applyPositionTrailingStop(currentPosition, parsed);
+            if (result.ok) {
+                closeCustomTrailingDialog();
+            } else {
+                setCustomTrailingError(result.error ?? 'Failed to update trailing stop.');
+            }
+        } finally {
+            setIsSubmittingCustomTrailing(false);
+        }
+    }, [applyPositionTrailingStop, closeCustomTrailingDialog, customTrailingContext, customTrailingDraft, isSubmittingCustomTrailing, positions]);
+
     const handleTradeContextMenu = useCallback((event: React.MouseEvent<HTMLElement>, position?: ToolboxTradePosition) => {
         event.preventDefault();
         event.stopPropagation();
@@ -811,14 +1020,29 @@ ${rows}
 
     const buildTradeContextMenuItems = (position?: ToolboxTradePosition): ContextMenuItemConfig[] => {
         const activeChartSymbol = String(useAppStore.getState().selectedSymbol || '').trim();
-        const symbol = String(position?.symbol ?? (activeChartSymbol || positions[0]?.symbol || '')).trim();
-        const hasPosition = Boolean(position);
-        const hasPositions = activeCount > 0;
-        const closeByCounterpart = position ? findCloseByCounterpart(position, positions) : null;
+        const requestedTicket = resolvePositionTicket(position);
+        const livePosition = requestedTicket !== null
+            ? (positions.find((candidate) => resolvePositionTicket(candidate) === requestedTicket) ?? null)
+            : null;
+        const targetPosition = livePosition;
+        const symbol = String(targetPosition?.symbol ?? position?.symbol ?? (activeChartSymbol || positions[0]?.symbol || '')).trim();
+        const supportedPositions = positions.filter(isSupportedOpenPosition);
+        const hasPositions = supportedPositions.length > 0;
+        const canModifyTarget = isSupportedOpenPosition(targetPosition);
+        const targetTicket = targetPosition ? resolvePositionTicket(targetPosition) : null;
+        const targetSymbol = String(targetPosition?.symbol ?? '').trim();
+        const canReverseTarget = canReverseOpenPosition(targetPosition);
+        const closeByCounterpart = canModifyTarget && targetPosition ? findCloseByCounterpart(targetPosition, positions) : null;
         const closeByTicket = closeByCounterpart ? readCloseByLegTicket(closeByCounterpart) : null;
+        const currentTrail = canModifyTarget && targetPosition ? readPositionTrailingStop(targetPosition) : 0;
+        const hasAnyTrail = supportedPositions.some((p) => readPositionTrailingStop(p) > 0);
+        const isCustomTrailActive = canModifyTarget
+            && currentTrail > 0
+            && !TRAILING_STOP_PRESETS.includes(currentTrail as (typeof TRAILING_STOP_PRESETS)[number]);
+        const isTrailingMenuDisabled = !hasPositions || (!canModifyTarget && !hasAnyTrail);
         return [
             {
-                label: 'Pending Order',
+                label: 'New Order',
                 shortcut: 'F9',
                 icon: <Icon name="plus" size="xs" />,
                 disabled: !symbol,
@@ -827,19 +1051,39 @@ ${rows}
             {
                 label: 'Close Position',
                 icon: <Icon name="check" size="xs" />,
-                disabled: !hasPosition,
-                action: () => { if (position) onClosePosition(position.id); },
+                disabled: !canModifyTarget,
+                action: () => {
+                    if (!canModifyTarget || !targetPosition) return;
+                    if (!oneClickTrading || !isOneClickTradingAccepted()) {
+                        openClosePosition(targetPosition);
+                        return;
+                    }
+                    onClosePosition(targetTicket ?? targetPosition.id);
+                },
             },
-            ...(closeByTicket && position ? [{
+            ...(closeByTicket && targetPosition ? [{
                 label: `Close by #${closeByTicket}`,
                 icon: <Icon name="check" size="xs" />,
-                action: () => void handleCloseByPosition(position),
+                action: () => void handleCloseByPosition(targetPosition),
             } satisfies ContextMenuItemConfig] : []),
+            {
+                label: 'Reverse Position',
+                icon: <Icon name="refresh" size="xs" />,
+                disabled: !canReverseTarget,
+                action: () => {
+                    if (!canReverseTarget || targetTicket === null) return;
+                    dispatchChartPositionAction({
+                        action: 'reverse',
+                        ticket: targetTicket,
+                        symbol: targetSymbol,
+                    });
+                },
+            },
             {
                 label: 'Modify or Delete',
                 icon: <Icon name="settings" size="xs" />,
-                disabled: !hasPosition,
-                action: () => { if (position) openModifyPosition(position); },
+                disabled: !canModifyTarget,
+                action: () => { if (canModifyTarget && targetPosition) openModifyPosition(targetPosition); },
             },
             { divider: true },
             {
@@ -869,75 +1113,40 @@ ${rows}
             { divider: true },
             {
                 label: 'Trailing Stop',
-                submenu: (() => {
-                    const currentTrail = position
-                        ? Number(
-                            (position as { trailing_stop?: unknown; trailingStop?: unknown }).trailing_stop
-                            ?? (position as { trailingStop?: unknown }).trailingStop
-                            ?? 0,
-                        )
-                        : 0;
-                    const hasAnyTrail = positions.some(
-                        (p) => Number(
-                            (p as { trailing_stop?: unknown; trailingStop?: unknown }).trailing_stop
-                            ?? (p as { trailingStop?: unknown }).trailingStop
-                            ?? 0,
-                        ) > 0,
-                    );
-                    const setPosTrailing = async (points: number) => {
-                        if (!position) return;
-                        try {
-                            await api.positions.modifyPosition(position.id, {
-                                trailing_stop: points,
-                                trailing_step: 0,
-                            });
-                            window.dispatchEvent(new Event('rtx:force-refresh-positions'));
-                        } catch (err) {
-                            publishOrderFeedback(
-                                [feedbackLabel('Trailing Stop'), feedbackValue(` #${position.id}: `), feedbackLabel('Failed'), feedbackValue(` — ${formatOrderError(err)}`)],
-                                'error',
-                            );
-                        }
-                    };
-                    return [
-                        {
-                            label: 'Delete All',
-                            disabled: !hasAnyTrail,
-                            action: () => {
-                                void (async () => {
-                                    for (const p of positions) {
-                                        const t = Number(
-                                            (p as { trailing_stop?: unknown; trailingStop?: unknown }).trailing_stop
-                                            ?? (p as { trailingStop?: unknown }).trailingStop
-                                            ?? 0,
-                                        );
-                                        if (t > 0) {
-                                            try {
-                                                await api.positions.modifyPosition(p.id, { trailing_stop: 0, trailing_step: 0 });
-                                            } catch {
-                                                // best-effort clear across positions
-                                            }
-                                        }
-                                    }
-                                    window.dispatchEvent(new Event('rtx:force-refresh-positions'));
-                                })();
-                            },
+                disabled: isTrailingMenuDisabled,
+                submenu: [
+                    {
+                        label: 'Delete All',
+                        disabled: !hasAnyTrail,
+                        action: () => { void clearAllTrailingStops(); },
+                    },
+                    {
+                        label: 'None',
+                        checked: canModifyTarget && currentTrail <= 0,
+                        disabled: !canModifyTarget,
+                        action: () => {
+                            if (targetPosition) void applyPositionTrailingStop(targetPosition, 0);
                         },
-                        {
-                            label: 'None',
-                            checked: hasPosition && (!Number.isFinite(currentTrail) || currentTrail <= 0),
-                            disabled: !hasPosition,
-                            action: () => void setPosTrailing(0),
+                    },
+                    { divider: true },
+                    ...TRAILING_STOP_PRESETS.map(points => ({
+                        label: `${points} points`,
+                        checked: canModifyTarget && currentTrail === points,
+                        disabled: !canModifyTarget,
+                        action: () => {
+                            if (targetPosition) void applyPositionTrailingStop(targetPosition, points);
                         },
-                        { divider: true },
-                        ...[50, 55, 60, 65, 70, 75, 80, 85, 90, 95].map(points => ({
-                            label: `${points} points`,
-                            checked: hasPosition && currentTrail === points,
-                            disabled: !hasPosition,
-                            action: () => void setPosTrailing(points),
-                        })),
-                    ];
-                })(),
+                    })),
+                    { divider: true },
+                    {
+                        label: 'Custom...',
+                        checked: isCustomTrailActive,
+                        disabled: !canModifyTarget,
+                        action: () => {
+                            if (targetPosition) openCustomTrailingDialog(targetPosition);
+                        },
+                    },
+                ],
             },
             {
                 label: 'Volumes',
@@ -1110,6 +1319,8 @@ ${rows}
                 isColumnVisible={isColumnVisible}
                 loading={loading}
                 onClosePosition={onClosePosition}
+                onOpenCloseDialog={openClosePosition}
+                oneClickTrading={oneClickTrading}
                 openModifyPosition={openModifyPosition}
                 profitMode={profitMode}
                 resizingColumn={resizingColumn}
@@ -1148,7 +1359,8 @@ ${rows}
             <ModifyPositionDialog
                 isOpen={modifyPosition !== null}
                 kind={modifyPositionContext?.kind ?? 'position'}
-                onClosePosition={(id) => onClosePosition(id)}
+                initialMode={modifyPositionContext?.mode ?? 'modify'}
+                onClosePosition={(id, volume) => onClosePosition(id, volume)}
                 onClose={(modifiedSl?: number, modifiedTp?: number, modifiedComment?: string) => {
                     const closingContext = modifyPositionContext;
                     const currentPosition = closingContext
@@ -1175,6 +1387,76 @@ ${rows}
                 position={modifyPosition}
             />
             </RetainedLazyFeature>
+            {customTrailingContext && (
+                <div
+                    className="rtx-trailing-custom-backdrop fixed inset-0 z-[4100] flex items-center justify-center bg-transparent"
+                    onMouseDown={(event) => {
+                        if (event.target === event.currentTarget && !isSubmittingCustomTrailing) {
+                            closeCustomTrailingDialog();
+                        }
+                    }}
+                >
+                    <form
+                        ref={customTrailingDialogRef}
+                        noValidate
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label={tr('Custom Trailing Stop')}
+                        tabIndex={-1}
+                        style={customTrailingDrag.dragStyle}
+                        className="rtx-trailing-custom-dialog w-[320px] rounded-sm border border-zinc-600 bg-[#202126] p-4 text-[12px] text-zinc-200 shadow-2xl"
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            void submitCustomTrailingStop();
+                        }}
+                    >
+                        <div className="mb-3 text-[13px] font-semibold" {...customTrailingDrag.dragHandleProps}>
+                            {tr('Trailing Stop')} · #{customTrailingContext.ticket} {customTrailingContext.symbol}
+                        </div>
+                        <label className="flex flex-col gap-1">
+                            <span>{tr('Points')}</span>
+                            <input
+                                ref={customTrailingInputRef}
+                                aria-label={tr('Trailing Stop (points)')}
+                                type="number"
+                                min={1}
+                                max={BINARY_ORDER_TRAILING_MAX_POINTS}
+                                step={1}
+                                inputMode="numeric"
+                                placeholder={`1 - ${BINARY_ORDER_TRAILING_MAX_POINTS}`}
+                                value={customTrailingDraft}
+                                onChange={(event) => {
+                                    setCustomTrailingDraft(event.target.value);
+                                    if (customTrailingError) setCustomTrailingError(null);
+                                }}
+                                className="rtx-trailing-custom-input rounded-sm border border-zinc-600 bg-[#15161a] px-2 py-1.5 text-zinc-100"
+                            />
+                        </label>
+                        {customTrailingError && (
+                            <div role="alert" className="mt-2 text-[#ff7676]">
+                                {tr(customTrailingError)}
+                            </div>
+                        )}
+                        <div className="mt-4 flex justify-end gap-2">
+                            <button
+                                type="button"
+                                disabled={isSubmittingCustomTrailing}
+                                onClick={closeCustomTrailingDialog}
+                                className="rounded-sm border border-zinc-600 px-3 py-1.5 hover:bg-zinc-700/60 disabled:opacity-50"
+                            >
+                                {tr('Cancel')}
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={isSubmittingCustomTrailing}
+                                className="rtx-trailing-custom-apply rounded-sm bg-[#0078d4] px-3 py-1.5 text-white hover:bg-[#1686d9] disabled:opacity-50"
+                            >
+                                {tr('Apply')}
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            )}
         </div>
     );
 });

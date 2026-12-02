@@ -3,6 +3,7 @@ import {
   getHistoryPeriodStart,
   getHistoryVirtualWindow,
   HISTORY_OVERSCAN,
+  HISTORY_PERIOD_PRESETS,
   HISTORY_ROW_HEIGHT,
   parseLocalDateBoundary,
   subtractCalendarMonths,
@@ -66,5 +67,18 @@ describe('history filter helpers', () => {
     expect(end.endIndex - end.startIndex).toBeGreaterThanOrEqual(12);
     expect(end.bottomSpacerHeight).toBe(0);
     expect(getHistoryVirtualWindow(0, 1000, 360).endIndex).toBe(0);
+  });
+
+  it('exposes Last 3 Days, Last Week, Last Month, and Last 3 Months history presets', () => {
+    const keys = HISTORY_PERIOD_PRESETS.map(([key]) => key);
+    expect(keys).toEqual(expect.arrayContaining([
+      'today',
+      'last-hour',
+      'last-24-hours',
+      'last-three-days',
+      'last-seven-days',
+      'last-month',
+      'last-three-months',
+    ]));
   });
 });

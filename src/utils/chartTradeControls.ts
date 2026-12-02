@@ -67,6 +67,7 @@ export interface ChartPositionModifyDetail {
   symbol: string;
   sessionScope: string;
   kind?: 'position' | 'pending-order';
+  mode?: 'modify' | 'close';
 }
 
 export const dispatchChartPositionModify = (detail: ChartPositionModifyDetail): void => {
@@ -76,7 +77,13 @@ export const dispatchChartPositionModify = (detail: ChartPositionModifyDetail): 
   const sessionScope = String(detail?.sessionScope ?? '').trim();
   if (!Number.isSafeInteger(ticket) || ticket <= 0 || !symbol || !sessionScope) return;
   window.dispatchEvent(new CustomEvent<ChartPositionModifyDetail>(CHART_POSITION_MODIFY_EVENT, {
-    detail: { ticket, symbol, sessionScope },
+    detail: {
+      ticket,
+      symbol,
+      sessionScope,
+      ...(detail.kind ? { kind: detail.kind } : {}),
+      ...(detail.mode ? { mode: detail.mode } : {}),
+    },
   }));
 };
 

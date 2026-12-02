@@ -17,7 +17,7 @@ const LazyModifyPositionDialog = lazy(() => import('./ModifyPositionDialog').the
 })));
 
 type ChartModifyPositionDialogHostProps = {
-  onClosePosition: (id: number) => Promise<boolean> | boolean | void;
+  onClosePosition: (id: number, volume?: number) => Promise<boolean> | boolean | void;
   resolveAllowedSymbol: (symbol: unknown) => string;
 };
 
@@ -30,6 +30,7 @@ type ActiveModifyPosition = {
     stateVersion?: number;
   };
   kind: 'position' | 'pending-order';
+  mode: 'modify' | 'close';
   sessionScope: string;
 };
 
@@ -69,8 +70,11 @@ export function ChartModifyPositionDialogHost({
         const orderType = String(matchedOrder.type ?? matchedOrder.orderType ?? '').trim();
         const side: 'BUY' | 'SELL' = String(matchedOrder.side ?? orderType).toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
         const expiry = Number(matchedOrder.time_expiry ?? matchedOrder.expiry ?? 0) || null;
+        const rawTif = String(matchedOrder.time_in_force ?? '').trim().toUpperCase();
+        const timeInForce: 'GTC' | 'DAY' | 'GTD' = rawTif === 'DAY' ? 'DAY' : rawTif === 'GTD' || expiry ? 'GTD' : 'GTC';
         setActiveModifyPosition({
           kind: 'pending-order',
+          mode: 'modify',
           sessionScope,
           position: {
             id: ticket,
@@ -84,7 +88,7 @@ export function ChartModifyPositionDialogHost({
             sl: Number(matchedOrder.price_sl ?? matchedOrder.sl ?? 0) || 0,
             tp: Number(matchedOrder.price_tp ?? matchedOrder.tp ?? 0) || 0,
             expiry,
-            timeInForce: expiry ? 'GTD' : 'GTC',
+            timeInForce,
             comment: typeof matchedOrder.comment === 'string' ? matchedOrder.comment : undefined,
             profit: 0,
             swap: 0,
@@ -100,7 +104,12 @@ export function ChartModifyPositionDialogHost({
         useAppStore.getState().positions as Position[],
       );
       if (!target || !resolveAllowedSymbol(target.symbol)) return;
-      setActiveModifyPosition({ position: target, kind: 'position', sessionScope });
+      setActiveModifyPosition({
+        position: target,
+        kind: 'position',
+        mode: detail?.mode === 'close' ? 'close' : 'modify',
+        sessionScope,
+      });
     };
 
     window.addEventListener(CHART_POSITION_MODIFY_EVENT, handleChartPositionModify);
@@ -148,6 +157,7 @@ export function ChartModifyPositionDialogHost({
         <LazyModifyPositionDialog
           isOpen
           kind={activeModifyPosition.kind}
+          initialMode={activeModifyPosition.mode}
           onClosePosition={onClosePosition}
           position={position}
           onClose={(modifiedSl?: number, modifiedTp?: number, modifiedComment?: string) => {

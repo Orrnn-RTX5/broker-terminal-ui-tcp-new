@@ -1,6 +1,6 @@
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { useTerminalStartupReady } from '../../startup/TerminalStartupBoundary';
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useMarketDataStore } from '../../store/useMarketDataStore';
@@ -248,6 +248,7 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
     const inputRef = useRef<HTMLInputElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
+    const marketWatchViewportRef = useRef<HTMLElement | null>(null);
     const searchListboxId = useId();
 
     useEffect(() => {
@@ -312,12 +313,11 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
       chartOpenableSymbolSet,
       closedDailyChanges,
       detailsSymbol,
+      hasLiveTicks,
       hiddenSymbolSet,
       isTraditionalMarketWeekend,
       lastPrices,
       liveQuoteSymbolSet,
-      liveTickCount,
-      fullRowSymbolSet,
       marketWatchRowRefCallbacks,
       marketWatchSymbolSet,
       persistedSymbols,
@@ -369,9 +369,29 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
     }, [search, searchUniverse, selectedGroupSymbols]);
     const showingSymbolGroups = showSymbolsPanel && !search.trim() && !selectedSymbolGroup;
     const explorerOptionCount = showingSymbolGroups ? symbolGroups.length : filteredSymbols.length;
+    const handleMarketWatchViewportRef = useCallback((node: HTMLElement | null) => {
+      marketWatchViewportRef.current = node;
+      setMarketWatchViewportRef(node);
+    }, [setMarketWatchViewportRef]);
+    const rowsRef = useRef(rows);
+    useLayoutEffect(() => {
+      rowsRef.current = rows;
+    }, [rows]);
     const scrollSymbolIntoView = useCallback((symbol: string) => {
       window.requestAnimationFrame(() => {
-        rowRefs.current.get(symbol)?.scrollIntoView({ block: 'center' });
+        const row = rowRefs.current.get(symbol);
+        if (row) {
+          row.scrollIntoView({ block: 'center' });
+          return;
+        }
+        const viewport = marketWatchViewportRef.current;
+        const index = rowsRef.current.indexOf(symbol);
+        if (!viewport || index < 0) return;
+        const viewportHeight = viewport.clientHeight > 0 ? viewport.clientHeight : 360;
+        viewport.scrollTop = Math.max(0, index * 20 - Math.max(0, (viewportHeight - 20) / 2));
+        window.requestAnimationFrame(() => {
+          rowRefs.current.get(symbol)?.scrollIntoView({ block: 'center' });
+        });
       });
     }, [rowRefs]);
 
@@ -921,66 +941,64 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
             </div>
           )}
 
-          {(showSymbolsPanel || marketWatchView === 'symbols') && (
-            <MarketWatchGrid
-              showRows={!showSymbolsPanel}
-              footer={
-                <MarketWatchSymbolExplorer
-                  filteredSymbols={filteredSymbols}
-                  highlightIndex={highlightIndex}
-                  inputRef={inputRef}
-                  isSymbolListLoading={isSymbolListLoading}
-                  marketWatchSymbolSet={marketWatchSymbolSet}
-                  symbolCount={rows.length}
-                  onClose={handleSearchBarClose}
-                  onSearchChange={handleSearchChange}
-                  onSearchKeyDown={handleSearchKeyDown}
-                  onSelectSymbol={handleSelectSymbol}
-                  search={search}
-                  searchListboxId={searchListboxId}
-                  searchUniverse={searchUniverse}
-                  selectedSymbolGroup={selectedSymbolGroup}
-                  setHighlightIndex={setHighlightIndex}
-                  setSelectedSymbolGroupKey={setSelectedSymbolGroupKey}
-                  setShowSymbolsPanel={setShowSymbolsPanel}
-                  showSymbolsPanel={showSymbolsPanel}
-                  showingSymbolGroups={showingSymbolGroups}
-                  symbolDescriptionByName={symbolDescriptionByName}
-                  symbolGroups={symbolGroups}
-                  translate={tr}
-                />
-              }
-              actionableSymbolSet={actionableSymbolSet}
-              chartOpenableSymbolSet={chartOpenableSymbolSet}
-              catalogPriceDigits={catalogPriceDigits}
-              closedDailyChanges={closedDailyChanges}
-              columns={displayedColumns}
-              getContextMenuItems={getContextMenuItems}
-              getInstrumentSources={getInstrumentSourcesForSymbol}
-              isSymbolListLoading={isSymbolListLoading}
-              lastPrices={lastPrices}
-              liveQuoteSymbolSet={liveQuoteSymbolSet}
-              marketWatchOptions={marketWatchOptions}
-              fullRowSymbolSet={fullRowSymbolSet}
-              marketWatchRowRefCallbacks={marketWatchRowRefCallbacks}
-              marketWatchSelectionSymbol={marketWatchSelectionSymbol}
-              onContextSelect={(symbol) => setContextSelection({
-                activeSymbol: normalizedSelectedSymbol,
-                symbol,
-              })}
-              onShowAll={handleShowAll}
-              onSymbolSelect={(symbol) => {
-                setContextSelection(null);
-                onSymbolSelect(symbol);
-              }}
-              quoteEligibleSymbols={quoteEligibleSymbols}
-              rows={rows}
-              setMarketWatchViewportRef={setMarketWatchViewportRef}
-              setSortMode={setSortMode}
-              sortMode={sortMode}
-              translate={tr}
-            />
-          )}
+          <MarketWatchGrid
+            hidden={showSymbolsPanel || marketWatchView !== 'symbols'}
+            panelHidden={!showSymbolsPanel && marketWatchView !== 'symbols'}
+            footer={
+              <MarketWatchSymbolExplorer
+                filteredSymbols={filteredSymbols}
+                highlightIndex={highlightIndex}
+                inputRef={inputRef}
+                isSymbolListLoading={isSymbolListLoading}
+                marketWatchSymbolSet={marketWatchSymbolSet}
+                symbolCount={rows.length}
+                onClose={handleSearchBarClose}
+                onSearchChange={handleSearchChange}
+                onSearchKeyDown={handleSearchKeyDown}
+                onSelectSymbol={handleSelectSymbol}
+                search={search}
+                searchListboxId={searchListboxId}
+                searchUniverse={searchUniverse}
+                selectedSymbolGroup={selectedSymbolGroup}
+                setHighlightIndex={setHighlightIndex}
+                setSelectedSymbolGroupKey={setSelectedSymbolGroupKey}
+                setShowSymbolsPanel={setShowSymbolsPanel}
+                showSymbolsPanel={showSymbolsPanel}
+                showingSymbolGroups={showingSymbolGroups}
+                symbolDescriptionByName={symbolDescriptionByName}
+                symbolGroups={symbolGroups}
+                translate={tr}
+              />
+            }
+            actionableSymbolSet={actionableSymbolSet}
+            chartOpenableSymbolSet={chartOpenableSymbolSet}
+            catalogPriceDigits={catalogPriceDigits}
+            closedDailyChanges={closedDailyChanges}
+            columns={displayedColumns}
+            getContextMenuItems={getContextMenuItems}
+            getInstrumentSources={getInstrumentSourcesForSymbol}
+            isSymbolListLoading={isSymbolListLoading}
+            lastPrices={lastPrices}
+            liveQuoteSymbolSet={liveQuoteSymbolSet}
+            marketWatchOptions={marketWatchOptions}
+            marketWatchRowRefCallbacks={marketWatchRowRefCallbacks}
+            marketWatchSelectionSymbol={marketWatchSelectionSymbol}
+            onContextSelect={(symbol) => setContextSelection({
+              activeSymbol: normalizedSelectedSymbol,
+              symbol,
+            })}
+            onShowAll={handleShowAll}
+            onSymbolSelect={(symbol) => {
+              setContextSelection(null);
+              onSymbolSelect(symbol);
+            }}
+            quoteEligibleSymbols={quoteEligibleSymbols}
+            rows={rows}
+            setMarketWatchViewportRef={handleMarketWatchViewportRef}
+            setSortMode={setSortMode}
+            sortMode={sortMode}
+            translate={tr}
+          />
 
           {!showSymbolsPanel && marketWatchView === 'details' && (
             <MarketWatchSymbolDetails
@@ -1065,7 +1083,7 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
                   </ul>
                 </div>
               )}
-              {(quotesLoading || watchlistLoading) && rows.length > 0 && liveTickCount === 0 && (
+              {(quotesLoading || watchlistLoading) && rows.length > 0 && !hasLiveTicks && (
                 <div style={{ padding: '4px 10px', color: '#606068', fontSize: 10 }}>
                   {tr("Loading quotes...")}</div>
               )}

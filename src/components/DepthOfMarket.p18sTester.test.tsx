@@ -5,6 +5,8 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAccountSpreadMarkupForTests } from '../services/accountSpreadMarkup';
 import { useAppStore } from '../store/useAppStore';
+import { useOneClickDisclaimerStore } from '../store/useOneClickDisclaimerStore';
+import { useSettingsStore } from '../store/useSettingsStore';
 import { DepthOfMarket } from './DepthOfMarket';
 
 interface Deferred<T> {
@@ -91,11 +93,15 @@ describe('P18S Step 3(d): DepthOfMarket DOM & click-handler isolation', () => {
       accountId: '1001',
       authToken: 'test-token',
     });
+    useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: true } }));
+    useOneClickDisclaimerStore.getState().setAcceptedInSession(true);
   });
 
   afterEach(() => {
     cleanup();
     resetAccountSpreadMarkupForTests();
+    useOneClickDisclaimerStore.getState().resetSessionAcceptance();
+    useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: false } }));
     useAppStore.setState({
       isAuthenticated: false,
       accountId: null,

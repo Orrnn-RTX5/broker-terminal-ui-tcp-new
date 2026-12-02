@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PROACTIVE_REFRESH_RETRY_MS } from './app/session/proactiveTokenRefresh';
 import { readStoredActiveAccountLogin } from './app/session/sessionIdentity';
 
 // Execute the session lifecycle's actual restore effect with a deferred account
@@ -74,7 +75,24 @@ const createRestoreHarness = () => {
     // Module-level imports/helpers referenced inside the extracted effect.
     getStoredAuthToken: () => localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token'),
     getCommittedBrokerAccountSessionScope: () => scope,
+    commitBrokerAccountSessionScope: vi.fn(),
     hasTokenExpiryElapsed: () => false,
+    hasRecoverablePasswordRoute: () => false,
+    isSessionChangedError: (error: unknown) => Boolean(
+      error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'SESSION_CHANGED',
+    ),
+    isTerminalTokenRefreshError: (error: unknown) => {
+      if (!error || typeof error !== 'object') return false;
+      const status = (error as { status?: unknown }).status;
+      const data = (error as { data?: { terminalAuthError?: unknown } }).data;
+      return data?.terminalAuthError === true || status === 401 || status === 403;
+    },
+    brokerApi: { checkAndProactiveRefresh: vi.fn(async () => null) },
+    syncStoreTokensFromStorage: vi.fn(),
+    isUnmountedRef: { current: false },
+    coldStartRetryTimerRef: { current: null },
+    COLD_START_RESTORE_MAX_RETRIES: 5,
+    PROACTIVE_REFRESH_RETRY_MS,
     parsePositiveLogin: (value: unknown) => Number.parseInt(String(value), 10) || null,
     readStoredActiveAccountLogin,
     getErrorMessage: (error: unknown) => error instanceof Error ? error.message : String(error),

@@ -705,4 +705,35 @@ describe('desktop broker directory login', () => {
       else Reflect.deleteProperty(navigator, 'clipboard');
     }
   });
+
+  it('writes rtx_last_login and rtx_saved_username only after authentication succeeds', async () => {
+    let rejectLogin!: (err: Error) => void;
+    const loginPromise = new Promise<{ access_token: string; account_login: number }>((_, reject) => {
+      rejectLogin = reject;
+    });
+    runtime.login.mockReturnValueOnce(loginPromise);
+    const onLogin = vi.fn();
+
+    render(<WelcomeTerminal onLogin={onLogin} />);
+    await waitFor(() => expect(loginButton()).toBeEnabled());
+    fillCredentials('200009');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Remember account ID' }));
+    await waitFor(() => expect(loginButton()).toBeEnabled());
+    submit();
+
+    await waitFor(() => expect(runtime.login).toHaveBeenCalledOnce());
+    expect(localStorage.getItem('rtx_last_login')).toBeNull();
+    expect(localStorage.getItem('rtx_saved_username')).toBeNull();
+
+    await act(async () => rejectLogin(new Error('Invalid credentials')));
+    await screen.findByText('Invalid credentials');
+    expect(localStorage.getItem('rtx_last_login')).toBeNull();
+    expect(localStorage.getItem('rtx_saved_username')).toBeNull();
+
+    runtime.login.mockResolvedValueOnce({ access_token: 'ok-token', account_login: 200009 });
+    submit();
+    await waitFor(() => expect(onLogin).toHaveBeenCalledOnce());
+    await waitFor(() => expect(localStorage.getItem('rtx_last_login')).toBe('200009'));
+    expect(localStorage.getItem('rtx_saved_username')).toBe('200009');
+  });
 });

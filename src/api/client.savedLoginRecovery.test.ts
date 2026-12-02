@@ -268,6 +268,30 @@ describe('401 saved-password recovery', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(localStorage.getItem('auth_token')).toBeNull();
   });
+
+  it('falls back to saved-login recovery when refresh fails with 401 on a recoverable passwordRoute', async () => {
+    configureSplitDeployment(true);
+    const passwordScope = { brokerId: broker.brokerId, serverUrl: apiHostExt, webDeployment: createWebCredentialDeployment(splitDeployment) };
+    const vault = await vi.importActual<typeof import('../services/savedLogins')>('../services/savedLogins');
+    await vault.saveLogin(passwordScope, broker.accountId, 'vault-fallback-fixture');
+    vi.mocked(loadSavedLogin).mockImplementation(vault.loadSavedLogin);
+
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(respond({}, 401))
+      .mockResolvedValueOnce(respond({}, 401))
+      .mockResolvedValueOnce(respond({ access_token: 'vault-recovered-token', broker_id: broker.brokerId, account_login: 12345, expires_in: 3600 }))
+      .mockResolvedValueOnce(respond({ result: 'recovered' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(request()).resolves.toEqual({ result: 'recovered' });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${broker.serverUrl}/api/v2/account`,
+      `${apiHostExt}/api/v2/auth/refresh`,
+      `${apiHostExt}/api/v2/auth/login`,
+      `${broker.serverUrl}/api/v2/account`,
+    ]);
+    expect(localStorage.getItem('auth_token')).toBe('vault-recovered-token');
+  });
 });
 
 describe('native credential forwarding', () => {

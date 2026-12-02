@@ -6,6 +6,7 @@
 
 import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
+import { storeDevtoolsOptions } from './storeDevtools';
 import { dockManager, DockLayout, DockPanelConfig, DropZone, DockDirection, MAX_CHART_PANELS, getChartPanelCount, type ChartArrangement, type AddChartPanelOptions, type AddChartPanelResult } from '../services/dockManager';
 import { runOutsideChartFocus } from '../utils/advancedViewRootClasses';
 import { getCommittedBrokerAccountSessionScope, getCommittedBrokerAccountSessionScopeKey } from '../services/brokerSession';
@@ -711,7 +712,7 @@ const useDockLayoutStore = create<DockState>()(
         }),
       }
     ),
-    { name: 'dock-layout-store' }
+    storeDevtoolsOptions('dock-layout-store')
   )
 );
 

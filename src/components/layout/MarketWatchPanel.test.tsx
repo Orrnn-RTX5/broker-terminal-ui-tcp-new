@@ -306,7 +306,7 @@ describe('MarketWatchPanel symbol visibility', () => {
       expect(row).toHaveClass('rtx-market-watch__row--stale');
       expect(useAppStore.getState().ticks).toEqual({});
       fireEvent.contextMenu(row);
-      expect(screen.getByText('Pending Order').closest('[role="menuitem"]')).toHaveAttribute('aria-disabled', 'true');
+      expect(screen.getByText('New Order').closest('[role="menuitem"]')).toHaveAttribute('aria-disabled', 'true');
     } finally {
       width.mockRestore();
     }
@@ -1025,7 +1025,7 @@ describe('MarketWatchPanel symbol visibility', () => {
     expect(onSymbolSelect).toHaveBeenNthCalledWith(2, 'BTCUSD');
 
     fireEvent.contextMenu(eurRow);
-    expect(screen.getByText('Pending Order').closest('[role="menuitem"]')).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByText('New Order').closest('[role="menuitem"]')).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByText('Chart Window').closest('[role="menuitem"]')).toHaveAttribute('aria-disabled', 'false');
   });
 
@@ -1076,7 +1076,7 @@ describe('MarketWatchPanel symbol visibility', () => {
     ));
 
     expect(labels).toEqual([
-      'Pending Order',
+      'New Order',
       'Chart Window',
       'Tick Chart',
       'Depth Of Market',
@@ -1278,10 +1278,11 @@ describe('MarketWatchPanel symbol visibility', () => {
         onSymbolSelect={vi.fn()}
       />,
     );
-    expect(screen.getByRole('region', { name: 'EURUSD Details' })).toBeInTheDocument();
+    const detailsRegion = screen.getByRole('region', { name: 'EURUSD Details' });
+    expect(detailsRegion).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'EURUSD, Euro vs US Dollar' })).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('Symbol unavailable');
-    expect(screen.getByText('-0.42%')).toHaveAttribute('data-tone', 'down');
+    expect(within(detailsRegion).getByText('-0.42%')).toHaveAttribute('data-tone', 'down');
     expect(getDetailValue('Bid')).toBe('1.10000');
     expect(getDetailValue('Bid High')).toBe('—');
     expect(getDetailValue('Tick Value')).toBe('—');
@@ -1347,7 +1348,7 @@ describe('MarketWatchPanel symbol visibility', () => {
       item.querySelector('.flex-1')?.textContent
     ));
     expect(labels).toEqual([
-      'Pending Order',
+      'New Order',
       'Chart Window',
       'Tick Chart',
       'Depth Of Market',
@@ -2680,7 +2681,7 @@ describe('MarketWatchPanel symbol visibility', () => {
     fireEvent.contextMenu(screen.getByText('0001.HK').closest('tr')!);
     const menu = screen.getByRole('menu');
     const iconLabels = [
-      'Pending Order',
+      'New Order',
       'Chart Window',
       'Depth Of Market',
       'Specification',

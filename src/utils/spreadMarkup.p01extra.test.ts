@@ -145,8 +145,7 @@ describe('P01 step 4: catalogue parsing and symbol edge cases', () => {
     expect(Object.is(zeroShown.ask, 0.004)).toBe(true);
   });
 
-  // exists before this change, identical at HEAD; not part of P01
-  it.fails('after the markup is removed the raw quote keeps the feed spread exactly (no float residue)', () => {
+  it('after the markup is removed the raw quote keeps the feed spread exactly (no float residue)', () => {
     const entry = entryOf({ spreadMarkup: 5, tickSize: 0.00001, digits: 5 });
     const widened = applySpreadMarkupToQuote({ bid: 1.1, ask: 1.10012, spread: 0.00012 }, entry);
     const restored = applySpreadMarkupToQuote(widened, undefined);

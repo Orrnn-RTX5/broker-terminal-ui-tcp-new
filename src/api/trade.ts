@@ -6,7 +6,7 @@ import { isWebTcpTerminal, isWebTerminalSsoEnabled } from '../startup/webTermina
 import { assertWebTcpLoginRoute, getDesktopTcpRoute } from '../services/desktopBrokerRouting';
 import { normalizeCandleApiQueryParams } from '../utils/candleApi';
 import { requirePositionCloseTicket } from './positionClose';
-import { createTradeOrderUuid, isTradeOrderUuidV4 } from './tradeSocket';
+import { createTradeOrderUuid, isValidClientOrderId } from './tradeSocket';
 import type {
   Account,
   AccountMetrics,
@@ -206,7 +206,7 @@ type ModifyPendingOrderPayload = {
 
 const normalizePendingOrderRequest = (order: PlacePendingOrderRequest): PendingOrderPayload => {
   const supplied = String(order.client_order_id ?? '').trim();
-  if (supplied && !isTradeOrderUuidV4(supplied)) throw new Error('client_order_id must be a UUID v4');
+  if (supplied && !isValidClientOrderId(supplied)) throw new Error('client_order_id must be a UUID v4');
   return {
   account_login: order.account_login ?? order.login,
   client_order_id: supplied || createTradeOrderUuid(),
@@ -630,7 +630,7 @@ const normalizeCloseVolume = (value: unknown): number => {
 const normalizeCloseClientOrderId = (value: unknown): string => {
   const trimmed = String(value ?? '').trim();
   if (!trimmed) return createTradeOrderUuid();
-  if (!isTradeOrderUuidV4(trimmed)) throw new Error('client_order_id must be a UUID v4');
+  if (!isValidClientOrderId(trimmed)) throw new Error('client_order_id must be a UUID v4');
   return trimmed;
 };
 
@@ -930,7 +930,7 @@ export const tradingV2Api = {
 
   placeOrder: (order: PlaceOrderRequest, options?: ApiRequestOptions) => {
     const suppliedClientOrderId = String(order.client_order_id ?? '').trim();
-    if (suppliedClientOrderId && !isTradeOrderUuidV4(suppliedClientOrderId)) {
+    if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
       throw new Error('client_order_id must be a UUID v4');
     }
     return apiClient.post<Position | Record<string, unknown>>('/orders', {

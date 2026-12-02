@@ -1,21 +1,33 @@
 import type { Timeframe } from '../types/chart';
+import { CANDLE_TIMEFRAMES } from './timeframeBoundary';
 
 export const TIMEFRAME_STORAGE_KEY = 'rtx5_timeframe';
 
-const CANONICAL_TIMEFRAMES: ReadonlySet<string> = new Set<Timeframe>([
-  'M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN',
-]);
+const CANONICAL_TIMEFRAMES: ReadonlySet<string> = new Set<Timeframe>(CANDLE_TIMEFRAMES);
 
 const TIMEFRAME_ALIASES: Readonly<Record<string, Timeframe>> = {
   '1M': 'M1',
+  '2M': 'M2',
+  '3M': 'M3',
+  '4M': 'M4',
   '5M': 'M5',
+  '6M': 'M6',
+  '10M': 'M10',
+  '12M': 'M12',
   '15M': 'M15',
+  '20M': 'M20',
   '30M': 'M30',
   '1H': 'H1',
+  '2H': 'H2',
+  '3H': 'H3',
   '4H': 'H4',
+  '6H': 'H6',
+  '8H': 'H8',
+  '12H': 'H12',
   '1D': 'D1',
   '1W': 'W1',
   '1MN': 'MN',
+  'MN1': 'MN',
 };
 
 export const normalizePersistedTimeframe = (value: unknown): Timeframe | null => {

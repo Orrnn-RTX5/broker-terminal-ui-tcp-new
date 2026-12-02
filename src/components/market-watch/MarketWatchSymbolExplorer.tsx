@@ -74,6 +74,7 @@ export const MarketWatchSymbolExplorer = ({
   symbolGroups,
   translate,
 }: MarketWatchSymbolExplorerProps) => {
+  const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({
     scrollTop: 0,
@@ -155,8 +156,68 @@ export const MarketWatchSymbolExplorer = ({
     handleScroll();
   }, [handleScroll, highlightIndex, searchListboxId, showingSymbolGroups]);
 
+  const dismissExplorerOnEscape = useCallback(() => {
+    if (search.trim()) {
+      onSearchChange('');
+      setHighlightIndex(-1);
+      return;
+    }
+    if (selectedSymbolGroup) {
+      setSelectedSymbolGroupKey(null);
+      setHighlightIndex(-1);
+      return;
+    }
+    onClose();
+  }, [onClose, onSearchChange, search, selectedSymbolGroup, setHighlightIndex, setSelectedSymbolGroupKey]);
+
+  const handleInputKeyDown = useCallback((event: KeyboardEvent<HTMLInputElement>) => {
+    onSearchKeyDown(event);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, [onSearchKeyDown]);
+
+  const handleExplorerKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (!showSymbolsPanel || event.key !== 'Escape' || event.defaultPrevented) return;
+    if (event.target === inputRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dismissExplorerOnEscape();
+  }, [dismissExplorerOnEscape, inputRef, showSymbolsPanel]);
+
+  useEffect(() => {
+    if (!showSymbolsPanel) return undefined;
+    const handleWindowKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      const target = event.target instanceof Element ? event.target : document.activeElement;
+      if (target && target === inputRef.current) return;
+      if (target && rootRef.current?.contains(target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        dismissExplorerOnEscape();
+        return;
+      }
+      // Leave Escape to modal dialogs or context menus opened above the panel.
+      if (
+        target?.closest('[role="dialog"], [role="alertdialog"], dialog, [aria-modal="true"], [role="menu"], [role="menubar"]')
+        || document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open], [aria-modal="true"], [role="menu"]')
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      dismissExplorerOnEscape();
+    };
+    window.addEventListener('keydown', handleWindowKeyDown);
+    return () => window.removeEventListener('keydown', handleWindowKeyDown);
+  }, [dismissExplorerOnEscape, inputRef, showSymbolsPanel]);
+
   return (
     <div
+      ref={rootRef}
+      tabIndex={showSymbolsPanel ? -1 : undefined}
+      onKeyDown={handleExplorerKeyDown}
       className={`rtx-market-watch__search${showSymbolsPanel ? ' rtx-market-watch__search--open' : ' rtx-market-watch__search--inline'}`}
       style={{
         display: 'flex',
@@ -165,6 +226,7 @@ export const MarketWatchSymbolExplorer = ({
         minHeight: 0,
         borderBottom: showSymbolsPanel ? '1px solid var(--border-primary)' : undefined,
         background: 'var(--bg-secondary)',
+        outline: 'none',
       }}
     >
       <div
@@ -219,7 +281,7 @@ export const MarketWatchSymbolExplorer = ({
           placeholder={translate(showSymbolsPanel ? 'Search symbol' : 'click to add...')}
           value={search}
           onChange={(event) => onSearchChange(event.target.value)}
-          onKeyDown={onSearchKeyDown}
+          onKeyDown={handleInputKeyDown}
           onFocus={() => setShowSymbolsPanel(true)}
         />
         {!showSymbolsPanel && (

@@ -1,9 +1,10 @@
 import { TickMarkType } from 'lightweight-charts';
 import type { Time } from 'lightweight-charts';
 
+import type { Timeframe as TradingChartTimeframe } from '../types/chart';
+
 const MONTH_NAMES = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'] as const;
 
-type TradingChartTimeframe = 'M1' | 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'D1' | 'W1' | 'MN';
 type TimeframeUnit = 'minute' | 'hour' | 'day' | 'week' | 'month';
 
 interface TradingChartInitialRangeProfile {
@@ -18,11 +19,23 @@ const TIMEFRAME_LAYOUT_CONFIG: Record<TradingChartTimeframe, {
   chartShiftRightOffset: number;
 }> = {
   M1: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
+  M2: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
+  M3: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
+  M4: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
   M5: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
+  M6: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
+  M10: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
+  M12: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
   M15: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
+  M20: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
   M30: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
   H1: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
+  H2: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
+  H3: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
   H4: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
+  H6: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
+  H8: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
+  H12: { defaultVisibleBars: 30, defaultRightPadBars: 8, chartShiftRightOffset: 8 },
   D1: { defaultVisibleBars: 30, defaultRightPadBars: 0, chartShiftRightOffset: 8 },
   W1: { defaultVisibleBars: 30, defaultRightPadBars: 0, chartShiftRightOffset: 8 },
   MN: { defaultVisibleBars: 30, defaultRightPadBars: 0, chartShiftRightOffset: 8 },

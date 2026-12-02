@@ -261,8 +261,8 @@ export const normalizeInstrument = (raw: unknown): MarketInstrument | null => {
     spreadMarkup: readSpreadMarkupPoints(record),
     fixedSpreadPoints: readNonNegativeSpreadPoints(record, ['fixed_spread_points', 'fixedSpreadPoints']),
     spreadBalancePoints: readSignedSpreadPoints(record, ['spread_balance_points', 'spreadBalancePoints']),
-    spreadDiffPoints: readSignedSpreadPoints(record, ['spread_diff_points', 'spreadDiffPoints']),
-    spreadDiffBalancePoints: readSignedSpreadPoints(record, ['spread_diff_balance_points', 'spreadDiffBalancePoints']),
+    spreadDiffPoints: readSignedSpreadPoints(record, ['spread_diff_points', 'spreadDiffPoints', 'spread_diff', 'spreadDiff']),
+    spreadDiffBalancePoints: readSignedSpreadPoints(record, ['spread_diff_balance_points', 'spreadDiffBalancePoints', 'spread_diff_balance', 'spreadDiffBalance']),
   };
 };
 

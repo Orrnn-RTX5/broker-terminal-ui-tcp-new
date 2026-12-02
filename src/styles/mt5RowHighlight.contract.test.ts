@@ -25,17 +25,20 @@ describe('MT5 desktop alternating row and summary highlight contract', () => {
       /html:root:is\(\.rtx-skin-untitled-light, \.theme-light\) \.rtx-market-watch\.rtx-market-watch--desktop \{[\s\S]*?--mw-desktop-row:\s*#ffffff;[\s\S]*?--mw-desktop-row-alt:\s*#ebebeb;[\s\S]*?--mw-desktop-row-selected-focus:\s*#0078d7;[\s\S]*?--mw-desktop-grid:\s*#dcdcdc;[\s\S]*?--mw-desktop-grid-vertical:\s*#c8c8c8;/,
     );
     expect(marketWatchDesktopCss).toMatch(
-      /\.rtx-market-watch__grid tbody tr:nth-child\(even\) td \{[\s\S]*?background:\s*var\(--mw-desktop-row-alt\) !important;/,
+      /\.rtx-market-watch__grid tbody tr\[data-row-parity='even'\] td \{[\s\S]*?background:\s*var\(--mw-desktop-row-alt\) !important;/,
     );
-    // Grid lines must not erase Market Watch zebra stripes.
+    // Grid lines must not erase Market Watch zebra stripes or draw borders on virtualizer spacers.
     expect(marketWatchDesktopCss).not.toMatch(
-      /\.rtx-market-watch__grid--lines tbody tr:nth-child\(even\) td\s*\{[\s\S]*?background:\s*var\(--mw-desktop-row\)/,
+      /\.rtx-market-watch__grid--lines tbody tr\[data-row-parity='even'\] td\s*\{[\s\S]*?background:\s*var\(--mw-desktop-row\)/,
+    );
+    expect(marketWatchDesktopCss).toContain(
+      '.rtx-market-watch__grid.rtx-market-watch__grid--lines.rtx-market-watch__grid--lines tbody tr:not([data-rtx-spacer]) td',
     );
     // Focused row uses official MT5 #0078d7 blue with crisp #ffffff white text; unfocused row returns to normal zebra striping.
     expect(marketWatchDesktopCss).toMatch(
       /\.rtx-market-watch__grid tbody tr\[aria-selected='true'\]:focus-within td \{[\s\S]*?background:\s*var\(--mw-desktop-row-selected-focus, #0078d7\) !important;[\s\S]*?color:\s*#ffffff !important;/,
     );
-    expect(marketWatchDesktopCss).toContain("tr[aria-selected='true']:not(:focus-within):nth-child(even) td");
+    expect(marketWatchDesktopCss).toContain("tr[aria-selected='true']:not(:focus-within)[data-row-parity='even'] td");
     expect(marketWatchViewsCss).toContain('--rtx-market-details-row-odd: #ebebeb;');
     // Preset light themes derive their own alternating stripe and accent selection surface from preset tokens.
     expect(marketWatchDesktopCss).toMatch(

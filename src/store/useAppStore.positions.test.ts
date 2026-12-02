@@ -9,6 +9,8 @@ import {
   beginPositionsRead,
   getPositionsAuthoritativeSeq,
   isConfirmedClosedBySnapshot,
+  isConfirmedClosedPosition,
+  isConfirmedOpenPosition,
   isPositionMarkedClosed,
   markPositionsClosed,
   RECENT_OPEN_POSITION_RETENTION_MS,
@@ -444,5 +446,112 @@ describe('confirmed open tickets and authoritative snapshots', () => {
     expect(getPositionsAuthoritativeSeq()).toBe(before);
     useAppStore.getState().setPositions([position(507)], { readStartedAt: beginPositionsRead() });
     expect(getPositionsAuthoritativeSeq()).toBe(before + 1);
+  });
+});
+
+describe('session boundary isolation for retention timer and position tracking', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useAppStore.getState().reset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    useAppStore.getState().reset();
+    commitBrokerAccountSessionScope({ authenticated: false, brokerId: '', serverUrl: '' });
+  });
+
+  const ids = () => useAppStore.getState().positions.map(({ id }) => id).sort((a, b) => a - b);
+  const recent = () => ({ chartEntryTime: new Date().toISOString() });
+
+  it.each([
+    ['logout', () => useAppStore.getState().logout()],
+    ['setActiveAccount', () => useAppStore.getState().setActiveAccount(200002)],
+    ['setAuthenticated account_change', () => useAppStore.getState().setAuthenticated(true, '200002', 'token-b')],
+  ] as const)('cancels retentionPruneTimer on %s so it cannot prune the next session', (_label, transition) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-22T08:35:00.000Z'));
+
+    useAppStore.getState().setAuthenticated(true, '200001', 'token-a');
+    useAppStore.getState().setPositions([position(701, recent())]);
+    // Trigger recent-open retention timer for ticket 701 on account 200001.
+    useAppStore.getState().setPositions([]);
+    expect(ids()).toEqual([701]);
+
+    transition();
+    if (!useAppStore.getState().isAuthenticated) {
+      useAppStore.getState().setAuthenticated(true, '200002', 'token-b');
+    }
+
+    // Account 200002 legitimately holds ticket 701 from its own snapshot.
+    useAppStore.getState().setPositions([position(701)], { readStartedAt: beginPositionsRead() });
+    expect(ids()).toEqual([701]);
+
+    vi.advanceTimersByTime(RECENT_OPEN_POSITION_RETENTION_MS + 1);
+    expect(ids()).toEqual([701]);
+  });
+
+  it('ignores a stale retention timer callback across logout and re-login to the same accountId', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-22T08:35:00.000Z'));
+
+    const capturedCallbacks: Array<() => void> = [];
+    const origSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+      if (typeof fn === 'function' && (delay ?? 0) >= RECENT_OPEN_POSITION_RETENTION_MS) {
+        capturedCallbacks.push(() => fn(...args));
+      }
+      return origSetTimeout(fn as (...a: unknown[]) => void, delay, ...args);
+    }) as typeof setTimeout);
+
+    useAppStore.getState().setAuthenticated(true, '200001', 'token-a');
+    useAppStore.getState().setPositions([position(702, recent())]);
+    useAppStore.getState().setPositions([]);
+    expect(capturedCallbacks).toHaveLength(1);
+
+    useAppStore.getState().logout();
+    useAppStore.getState().setAuthenticated(true, '200001', 'token-a-next');
+    useAppStore.getState().setPositions([position(702)], { readStartedAt: beginPositionsRead() });
+
+    // Even if the prior session callback were invoked directly, the session generation guard blocks it.
+    capturedCallbacks[0]();
+    expect(ids()).toEqual([702]);
+  });
+
+  it.each([
+    ['logout', () => useAppStore.getState().logout()],
+    ['setActiveAccount', () => useAppStore.getState().setActiveAccount(200002)],
+    ['setAuthenticated account_change', () => useAppStore.getState().setAuthenticated(true, '200002', 'token-b')],
+  ] as const)('clears position tracking maps and read watermark on %s', (_label, transition) => {
+    useAppStore.getState().setAuthenticated(true, '200001', 'token-a');
+
+    // Populate confirmedAt (710), closedBySnapshotTickets (711), closedPositionTickets (712),
+    // touchedAt (713), and advance lastCommittedReadStartedAt above 1.
+    beginPositionsRead();
+    const r2 = beginPositionsRead();
+    useAppStore.getState().setPositions([position(710), position(711)], { readStartedAt: r2 });
+    const r3 = beginPositionsRead();
+    useAppStore.getState().setPositions([position(710)], { readStartedAt: r3 });
+    useAppStore.getState().setPositions([position(710), position(713)], { touchedTickets: [713] });
+    useAppStore.getState().setPositions([position(710)], { closedTickets: [712] });
+
+    expect(isConfirmedOpenPosition(710)).toBe(true);
+    expect(isConfirmedClosedBySnapshot(711)).toBe(true);
+    expect(isConfirmedClosedPosition(712)).toBe(true);
+
+    transition();
+    if (!useAppStore.getState().isAuthenticated) {
+      useAppStore.getState().setAuthenticated(true, '200002', 'token-b');
+    }
+
+    // Tracking maps must be cleared immediately before any new setPositions call.
+    expect(isConfirmedOpenPosition(710)).toBe(false);
+    expect(isConfirmedClosedBySnapshot(711)).toBe(false);
+    expect(isConfirmedClosedPosition(712)).toBe(false);
+
+    // A fresh read starting at stamp 1 on the next account must NOT be rejected as older than r3.
+    useAppStore.getState().setPositions([position(711), position(712), position(713)], { readStartedAt: 1 });
+    expect(ids()).toEqual([711, 712, 713]);
   });
 });

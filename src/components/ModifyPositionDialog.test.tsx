@@ -294,7 +294,7 @@ describe('ModifyPositionDialog chart toolbar', () => {
         expect(screen.getByText('Trading session changed. Reopen the position and try again.')).toBeInTheDocument();
     });
 
-    it('omits Modify # and Close # buttons and broker stops notice for positions while keeping Sell/Buy by Market and plain BUY text in header', () => {
+    it('renders Modify # submit button alongside Sell/Buy by Market while omitting Close # and broker stops notice for positions', () => {
         const { rerender } = render(
             <ModifyPositionDialog
                 isOpen
@@ -303,7 +303,7 @@ describe('ModifyPositionDialog chart toolbar', () => {
             />
         );
 
-        expect(screen.queryByRole('button', { name: /modify #171/i })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /modify #171/i })).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /close #171 buy .* by market/i })).not.toBeInTheDocument();
         expect(screen.queryByText(/Stops processing is performed on the broker side\./i)).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Sell by Market' })).toBeInTheDocument();
@@ -322,6 +322,39 @@ describe('ModifyPositionDialog chart toolbar', () => {
         expect(screen.getByRole('button', { name: /modify #171/i })).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Sell by Market' })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Buy by Market' })).not.toBeInTheDocument();
+    });
+
+    it('submits SL, TP, and comment edits via modifyPosition when clicking Modify # on an open position', async () => {
+        const user = userEvent.setup();
+        const onClose = vi.fn();
+        const position = { ...makePosition(172), sl: 1.31, tp: 1.37, comment: 'Initial' };
+        mocks.positions = [position];
+
+        render(<ModifyPositionDialog isOpen onClose={onClose} position={position} />);
+
+        const slInput = screen.getByLabelText(/stop loss:$/i);
+        const tpInput = screen.getByLabelText(/take profit:$/i);
+        const commentInput = screen.getByLabelText(/comment/i);
+
+        await user.clear(slInput);
+        await user.type(slInput, '1.32000');
+        await user.clear(tpInput);
+        await user.type(tpInput, '1.38000');
+        await user.clear(commentInput);
+        await user.type(commentInput, 'Tightened SL/TP');
+
+        await user.click(screen.getByRole('button', { name: /modify #172/i }));
+
+        await waitFor(() => {
+            expect(mocks.modifyPosition).toHaveBeenCalledWith(172, {
+                price_sl: 1.32,
+                price_tp: 1.38,
+                comment: 'Tightened SL/TP',
+            });
+        });
+        expect(mocks.placeMarketOrder).not.toHaveBeenCalled();
+        expect(mocks.setPositions).toHaveBeenCalled();
+        await waitFor(() => expect(screen.getByText('Position modified successfully')).toBeInTheDocument());
     });
 
     it('ignores a market order acknowledgement that resolves after the trading scope changes', async () => {
@@ -440,5 +473,194 @@ describe('ModifyPositionDialog chart toolbar', () => {
         expect(screen.queryByRole('button', { name: 'Zoom out' })).not.toBeInTheDocument();
         expect(screen.queryByText('1.00x')).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Fit chart' })).toBeInTheDocument();
+    });
+
+    it('supports switching Type to Close Position, validates volume <= position.volume, and passes partial volume to onClosePosition (BUG-0088)', async () => {
+        const user = userEvent.setup();
+        const onClose = vi.fn();
+        const onClosePosition = vi.fn().mockResolvedValue(true);
+        const position = { ...makePosition(168), volume: 0.15 };
+        mocks.positions = [position];
+
+        render(
+            <ModifyPositionDialog
+                isOpen
+                onClose={onClose}
+                onClosePosition={onClosePosition}
+                position={position}
+            />
+        );
+
+        const typeSelect = screen.getByLabelText(/Type:/i) as HTMLSelectElement;
+        expect(typeSelect.value).toBe('modify');
+        await user.selectOptions(typeSelect, 'close');
+
+        const closeBtn = screen.getByRole('button', { name: /Close #168 buy 0\.15 GBPUSD/i });
+        expect(closeBtn).toBeEnabled();
+
+        const volInput = screen.getByLabelText(/Volume:/i) as HTMLInputElement;
+        // Over-volume shows error and blocks close
+        await user.clear(volInput);
+        await user.type(volInput, '0.20');
+        expect(screen.getByText(/cannot exceed position volume/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Close #168 buy 0\.20 GBPUSD/i })).toBeDisabled();
+
+        // Off-step volume shows step error and blocks close
+        await user.clear(volInput);
+        await user.type(volInput, '0.055');
+        expect(screen.getByText(/must be a multiple of/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Close #168 buy 0\.06 GBPUSD/i })).toBeDisabled();
+
+        // Valid partial close volume calls onClosePosition(168, 0.05) and closes dialog
+        await user.clear(volInput);
+        await user.type(volInput, '0.05');
+        const partialCloseBtn = screen.getByRole('button', { name: /Close #168 buy 0\.05 GBPUSD/i });
+        expect(partialCloseBtn).toBeEnabled();
+        await user.click(partialCloseBtn);
+
+        await waitFor(() => expect(onClosePosition).toHaveBeenCalledWith(168, 0.05));
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    });
+
+    it('invokes full close with undefined volume when initialMode="close" uses full position volume', async () => {
+        const user = userEvent.setup();
+        const onClose = vi.fn();
+        const onClosePosition = vi.fn().mockResolvedValue(true);
+        const position = { ...makePosition(169), volume: 0.10 };
+        mocks.positions = [position];
+
+        render(
+            <ModifyPositionDialog
+                isOpen
+                initialMode="close"
+                onClose={onClose}
+                onClosePosition={onClosePosition}
+                position={position}
+            />
+        );
+
+        const closeBtn = screen.getByRole('button', { name: /Close #169 buy 0\.10 GBPUSD/i });
+        await user.click(closeBtn);
+
+        await waitFor(() => expect(onClosePosition).toHaveBeenCalledWith(169, undefined));
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    });
+
+    it('locks Volume read-only in Modify Position mode and switches cleanly via Switch to Partial Close', async () => {
+        const user = userEvent.setup();
+        const onClose = vi.fn();
+        const onClosePosition = vi.fn().mockResolvedValue(true);
+        const position = { ...makePosition(176), volume: 0.10 };
+        mocks.positions = [position];
+
+        render(
+            <ModifyPositionDialog
+                isOpen
+                onClose={onClose}
+                onClosePosition={onClosePosition}
+                position={position}
+            />
+        );
+
+        const typeSelect = screen.getByLabelText(/Type:/i) as HTMLSelectElement;
+        const volInput = screen.getByLabelText(/Volume:/i) as HTMLInputElement;
+        const incBtn = screen.getByRole('button', { name: 'Increase volume' });
+        const decBtn = screen.getByRole('button', { name: 'Decrease volume' });
+
+        expect(typeSelect.value).toBe('modify');
+        expect(volInput).toHaveAttribute('readonly');
+        expect(volInput.value).toBe('0.10');
+        expect(incBtn).toBeDisabled();
+        expect(decBtn).toBeDisabled();
+
+        // Click Switch to Partial Close -> enters Close Position mode & unlocks volume
+        await user.click(screen.getByRole('button', { name: 'Switch to Partial Close' }));
+        expect(typeSelect.value).toBe('close');
+        expect(volInput).not.toHaveAttribute('readonly');
+        expect(incBtn).toBeEnabled();
+        expect(decBtn).toBeEnabled();
+
+        // Switch back to Modify Position -> volume locks back to position.volume
+        await user.clear(volInput);
+        await user.type(volInput, '0.05');
+        await user.selectOptions(typeSelect, 'modify');
+        expect(volInput).toHaveAttribute('readonly');
+        expect(volInput.value).toBe('0.10');
+
+        // Re-enter Close Position and execute 0.05 partial close
+        await user.click(screen.getByRole('button', { name: 'Switch to Partial Close' }));
+        await user.clear(volInput);
+        await user.type(volInput, '0.05');
+        await user.click(screen.getByRole('button', { name: /Close #176 buy 0\.05 GBPUSD/i }));
+
+        await waitFor(() => expect(onClosePosition).toHaveBeenCalledWith(176, 0.05));
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    });
+
+    it('rejects negative SL/TP inputs instead of coercing -1.05 to 0 and clamps points away from negative prices', async () => {
+        const position = { ...makePosition(170), sl: 1.31, tp: 1.37 };
+        mocks.positions = [position];
+        render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={position} />);
+
+        const slInput = screen.getByLabelText(/stop loss:$/i) as HTMLInputElement;
+        const tpInput = screen.getByLabelText(/take profit:$/i) as HTMLInputElement;
+        const slPtsInput = screen.getByLabelText(/stop loss points/i) as HTMLInputElement;
+
+        expect(slInput.min).toBe('0');
+        expect(tpInput.min).toBe('0');
+        expect(slPtsInput.min).toBe('0');
+
+        // Typing negative SL must mark invalid and block Modify without sending price_sl: 0
+        fireEvent.change(slInput, { target: { value: '-1.05' } });
+        expect(slInput.getAttribute('aria-invalid')).toBe('true');
+        fireEvent.click(screen.getByRole('button', { name: /modify #170/i }));
+        await waitFor(() => expect(screen.getByText('Stop Loss cannot be negative')).toBeInTheDocument());
+        expect(mocks.modifyPosition).not.toHaveBeenCalled();
+
+        // Market order must also refuse negative TP instead of dropping it to undefined/0
+        fireEvent.change(slInput, { target: { value: '1.31000' } });
+        fireEvent.change(tpInput, { target: { value: '-1.05' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Buy by Market' }));
+        await waitFor(() => expect(screen.getByText('Take Profit cannot be negative')).toBeInTheDocument());
+        expect(mocks.placeMarketOrder).not.toHaveBeenCalled();
+
+        // Huge points input must clamp to positive grid instead of writing negative price like -1.05
+        fireEvent.change(tpInput, { target: { value: '1.37000' } });
+        fireEvent.change(slPtsInput, { target: { value: '999999' } });
+        expect(Number.parseFloat(slInput.value)).toBeGreaterThan(0);
+    });
+
+    it('resets in-flight submitting and feedback state on account switch or logout', async () => {
+        let resolveModify: (() => void) | null = null;
+        mocks.modifyPosition.mockReturnValueOnce(new Promise<void>((resolve) => {
+            resolveModify = resolve;
+        }));
+        const position = { ...makePosition(175), sl: 1.31, tp: 1.37 };
+        mocks.positions = [position];
+
+        render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={position} />);
+        fireEvent.change(screen.getByLabelText(/stop loss:$/i), { target: { value: '1.32000' } });
+
+        const submitBtn = screen.getByRole('button', { name: /modify #175/i });
+        fireEvent.click(submitBtn);
+        expect(screen.getByRole('button', { name: /processing\.\.\./i })).toBeDisabled();
+
+        act(() => commitBrokerAccountSessionScope({
+            authenticated: true,
+            accountId: '88',
+            brokerId: 'broker-a',
+            serverUrl: 'https://broker.example',
+        }));
+
+        await waitFor(() => {
+            expect(screen.getByRole('button', { name: /modify #175/i })).toBeEnabled();
+        });
+        expect(screen.queryByText('Position modified successfully')).not.toBeInTheDocument();
+
+        await act(async () => {
+            resolveModify?.();
+            await Promise.resolve();
+        });
+        expect(screen.queryByText('Position modified successfully')).not.toBeInTheDocument();
     });
 });

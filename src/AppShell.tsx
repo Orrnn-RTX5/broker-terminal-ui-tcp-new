@@ -214,10 +214,9 @@ export const hasStoredSessionCandidate = (): boolean => {
       || window.sessionStorage.getItem('token_expires_at'),
   );
 
-  // App's restore flow rejects a known-expired token. Make the same decision
-  // before importing the authenticated bundle so an old session opens the
-  // login screen directly even after weeks or months away.
-  if (expiresAt !== null && expiresAt <= Date.now()) return false;
+  // App's restore flow refreshes expired access tokens whenever a refresh token
+  // exists; only reject known-expired sessions that cannot refresh.
+  if (expiresAt !== null && expiresAt <= Date.now() && !refreshToken) return false;
 
   return Boolean(accountId && (token || refreshToken));
 };
@@ -246,6 +245,23 @@ export default function AppShell({
   });
   const [sessionGeneration, setSessionGeneration] = useState(0);
   const [initialSessionHandoff, setInitialSessionHandoff] = useState<AuthenticatedSessionHandoff | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const handlePreloadError = (event: Event) => {
+      try {
+        if (window.sessionStorage.getItem(TERMINAL_LOAD_AUTORELOAD_KEY) !== '1') {
+          event.preventDefault();
+          window.sessionStorage.setItem(TERMINAL_LOAD_AUTORELOAD_KEY, '1');
+          window.location.reload();
+        }
+      } catch {
+        // Fall through to the normal error boundary / retry UI if sessionStorage is unavailable.
+      }
+    };
+    window.addEventListener('vite:preloadError', handlePreloadError);
+    return () => window.removeEventListener('vite:preloadError', handlePreloadError);
+  }, []);
   const prepareTerminal = useCallback(() => {
     return preloadAuthenticatedTerminal();
   }, []);

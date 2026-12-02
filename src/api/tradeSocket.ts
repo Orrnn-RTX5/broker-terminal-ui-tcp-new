@@ -349,6 +349,9 @@ const DEFAULT_RECONNECT_DELAY = 1_000;
 const DEFAULT_MAX_RECONNECT_DELAY = 15_000;
 export const TRADE_WS_STABLE_OPEN_MS = 10_000;
 export const TRADE_WS_KEEPALIVE_INTERVAL_MS = 20_000;
+export const TRADE_WS_PONG_TIMEOUT_MS = 10_000;
+export const TRADE_WS_OPEN_TIMEOUT_MS = 10_000;
+export const TRADE_WS_AUTH_CLOSE_CODES = new Set([1008, 4001, 4003, 4401, 4403]);
 const RECONNECT_JITTER_RATIO = 0.2;
 const DEFAULT_ORDER_TIMEOUT = 10_000;
 // The order socket is dedicated and normally has no queued bytes. Allow up to
@@ -630,9 +633,23 @@ export const createTradeOrderUuid = (): string => {
 };
 
 const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const BINARY_CLIENT_ORDER_ID_PATTERN = /^bo-[a-z0-9][a-z0-9_-]*$/i;
+const BINARY_CLIENT_ORDER_ID_MAX_LENGTH = 40;
 
 export const isTradeOrderUuidV4 = (value: unknown): value is string =>
   typeof value === 'string' && UUID_V4_PATTERN.test(value.trim());
+
+/**
+ * Validates a client_order_id across REST, WebSocket, and binary TCP order paths:
+ * accepts standard UUID v4 strings and binary `bo-...` IDs (max 40 ASCII chars, no whitespace/NUL).
+ */
+export const isValidClientOrderId = (value: unknown): value is string => {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (UUID_V4_PATTERN.test(trimmed)) return true;
+  return trimmed.length <= BINARY_CLIENT_ORDER_ID_MAX_LENGTH && BINARY_CLIENT_ORDER_ID_PATTERN.test(trimmed);
+};
 
 const isRetryableOrderErrorCode = (value: unknown): boolean => {
   const code = String(value ?? '').trim().toUpperCase();
@@ -668,10 +685,14 @@ export class TradeWebSocketClient {
   private lastSyncedBinaryAccountLogin: number | null = null;
   private state: TradeSocketState = 'idle';
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private openTimer: ReturnType<typeof setTimeout> | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  private pongTimer: ReturnType<typeof setTimeout> | null = null;
   private stableOpenTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
   private reconnectPendingWhileHidden = false;
+  private lastInboundAtMs = 0;
+  private rejectedAuthCredentialKey: string | null = null;
   private activeToken: string | undefined;
   private activeUrl: string | undefined;
   private activeBrokerId: string | undefined;
@@ -761,9 +782,11 @@ export class TradeWebSocketClient {
       }
 
       this.clearReconnectTimer();
+      this.clearOpenTimer();
       this.clearKeepaliveTimer();
       this.clearStableOpenTimer();
       this.reconnectPendingWhileHidden = false;
+      this.rejectedAuthCredentialKey = null;
       this.reconnectAttempts = 0;
 
       const straySocket = this.ws;
@@ -793,7 +816,10 @@ export class TradeWebSocketClient {
     }
 
     this.clearReconnectTimer();
+    this.clearOpenTimer();
     this.clearKeepaliveTimer();
+    this.clearStableOpenTimer();
+    this.reconnectPendingWhileHidden = false;
     if (!isDesktopBackendTarget() && this.activeBrokerId !== undefined
       && this.activeBrokerId !== getRuntimeBrokerConfiguration().brokerId) {
       this.setState('error');
@@ -814,6 +840,12 @@ export class TradeWebSocketClient {
       this.setState('error');
       return;
     }
+    const authCredentialKey = this.buildAuthCredentialKey(token, url);
+    if (this.rejectedAuthCredentialKey === authCredentialKey) {
+      this.setState('error');
+      return;
+    }
+    this.rejectedAuthCredentialKey = null;
     this.setState('connecting');
 
     let socket: WebSocket;
@@ -825,9 +857,11 @@ export class TradeWebSocketClient {
       return;
     }
     this.ws = socket;
+    this.startOpenTimer(socket);
 
     socket.onopen = () => {
       if (this.ws !== socket) return;
+      this.clearOpenTimer();
       if (!this.hasCurrentDeploymentConnection()) {
         this.disconnect();
         return;
@@ -842,6 +876,7 @@ export class TradeWebSocketClient {
         }
       }
 
+      this.lastInboundAtMs = tradeOrderNow();
       this.setState('open');
       this.startKeepaliveTimer(socket);
       this.channels.forEach(channel => {
@@ -858,6 +893,8 @@ export class TradeWebSocketClient {
         this.disconnect();
         return;
       }
+      this.lastInboundAtMs = tradeOrderNow();
+      this.clearPongTimer();
       const message = this.parseMessage(event.data);
       if (this.isUncorrelatedPongMessage(message)) return;
       this.routePendingOrderMessage(message);
@@ -866,17 +903,34 @@ export class TradeWebSocketClient {
 
     socket.onerror = () => {
       if (this.ws !== socket) return;
+      this.clearOpenTimer();
       this.clearKeepaliveTimer();
       this.setState('error');
-      if (typeof socket.close === 'function') socket.close();
+      try {
+        if (typeof socket.close === 'function') socket.close();
+      } catch {
+        /* ignore */
+      }
     };
 
-    socket.onclose = () => {
+    socket.onclose = (event?: CloseEvent) => {
       if (this.ws !== socket) return;
+      this.clearOpenTimer();
       this.clearKeepaliveTimer();
       this.clearStableOpenTimer();
       this.ws = null;
       this.authFrameSent = false;
+
+      const closeCode = typeof event?.code === 'number' ? event.code : undefined;
+      if (closeCode !== undefined && TRADE_WS_AUTH_CLOSE_CODES.has(closeCode)) {
+        this.clearReconnectTimer();
+        this.reconnectPendingWhileHidden = false;
+        this.rejectedAuthCredentialKey = this.buildAuthCredentialKey(this.activeToken, this.activeUrl);
+        this.setState('error');
+        this.rejectAllPendingOrders(`Trade socket closed with policy/auth code ${closeCode} before the order completed`);
+        return;
+      }
+
       this.setState('closed');
       this.rejectAllPendingOrders('Trade socket closed before the order completed');
       this.scheduleReconnect();
@@ -885,9 +939,11 @@ export class TradeWebSocketClient {
 
   disconnect(): void {
     this.clearReconnectTimer();
+    this.clearOpenTimer();
     this.clearKeepaliveTimer();
     this.clearStableOpenTimer();
     this.reconnectPendingWhileHidden = false;
+    this.rejectedAuthCredentialKey = null;
     this.options.reconnect = false;
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
@@ -1021,7 +1077,7 @@ export class TradeWebSocketClient {
     if (!Number.isFinite(accountLogin) || accountLogin <= 0) {
       return Promise.reject(new Error('Missing account login for WebSocket order'));
     }
-    if (!isTradeOrderUuidV4(normalizedClientOrderId)) {
+    if (!isValidClientOrderId(normalizedClientOrderId)) {
       return Promise.reject(new Error('client_order_id must be a UUID v4'));
     }
     if (!symbol) return Promise.reject(new Error('Missing symbol for WebSocket order'));
@@ -1251,7 +1307,7 @@ export class TradeWebSocketClient {
     }
 
     const suppliedClientOrderId = String(opts.client_order_id ?? opts.clientOrderId ?? '').trim();
-    if (suppliedClientOrderId && !isTradeOrderUuidV4(suppliedClientOrderId)) {
+    if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
       throw new Error('client_order_id must be a UUID v4');
     }
     const clientOrderId = suppliedClientOrderId || createTradeOrderUuid();
@@ -1366,7 +1422,7 @@ export class TradeWebSocketClient {
     }
 
     const suppliedClientOrderId = String(data.client_order_id ?? data.clientOrderId ?? '').trim();
-    if (suppliedClientOrderId && !isTradeOrderUuidV4(suppliedClientOrderId)) {
+    if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
       throw new Error('client_order_id must be a UUID v4');
     }
     const clientOrderId = suppliedClientOrderId || createTradeOrderUuid();
@@ -1515,7 +1571,7 @@ export class TradeWebSocketClient {
     const suppliedClientOrderId = String(
       explicitClientOrderId ?? payload.client_order_id ?? payload.clientOrderId ?? '',
     ).trim();
-    if (suppliedClientOrderId && !isTradeOrderUuidV4(suppliedClientOrderId)) {
+    if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
       throw new Error('client_order_id must be a UUID v4');
     }
     const clientOrderId = suppliedClientOrderId || createTradeOrderUuid();
@@ -1677,7 +1733,7 @@ export class TradeWebSocketClient {
     }
 
     const suppliedClientOrderId = String(data.client_order_id ?? data.clientOrderId ?? '').trim();
-    if (suppliedClientOrderId && !isTradeOrderUuidV4(suppliedClientOrderId)) {
+    if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
       throw new Error('client_order_id must be a UUID v4');
     }
     const clientOrderId = suppliedClientOrderId || createTradeOrderUuid();
@@ -1775,7 +1831,7 @@ export class TradeWebSocketClient {
     }
 
     const suppliedClientOrderId = String(options.client_order_id ?? options.clientOrderId ?? '').trim();
-    if (suppliedClientOrderId && !isTradeOrderUuidV4(suppliedClientOrderId)) {
+    if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
       throw new Error('client_order_id must be a UUID v4');
     }
     const clientOrderId = suppliedClientOrderId || createTradeOrderUuid();
@@ -2494,6 +2550,27 @@ export class TradeWebSocketClient {
     return Boolean(this.activeUrl && isTradeSocketAllowed(this.activeUrl, this.activeToken, this.activeBrokerId));
   }
 
+  private buildAuthCredentialKey(token: string | undefined, url: string | undefined): string {
+    return JSON.stringify([token ?? '', url ?? '']);
+  }
+
+  private teardownTimedOutSocket(socket: WebSocket, orderMessage: string, closeReason: string): void {
+    if (this.ws !== socket) return;
+    this.clearOpenTimer();
+    this.clearKeepaliveTimer();
+    this.clearStableOpenTimer();
+    this.ws = null;
+    this.authFrameSent = false;
+    try {
+      if (typeof socket.close === 'function') socket.close(4000, closeReason);
+    } catch {
+      /* ignore */
+    }
+    this.setState('closed');
+    this.rejectAllPendingOrders(orderMessage);
+    this.scheduleReconnect();
+  }
+
   private scheduleReconnect(): void {
     if (isDesktopBackendTarget()) return;
     if (!this.options.reconnect || this.reconnectTimer || this.reconnectPendingWhileHidden) return;
@@ -2504,7 +2581,7 @@ export class TradeWebSocketClient {
     }
 
     const exponentialDelay = Math.min(
-      this.options.reconnectDelayMs * 2 ** this.reconnectAttempts,
+      this.options.reconnectDelayMs * 2 ** Math.min(this.reconnectAttempts, 10),
       this.options.maxReconnectDelayMs
     );
     const delay = addReconnectJitter(exponentialDelay, this.options.maxReconnectDelayMs);
@@ -2528,16 +2605,70 @@ export class TradeWebSocketClient {
     return !requestId || !this.pendingOrders.has(requestId);
   }
 
+  private startOpenTimer(socket: WebSocket): void {
+    this.clearOpenTimer();
+    if (socket.readyState !== WS_CONNECTING) return;
+    this.openTimer = setTimeout(() => {
+      this.openTimer = null;
+      if (this.ws !== socket || socket.readyState !== WS_CONNECTING) return;
+      if (this.isDocumentHidden()) {
+        this.reconnectPendingWhileHidden = this.options.reconnect;
+        return;
+      }
+      this.teardownTimedOutSocket(
+        socket,
+        'Trade socket open timeout before the order completed',
+        'Trade socket open timeout',
+      );
+    }, TRADE_WS_OPEN_TIMEOUT_MS);
+  }
+
+  private clearOpenTimer(): void {
+    if (!this.openTimer) return;
+    clearTimeout(this.openTimer);
+    this.openTimer = null;
+  }
+
+  private clearPongTimer(): void {
+    if (!this.pongTimer) return;
+    clearTimeout(this.pongTimer);
+    this.pongTimer = null;
+  }
+
   private startKeepaliveTimer(socket: WebSocket): void {
     this.clearKeepaliveTimer();
     this.keepaliveTimer = setInterval(() => {
-      if (this.ws === socket && this.state === 'open' && this.ws?.readyState === WS_OPEN) {
-        this.send({ action: 'ping' });
+      if (this.ws !== socket || this.state !== 'open' || this.ws?.readyState !== WS_OPEN) return;
+      if (this.isDocumentHidden() || this.pongTimer !== null) return;
+      const pingSentAtMs = tradeOrderNow();
+      if (!this.send({ action: 'ping' })) {
+        if (!this.hasCurrentDeploymentConnection()) {
+          this.disconnect();
+          return;
+        }
+        this.teardownTimedOutSocket(
+          socket,
+          'Trade socket keepalive failed before the order completed',
+          'Trade socket keepalive send failed',
+        );
+        return;
       }
+      this.pongTimer = setTimeout(() => {
+        this.pongTimer = null;
+        if (this.ws !== socket || this.state !== 'open' || socket.readyState !== WS_OPEN) return;
+        if (this.isDocumentHidden()) return;
+        if (this.lastInboundAtMs > pingSentAtMs) return;
+        this.teardownTimedOutSocket(
+          socket,
+          'Trade socket heartbeat timeout before the order completed',
+          'Trade socket heartbeat timeout',
+        );
+      }, TRADE_WS_PONG_TIMEOUT_MS);
     }, TRADE_WS_KEEPALIVE_INTERVAL_MS);
   }
 
   private clearKeepaliveTimer(): void {
+    this.clearPongTimer();
     if (!this.keepaliveTimer) return;
     clearInterval(this.keepaliveTimer);
     this.keepaliveTimer = null;
@@ -2566,11 +2697,18 @@ export class TradeWebSocketClient {
   private handleVisibilityChange = (): void => {
     if (isDesktopBackendTarget()) return;
     if (this.isDocumentHidden()) {
+      this.clearKeepaliveTimer();
       if (this.reconnectTimer) {
         this.clearReconnectTimer();
         this.reconnectPendingWhileHidden = true;
       }
       return;
+    }
+
+    if (this.ws && this.ws.readyState === WS_OPEN && this.state === 'open') {
+      this.startKeepaliveTimer(this.ws);
+    } else if (this.ws && this.ws.readyState === WS_CONNECTING && !this.openTimer) {
+      this.startOpenTimer(this.ws);
     }
 
     if (!this.reconnectPendingWhileHidden || !this.options.reconnect) return;

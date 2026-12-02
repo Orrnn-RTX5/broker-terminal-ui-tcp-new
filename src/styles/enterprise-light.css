@@ -2667,12 +2667,17 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-alerts-badge > div {
   padding-bottom: 0 !important;
   flex-wrap: nowrap !important;
   align-items: center !important;
+  gap: 8px !important;
 }
 
 .rtx-history-toolbar__periods {
   display: flex !important;
   align-items: center !important;
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
   height: 100% !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
@@ -2681,6 +2686,10 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-alerts-badge > div {
   display: none !important;
   width: 0 !important;
   height: 0 !important;
+}
+
+.rtx-history-toolbar .rtx-history-time-btn {
+  flex-shrink: 0 !important;
 }
 
 .rtx-history-toolbar .rtx-history-refresh-btn {
@@ -2701,9 +2710,12 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-alerts-badge > div {
 .rtx-history-toolbar__meta {
   display: flex !important;
   align-items: center !important;
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
   height: 100% !important;
   gap: 6px !important;
-  flex-shrink: 0 !important;
+  margin-left: auto !important;
   white-space: nowrap !important;
 }
 
@@ -2714,6 +2726,29 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-alerts-badge > div {
   padding: 0 2px !important;
   line-height: 20px !important;
   flex-shrink: 0 !important;
+}
+
+.rtx-history-toolbar__meta > .rtx-history-toolbar__summary {
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+@media (max-width: 1400px) {
+  html:root .rtx-bottom-dock .rtx-history-toolbar .rtx-history-time-btn {
+    padding: 0 6px !important;
+  }
+
+  html:root .rtx-bottom-dock .rtx-history-toolbar .rtx-history-time-btn:first-child,
+  html:root .rtx-bottom-dock .rtx-history-toolbar .rtx-history-time-btn:first-child[aria-selected='true'] {
+    padding-left: 8px !important;
+  }
+
+  html:root .rtx-bottom-dock .rtx-history-toolbar .rtx-history-toolbar__summary {
+    display: none !important;
+  }
 }
 
 /* Professional right-click context menu scrollbar & surface */

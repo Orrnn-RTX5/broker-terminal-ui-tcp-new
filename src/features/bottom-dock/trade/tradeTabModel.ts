@@ -15,6 +15,7 @@ export type TradeColumnKey =
   | 'sl'
   | 'tp'
   | 'priceCurrent'
+  | 'commission'
   | 'swap'
   | 'accountLogin'
   | 'timeUpdate'
@@ -66,6 +67,7 @@ export const TRADE_COLUMN_DEFS: TradeColumnDef[] = [
   { key: 'sl', label: 'S / L', defaultWidth: 92, minWidth: 80, maxWidth: 150 },
   { key: 'tp', label: 'T / P', defaultWidth: 92, minWidth: 80, maxWidth: 150 },
   { key: 'priceCurrent', label: 'Current Price', defaultWidth: 108, minWidth: 90, maxWidth: 160 },
+  { key: 'commission', label: 'Commission', defaultWidth: 84, minWidth: 68, maxWidth: 140 },
   { key: 'swap', label: 'Swap', defaultWidth: 72, minWidth: 62, maxWidth: 120 },
   { key: 'accountLogin', label: 'Account Login', defaultWidth: 108, minWidth: 88, maxWidth: 160 },
   { key: 'timeUpdate', label: 'Time Update', defaultWidth: 150, minWidth: 120, maxWidth: 220 },
@@ -148,6 +150,7 @@ export const TRADE_COLUMN_HOVER_COMMENTS: Record<TradeColumnWidthKey, string> = 
   sl: 'Stop Loss:',
   tp: 'Take Profit:',
   priceCurrent: 'Current market price used for live P/L',
+  commission: 'Position commission',
   swap: 'Accumulated overnight swap',
   accountLogin: 'Trading account login',
   timeUpdate: 'Last position update time',

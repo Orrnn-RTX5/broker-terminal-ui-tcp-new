@@ -748,7 +748,9 @@ describe('TradingChart interaction-priority contract', () => {
     expect(floorEnd).toBeGreaterThan(floorStart);
     expect(floor).toContain('seriesRef.current?.options().priceFormat');
     expect(floor).toContain("chart.priceScale('right').options().scaleMargins");
-    expect(floor).toContain('chart.timeScale().height()');
+    expect(floor).toContain('getMainPaneHeight(surfaceHeight)');
+    expect(source).toContain('chart.paneSize(0)?.height');
+    expect(source).toContain('chart.timeScale().height()');
     expect(floor).toContain('computeMinimumVisiblePriceSpan({');
     expect(source).toContain('minSpan: getMinimumVisiblePriceSpan()');
     expect(axis).toContain('...rightPriceScaleDragGeometry,');
@@ -886,11 +888,11 @@ describe('TradingChart interaction-priority contract', () => {
   });
 
   it('deduplicates an exact raw quote before price compatibility validation', () => {
-    // cfcdfec dedupes ingestLiveChartTick on the raw bid/ask key before price validation.
+    // cfcdfec dedupes ingestLiveChartTick on the raw bid/ask key (including resolved chart price) before price validation.
     const tickLoopStart = liveCandleSource.indexOf('const ingestLiveChartTick =');
     const tickLoopEnd = liveCandleSource.indexOf('// Subscribe directly to raw Binary TCP ticks', tickLoopStart);
     const tickLoop = liveCandleSource.slice(tickLoopStart, tickLoopEnd);
-    const seqKey = tickLoop.indexOf('`seq:${sequence}:${rawBid}:${rawAsk}`');
+    const seqKey = tickLoop.indexOf('`seq:${sequence}:${rawBid}:${rawAsk}:${price}`');
     const timeKey = tickLoop.indexOf('`${rawTimestampMs}:${rawBid}:${rawAsk}:${price}`');
     const duplicateReturnIndex = tickLoop.indexOf('if (tickKey === lastTickKey) return;');
     const reconciliationIndex = tickLoop.indexOf('validateRenderedCandlesAgainstLivePrice(price, activeTf)');

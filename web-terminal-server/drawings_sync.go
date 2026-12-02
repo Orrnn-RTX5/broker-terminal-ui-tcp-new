@@ -151,6 +151,7 @@ func (s *drawingWSSub) enqueueDropOldest(payload []byte) {
 }
 
 type verifiedTokenEntry struct {
+	brokerID  string
 	claims    drawingTokenClaims
 	expiresAt time.Time
 }
@@ -241,7 +242,7 @@ type drawingSyncHub struct {
 	wsWriteWait      time.Duration
 
 	tokenMu        sync.RWMutex
-	verifiedTokens map[[32]byte]verifiedTokenEntry
+	verifiedTokens map[string]verifiedTokenEntry
 
 	verifyTokenFn drawingTokenVerifier
 
@@ -269,7 +270,7 @@ func newDrawingSyncHub(storageDir string) *drawingSyncHub {
 		loading:        make(map[string]*accountLoadCall),
 		subs:           make(map[string][]*drawingWSSub),
 		persistState:   make(map[string]*accountPersistState),
-		verifiedTokens: make(map[[32]byte]verifiedTokenEntry),
+		verifiedTokens: make(map[string]verifiedTokenEntry),
 	}
 }
 
@@ -1694,11 +1695,13 @@ func (c *WebTerminalServer) verifyDrawingTokenUpstream(ctx context.Context, link
 	return fmt.Errorf("token verification failed with status %d", rec.status)
 }
 
-func (h *drawingSyncHub) verifyToken(ctx context.Context, link *brokerLink, token string, claims drawingTokenClaims) error {
+func (h *drawingSyncHub) verifyToken(ctx context.Context, link *brokerLink, linkBrokerID string, token string, claims drawingTokenClaims) error {
+	normalizedBrokerID := strings.ToLower(strings.TrimSpace(linkBrokerID))
 	sum := sha256.Sum256([]byte(token))
+	cacheKey := normalizedBrokerID + "|" + hex.EncodeToString(sum[:])
 	now := time.Now()
 	h.tokenMu.RLock()
-	if entry, ok := h.verifiedTokens[sum]; ok && now.Before(entry.expiresAt) {
+	if entry, ok := h.verifiedTokens[cacheKey]; ok && entry.brokerID == normalizedBrokerID && now.Before(entry.expiresAt) {
 		h.tokenMu.RUnlock()
 		return nil
 	}
@@ -1718,6 +1721,9 @@ func (h *drawingSyncHub) verifyToken(ctx context.Context, link *brokerLink, toke
 		}
 	}
 	h.tokenMu.Lock()
+	if h.verifiedTokens == nil {
+		h.verifiedTokens = make(map[string]verifiedTokenEntry)
+	}
 	if len(h.verifiedTokens) > 4096 {
 		for k, v := range h.verifiedTokens {
 			if now.After(v.expiresAt) {
@@ -1725,7 +1731,7 @@ func (h *drawingSyncHub) verifyToken(ctx context.Context, link *brokerLink, toke
 			}
 		}
 	}
-	h.verifiedTokens[sum] = verifiedTokenEntry{claims: claims, expiresAt: ttl}
+	h.verifiedTokens[cacheKey] = verifiedTokenEntry{brokerID: normalizedBrokerID, claims: claims, expiresAt: ttl}
 	h.tokenMu.Unlock()
 	return nil
 }
@@ -1785,7 +1791,7 @@ func (c *WebTerminalServer) resolveDrawingAuth(r *http.Request, link *brokerLink
 	if r != nil {
 		ctx = r.Context()
 	}
-	if err := hub.verifyToken(ctx, link, token, claims); err != nil {
+	if err := hub.verifyToken(ctx, link, linkBrokerID, token, claims); err != nil {
 		return drawingAuthContext{}, http.StatusUnauthorized, err
 	}
 

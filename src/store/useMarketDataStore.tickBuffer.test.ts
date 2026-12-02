@@ -48,16 +48,20 @@ describe('market tick buffer (in-place append)', () => {
     vi.useRealTimers();
   });
 
+  it('caps MARKET_TICK_BUFFER_LIMIT at 500 ticks', () => {
+    expect(MARKET_TICK_BUFFER_LIMIT).toBe(500);
+  });
+
   it('pushBoundedTickInPlace keeps order, mutates in place and never exceeds the limit', () => {
     const ticks: Tick[] = [];
-    for (let index = 0; index < 25_000; index += 1) {
+    for (let index = 0; index < 1_500; index += 1) {
       const returned = pushBoundedTickInPlace(ticks, tick(index));
       expect(returned).toBe(ticks);
-      expect(ticks.length).toBeLessThanOrEqual(MARKET_TICK_BUFFER_LIMIT);
+      expect(ticks.length).toBeLessThanOrEqual(500);
     }
-    expect(ticks).toHaveLength(MARKET_TICK_BUFFER_LIMIT);
-    expect(ticks[0].timestamp).toBe(BASE + 15_000);
-    expect(ticks.at(-1)?.timestamp).toBe(BASE + 24_999);
+    expect(ticks).toHaveLength(500);
+    expect(ticks[0].timestamp).toBe(BASE + 1_000);
+    expect(ticks.at(-1)?.timestamp).toBe(BASE + 1_499);
     expect(ticks.every((item, index) => index === 0 || item.timestamp > ticks[index - 1].timestamp)).toBe(true);
   });
 
@@ -73,15 +77,15 @@ describe('market tick buffer (in-place append)', () => {
     }
   });
 
-  it('keeps exactly the last 10_000 ticks, oldest to newest, after 25_000 store updates', () => {
-    for (let index = 0; index < 25_000; index += 1) push(index);
+  it('keeps exactly the last 500 ticks, oldest to newest, after 1_500 store updates', () => {
+    for (let index = 0; index < 1_500; index += 1) push(index);
 
     const ticks = buffer();
-    expect(ticks).toHaveLength(MARKET_TICK_BUFFER_LIMIT);
-    expect(ticks[0].timestamp).toBe(BASE + 15_000);
-    expect(ticks.at(-1)?.timestamp).toBe(BASE + 24_999);
-    expect(useMarketDataStore.getState().symbolData.XAUUSD.currentTick?.timestamp).toBe(BASE + 24_999);
-    expect(useMarketDataStore.getState().symbolData.XAUUSD.tickBufferRevision).toBe(25_000);
+    expect(ticks).toHaveLength(500);
+    expect(ticks[0].timestamp).toBe(BASE + 1_000);
+    expect(ticks.at(-1)?.timestamp).toBe(BASE + 1_499);
+    expect(useMarketDataStore.getState().symbolData.XAUUSD.currentTick?.timestamp).toBe(BASE + 1_499);
+    expect(useMarketDataStore.getState().symbolData.XAUUSD.tickBufferRevision).toBe(1_500);
   });
 
   it('appends without copying: the buffer array identity is stable across live ticks', () => {
@@ -133,20 +137,20 @@ describe('market tick buffer (in-place append)', () => {
     expect(data.tickBufferRevision).toBe(revisionBefore + 1);
   });
 
-  it('computes 24h stats over exactly the retained last 10_000 ticks', () => {
+  it('computes 24h stats over exactly the retained last 500 ticks', () => {
     const recent = Date.now() - 60_000;
-    for (let index = 0; index < MARKET_TICK_BUFFER_LIMIT + 2_000; index += 1) {
+    for (let index = 0; index < MARKET_TICK_BUFFER_LIMIT + 200; index += 1) {
       push(0, { timestamp: recent + index, sourceTimestamp: recent + index, volume: 1 });
     }
     // A same-timestamp correction forces a stats recalculation on the live buffer.
-    const lastTimestamp = recent + MARKET_TICK_BUFFER_LIMIT + 1_999;
+    const lastTimestamp = recent + MARKET_TICK_BUFFER_LIMIT + 199;
     push(0, { timestamp: lastTimestamp, sourceTimestamp: lastTimestamp, volume: 1, bid: 2_500.5, ask: 2_500.7 });
 
     const stats = useMarketDataStore.getState().symbolData.XAUUSD.stats;
-    expect(stats?.volume24h).toBe(MARKET_TICK_BUFFER_LIMIT);
+    expect(stats?.volume24h).toBe(500);
   });
 
-  it('posts an immutable snapshot of the last 10_000 ticks to the aggregation worker', () => {
+  it('posts an immutable snapshot of the last 500 ticks to the aggregation worker', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(BASE);
     push(0);
@@ -155,18 +159,18 @@ describe('market tick buffer (in-place append)', () => {
     expect(firstPayload).toHaveLength(1);
     expect(firstPayload).not.toBe(buffer());
 
-    for (let index = 1; index < 12_000; index += 1) push(index);
+    for (let index = 1; index < 700; index += 1) push(index);
     // Later in-place appends never leak into the earlier snapshot.
     expect(firstPayload).toHaveLength(1);
     expect(workerMocks.aggregateSymbols).toHaveBeenCalledTimes(1);
 
     vi.setSystemTime(BASE + 61_000);
-    push(12_000);
+    push(700);
     expect(workerMocks.aggregateSymbols).toHaveBeenCalledTimes(2);
     const payload = workerMocks.aggregateSymbols.mock.calls[1][0][0].tickBuffer as Tick[];
-    expect(payload).toHaveLength(MARKET_TICK_BUFFER_LIMIT);
-    expect(payload[0].timestamp).toBe(BASE + 2_001);
-    expect(payload.at(-1)?.timestamp).toBe(BASE + 12_000);
+    expect(payload).toHaveLength(500);
+    expect(payload[0].timestamp).toBe(BASE + 201);
+    expect(payload.at(-1)?.timestamp).toBe(BASE + 700);
     expect(payload).not.toBe(buffer());
   });
 });

@@ -127,6 +127,7 @@ interface UseTradingChartContextMenuControllerOptions {
   persistCurrentIndicators: () => void;
   prevTimeframeRef: MutableRefObject<Timeframe>;
   refreshCurrentIndicators: () => void;
+  removeLocalIndicator?: (id: string) => boolean;
   resetViewportOnRefresh?: () => void;
   setBackgroundImageDialogOpen?: Dispatch<SetStateAction<boolean>>;
   setCtxAutoScroll: Dispatch<SetStateAction<boolean>>;
@@ -139,6 +140,7 @@ interface UseTradingChartContextMenuControllerOptions {
   setTemplateDialogOpen: Dispatch<SetStateAction<boolean>>;
   symbol: string;
   timeframe: Timeframe;
+  toggleLocalIndicator?: (id: string) => boolean;
 }
 
 export function useTradingChartContextMenuController({
@@ -159,6 +161,7 @@ export function useTradingChartContextMenuController({
   persistCurrentIndicators,
   prevTimeframeRef,
   refreshCurrentIndicators,
+  removeLocalIndicator,
   resetViewportOnRefresh,
   setBackgroundImageDialogOpen,
   setCtxAutoScroll,
@@ -171,6 +174,7 @@ export function useTradingChartContextMenuController({
   setTemplateDialogOpen,
   symbol,
   timeframe,
+  toggleLocalIndicator,
 }: UseTradingChartContextMenuControllerOptions) {
   const handleContextMenu = useCallback((event: ReactMouseEvent) => {
     event.preventDefault();
@@ -376,7 +380,15 @@ export function useTradingChartContextMenuController({
         id: indicator.id,
         name: indicator.name,
         indicatorType: indicator.type,
-        params: indicator.parameters,
+        params: indicator.parameters ?? indicator.params,
+        visible: indicator.visible,
+        color: indicator.color,
+        lineWidth: indicator.lineWidth,
+        lineStyle: indicator.lineStyle,
+        appliedPrice: indicator.appliedPrice,
+        upperColor: indicator.upperColor,
+        lowerColor: indicator.lowerColor,
+        window: indicator.window,
       });
     }
     refreshCurrentIndicators();
@@ -426,6 +438,50 @@ export function useTradingChartContextMenuController({
     }));
   }, [activeChartSourceId, activeTimeframe, symbol]);
 
+  const handleCtxRemoveIndicator = useCallback((id: string) => {
+    if (removeLocalIndicator) {
+      removeLocalIndicator(id);
+      return;
+    }
+    commandBus.dispatch({
+      type: 'REMOVE_INDICATOR',
+      payload: { id, targetContextId: activeChartSourceId },
+    });
+  }, [activeChartSourceId, removeLocalIndicator]);
+
+  const handleCtxToggleIndicator = useCallback((id: string) => {
+    if (toggleLocalIndicator) {
+      toggleLocalIndicator(id);
+      return;
+    }
+    commandBus.dispatch({
+      type: 'TOGGLE_INDICATOR',
+      payload: { id, targetContextId: activeChartSourceId },
+    });
+  }, [activeChartSourceId, toggleLocalIndicator]);
+
+  const handleCtxModifyIndicator = useCallback((indicatorId: string) => {
+    commandBus.dispatch({
+      type: 'OPEN_INDICATOR_PROPERTIES',
+      payload: {
+        indicatorId,
+        targetContextId: activeChartSourceId,
+        symbol,
+      },
+    });
+  }, [activeChartSourceId, symbol]);
+
+  const handleCtxOpenIndicatorList = useCallback((indicatorId?: string) => {
+    commandBus.dispatch({
+      type: 'OPEN_INDICATOR_LIST',
+      payload: {
+        ...(indicatorId ? { indicatorId } : {}),
+        targetContextId: activeChartSourceId,
+        symbol,
+      },
+    });
+  }, [activeChartSourceId, symbol]);
+
   return {
     closeCtxMenu,
     handleContextMenu,
@@ -433,16 +489,20 @@ export function useTradingChartContextMenuController({
     handleCtxGridTypeChange,
     handleCtxGridLineStyleChange,
     handleCtxDeleteIndicators: clearLocalIndicators,
+    handleCtxModifyIndicator,
     handleCtxOpenBackgroundImage,
     handleCtxOpenDOM,
+    handleCtxOpenIndicatorList,
     handleCtxOpenNewOrder,
     handleCtxOpenProperties,
     handleCtxRefresh,
+    handleCtxRemoveIndicator,
     handleCtxSaveAsPicture,
     handleCtxTimeframeChange,
     handleCtxToggleAutoScroll,
     handleCtxToggleBackgroundLogo,
     handleCtxToggleGrid,
+    handleCtxToggleIndicator,
     handleCtxToggleOHLC,
     handleCtxToggleTradeHistory,
     handleCtxToggleTradeHistoryLine,

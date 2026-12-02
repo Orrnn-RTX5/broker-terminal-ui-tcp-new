@@ -381,15 +381,6 @@ export function getTradeEventCoalesceKey(ev: DecodedBinaryTradeEvent): string | 
   return null;
 }
 
-function safeGetLocalStorageItem(key: string): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return window.localStorage?.getItem(key) ?? null;
-  } catch {
-    return null;
-  }
-}
-
 function parsePositiveFiniteInt(value: unknown): number {
   if (typeof value === 'number') {
     return Number.isFinite(value) && Number.isInteger(value) && value > 0
@@ -437,15 +428,6 @@ function resolveActiveAccountLogin(explicitLogin: number | undefined, token: str
   const sessionLogin = parsePositiveFiniteInt(getAccountLogin());
   if (sessionLogin > 0) {
     return sessionLogin;
-  }
-
-  // 4) localStorage fallback ONLY when JWT has no single `account_login` claim and `getAccountLogin()` is unset
-  const storedKeys = ['account_login', 'rtx_last_login', 'rtx_saved_username'] as const;
-  for (const key of storedKeys) {
-    const parsed = parsePositiveFiniteInt(safeGetLocalStorageItem(key));
-    if (parsed > 0) {
-      return parsed;
-    }
   }
 
   return 0;
@@ -538,23 +520,19 @@ class BinaryTcpMarketStream {
 
       onSessionChange((reason) => {
         if (reason === 'broker_url_change') {
-          this.latestTicks.clear();
-          this.dayStats.clear();
-          this.tickTimestampGuard.clear();
-          this.latestTickTimestampMs = 0;
-          this.latestM1Candles.clear();
-          this.latestDepths.clear();
-          this.deferredTicks.clear();
-          this.deferredCandles.clear();
-          this.deferredDepths.clear();
-          this.deferredTradeEvents = [];
-          this.deferredTradeCoalesce.clear();
-          this.deferredTradeScopeEpoch.clear();
-          this.deferredSinceMs = 0;
-          this.boundAccountKey = null;
-          this.inFlightAccountKey = null;
+          this.clearSessionAccountState();
           this.syncAccountSubscription(undefined, true);
           this.forceReconnect();
+          return;
+        }
+        if (reason === 'logout') {
+          this.clearSessionAccountState();
+          this.syncAccountSubscription(0, true);
+          return;
+        }
+        if (reason === 'account_change') {
+          this.clearSessionAccountState();
+          this.syncAccountSubscription(undefined, true);
           return;
         }
         this.syncAccountSubscription();
@@ -654,6 +632,31 @@ class BinaryTcpMarketStream {
       });
   }
 
+  private clearSessionAccountState(): void {
+    this.latestTicks.clear();
+    this.dayStats.clear();
+    this.tickTimestampGuard.clear();
+    this.latestTickTimestampMs = 0;
+    this.latestM1Candles.clear();
+    this.latestDepths.clear();
+    this.deferredTicks.clear();
+    this.deferredCandles.clear();
+    this.deferredDepths.clear();
+    this.deferredTradeEvents = [];
+    this.deferredTradeCoalesce.clear();
+    this.deferredTradeScopeEpoch.clear();
+    this.deferredSinceMs = 0;
+    this.lastTradeEventSig = '';
+    this.lastTradeEventAtMs = 0;
+    if (this.deferredFlushTimer !== null) {
+      clearTimeout(this.deferredFlushTimer);
+      this.deferredFlushTimer = null;
+    }
+    this.boundAccountKey = null;
+    this.inFlightAccountKey = null;
+    this.accountSubSeq++;
+  }
+
   public forceReconnect(): void {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
@@ -668,6 +671,7 @@ class BinaryTcpMarketStream {
     }
     this.running = false;
     this.accumLen = 0;
+    this.setConnected(false);
     if (this.hasConsumers()) {
       this.ensureStarted();
     }
@@ -797,7 +801,7 @@ class BinaryTcpMarketStream {
 
   public onStateChange(listener: StreamStateListener): () => void {
     this.stateListeners.add(listener);
-    listener(this.connected);
+    try { listener(this.connected); } catch { /* ignore */ }
     this.ensureStarted();
     return () => {
       this.stateListeners.delete(listener);
@@ -916,17 +920,19 @@ class BinaryTcpMarketStream {
       // Stream interrupted or aborted — reconnect cleanly below
     } finally {
       clearInterval(silenceWatchdog);
-      // A newer stream already started (forceReconnect): this one must not schedule a second one.
+      // A newer stream already started (forceReconnect): this one must not clobber it or schedule a second one.
       const superseded = this.abortController !== null && this.abortController !== controller;
       if (this.abortController === controller) {
         this.abortController = null;
       }
-      this.boundAccountKey = null;
-      this.inFlightAccountKey = null;
-      this.setConnected(false);
-      // An abort by forceReconnect() starts its own new stream; an abort by the silence watchdog must reconnect here.
-      if ((!controller.signal.aborted || silenced) && !superseded) {
-        this.scheduleReconnect();
+      if (!superseded) {
+        this.boundAccountKey = null;
+        this.inFlightAccountKey = null;
+        this.setConnected(false);
+        // An abort by forceReconnect() starts its own new stream; an abort by the silence watchdog must reconnect here.
+        if (!controller.signal.aborted || silenced) {
+          this.scheduleReconnect();
+        }
       }
     }
   }

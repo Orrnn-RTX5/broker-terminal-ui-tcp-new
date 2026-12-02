@@ -6,12 +6,57 @@
 
 import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
+import { storeDevtoolsOptions } from './storeDevtools';
 import type { ChartType, Timeframe } from '../types/chart';
+import type {
+  AppliedPrice,
+  IndicatorLineStyle,
+  IndicatorLineWidth,
+  IndicatorWindowMode,
+} from '../features/trading-chart/model/indicatorSpecs';
 import {
   defaultChartProperties,
   type ChartGridLineStyle,
   type ChartGridType,
 } from './useChartSettingsStore';
+
+export interface ChartTemplateIndicator {
+  id: string;
+  name: string;
+  type: string;
+  parameters: Record<string, unknown>;
+  params?: Record<string, unknown>;
+  visible: boolean;
+  color?: string;
+  lineWidth?: IndicatorLineWidth;
+  lineStyle?: IndicatorLineStyle;
+  appliedPrice?: AppliedPrice;
+  upperColor?: string;
+  lowerColor?: string;
+  window?: IndicatorWindowMode;
+}
+
+const cloneTemplateIndicators = (
+  indicators: readonly ChartTemplateIndicator[] = [],
+): ChartTemplateIndicator[] => indicators.map((indicator) => {
+  const clonedParams = { ...(indicator.parameters ?? indicator.params ?? {}) };
+  const cloned: ChartTemplateIndicator = {
+    id: indicator.id,
+    name: indicator.name,
+    type: indicator.type,
+    parameters: clonedParams,
+    visible: indicator.visible !== false,
+  };
+  if (indicator.params !== undefined) cloned.params = { ...indicator.params };
+  if (indicator.color !== undefined) cloned.color = indicator.color;
+  if (indicator.lineWidth !== undefined) cloned.lineWidth = indicator.lineWidth;
+  if (indicator.lineStyle !== undefined) cloned.lineStyle = indicator.lineStyle;
+  if (indicator.appliedPrice !== undefined) cloned.appliedPrice = indicator.appliedPrice;
+  if (indicator.upperColor !== undefined) cloned.upperColor = indicator.upperColor;
+  if (indicator.lowerColor !== undefined) cloned.lowerColor = indicator.lowerColor;
+  if (indicator.window !== undefined) cloned.window = indicator.window;
+  return cloned;
+});
 
 // Template interface matching chart configuration
 export interface ChartTemplate {
@@ -23,13 +68,7 @@ export interface ChartTemplate {
   gridType?: ChartGridType;
   gridLineStyle?: ChartGridLineStyle;
   showVolumes: boolean;
-  indicators: Array<{
-    id: string;
-    name: string;
-    type: string;
-    parameters: Record<string, unknown>;
-    visible: boolean;
-  }>;
+  indicators: ChartTemplateIndicator[];
   drawingTools: Array<{
     id: string;
     type: string;
@@ -108,6 +147,7 @@ export const useTemplateStore = create<TemplateState>()(
         saveTemplate: (template) => {
           const newTemplate: ChartTemplate = {
             ...template,
+            indicators: cloneTemplateIndicators(template.indicators),
             id: `template-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
             createdAt: Date.now(),
             isDefault: false,
@@ -151,7 +191,13 @@ export const useTemplateStore = create<TemplateState>()(
 
             return {
               templates: state.templates.map((t) =>
-                t.id === id ? { ...t, ...updates } : t
+                t.id === id
+                  ? {
+                      ...t,
+                      ...updates,
+                      ...(updates.indicators ? { indicators: cloneTemplateIndicators(updates.indicators) } : {}),
+                    }
+                  : t
               ),
             };
           });
@@ -180,11 +226,12 @@ export const useTemplateStore = create<TemplateState>()(
           const templates = Array.isArray(persistedState?.templates)
             ? persistedState.templates
                 .filter((template) => !(template?.isDefault && REMOVED_BUILTIN_TEMPLATE_IDS.has(template.id)))
-                .map((template) => (
-                  template?.isDefault && DEFAULT_TEMPLATE_IDS.has(template.id)
-                    ? { ...template, showVolumes: false, colors: DEFAULT_TEMPLATE_COLORS }
-                    : template
-                ))
+                .map((template) => {
+                  const indicators = cloneTemplateIndicators(template?.indicators);
+                  return template?.isDefault && DEFAULT_TEMPLATE_IDS.has(template.id)
+                    ? { ...template, indicators, showVolumes: false, colors: DEFAULT_TEMPLATE_COLORS }
+                    : { ...template, indicators };
+                })
             : current.templates;
           return {
             ...current,
@@ -193,7 +240,8 @@ export const useTemplateStore = create<TemplateState>()(
           };
         },
       }
-    )
+    ),
+    storeDevtoolsOptions('template-store')
   )
 );
 

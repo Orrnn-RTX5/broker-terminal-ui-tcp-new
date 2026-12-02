@@ -93,8 +93,9 @@ var (
 	// How long a committed tunnel may receive no market frame before an identical 0x3B re-POST is written again
 	// (renews the quote subscription on the access server). The de-dup of identical payloads stays otherwise.
 	accountSubRenewQuiet = 30 * time.Second
-	// The keep-alive ping; a variable so tests can fail it.
-	keepAlivePing = func(s *rtx5tcp.MuxSession, timeout time.Duration) (float64, error) {
+	// The keep-alive ping; guarded by keepAlivePingMu so tests can swap it cleanly under -race.
+	keepAlivePingMu sync.RWMutex
+	keepAlivePing   = func(s *rtx5tcp.MuxSession, timeout time.Duration) (float64, error) {
 		return s.MeasurePingRTT(timeout)
 	}
 	// The barrier ping; a variable so tests can lose a pong.
@@ -103,6 +104,21 @@ var (
 		return err
 	}
 )
+
+func runKeepAlivePing(s *rtx5tcp.MuxSession, timeout time.Duration) (float64, error) {
+	keepAlivePingMu.RLock()
+	fn := keepAlivePing
+	keepAlivePingMu.RUnlock()
+	return fn(s, timeout)
+}
+
+func swapKeepAlivePing(fn func(*rtx5tcp.MuxSession, time.Duration) (float64, error)) func(*rtx5tcp.MuxSession, time.Duration) (float64, error) {
+	keepAlivePingMu.Lock()
+	prev := keepAlivePing
+	keepAlivePing = fn
+	keepAlivePingMu.Unlock()
+	return prev
+}
 
 // parseTrustedProxyCIDRs parses a comma-separated list of CIDRs / single IPs. It returns the networks and the
 // entries that are not valid (skipped).
@@ -392,7 +408,7 @@ func (t *accountTunnel) renewSub() {
 // pingOrClose runs a keep-alive ping on s and closes the session when it fails (write error) or its pong does
 // not arrive within timeout, so the owner's existing redial path runs. Close is idempotent.
 func pingOrClose(s *rtx5tcp.MuxSession, timeout time.Duration) (float64, error) {
-	rtt, err := keepAlivePing(s, timeout)
+	rtt, err := runKeepAlivePing(s, timeout)
 	if err != nil {
 		_ = s.Close()
 	}
@@ -409,7 +425,7 @@ type pingStrikes struct {
 }
 
 func (p *pingStrikes) ping(s *rtx5tcp.MuxSession, timeout time.Duration, limit int) (float64, error) {
-	rtt, err := keepAlivePing(s, timeout)
+	rtt, err := runKeepAlivePing(s, timeout)
 	p.mu.Lock()
 	if p.sess != s {
 		p.sess, p.n = s, 0

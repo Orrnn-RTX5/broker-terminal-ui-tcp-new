@@ -10,6 +10,7 @@ export function ConfirmDialog() {
     const { isOpen, title, message, confirmLabel, danger, onConfirm, onCancel } = useConfirmStore();
     const dialogRef = useRef<HTMLDivElement>(null);
     const cancelRef = useRef<HTMLButtonElement>(null);
+    const backdropMouseDownRef = useRef(false);
     const titleId = useId();
     const messageId = useId();
     useDialogFocusScope({ isOpen, dialogRef, onClose: onCancel, initialFocusRef: cancelRef });
@@ -20,8 +21,13 @@ export function ConfirmDialog() {
     return createPortal(
         <div
             className="rtx-confirm-dialog-backdrop fixed inset-0 bg-transparent flex items-center justify-center p-4 z-[10060]"
+            onMouseDown={(e) => {
+                backdropMouseDownRef.current = e.target === e.currentTarget;
+            }}
             onClick={(e) => {
-                if (e.target === e.currentTarget) {
+                const startedOnBackdrop = backdropMouseDownRef.current;
+                backdropMouseDownRef.current = false;
+                if (startedOnBackdrop && e.target === e.currentTarget) {
                     onCancel();
                 }
             }}
@@ -31,7 +37,7 @@ export function ConfirmDialog() {
             }}
             onContextMenu={(e) => e.stopPropagation()}
         >
-            <div ref={dialogRef} tabIndex={-1} role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={messageId} style={dragStyle} className="rtx-confirm-dialog flex flex-col w-full max-w-[420px] max-h-[calc(100dvh-32px)] bg-[#1e222d] border border-zinc-600 rounded shadow-2xl select-none overflow-hidden animate-in zoom-in-95 duration-200">
+            <div ref={dialogRef} tabIndex={-1} role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={messageId} style={dragStyle} onClick={(e) => e.stopPropagation()} className="rtx-confirm-dialog flex flex-col w-full max-w-[420px] max-h-[calc(100dvh-32px)] bg-[#1e222d] border border-zinc-600 rounded shadow-2xl select-none overflow-hidden animate-in zoom-in-95 duration-200">
 
                 {/* Title Bar */}
                 <div className="rtx-confirm-dialog__header flex shrink-0 items-center justify-between gap-2 px-4 py-2 bg-[#252a37] border-b border-zinc-600" {...dragHandleProps}>

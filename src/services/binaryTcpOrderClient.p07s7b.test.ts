@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 
 /**
- * P07-7b / T50d (tests written FIRST): pending-order expiry-type TLV 0x08 in the terminal order encoder.
+ * P07-7b / T50d (tests written FIRST): pending-order expiry-type TLV 0x19 in the terminal order encoder.
  *
  * Contract pinned by this file (spec: _pending/mt5-sdk-parity/specs/P07.md, D13 and "Step P07-7b"):
- *  - Wire: 3 bytes `08 01 <v>`, v = uint8 0..3 (0 GTC, 1 DAY, 2 SPECIFIED, 3 SPECIFIED_DAY), at most once per frame,
+ *  - Wire: 3 bytes `19 01 <v>`, v = uint8 0..3 (0 GTC, 1 DAY, 2 SPECIFIED, 3 SPECIFIED_DAY), at most once per frame,
  *    extras block <= 512 bytes, `HAS_EXTRAS` (0x0400) set, the u16 extras length is little-endian.
  *  - ONE global flag `VITE_BINARY_ORDER_EXPIRY_TYPE_TLV_ENABLED`, default OFF. Flag OFF = every frame byte-identical to today.
- *  - Flag ON: pending PLACE carries 0x08; pending MODIFY carries 0x08 ONLY when the frame has `HAS_EXPIRATION` (0x0080);
+ *  - Flag ON: pending PLACE carries 0x19; pending MODIFY carries 0x19 ONLY when the frame has `HAS_EXPIRATION` (0x0080);
  *    market, close and every other action never carry it.
  *  - `binaryTcpOrderClient.ts` must NOT import anything from `dealing/binaryDealingCodec` (P07-3 startup bundle rule).
  *
@@ -96,8 +96,8 @@ const TAG_COMMENT = 0x01;
 const TAG_MAGIC = 0x02;
 const TAG_TRAILING_STOP = 0x03;
 const TAG_TRAILING_STEP = 0x04;
-const TAG_FILLING = 0x07;
-const TAG_EXPIRY_TYPE = 0x08;
+const TAG_FILLING = 0x18;
+const TAG_EXPIRY_TYPE = 0x19;
 
 const FLAG_HAS_EXPIRATION = 0x0080;
 const FLAG_HAS_EXTRAS = 0x0400;
@@ -389,7 +389,7 @@ function encodeAll(client: Client, params: Params): Record<Kind, Uint8Array> {
 
 const withExpiry = (base: Params, value: unknown): Params => ({ ...base, [EXPIRY_PARAM]: value });
 
-/** Asserts a frame carries exactly the single extras TLV `08 01 <v>` (and nothing else), little-endian length 3. */
+/** Asserts a frame carries exactly the single extras TLV `19 01 <v>` (and nothing else), little-endian length 3. */
 function expectOnlyExpiryTlv(frames: Record<Kind, Uint8Array>, v: number, label: string): void {
   for (const kind of KINDS) {
     const info = inspect(frames[kind], kind);
@@ -457,6 +457,9 @@ function loadClientWithRawMetaEnv(metaEnv: Record<string, unknown> | undefined):
     }
     if (specifier === './dealing/dealingRuntimeHooks') {
       return dealingHooks;
+    }
+    if (specifier === '../features/bar-replay/liveOrderGuard') {
+      return { assertLiveOrdersAllowed: () => {} };
     }
     throw new Error(`Unexpected require in raw-env test loader: ${specifier}`);
   };
@@ -588,7 +591,7 @@ describe('P07-7b T50d flag OFF (default): every frame is byte-identical to today
     }
   });
 
-  it('with only the P07-3 fill flag ON, 0x07 is emitted exactly as today and expiryType still adds no 0x08', async () => {
+  it('with only the P07-3 fill flag ON, 0x18 is emitted exactly as today and expiryType still adds no 0x19', async () => {
     const client = await loadClient({ fill: 'true' });
     for (const v of [0, 1, 2, 3]) {
       const frames = encodeAll(client, { ...pendingBare(), filling: 1, [EXPIRY_PARAM]: v });
@@ -601,7 +604,7 @@ describe('P07-7b T50d flag OFF (default): every frame is byte-identical to today
     expectFramesEqualGolden(encodeAll(client, withExpiry(pendingBare(), 2)), GOLDEN.pendingBare, 'pending, expiryType only');
   });
 
-  it('the public encodeBinaryOrderExtrasTlv keeps its 7-argument contract and never emits 0x08 (flag OFF and ON)', async () => {
+  it('the public encodeBinaryOrderExtrasTlv keeps its 7-argument contract and never emits 0x19 (flag OFF and ON)', async () => {
     for (const expiry of [undefined, 'true'] as const) {
       const client = await loadClient({ expiry });
       expect(Array.from(client.encodeBinaryOrderExtrasTlv('abc', 5n, FIXED_UUID, ACTION_PLACE_PENDING))).toEqual([
@@ -830,15 +833,18 @@ describe('P07-7b T50d flag ON: pending place carries exactly 08 01 <v> for v = 0
     }
   });
 
-  it('the old dealing decoder skips the unknown tag: decoded comment and magic equal the frame without 0x08 (T50b, terminal side)', async () => {
+  it('the dealing decoder decodes 0x19 alongside comment and magic without altering them', async () => {
     const withTlv = await loadClient({ expiry: 'true' });
     const frames = encodeAll(withTlv, withExpiry({ ...FIXTURES.pendingExtras(), expiration: 1_790_000_000 }, 3));
     const without = decodeReqExtrasBlock(inspect(hexToBytes(GOLDEN.pendingExtras.wsA), 'wsA').extrasBlock!).extras;
     for (const kind of KINDS) {
       const info = inspect(frames[kind], kind);
-      expect(info.tags, `0x08 must really be on the wire [${kind}]`).toContain(TAG_EXPIRY_TYPE);
+      expect(info.tags, `0x19 must really be on the wire [${kind}]`).toContain(TAG_EXPIRY_TYPE);
       const decoded = decodeReqExtrasBlock(info.extrasBlock!).extras;
-      expect(decoded).toEqual(without);
+      expect(decoded.comment).toBe(without.comment);
+      expect(decoded.magic).toBe(without.magic);
+      expect(decoded.hasTimeType).toBe(true);
+      expect(decoded.timeType).toBe(3);
       expect(decoded.comment).toBe('p07-pend');
       expect(decoded.magic).toBe(99);
     }
@@ -1361,15 +1367,15 @@ describe('P07-7b flag ON: cross-field (expiryType, expiration) invariants throw 
   });
 });
 
-// ─── 0x07 and 0x08 together ──────────────────────────────────────────────────
+// ─── 0x18 and 0x19 together ──────────────────────────────────────────────────
 
-describe('P07-7b with the P07-3 fill-type TLV 0x07: both flags ON', () => {
+describe('P07-7b with the P07-3 fill-type TLV 0x18: both flags ON', () => {
   const BOTH = { expiry: 'true', fill: 'true' } as const;
   const byTag = (a: number, b: number): number => a - b;
 
-  it('pending place carries 0x07 and 0x08 once each: HAS_EXTRAS, u16 LE length 6, for every fill x expiry pair', async () => {
+  it('pending place carries 0x18 and 0x19 once each: HAS_EXTRAS, u16 LE length 6, for every fill x expiry pair', async () => {
     const client = await loadClient(BOTH);
-    for (const filling of [0, 1, 2]) {
+    for (const filling of [0, 1, 2, 3, 4]) {
       for (const v of [0, 1, 2, 3]) {
         const base = v >= 2 ? FIXTURES.pendingWithExp() : pendingBare();
         const frames = encodeAll(client, { ...base, filling, [EXPIRY_PARAM]: v });
@@ -1394,7 +1400,7 @@ describe('P07-7b with the P07-3 fill-type TLV 0x07: both flags ON', () => {
       magic: 777n,
       trailingStop: 50,
       trailingStep: 10,
-      filling: 2,
+      filling: 4,
       [EXPIRY_PARAM]: 3,
     });
     for (const kind of KINDS) {
@@ -1405,13 +1411,13 @@ describe('P07-7b with the P07-3 fill-type TLV 0x07: both flags ON', () => {
       expect([...info.tags].sort(byTag)).toEqual([
         TAG_COMMENT, TAG_MAGIC, TAG_TRAILING_STOP, TAG_TRAILING_STEP, TAG_FILLING, TAG_EXPIRY_TYPE,
       ]);
-      expect(rawOf(info.entries, TAG_FILLING)).toEqual([TAG_FILLING, 1, 2]);
+      expect(rawOf(info.entries, TAG_FILLING)).toEqual([TAG_FILLING, 1, 4]);
       expect(rawOf(info.entries, TAG_EXPIRY_TYPE)).toEqual([TAG_EXPIRY_TYPE, 1, 3]);
       expect(decodeReqExtrasBlock(info.extrasBlock!).extras.comment).toBe('c'.repeat(64));
     }
   });
 
-  it('market carries only 0x07 (never 0x08); modify with expiration carries only 0x08 (0x07 is place-only); modify without expiration carries neither', async () => {
+  it('market carries only 0x18 (never 0x19); modify with expiration carries only 0x19 (0x18 is place-only); modify without expiration carries neither', async () => {
     const client = await loadClient(BOTH);
 
     const market = encodeAll(client, { ...marketBare(), filling: 2, [EXPIRY_PARAM]: 1 });
@@ -1426,7 +1432,7 @@ describe('P07-7b with the P07-3 fill-type TLV 0x07: both flags ON', () => {
     expectFramesEqualGolden(modifyWithout, GOLDEN.modifyPendingNoExp, 'modify without expiration + filling');
   });
 
-  it('the two flags are independent: expiry flag alone never adds 0x07, fill flag alone never adds 0x08', async () => {
+  it('the two flags are independent: expiry flag alone never adds 0x18, fill flag alone never adds 0x19', async () => {
     const expiryOnly = await loadClient({ expiry: 'true' });
     const a = encodeAll(expiryOnly, { ...FIXTURES.pendingWithExp(), filling: 1, [EXPIRY_PARAM]: 2 });
     expectOnlyExpiryTlv(a, 2, 'expiry flag only');
@@ -1438,7 +1444,7 @@ describe('P07-7b with the P07-3 fill-type TLV 0x07: both flags ON', () => {
     }
   });
 
-  it('the dealing decoder skips the unknown 0x08 and still decodes 0x07, comment and magic (T50b, terminal side)', async () => {
+  it('the dealing decoder decodes both 0x18 and 0x19 alongside comment and magic', async () => {
     const both = await loadClient(BOTH);
     const fillOnly = await loadClient({ fill: 'true' });
     const params = { ...FIXTURES.pendingExtras(), filling: 1 };
@@ -1446,10 +1452,13 @@ describe('P07-7b with the P07-3 fill-type TLV 0x07: both flags ON', () => {
     const without = encodeAll(fillOnly, params);
     for (const kind of KINDS) {
       const infoWith = inspect(withTlv[kind], kind);
-      expect(infoWith.tags, `0x08 must really be on the wire [${kind}]`).toContain(TAG_EXPIRY_TYPE);
+      expect(infoWith.tags, `0x19 must really be on the wire [${kind}]`).toContain(TAG_EXPIRY_TYPE);
       const a = decodeReqExtrasBlock(infoWith.extrasBlock!).extras;
       const b = decodeReqExtrasBlock(inspect(without[kind], kind).extrasBlock!).extras;
-      expect(a).toEqual(b);
+      expect(a.hasTimeType).toBe(true);
+      expect(a.timeType).toBe(1);
+      expect(a.hasFilling).toBe(b.hasFilling);
+      expect(a.filling).toBe(b.filling);
       expect(a.hasFilling).toBe(true);
       expect(a.filling).toBe(1);
       expect(a.comment).toBe('p07-pend');
@@ -1762,7 +1771,9 @@ describe('P07-7b T50d OrderPanelDialog with the flag OFF (default): the submit p
       expect(payload.orderType).toBe('Buy Limit');
       expect(payload.price).toBe(4170);
       if (choice === 'Today') {
-        expect(payload.expirationTimestamp).toBe(Math.floor(new Date(2026, 5, 10, 23, 59, 59, 0).getTime() / 1000));
+        const utcEnd = new Date(Date.now());
+        utcEnd.setUTCHours(23, 59, 59, 0);
+        expect(payload.expirationTimestamp).toBe(Math.floor(utcEnd.getTime() / 1000));
       } else if (choice === 'Specified') {
         expect(payload.expirationTimestamp).toBe(Math.floor(new Date(2026, 5, 15, 14, 30, 0, 0).getTime() / 1000));
       } else if (choice === 'Specified day') {

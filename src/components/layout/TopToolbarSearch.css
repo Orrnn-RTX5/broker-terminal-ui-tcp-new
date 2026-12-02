@@ -256,7 +256,7 @@ html:root .rtx-toolbar-search .rtx-toolbar-search__input::placeholder {
   }
 
   .rtx-toolbar-search__field {
-    width: clamp(104px, 10vw, 144px);
+    width: clamp(104px, 9.5vw, 136px);
     height: 22px;
     padding: 0 4px 0 5px;
     gap: 3px;

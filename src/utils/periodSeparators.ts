@@ -31,12 +31,27 @@ export interface PeriodSeparator {
   type: PeriodSeparatorType;
 }
 
-const DAY_SEPARATOR_TIMEFRAMES = new Set(['M1', 'M5', 'M15', 'M30', 'H1']);
+const DAY_SEPARATOR_TIMEFRAMES = new Set([
+  'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M10', 'M12', 'M15', 'M20', 'M30', 'H1',
+]);
+const WEEK_SEPARATOR_TIMEFRAMES = new Set(['H2', 'H3', 'H4', 'H6', 'H8', 'H12']);
 const YEAR_SEPARATOR_TIMEFRAMES = new Set(['W1', 'MN']);
-const SESSION_GAP_TIMEFRAMES = new Set(['M1', 'M5', 'M15', 'M30', 'H1']);
-const HOUR_VALID_TIMEFRAMES = new Set(['M1', 'M5', 'M15', 'M30']);
-const DAY_VALID_TIMEFRAMES = new Set(['M1', 'M5', 'M15', 'M30', 'H1', 'H4']);
+const SESSION_GAP_TIMEFRAMES = new Set([
+  'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M10', 'M12', 'M15', 'M20', 'M30', 'H1',
+]);
+const HOUR_VALID_TIMEFRAMES = new Set([
+  'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M10', 'M12', 'M15', 'M20', 'M30',
+]);
+const DAY_VALID_TIMEFRAMES = new Set([
+  'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M10', 'M12', 'M15', 'M20', 'M30',
+  'H1', 'H2', 'H3', 'H4', 'H6', 'H8', 'H12',
+]);
 const MIN_SESSION_GAP_SECONDS = 12 * 60 * 60;
+
+const normalizeSeparatorTimeframe = (timeframe: string): string => {
+  const upper = timeframe.trim().toUpperCase();
+  return upper === 'MN1' ? 'MN' : upper;
+};
 
 interface BrokerDateParts {
   year: number;
@@ -56,7 +71,7 @@ export const isValidPeriodSeparatorInterval = (value: unknown): value is PeriodS
 );
 
 export const getPeriodSeparatorTimeframeSeconds = (timeframe: string): number | null => {
-  const seconds = TIMEFRAME_SECONDS[timeframe.toUpperCase() as BoundaryTimeframe];
+  const seconds = TIMEFRAME_SECONDS[normalizeSeparatorTimeframe(timeframe) as BoundaryTimeframe];
   return Number.isFinite(seconds) ? seconds : null;
 };
 
@@ -65,7 +80,7 @@ export const isPeriodSeparatorIntervalValidForTimeframe = (
   timeframe: string,
 ): boolean => {
   if (interval === 'auto') return true;
-  const tf = timeframe.toUpperCase();
+  const tf = normalizeSeparatorTimeframe(timeframe);
   if (getPeriodSeparatorTimeframeSeconds(tf) === null) return false;
   switch (interval) {
     case 'hour':
@@ -86,9 +101,9 @@ export const isPeriodSeparatorIntervalValidForTimeframe = (
 export const getDefaultPeriodSeparatorInterval = (
   timeframe: string,
 ): ResolvedPeriodSeparatorInterval | null => {
-  const tf = timeframe.toUpperCase();
+  const tf = normalizeSeparatorTimeframe(timeframe);
   if (DAY_SEPARATOR_TIMEFRAMES.has(tf)) return 'day';
-  if (tf === 'H4') return 'week';
+  if (WEEK_SEPARATOR_TIMEFRAMES.has(tf)) return 'week';
   if (tf === 'D1') return 'month';
   if (YEAR_SEPARATOR_TIMEFRAMES.has(tf)) return 'year';
   return null;
@@ -165,7 +180,7 @@ export const getPeriodSeparators = (
   brokerOffsetSeconds: PeriodSeparatorOffset = 0,
   interval: PeriodSeparatorInterval = 'auto',
 ): PeriodSeparator[] => {
-  const normalizedTimeframe = timeframe.toUpperCase();
+  const normalizedTimeframe = normalizeSeparatorTimeframe(timeframe);
   const expectedGapSeconds = getPeriodSeparatorTimeframeSeconds(normalizedTimeframe);
   const effectiveInterval = resolveEffectivePeriodSeparatorInterval(interval, normalizedTimeframe);
   const allowSessionGaps = shouldEmitSessionGapSeparatorsForInterval(interval, normalizedTimeframe);

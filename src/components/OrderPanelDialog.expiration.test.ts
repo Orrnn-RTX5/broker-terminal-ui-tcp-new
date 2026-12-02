@@ -11,8 +11,10 @@ describe('resolveDialogExpirationTimestamp (SUI-T2)', () => {
     expect(resolveDialogExpirationTimestamp('GTC', '15.06.26 12:00', NOW)).toBeUndefined();
   });
 
-  it('resolves Today to end of the current local day', () => {
-    const expected = new Date(2026, 5, 15, 23, 59, 59, 0).getTime() / 1000;
+  it('resolves Today to end of the current UTC day', () => {
+    const end = new Date(NOW);
+    end.setUTCHours(23, 59, 59, 0);
+    const expected = Math.floor(end.getTime() / 1000);
     expect(resolveDialogExpirationTimestamp('Today', 'does not matter', NOW)).toBe(expected);
   });
 

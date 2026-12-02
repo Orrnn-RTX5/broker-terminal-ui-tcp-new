@@ -4,10 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   enqueueLiveTick: vi.fn(),
+  refreshTokenAhead: vi.fn(async () => null as string | null),
 }));
 
 vi.mock('./liveTickDispatcher', () => ({
   enqueueLiveTick: mocks.enqueueLiveTick,
+}));
+
+vi.mock('../api/brokerApi', () => ({
+  brokerApi: {
+    refreshTokenAhead: mocks.refreshTokenAhead,
+  },
 }));
 
 import {
@@ -22,6 +29,8 @@ import {
   type WebSocketMessage,
 } from './websocket-enhanced';
 import { commitBrokerAccountSessionScope, emitSessionChange } from './brokerSession';
+import { ApiError } from '../api/client';
+import { WEB_TERMINAL_SSO_SESSION_KEY } from '../app/session/sessionIdentity';
 import { useAppStore } from '../store/useAppStore';
 import {
   registerDailyChangePriceModes,
@@ -843,6 +852,322 @@ describe('EnhancedWebSocketService connection startup', () => {
     vi.advanceTimersByTime(1);
     expect(ConnectingWebSocket.instances).toHaveLength(2);
 
+    service.destroy();
+  });
+});
+
+describe('EnhancedWebSocketService desktop session isolation & binary stream recovery', () => {
+  beforeEach(() => {
+    (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__ = {
+      BACKEND_TARGET: 'desktop',
+      API_HOST: 'http://127.0.0.1:8080',
+      WS_HOST: 'ws://127.0.0.1:8080',
+      BROKER_ID: 'desktop-test',
+    };
+    localStorage.clear();
+    sessionStorage.clear();
+    localStorage.setItem('broker_id', 'desktop-test');
+    localStorage.setItem('server_url', 'http://127.0.0.1:8080');
+    localStorage.setItem('auth_token', 'desktop-token-a');
+  });
+
+  afterEach(() => {
+    destroyWebSocketService();
+    delete (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__;
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('prunes private account subscriptions and clears queued messages on logout and account_change', async () => {
+    const { binaryTcpMarketStream } = await import('./binaryTcpMarketStream');
+    const syncSpy = vi.spyOn(binaryTcpMarketStream, 'syncAccountSubscription').mockImplementation(() => {});
+    vi.spyOn(binaryTcpMarketStream, 'start').mockImplementation(() => {});
+    vi.spyOn(binaryTcpMarketStream, 'forceReconnect').mockImplementation(() => {});
+    vi.spyOn(binaryTcpMarketStream, 'isConnected').mockReturnValue(true);
+
+    const service = new EnhancedWebSocketService('ws://127.0.0.1:8080/ws/v2');
+    const oldPosCb = vi.fn();
+    const tickCb = vi.fn();
+    service.subscribe('positions.200001', oldPosCb);
+    service.subscribe('ticks.EURUSD', tickCb);
+    service.connect();
+
+    const priv = service as unknown as {
+      subscribers: Map<string, Set<unknown>>;
+      messageQueue: unknown[];
+      handleBinaryTradeEvent: (ev: {
+        eventKind: number;
+        accountLogin: number;
+        timestampMs: number;
+        channel: string;
+        payload: unknown;
+        rawText: string;
+      }) => void;
+    };
+    priv.messageQueue.push({ message: { action: 'subscribe', channel: 'positions.200001' }, timestamp: Date.now(), retries: 0 });
+
+    // account_change clears stale private channels & messageQueue before syncing new account
+    localStorage.setItem('auth_token', 'desktop-token-b');
+    emitSessionChange('account_change');
+
+    expect(priv.messageQueue).toHaveLength(0);
+    expect(priv.subscribers.has('positions.200001')).toBe(false);
+    expect(priv.subscribers.has('ticks.EURUSD')).toBe(true);
+
+    // logout clears token/private channels and forces account_login=0 unbind
+    localStorage.removeItem('auth_token');
+    service.subscribe('account.200002', oldPosCb);
+    emitSessionChange('logout');
+
+    expect(priv.subscribers.has('account.200002')).toBe(false);
+    expect(syncSpy).toHaveBeenCalledWith(0, true);
+
+    // Stray 0x3A event while logged out must be dropped
+    priv.handleBinaryTradeEvent({
+      eventKind: 1,
+      accountLogin: 200002,
+      timestampMs: Date.now(),
+      channel: 'positions.200002',
+      payload: { type: 'position_update', data: [] },
+      rawText: '{}',
+    });
+    expect(oldPosCb).not.toHaveBeenCalled();
+
+    service.destroy();
+  });
+
+  it('transitions CONNECTED -> RECONNECTING -> CONNECTED and re-syncs account sub when binaryTcpMarketStream drops and reconnects', async () => {
+    const { binaryTcpMarketStream } = await import('./binaryTcpMarketStream');
+    const syncSpy = vi.spyOn(binaryTcpMarketStream, 'syncAccountSubscription').mockImplementation(() => {});
+    vi.spyOn(binaryTcpMarketStream, 'start').mockImplementation(() => {});
+    let stateCb: ((connected: boolean) => void) | null = null;
+    vi.spyOn(binaryTcpMarketStream, 'onStateChange').mockImplementation((cb) => {
+      stateCb = cb;
+      cb(true);
+      return () => { stateCb = null; };
+    });
+
+    const service = new EnhancedWebSocketService('ws://127.0.0.1:8080/ws/v2');
+    const states: string[] = [];
+    service.onStateChange((state) => states.push(state));
+
+    service.connect();
+    expect(states.at(-1)).toBe('connected');
+    syncSpy.mockClear();
+
+    // Stream drops: true -> false
+    stateCb?.(false);
+    expect(states.at(-1)).toBe('reconnecting');
+
+    // Stream recovers: false -> true
+    stateCb?.(true);
+    expect(states.at(-1)).toBe('connected');
+    expect(syncSpy).toHaveBeenCalledWith(undefined, true);
+
+    service.destroy();
+  });
+});
+
+describe('EnhancedWebSocketService web auth close refreshTokenAhead recovery', () => {
+  beforeEach(() => {
+    mocks.refreshTokenAhead.mockReset();
+    mocks.refreshTokenAhead.mockResolvedValue(null);
+    (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__ = {
+      BACKEND_TARGET: 'web',
+      API_HOST: 'https://example.test',
+      WS_HOST: 'wss://example.test',
+      BROKER_ID: 'enhanced-ws-test',
+      DEFAULT_MT5_SERVER: 'broker-server-3',
+    };
+    ConnectingWebSocket.instances = [];
+    localStorage.clear();
+    sessionStorage.clear();
+    localStorage.setItem('broker_id', 'enhanced-ws-test');
+    localStorage.setItem('server_url', 'https://example.test');
+    localStorage.setItem('auth_token', 'old-token');
+    localStorage.setItem('refresh_token', 'refresh-1');
+    commitBrokerAccountSessionScope({
+      authenticated: true,
+      accountId: '200001',
+      brokerId: 'enhanced-ws-test',
+      serverUrl: 'https://example.test',
+    });
+    setVisibilityState('visible');
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    vi.stubGlobal('WebSocket', ConnectingWebSocket);
+  });
+
+  afterEach(() => {
+    destroyWebSocketService();
+    delete (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__;
+    commitBrokerAccountSessionScope({ authenticated: false, brokerId: '', serverUrl: '' });
+    vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('calls brokerApi.refreshTokenAhead() before clearing tokens and reconnects when refresh succeeds', async () => {
+    vi.useFakeTimers();
+    const unauthorizedListener = vi.fn();
+    window.addEventListener('auth:unauthorized', unauthorizedListener);
+    mocks.refreshTokenAhead.mockImplementation(async () => {
+      localStorage.setItem('auth_token', 'refreshed-token');
+      return 'refreshed-token';
+    });
+
+    const service = new EnhancedWebSocketService('wss://example.test/ws/v2');
+    service.connect();
+    const firstSocket = ConnectingWebSocket.instances[0];
+    firstSocket.emitClose(4001, 'token expired');
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.refreshTokenAhead).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('auth_token')).toBe('refreshed-token');
+    expect(unauthorizedListener).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(ConnectingWebSocket.instances).toHaveLength(2);
+    expect(new URL(ConnectingWebSocket.instances[1].url).searchParams.get('token')).toBe('refreshed-token');
+
+    window.removeEventListener('auth:unauthorized', unauthorizedListener);
+    service.destroy();
+  });
+
+  it('clears tokens and emits auth:unauthorized when refreshTokenAhead fails in the same session', async () => {
+    const unauthorizedListener = vi.fn();
+    const wsAuthFailedListener = vi.fn();
+    window.addEventListener('auth:unauthorized', unauthorizedListener);
+    window.addEventListener('ws-auth-failed', wsAuthFailedListener);
+    mocks.refreshTokenAhead.mockRejectedValue(
+      new ApiError(401, 'refresh rejected', { terminalAuthError: true }),
+    );
+
+    const service = new EnhancedWebSocketService('wss://example.test/ws/v2');
+    service.connect();
+    ConnectingWebSocket.instances[0].emitClose(4401, 'unauthorized');
+
+    await vi.waitFor(() => {
+      expect(unauthorizedListener).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.refreshTokenAhead).toHaveBeenCalledTimes(1);
+    expect(wsAuthFailedListener).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('auth_token')).toBeNull();
+    expect(localStorage.getItem('refresh_token')).toBeNull();
+
+    window.removeEventListener('auth:unauthorized', unauthorizedListener);
+    window.removeEventListener('ws-auth-failed', wsAuthFailedListener);
+    service.destroy();
+  });
+
+  it('preserves tokens and schedules reconnect on transient refreshTokenAhead failure', async () => {
+    vi.useFakeTimers();
+    const unauthorizedListener = vi.fn();
+    const wsAuthFailedListener = vi.fn();
+    window.addEventListener('auth:unauthorized', unauthorizedListener);
+    window.addEventListener('ws-auth-failed', wsAuthFailedListener);
+    mocks.refreshTokenAhead.mockRejectedValue(
+      new ApiError(503, 'Service unavailable', { transient: true }),
+    );
+
+    const service = new EnhancedWebSocketService('wss://example.test/ws/v2');
+    service.connect();
+    ConnectingWebSocket.instances[0].emitClose(4001, 'token check transient');
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.refreshTokenAhead).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('auth_token')).toBe('old-token');
+    expect(localStorage.getItem('refresh_token')).toBe('refresh-1');
+    expect(unauthorizedListener).not.toHaveBeenCalled();
+    expect(wsAuthFailedListener).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(ConnectingWebSocket.instances).toHaveLength(2);
+    expect(new URL(ConnectingWebSocket.instances[1].url).searchParams.get('token')).toBe('old-token');
+
+    window.removeEventListener('auth:unauthorized', unauthorizedListener);
+    window.removeEventListener('ws-auth-failed', wsAuthFailedListener);
+    service.destroy();
+  });
+
+  it('aborts adopting or wiping tokens when another tab switches account_login while refreshTokenAhead is in flight', async () => {
+    vi.useFakeTimers();
+    localStorage.setItem('account_login', '200001');
+    localStorage.setItem(WEB_TERMINAL_SSO_SESSION_KEY, JSON.stringify(['enhanced-ws-test', '200001']));
+    useAppStore.setState({ accountId: '200001' });
+
+    let rejectRefresh!: (error: unknown) => void;
+    mocks.refreshTokenAhead.mockImplementation(() => new Promise<string | null>((_resolve, reject) => {
+      rejectRefresh = reject;
+    }));
+    const unauthorizedListener = vi.fn();
+    const wsAuthFailedListener = vi.fn();
+    window.addEventListener('auth:unauthorized', unauthorizedListener);
+    window.addEventListener('ws-auth-failed', wsAuthFailedListener);
+
+    const service = new EnhancedWebSocketService('wss://example.test/ws/v2');
+    service.connect();
+    ConnectingWebSocket.instances[0].emitClose(4001, 'token expired');
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.refreshTokenAhead).toHaveBeenCalledTimes(1);
+
+    // Tab 2 switches account_login in localStorage without mutating Tab 1's sessionGeneration.
+    localStorage.setItem('account_login', '200002');
+    localStorage.setItem(WEB_TERMINAL_SSO_SESSION_KEY, JSON.stringify(['enhanced-ws-test', '200002']));
+    localStorage.setItem('auth_token', 'account-2-token');
+    localStorage.setItem('refresh_token', 'account-2-refresh');
+
+    rejectRefresh(new ApiError(401, 'refresh rejected', { terminalAuthError: true }));
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(localStorage.getItem('auth_token')).toBe('account-2-token');
+    expect(localStorage.getItem('refresh_token')).toBe('account-2-refresh');
+    expect(unauthorizedListener).not.toHaveBeenCalled();
+    expect(wsAuthFailedListener).not.toHaveBeenCalled();
+    expect(ConnectingWebSocket.instances).toHaveLength(1);
+
+    useAppStore.setState({ accountId: null });
+    window.removeEventListener('auth:unauthorized', unauthorizedListener);
+    window.removeEventListener('ws-auth-failed', wsAuthFailedListener);
+    service.destroy();
+  });
+
+  it('does not clear a newer session tokens when session generation changes while refreshTokenAhead is in flight', async () => {
+    let resolveRefresh!: (token: string | null) => void;
+    mocks.refreshTokenAhead.mockImplementation(() => new Promise<string | null>((resolve) => {
+      resolveRefresh = resolve;
+    }));
+    const unauthorizedListener = vi.fn();
+    window.addEventListener('auth:unauthorized', unauthorizedListener);
+
+    const service = new EnhancedWebSocketService('wss://example.test/ws/v2');
+    service.connect();
+    ConnectingWebSocket.instances[0].emitClose(1008, 'policy violation');
+    await vi.waitFor(() => {
+      expect(mocks.refreshTokenAhead).toHaveBeenCalledTimes(1);
+    });
+
+    // Account switches while refresh is still in flight
+    commitBrokerAccountSessionScope({
+      authenticated: true,
+      accountId: '200002',
+      brokerId: 'enhanced-ws-test',
+      serverUrl: 'https://example.test',
+    });
+    localStorage.setItem('auth_token', 'account-2-token');
+    emitSessionChange('account_change');
+
+    resolveRefresh(null);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(localStorage.getItem('auth_token')).toBe('account-2-token');
+    expect(unauthorizedListener).not.toHaveBeenCalled();
+
+    window.removeEventListener('auth:unauthorized', unauthorizedListener);
     service.destroy();
   });
 });

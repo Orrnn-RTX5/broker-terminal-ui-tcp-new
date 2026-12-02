@@ -5,6 +5,10 @@ export const HISTORY_PERIOD_PRESETS = [
   ['today', 'Today'],
   ['last-hour', 'Last Hour'],
   ['last-24-hours', 'Last 24 Hours'],
+  ['last-three-days', 'Last 3 Days'],
+  ['last-seven-days', 'Last Week'],
+  ['last-month', 'Last Month'],
+  ['last-three-months', 'Last 3 Months'],
   ['last-fourteen-days', '14 Days'],
   ['last-six-months', '6 Months'],
 ] as const;

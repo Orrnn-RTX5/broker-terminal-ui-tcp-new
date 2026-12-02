@@ -6,13 +6,13 @@
  * Contract tested:
  * - `placePendingOrder` accepts `expiryType` (`0 | 1 | 2 | 3`) alongside pending order fields.
  * - `modifyPendingOrder` accepts `time_in_force: 'DAY' | 'GTD' | 'GTC'` alongside `expiry` / `price` / `price_sl` / `price_tp`.
- * - Switch OFF: every call produces exact pre-P07-7b baseline `tui-127base` frames (no 0x08, no HAS_EXTRAS).
+ * - Switch OFF: every call produces exact pre-P07-7b baseline `tui-127base` frames (no 0x19, no HAS_EXTRAS).
  * - Switch ON:
- *   - `placePendingOrder` emits `08 01 00` .. `08 01 03` for expiryType 0..3 and rejects inconsistent `(expiryType, expiration)`
+ *   - `placePendingOrder` emits `19 01 00` .. `19 01 03` for expiryType 0..3 and rejects inconsistent `(expiryType, expiration)`
  *     pairs (`0` with `expiration > 0`, `2|3` with `expiration <= 0`) with `TradeSocketOrderRejectedError` (`INVALID_EXPIRY_TYPE`)
  *     without sending any binary frame.
- *   - `modifyPendingOrder` emits `08 01 01` (`DAY`) / `08 01 02` (`GTD`) ONLY when an expiration is set (`HAS_EXPIRATION`),
- *     and omits `0x08` on price/SL/TP-only or clear-to-GTC modifies.
+ *   - `modifyPendingOrder` emits `19 01 01` (`DAY`) / `19 01 02` (`GTD`) ONLY when an expiration is set (`HAS_EXPIRATION`),
+ *     and omits `0x19` on price/SL/TP-only or clear-to-GTC modifies.
  *
  * Switch-ON wiring tests here are expected RED until tradeSocket.ts forwards `expiryType` (on place) and mapped
  * `time_in_force` (`DAY` -> 1, `GTD` -> 2 when `expirationParam > 0`) on modify.
@@ -34,7 +34,7 @@ const FLAG_HAS_TP = 0x0002;
 const FLAG_HAS_PRICE = 0x0020;
 const FLAG_HAS_EXPIRATION = 0x0080;
 const FLAG_HAS_EXTRAS = 0x0400;
-const TAG_EXPIRY_TYPE = 0x08;
+const TAG_EXPIRY_TYPE = 0x19;
 
 function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -206,7 +206,7 @@ describe('P07-7b T50d E2E: TradeWebSocketClient -> binaryTcpOrderClient', () => 
   ];
 
   it.each(PLACE_CASES)(
-    'placePendingOrder switch OFF ($label): frame is byte-identical to tui-127base (no 0x08)',
+    'placePendingOrder switch OFF ($label): frame is byte-identical to tui-127base (no 0x19)',
     async (c) => {
       const { client, sentFrames } = await loadConnectedSocket(false);
       await client.placePendingOrder({
@@ -242,7 +242,7 @@ describe('P07-7b T50d E2E: TradeWebSocketClient -> binaryTcpOrderClient', () => 
   );
 
   it.each(PLACE_CASES)(
-    'placePendingOrder switch ON ($label): frame carries exact TLV 08 01 0$expiryType',
+    'placePendingOrder switch ON ($label): frame carries exact TLV 19 01 0$expiryType',
     async (c) => {
       const { client, sentFrames } = await loadConnectedSocket(true);
       await client.placePendingOrder({
@@ -378,7 +378,7 @@ describe('P07-7b T50d E2E: TradeWebSocketClient -> binaryTcpOrderClient', () => 
   ];
 
   it.each(MODIFY_CASES)(
-    'modifyPendingOrder switch OFF ($label): byte-identical to tui-127base (no 0x08)',
+    'modifyPendingOrder switch OFF ($label): byte-identical to tui-127base (no 0x19)',
     async (c) => {
       const { client, sentFrames } = await loadConnectedSocket(false);
       await client.modifyPendingOrder(PENDING_TICKET, c.data);
@@ -405,7 +405,7 @@ describe('P07-7b T50d E2E: TradeWebSocketClient -> binaryTcpOrderClient', () => 
   );
 
   it.each(MODIFY_CASES)(
-    'modifyPendingOrder switch ON ($label): 0x08 emitted ONLY when HAS_EXPIRATION is set',
+    'modifyPendingOrder switch ON ($label): 0x19 emitted ONLY when HAS_EXPIRATION is set',
     async (c) => {
       const { client, sentFrames } = await loadConnectedSocket(true);
       await client.modifyPendingOrder(PENDING_TICKET, c.data);

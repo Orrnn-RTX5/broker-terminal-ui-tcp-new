@@ -6,12 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   placeMarketOrder: vi.fn(),
   closePosition: vi.fn(),
+  closeBulk: vi.fn(),
 }));
 
 vi.mock('../services/api', () => ({
   api: {
     orders: { placeMarketOrder: mocks.placeMarketOrder },
-    positions: { closePosition: mocks.closePosition },
+    positions: { closePosition: mocks.closePosition, closeBulk: mocks.closeBulk },
   },
 }));
 
@@ -25,9 +26,11 @@ vi.mock('../hooks/useSymbolMarketStatus', () => ({
   }),
 }));
 
+import * as binaryTcpOrderClient from '../services/binaryTcpOrderClient';
 import { useAppStore } from '../store/useAppStore';
 import { useLastSymbolStore } from '../store/useLastSymbolStore';
 import { useSettingsStore } from '../store/useSettingsStore';
+import { useOneClickDisclaimerStore } from '../store/useOneClickDisclaimerStore';
 import { LastSymbolPanel } from './LastSymbolPanel';
 
 describe('LastSymbolPanel market-order transport', () => {
@@ -55,16 +58,19 @@ describe('LastSymbolPanel market-order transport', () => {
     // SUI-T9 OFF→dialog gate (covered by dedicated one-click tests).
     act(() => {
       useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: true } }));
+      useOneClickDisclaimerStore.getState().setAcceptedInSession(true);
     });
     mocks.placeMarketOrder.mockReset();
     mocks.placeMarketOrder.mockResolvedValue({ ticket: 990001 });
     mocks.closePosition.mockReset();
+    mocks.closeBulk.mockReset();
   });
 
   afterEach(() => {
     cleanup();
     document.body.replaceChildren();
     vi.restoreAllMocks();
+    useOneClickDisclaimerStore.getState().resetSessionAcceptance();
     useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: false } }));
   });
 
@@ -276,6 +282,7 @@ describe('LastSymbolPanel one-click gate (SUI-T9)', () => {
     cleanup();
     document.body.replaceChildren();
     vi.restoreAllMocks();
+    useOneClickDisclaimerStore.getState().resetSessionAcceptance();
     useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: false } }));
   });
 
@@ -292,6 +299,93 @@ describe('LastSymbolPanel one-click gate (SUI-T9)', () => {
       expect(mocks.placeMarketOrder).not.toHaveBeenCalled();
     } finally {
       window.removeEventListener('openNewOrder', onDialog);
+    }
+  });
+});
+
+describe('LastSymbolPanel partial bulk close (BUG-0076)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useAppStore.getState().reset();
+    useAppStore.setState({
+      accountId: '200002',
+      isAuthenticated: true,
+      authToken: 'partial-close-token',
+      positions: [
+        {
+          id: 1572863,
+          symbol: 'EURUSD',
+          side: 'BUY',
+          volume: 0.1,
+          openPrice: 1.084,
+          currentPrice: 1.085,
+          openTime: '2026-12-01T10:00:00Z',
+          sl: 0,
+          tp: 0,
+          swap: 0,
+          commission: 0,
+          unrealizedPnL: 10,
+        },
+        {
+          id: 1572865,
+          symbol: 'EURUSD',
+          side: 'BUY',
+          volume: 0.1,
+          openPrice: 1.084,
+          currentPrice: 1.085,
+          openTime: '2026-12-01T10:01:00Z',
+          sl: 0,
+          tp: 0,
+          swap: 0,
+          commission: 0,
+          unrealizedPnL: 10,
+        },
+      ],
+    });
+    useAppStore.getState().setTicks({
+      EURUSD: { symbol: 'EURUSD', bid: 1.085, ask: 1.0852, spread: 0.0002, timestamp: Date.now(), digits: 5 },
+    });
+    useLastSymbolStore.setState({ lastSymbol: 'EURUSD', volume: 0.01, autoSLTP: false, useRiskSizing: false });
+    act(() => {
+      useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: true } }));
+      useOneClickDisclaimerStore.getState().setAcceptedInSession(true);
+    });
+    mocks.closeBulk.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+    useOneClickDisclaimerStore.getState().resetSessionAcceptance();
+    useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: false } }));
+  });
+
+  it('removes only confirmed closedTickets and keeps rejected positions open on partial closeBulk', async () => {
+    vi.spyOn(binaryTcpOrderClient, 'isBinaryTcpOrderEnabled').mockReturnValue(true);
+    mocks.closeBulk.mockResolvedValue({
+      closed: 1,
+      total: 2,
+      closedTickets: [1572863],
+      failedMembers: [{ position_ticket: 1572865, symbol: 'EURUSD', error_code: 'LP_REJECTED' }],
+      inFlightCount: 0,
+      partial: true,
+      message: 'Bulk close partial: 1/2 closed, 1 failed (#1572865 EURUSD LP_REJECTED)',
+    });
+
+    const refreshEvents: string[] = [];
+    const onRefresh = () => refreshEvents.push('refreshed');
+    window.addEventListener('rtx:force-refresh-positions', onRefresh);
+    try {
+      render(<LastSymbolPanel />);
+      fireEvent.keyDown(window, { key: 'X', shiftKey: true });
+
+      await waitFor(() => expect(mocks.closeBulk).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(useAppStore.getState().positions.map((p) => p.id)).toEqual([1572865]));
+      await waitFor(() => expect(refreshEvents).toHaveLength(1));
+      expect(screen.getByText(/1\/2.*#1572865 EURUSD LP_REJECTED/)).toBeInTheDocument();
+    } finally {
+      window.removeEventListener('rtx:force-refresh-positions', onRefresh);
     }
   });
 });

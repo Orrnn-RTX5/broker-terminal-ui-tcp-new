@@ -1,12 +1,23 @@
 import { useUiTranslation } from '../hooks/useUiTranslation';
-import React, { useMemo, useState, useRef, useEffect, useCallback } from 'react';
+import React, { useMemo, useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
 import { useCurrentTick } from '../store/useMarketDataStore';
+import { useAppStore } from '../store/useAppStore';
 import { useChartSettingsStore } from '../store/useChartSettingsStore';
+import { useBrokerAccountSessionScope } from '../hooks/useBrokerAccountSessionScope';
+import { onCommittedBrokerAccountSessionScopeChange } from '../services/brokerSession';
 import { useLiveOrderBook } from '../hooks/useLiveMarketData';
 import { formatPrice } from '../utils/symbolUtils';
 import { getFallbackSymbolDescription } from '../utils/symbolDescription';
 import { inferObservedPriceDigits } from '../utils/chartPriceScale';
-import { readRegisteredSymbolPriceSpec } from '../services/dailyChangePriceModeRegistry';
+import { readRegisteredSymbolPriceSpec, readRegisteredSymbolVolumeSpec } from '../services/dailyChangePriceModeRegistry';
+import {
+  formatTradeVolume,
+  isTradeVolumeValid,
+  normalizeTradeVolume,
+  parseTradeVolumeDraft,
+  resolveTradeVolumeConstraints,
+} from '../utils/tradeVolume';
+import { isOneClickTradingAccepted } from '../store/useOneClickDisclaimerStore';
 import { resolveMarketWatchPriceDigits } from './market-watch/marketWatchPanelModel';
 import {
   buildDepthOrderRequest,
@@ -25,6 +36,9 @@ interface DepthOfMarketProps {
     onPlaceOrder?: (request: DepthOrderRequest) => void;
     onCloseBulk?: (type: 'ALL' | 'WINNERS' | 'LOSERS', symbol?: string) => void;
     onDragHandleMouseDown?: (e: React.MouseEvent) => void;
+    minVolume?: number;
+    maxVolume?: number;
+    volumeStep?: number;
 }
 
 /* ─── Project Theme Fonts (from theme.css) ──────────────────────────── */
@@ -79,6 +93,7 @@ const C = {
 /* ─────────────────────────────────────────────────────────────────────── */
 interface TickChartProps {
   symbol: string;
+  sessionScopeKey: string;
   width: number;
   height: number;
   chartMode: ChartMode;
@@ -127,10 +142,64 @@ function aggregateToOHLC(ticks: TickData[], barCount: number): OHLCBar[] {
   return bars;
 }
 
-function TickChart({ symbol, width: fallbackWidth, height, chartMode, crosshair, zoomLevel, typography, digits }: TickChartProps) {
+interface TickChartTheme {
+  isLight: boolean;
+  upColor: string;
+  downColor: string;
+  plotBg: string;
+  axisBg: string;
+  borderStroke: string;
+  axisTextColor: string;
+  gridStroke: string;
+  askLineStroke: string;
+  crosshairStroke: string;
+  badgeBg: string;
+  tooltipBg: string;
+  tooltipBorder: string;
+  tooltipText: string;
+  priceLineStroke: string;
+  priceBadgeBg: string;
+}
+
+function readTickChartTheme(canvas: HTMLCanvasElement | null): TickChartTheme {
+  const isLight = typeof document !== 'undefined'
+    && document.documentElement.classList.contains('rtx-skin-untitled-light');
+  const rootStyle = typeof document !== 'undefined' ? getComputedStyle(document.documentElement) : null;
+  const hostStyle = canvas ? getComputedStyle(canvas) : null;
+  const readColor = (name: string, fallback: string) => (
+    hostStyle?.getPropertyValue(name).trim()
+    || rootStyle?.getPropertyValue(name).trim()
+    || fallback
+  );
+
+  return {
+    isLight,
+    upColor: isLight ? '#2563eb' : '#4597ff',
+    downColor: isLight ? '#dc2626' : '#ff5858',
+    plotBg: isLight ? readColor('--rtx-light-panel', '#fafbfc') : C.bgPrimary,
+    axisBg: isLight ? readColor('--rtx-light-panel-subtle', '#f1f5f9') : C.bgPrimary,
+    borderStroke: isLight ? readColor('--rtx-light-border', '#cbd5e1') : readColor('--border-primary', C.borderPrimary),
+    axisTextColor: isLight ? readColor('--rtx-light-text-secondary', '#475569') : readColor('--text-secondary', C.textSecondary),
+    gridStroke: isLight ? 'rgba(100, 116, 139, 0.14)' : 'rgba(255, 255, 255, 0.05)',
+    askLineStroke: isLight ? 'rgba(37, 99, 235, 0.72)' : 'rgba(69, 151, 255, 0.75)',
+    crosshairStroke: isLight ? 'rgba(71, 85, 105, 0.55)' : 'rgba(255, 255, 255, 0.35)',
+    badgeBg: isLight ? readColor('--rtx-light-accent', '#2563eb') : '#38383f',
+    tooltipBg: isLight ? 'rgba(255, 255, 255, 0.96)' : 'rgba(26, 26, 30, 0.95)',
+    tooltipBorder: isLight ? readColor('--rtx-light-border-strong', '#94a3b8') : C.borderSecondary,
+    tooltipText: isLight ? readColor('--rtx-light-text', '#0f172a') : C.textPrimary,
+    priceLineStroke: isLight ? 'rgba(220, 38, 38, 0.55)' : 'rgba(255, 88, 88, 0.55)',
+    priceBadgeBg: isLight ? '#dc2626' : '#d93a3e',
+  };
+}
+
+function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, chartMode, crosshair, zoomLevel, typography, digits }: TickChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const tickHistoryRef = useRef<TickData[]>([]);
+  const currentTickRef = useRef<ReturnType<typeof useCurrentTick>>(null);
+  const themeRef = useRef<TickChartTheme | null>(null);
   const mouseRef = useRef<{ x: number; y: number } | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const renderFrameRef = useRef<() => void>(() => {});
   const MAX_TICKS = 500;
 
   const currentTick = useCurrentTick(symbol);
@@ -139,8 +208,38 @@ function TickChart({ symbol, width: fallbackWidth, height, chartMode, crosshair,
     return Boolean(props.showTickVolumes || props.showRealVolumes);
   });
 
-  // Accumulate ticks
+  const cancelScheduledRender = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafIdRef.current);
+      }
+      rafIdRef.current = null;
+    }
+  }, []);
+
+  const scheduleRender = useCallback(() => {
+    if (rafIdRef.current !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+      rafIdRef.current = requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        renderFrameRef.current();
+      });
+    } else {
+      renderFrameRef.current();
+    }
+  }, []);
+
+  // Reset buffered tick history & crosshair state on symbol or account/session switch
   useEffect(() => {
+    tickHistoryRef.current = [];
+    currentTickRef.current = null;
+    mouseRef.current = null;
+    cancelScheduledRender();
+  }, [symbol, sessionScopeKey, cancelScheduledRender]);
+
+  // Accumulate ticks in ref without tearing down canvas subscriptions/timers
+  useEffect(() => {
+    currentTickRef.current = currentTick;
     if (!currentTick) return;
     const history = tickHistoryRef.current;
     history.push({
@@ -152,7 +251,24 @@ function TickChart({ symbol, width: fallbackWidth, height, chartMode, crosshair,
     if (history.length > MAX_TICKS) {
       history.splice(0, history.length - MAX_TICKS);
     }
-  }, [currentTick]);
+    scheduleRender();
+  }, [symbol, currentTick, scheduleRender]);
+
+  // Cache computed theme colors and refresh only when root theme/class/style changes
+  useEffect(() => {
+    const refreshTheme = () => {
+      themeRef.current = readTickChartTheme(canvasRef.current);
+      scheduleRender();
+    };
+    themeRef.current = readTickChartTheme(canvasRef.current);
+    if (typeof MutationObserver !== 'function') return;
+    const observer = new MutationObserver(refreshTheme);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'style', 'data-theme'],
+    });
+    return () => observer.disconnect();
+  }, [scheduleRender]);
 
   // Mouse tracking for crosshair
   const handleMouseMove = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -162,13 +278,15 @@ function TickChart({ symbol, width: fallbackWidth, height, chartMode, crosshair,
       x: e.clientX - rect.left,
       y: e.clientY - rect.top,
     };
-  }, [crosshair]);
+    scheduleRender();
+  }, [crosshair, scheduleRender]);
 
   const handleMouseLeave = useCallback(() => {
     mouseRef.current = null;
-  }, []);
+    if (crosshair) scheduleRender();
+  }, [crosshair, scheduleRender]);
 
-  // Draw chart at 10fps (plus immediate draw when props or tick update)
+  // Draw chart at 10fps (plus immediate draw on layout/settings changes and coalesced rAF on ticks)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -176,15 +294,16 @@ function TickChart({ symbol, width: fallbackWidth, height, chartMode, crosshair,
     if (!ctx) return;
 
     const renderFrame = () => {
+      const latestTick = currentTickRef.current;
       const rawHistory = tickHistoryRef.current;
       const allHistory = rawHistory.length >= 2
         ? rawHistory
         : rawHistory.length === 1
           ? [rawHistory[0], rawHistory[0]]
-          : currentTick
+          : latestTick
             ? [
-                { bid: currentTick.bid, ask: currentTick.ask, time: currentTick.timestamp || Date.now(), volume: currentTick.volume || 1 },
-                { bid: currentTick.bid, ask: currentTick.ask, time: currentTick.timestamp || Date.now(), volume: currentTick.volume || 1 },
+                { bid: latestTick.bid, ask: latestTick.ask, time: latestTick.timestamp || Date.now(), volume: latestTick.volume || 1 },
+                { bid: latestTick.bid, ask: latestTick.ask, time: latestTick.timestamp || Date.now(), volume: latestTick.volume || 1 },
               ]
             : [];
       if (allHistory.length < 2) return;
@@ -205,23 +324,38 @@ function TickChart({ symbol, width: fallbackWidth, height, chartMode, crosshair,
       const history = allHistory.slice(-visibleCount);
 
       const dpr = window.devicePixelRatio || 1;
-      canvas.width = width * dpr;
-      canvas.height = measuredHeight * dpr;
-      ctx.scale(dpr, dpr);
+      const targetWidth = Math.max(1, Math.round(width * dpr));
+      const targetHeight = Math.max(1, Math.round(measuredHeight * dpr));
+      const resized = canvas.width !== targetWidth || canvas.height !== targetHeight;
+      if (resized) {
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+      }
+      if (typeof ctx.setTransform === 'function') {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      } else if (resized) {
+        ctx.scale(dpr, dpr);
+      }
 
-      const isLight = document.documentElement.classList.contains('rtx-skin-untitled-light');
-      const upColor = isLight ? '#2563eb' : '#4597ff';
-      const downColor = isLight ? '#dc2626' : '#ff5858';
-
-      const rootStyle = getComputedStyle(document.documentElement);
-      const hostStyle = getComputedStyle(canvas);
-      const readColor = (name: string, fallback: string) => (
-        hostStyle.getPropertyValue(name).trim() || rootStyle.getPropertyValue(name).trim() || fallback
-      );
-      const plotBg = isLight ? readColor('--rtx-light-panel', '#fafbfc') : C.bgPrimary;
-      const axisBg = isLight ? readColor('--rtx-light-panel-subtle', '#f1f5f9') : C.bgPrimary;
-      const borderStroke = isLight ? readColor('--rtx-light-border', '#cbd5e1') : readColor('--border-primary', C.borderPrimary);
-      const axisTextColor = isLight ? readColor('--rtx-light-text-secondary', '#475569') : readColor('--text-secondary', C.textSecondary);
+      const theme = themeRef.current ?? (themeRef.current = readTickChartTheme(canvas));
+      const {
+        isLight,
+        upColor,
+        downColor,
+        plotBg,
+        axisBg,
+        borderStroke,
+        axisTextColor,
+        gridStroke,
+        askLineStroke,
+        crosshairStroke,
+        badgeBg,
+        tooltipBg,
+        tooltipBorder,
+        tooltipText,
+        priceLineStroke,
+        priceBadgeBg,
+      } = theme;
 
       ctx.fillStyle = plotBg;
       ctx.fillRect(0, 0, width, measuredHeight);
@@ -245,7 +379,7 @@ function TickChart({ symbol, width: fallbackWidth, height, chartMode, crosshair,
       maxP += padding;
       const totalRange = Math.max(maxP - minP, 1e-9);
 
-      const scaleDigits = digits ?? inferObservedPriceDigits(null, [minP, maxP, currentTick?.bid, currentTick?.ask]) ?? 5;
+      const scaleDigits = digits ?? inferObservedPriceDigits(null, [minP, maxP, latestTick?.bid, latestTick?.ask]) ?? 5;
       ctx.font = bodyFont;
       const sampleLabel = formatPrice(maxP, scaleDigits);
       const axisWidth = Math.min(Math.max(62, ctx.measureText(sampleLabel).width + 18), Math.floor(width * 0.36));
@@ -259,7 +393,7 @@ function TickChart({ symbol, width: fallbackWidth, height, chartMode, crosshair,
       }
 
       // Quiet terminal grid lines inside plot area
-      ctx.strokeStyle = isLight ? 'rgba(100, 116, 139, 0.14)' : 'rgba(255, 255, 255, 0.05)';
+      ctx.strokeStyle = gridStroke;
       ctx.lineWidth = 0.5;
       for (let i = 1; i < 5; i++) {
         const y = Math.round((chartH / 5) * i) + 0.5;
@@ -323,7 +457,7 @@ function TickChart({ symbol, width: fallbackWidth, height, chartMode, crosshair,
         ctx.save?.();
         ctx.lineJoin = 'round';
         ctx.lineCap = 'round';
-        ctx.strokeStyle = isLight ? 'rgba(37, 99, 235, 0.72)' : 'rgba(69, 151, 255, 0.75)';
+        ctx.strokeStyle = askLineStroke;
         ctx.lineWidth = 1;
         ctx.setLineDash([2, 2]);
         ctx.beginPath();
@@ -441,14 +575,13 @@ function TickChart({ symbol, width: fallbackWidth, height, chartMode, crosshair,
       if (crosshair && mouseRef.current) {
         const { x: mx, y: my } = mouseRef.current;
         const clampedMx = Math.min(mx, plotWidth);
-        ctx.strokeStyle = isLight ? 'rgba(71, 85, 105, 0.55)' : 'rgba(255, 255, 255, 0.35)';
+        ctx.strokeStyle = crosshairStroke;
         ctx.lineWidth = 0.8;
         ctx.setLineDash([3, 3]);
         ctx.beginPath(); ctx.moveTo(clampedMx, 0); ctx.lineTo(clampedMx, measuredHeight); ctx.stroke();
         ctx.beginPath(); ctx.moveTo(0, my); ctx.lineTo(plotWidth, my); ctx.stroke();
         ctx.setLineDash([]);
 
-        const badgeBg = isLight ? readColor('--rtx-light-accent', '#2563eb') : '#38383f';
         const badgeFg = '#ffffff';
 
         if (my <= chartH) {
@@ -491,15 +624,15 @@ function TickChart({ symbol, width: fallbackWidth, height, chartMode, crosshair,
             const tw = Math.max(...tooltipLines.map(line => ctx.measureText(line).width)) + 14;
             const th = tooltipLines.length * typography.lineHeight + 8;
             const tooltipY = Math.max(4, Math.min(my, chartH - th - 4));
-            ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.96)' : 'rgba(26, 26, 30, 0.95)';
-            ctx.strokeStyle = isLight ? readColor('--rtx-light-border-strong', '#94a3b8') : C.borderSecondary;
+            ctx.fillStyle = tooltipBg;
+            ctx.strokeStyle = tooltipBorder;
             ctx.lineWidth = 1;
             const rx = Math.max(4, Math.min(tooltipX, plotWidth - tw - 4));
             ctx.beginPath();
             ctx.roundRect(rx, tooltipY, tw, th, 3);
             ctx.fill();
             ctx.stroke();
-            ctx.fillStyle = isLight ? readColor('--rtx-light-text', '#0f172a') : C.textPrimary;
+            ctx.fillStyle = tooltipText;
             ctx.textAlign = 'left';
             tooltipLines.forEach((line, li) => {
               ctx.fillText(line, rx + 7, tooltipY + 4 + typography.lineHeight * (li + 0.5));
@@ -516,13 +649,13 @@ function TickChart({ symbol, width: fallbackWidth, height, chartMode, crosshair,
         const priceText = formatPrice(lastTick.bid, scaleDigits);
         const priceLabelY = Math.max(0, Math.min(chartH - labelHeight, lastY - labelHeight / 2));
 
-        ctx.strokeStyle = isLight ? 'rgba(220, 38, 38, 0.55)' : 'rgba(255, 88, 88, 0.55)';
+        ctx.strokeStyle = priceLineStroke;
         ctx.lineWidth = 0.85;
         ctx.setLineDash([2, 2]);
         ctx.beginPath(); ctx.moveTo(0, lastY); ctx.lineTo(plotWidth, lastY); ctx.stroke();
         ctx.setLineDash([]);
 
-        ctx.fillStyle = isLight ? '#dc2626' : '#d93a3e';
+        ctx.fillStyle = priceBadgeBg;
         ctx.fillRect(plotWidth + 1, priceLabelY, axisWidth - 1, labelHeight);
         ctx.fillStyle = '#ffffff';
         ctx.textAlign = 'right';
@@ -530,18 +663,20 @@ function TickChart({ symbol, width: fallbackWidth, height, chartMode, crosshair,
       }
     };
 
+    renderFrameRef.current = renderFrame;
     renderFrame();
-    const interval = setInterval(renderFrame, 100);
+    const interval = setInterval(() => renderFrameRef.current(), 100);
     const resizeObserver = typeof ResizeObserver === 'function'
-      ? new ResizeObserver(() => renderFrame())
+      ? new ResizeObserver(() => renderFrameRef.current())
       : null;
     resizeObserver?.observe(canvas);
 
     return () => {
+      cancelScheduledRender();
       clearInterval(interval);
       resizeObserver?.disconnect();
     };
-  }, [fallbackWidth, height, symbol, chartMode, crosshair, zoomLevel, typography, digits, currentTick, showVolumes]);
+  }, [fallbackWidth, height, symbol, chartMode, crosshair, zoomLevel, typography, digits, showVolumes, cancelScheduledRender]);
 
   return (
     <canvas
@@ -572,7 +707,7 @@ const CHART_MODE_LABELS: Record<ChartMode, string> = {
   tick: 'Tick Stream',
 };
 
-function DOMToolbar({ chartMode, crosshair, onChartModeChange, onToggleCrosshair, onZoomIn, onZoomOut }: DOMToolbarProps) {
+const DOMToolbar = React.memo(function DOMToolbar({ chartMode, crosshair, onChartModeChange, onToggleCrosshair, onZoomIn, onZoomOut }: DOMToolbarProps) {
     const tr = useUiTranslation();
   const iconBtn = (active: boolean) => `rtx-dom-toolbar-btn ${active ? 'is-active' : ''}`;
 
@@ -713,7 +848,114 @@ function DOMToolbar({ chartMode, crosshair, onChartModeChange, onToggleCrosshair
       </span>
     </div>
   );
+});
+
+const LADDER_COLUMNS = 'minmax(72px, 1.02fr) minmax(88px, 1.16fr) 50px';
+const LADDER_CELL_BORDER = 'color-mix(in srgb, var(--border-primary, #38383c) 58%, transparent)';
+
+interface DepthLadderRowProps {
+  side: 'SELL' | 'BUY';
+  price: number;
+  volume: number;
+  isNearSpread: boolean;
+  digits: number | null;
+  rowHeight: number;
+  fontSize: number;
+  ladderColumns: string;
+  onOrder: (side: 'SELL' | 'BUY', level: { price: number }) => void;
 }
+
+const DepthLadderRow = React.memo(function DepthLadderRow({
+  side,
+  price,
+  volume,
+  isNearSpread,
+  digits,
+  rowHeight,
+  fontSize,
+  ladderColumns,
+  onOrder,
+}: DepthLadderRowProps) {
+  const tr = useUiTranslation();
+  const isAsk = side === 'SELL';
+  const [priceBase, pricePips] = splitLadderPrice(price, digits);
+  const sideColor = isAsk ? C.loss : C.profit;
+  const formattedPrice = formatPrice(price, digits ?? undefined);
+  const actionLabel = isAsk
+    ? tr('Sell @ {{value0}}', { value0: formattedPrice })
+    : tr('Buy @ {{value0}}', { value0: formattedPrice });
+
+  const handleRowClick = useCallback(() => {
+    onOrder(side, { price });
+  }, [onOrder, side, price]);
+
+  const handleButtonClick = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    onOrder(side, { price });
+  }, [onOrder, side, price]);
+
+  const stopMouseDown = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+  }, []);
+
+  return (
+    <div
+      className={`rtx-depth-of-market__row rtx-dom-level ${isAsk ? 'rtx-dom-level--ask' : 'rtx-dom-level--bid'} ${isNearSpread ? (isAsk ? 'rtx-dom-level--best-ask' : 'rtx-dom-level--best-bid') : ''} grid`}
+      style={{
+        gridTemplateColumns: ladderColumns,
+        height: rowHeight,
+        borderBottom: `1px solid ${LADDER_CELL_BORDER}`,
+      }}
+      onClick={handleRowClick}
+      onMouseDown={stopMouseDown}
+    >
+      <div className="flex items-center justify-end px-2 border-r" style={{ borderColor: LADDER_CELL_BORDER }}>
+        {volume > 0 ? (
+          <span
+            className="text-[12px]"
+            style={{
+              fontFamily: MONO,
+              color: sideColor,
+              fontWeight: isNearSpread ? 600 : 400,
+              opacity: isNearSpread ? 1 : 0.78,
+            }}
+          >
+            {volume.toFixed(2)}
+          </span>
+        ) : (
+          <span className="rtx-dom-vol-placeholder text-[11px]" style={{ fontFamily: MONO }}>—</span>
+        )}
+      </div>
+      <div className="flex items-center justify-end px-2 border-r" style={{ borderColor: LADDER_CELL_BORDER }}>
+        <span
+          className={`rtx-dom-price ${isAsk ? 'rtx-dom-price--ask' : 'rtx-dom-price--bid'}`}
+          style={{
+            fontFamily: MONO,
+            fontSize,
+            fontWeight: isNearSpread ? 600 : 400,
+            color: sideColor,
+          }}
+        >
+          {priceBase}<span className="rtx-dom-price__pips" style={{ fontWeight: 600 }}>{pricePips}</span>
+        </span>
+      </div>
+      <div className="flex items-center justify-center">
+        <button
+          type="button"
+          onClick={handleButtonClick}
+          onMouseDown={stopMouseDown}
+          className={`rtx-dom-trade-btn ${isAsk ? 'rtx-dom-trade-btn--sell' : 'rtx-dom-trade-btn--buy'}`}
+          title={actionLabel}
+          aria-label={actionLabel}
+        >
+          <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <path d={isAsk ? 'M2 3.25L5 6.75L8 3.25Z' : 'M2 6.75L5 3.25L8 6.75Z'} fill="currentColor" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  );
+});
 
 /* ─────────────────────────────────────────────────────────────────────── */
 /*  Main DepthOfMarket Component                                          */
@@ -724,19 +966,119 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
   onPlaceOrder,
   onCloseBulk,
   onDragHandleMouseDown,
+  minVolume,
+  maxVolume,
+  volumeStep,
 }) => {
     const tr = useUiTranslation();
   const typography = useDepthTypography();
+  const accountId = useAppStore((state) => state.accountId);
+  const isAuthenticated = useAppStore((state) => state.isAuthenticated);
+  const committedSessionScope = useBrokerAccountSessionScope();
+  const sessionScopeKey = `${committedSessionScope}|${accountId ?? ''}|${isAuthenticated ? '1' : '0'}`;
   const currentTick = useCurrentTick(symbol);
+  const registeredVolumeSpec = readRegisteredSymbolVolumeSpec(symbol);
+  const volumeConstraints = useMemo(() => resolveTradeVolumeConstraints({
+    minVolume: minVolume ?? registeredVolumeSpec.minVolume,
+    maxVolume: maxVolume ?? registeredVolumeSpec.maxVolume,
+    volumeStep: volumeStep ?? registeredVolumeSpec.volumeStep,
+  }), [minVolume, maxVolume, volumeStep, registeredVolumeSpec.minVolume, registeredVolumeSpec.maxVolume, registeredVolumeSpec.volumeStep]);
   // Inputs keep the raw text while typing (so clearing / "0." intermediates
-  // work); orders always use the validated numeric values derived below.
+  // work); orders always reject invalid / <= 0 / out-of-bounds volumes explicitly.
   const [volumeInput, setVolumeInput] = useState('0.01');
+  const [domErrorState, setDomErrorState] = useState<{ symbol: string; message: string } | null>(null);
+  const domError = domErrorState?.symbol === symbol ? domErrorState.message : null;
+  const setDomError = useCallback((message: string | null) => {
+    setDomErrorState(message ? { symbol, message } : null);
+  }, [symbol]);
   const [slInput, setSlInput] = useState('0');
   const [tpInput, setTpInput] = useState('0');
-  const volume = useMemo(() => {
-    const parsed = Number.parseFloat(volumeInput);
-    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 100) / 100 : 0.01;
-  }, [volumeInput]);
+  const parsedVolume = parseTradeVolumeDraft(volumeInput);
+  const isVolumeValid = parsedVolume !== null
+    && parsedVolume > 0
+    && isTradeVolumeValid(parsedVolume, volumeConstraints);
+  const volume = isVolumeValid ? parsedVolume : 0;
+
+  const resetDomSessionDraftRef = useRef<() => void>(() => {});
+  useLayoutEffect(() => {
+    resetDomSessionDraftRef.current = () => {
+      const nextSpec = readRegisteredSymbolVolumeSpec(symbol);
+      const nextConstraints = resolveTradeVolumeConstraints({
+        minVolume: minVolume ?? nextSpec.minVolume,
+        maxVolume: maxVolume ?? nextSpec.maxVolume,
+        volumeStep: volumeStep ?? nextSpec.volumeStep,
+      });
+      setVolumeInput(formatTradeVolume(nextConstraints.min, nextConstraints));
+      setSlInput('0');
+      setTpInput('0');
+      setDomErrorState(null);
+    };
+  }, [symbol, minVolume, maxVolume, volumeStep]);
+
+  useEffect(() => {
+    const unsubScope = onCommittedBrokerAccountSessionScopeChange(() => {
+      resetDomSessionDraftRef.current();
+    });
+    let prevAccountId = useAppStore.getState().accountId;
+    let prevIsAuthenticated = useAppStore.getState().isAuthenticated;
+    const unsubStore = useAppStore.subscribe((state) => {
+      if (state.accountId === prevAccountId && state.isAuthenticated === prevIsAuthenticated) return;
+      prevAccountId = state.accountId;
+      prevIsAuthenticated = state.isAuthenticated;
+      resetDomSessionDraftRef.current();
+    });
+    return () => {
+      unsubScope();
+      unsubStore();
+    };
+  }, []);
+
+  const adjustDomVolume = useCallback((direction: 1 | -1) => {
+    const base = parsedVolume !== null && parsedVolume > 0 ? parsedVolume : volumeConstraints.min;
+    const candidate = parsedVolume !== null && parsedVolume > 0 ? base + direction * volumeConstraints.step : base;
+    const normalized = normalizeTradeVolume(candidate, volumeConstraints);
+    setVolumeInput(formatTradeVolume(normalized, volumeConstraints));
+    setDomError(null);
+  }, [parsedVolume, volumeConstraints, setDomError]);
+
+  const submitDomOrder = useCallback((
+    dispatchDirect: () => void,
+    dialogFallback: { side: 'BUY' | 'SELL'; orderType?: string; price?: number },
+    crossedQuote = false,
+  ) => {
+    if (!useAppStore.getState().isAuthenticated) {
+      setDomError(tr('Your session has ended. Sign in again to place orders.'));
+      return;
+    }
+    if (crossedQuote) {
+      setDomError(tr('Crossed quote — waiting for a valid Bid/Ask spread before placing orders.'));
+      return;
+    }
+    if (parsedVolume === null || parsedVolume <= 0) {
+      setDomError(tr('Enter a valid volume greater than 0.'));
+      return;
+    }
+    if (parsedVolume < volumeConstraints.min) {
+      setDomError(tr('Volume must be at least {{value0}} lots.', { value0: volumeConstraints.min }));
+      return;
+    }
+    if (volumeConstraints.max !== undefined && parsedVolume > volumeConstraints.max) {
+      setDomError(tr('Volume cannot exceed {{value0}} lots.', { value0: volumeConstraints.max }));
+      return;
+    }
+    if (!isTradeVolumeValid(parsedVolume, volumeConstraints)) {
+      setDomError(tr('Volume must match step size {{value0}}.', { value0: volumeConstraints.step }));
+      return;
+    }
+    setDomError(null);
+    if (!isOneClickTradingAccepted()) {
+      window.dispatchEvent(new CustomEvent('openNewOrder', {
+        detail: { symbol, draft: dialogFallback },
+      }));
+      return;
+    }
+    dispatchDirect();
+  }, [parsedVolume, symbol, tr, volumeConstraints, setDomError]);
   const sl = useMemo(() => {
     const parsed = Number.parseFloat(slInput);
     return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
@@ -754,6 +1096,10 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
   const [crosshair, setCrosshair] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(1);
 
+  const handleToggleCrosshair = useCallback(() => {
+    setCrosshair(prev => !prev);
+  }, []);
+
   const handleZoomIn = useCallback(() => {
     setZoomLevel(prev => Math.min(8, prev * 1.5));
   }, []);
@@ -764,7 +1110,6 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
 
   const ROW_H = typography.rowHeight;
   const COLUMN_HEADER_HEIGHT = 28;
-  const ladderColumns = 'minmax(72px, 1.02fr) minmax(88px, 1.16fr) 50px';
   const symbolDescription = useMemo(() => getFallbackSymbolDescription(symbol), [symbol]);
   const isLaptopDomSurface = typeof window !== 'undefined'
     && hasMeasuredWidth
@@ -783,6 +1128,7 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
   const { orderBook, loading: depthLoading, error: depthError } = useLiveOrderBook(symbol, requestLevels);
   const bestBid = currentTick?.bid ?? orderBook?.bids[0]?.price ?? 0;
   const bestAsk = currentTick?.ask ?? orderBook?.asks[0]?.price ?? 0;
+  const isCrossedQuote = bestBid > 0 && bestAsk > 0 && bestBid > bestAsk;
   const hasDepthSurface = Boolean(currentTick || orderBook);
 
   useEffect(() => {
@@ -896,9 +1242,79 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
     return { asks: [] as DepthLevel[], bids: [] as DepthLevel[], maxVolume: 0, synthetic: false };
   }, [orderBook, dynamicLevels, bestBid, bestAsk, bestBidTickVolume, bestAskTickVolume, digits]);
 
+  const orderContextRef = useRef({
+    bestBid,
+    bestAsk,
+    isCrossedQuote,
+    volume,
+    sl,
+    tp,
+    digits,
+    onPlaceOrder,
+    submitDomOrder,
+  });
+  useLayoutEffect(() => {
+    orderContextRef.current = {
+      bestBid,
+      bestAsk,
+      isCrossedQuote,
+      volume,
+      sl,
+      tp,
+      digits,
+      onPlaceOrder,
+      submitDomOrder,
+    };
+  });
+
+  const handleLadderRowOrder = useCallback((side: 'BUY' | 'SELL', level: { price: number }) => {
+    const {
+      bestBid: liveBid,
+      bestAsk: liveAsk,
+      isCrossedQuote: liveCrossedQuote,
+      volume: liveVolume,
+      sl: liveSl,
+      tp: liveTp,
+      digits: liveDigits,
+      onPlaceOrder: placeOrder,
+      submitDomOrder: submitOrder,
+    } = orderContextRef.current;
+
+    const bestBid = liveBid;
+    const bestAsk = liveAsk;
+    const volume = liveVolume;
+
+    if (side === 'SELL') {
+      submitOrder(
+        () => placeOrder?.(buildDepthOrderRequest('SELL', level.price, volume, depthExecutionForLevel('SELL', level.price, bestBid, bestAsk), liveDigits, liveSl, liveTp)),
+        {
+          side: 'SELL',
+          orderType: depthExecutionForLevel('SELL', level.price, bestBid, bestAsk) === 'stop' ? 'Sell Stop' : 'Sell Limit',
+          price: level.price,
+        },
+        liveCrossedQuote,
+      );
+      return;
+    }
+
+    submitOrder(
+      () => placeOrder?.(buildDepthOrderRequest('BUY', level.price, volume, depthExecutionForLevel('BUY', level.price, bestBid, bestAsk), liveDigits, liveSl, liveTp)),
+      {
+        side: 'BUY',
+        orderType: depthExecutionForLevel('BUY', level.price, bestBid, bestAsk) === 'stop' ? 'Buy Stop' : 'Buy Limit',
+        price: level.price,
+      },
+      liveCrossedQuote,
+    );
+  }, []);
+
   const handleCloseAll = useCallback(() => {
+    if (!useAppStore.getState().isAuthenticated) {
+      setDomError(tr('Your session has ended. Sign in again to place orders.'));
+      return;
+    }
     onCloseBulk?.('ALL', symbol);
-  }, [onCloseBulk, symbol]);
+  }, [onCloseBulk, symbol, setDomError, tr]);
 
   if (!currentTick && !orderBook) {
     return (
@@ -990,19 +1406,27 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
         <div className="rtx-dom-param-group flex items-center gap-2">
           <span className="rtx-dom-stepper__label">{tr("Volume")}</span>
           <div className="rtx-dom-stepper rtx-dom-stepper--volume" title={tr("Order volume in lots")}>
-            <button type="button" className="rtx-dom-stepper__btn" onClick={() => setVolumeInput(Math.max(0.01, Math.round((volume - 0.01) * 100) / 100).toFixed(2))} aria-label={tr("Decrease volume")}>−</button>
+            <button type="button" className="rtx-dom-stepper__btn" onClick={() => adjustDomVolume(-1)} aria-label={tr("Decrease volume")}>−</button>
             <input
               type="number"
               value={volumeInput}
-              min={0.01}
-              step={0.01}
-              onChange={e => setVolumeInput(e.target.value)}
-              onBlur={() => setVolumeInput(volume.toFixed(2))}
+              min={volumeConstraints.min}
+              max={volumeConstraints.max}
+              step={volumeConstraints.step}
+              onChange={e => {
+                setVolumeInput(e.target.value);
+                if (domError) setDomError(null);
+              }}
+              onBlur={() => {
+                if (parsedVolume !== null && parsedVolume > 0) {
+                  setVolumeInput(parsedVolume.toFixed(volumeConstraints.precision));
+                }
+              }}
               className="rtx-dom-stepper__input rtx-dom-stepper__input--volume"
               style={{ fontFamily: MONO }}
               aria-label={tr("Order volume in lots")}
             />
-            <button type="button" className="rtx-dom-stepper__btn" onClick={() => setVolumeInput((Math.round((volume + 0.01) * 100) / 100).toFixed(2))} aria-label={tr("Increase volume")}>+</button>
+            <button type="button" className="rtx-dom-stepper__btn" onClick={() => adjustDomVolume(1)} aria-label={tr("Increase volume")}>+</button>
           </div>
         </div>
 
@@ -1031,7 +1455,7 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
         chartMode={chartMode}
         crosshair={crosshair}
         onChartModeChange={setChartMode}
-        onToggleCrosshair={() => setCrosshair(prev => !prev)}
+        onToggleCrosshair={handleToggleCrosshair}
         onZoomIn={handleZoomIn}
         onZoomOut={handleZoomOut}
       />
@@ -1043,6 +1467,7 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
         <div className="flex-[51] h-full border-r min-w-0 relative" style={{ borderColor: 'var(--border-primary)' }}>
           <TickChart
             symbol={symbol}
+            sessionScopeKey={sessionScopeKey}
             width={250}
             height={mainContentHeight}
             chartMode={chartMode}
@@ -1061,7 +1486,7 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
             <div
               className="rtx-depth-of-market__columns grid sticky top-0 z-[2] border-b"
               style={{
-                gridTemplateColumns: ladderColumns,
+                gridTemplateColumns: LADDER_COLUMNS,
                 minHeight: COLUMN_HEADER_HEIGHT,
                 fontSize: 10.5,
                 fontWeight: 600,
@@ -1089,69 +1514,20 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
               </div>
             )}
             {/* ── ASK (Sell) rows ── */}
-            {depthLevels.asks.map((level, i) => {
-              const isNearSpread = i === depthLevels.asks.length - 1;
-              const [priceBase, pricePips] = splitLadderPrice(level.price, digits);
-              const cellBorder = 'color-mix(in srgb, var(--border-primary, #38383c) 58%, transparent)';
-              return (
-                <div
-                  key={`ask-${i}`}
-                  className={`rtx-depth-of-market__row rtx-dom-level rtx-dom-level--ask ${isNearSpread ? 'rtx-dom-level--best-ask' : ''} grid`}
-                  style={{
-                    gridTemplateColumns: ladderColumns,
-                    height: ROW_H,
-                    borderBottom: `1px solid ${cellBorder}`,
-                  }}
-                  onClick={() => onPlaceOrder?.(buildDepthOrderRequest('SELL', level.price, volume, depthExecutionForLevel('SELL', level.price, bestBid, bestAsk), digits, sl, tp))}
-                  onMouseDown={e => e.stopPropagation()}
-                >
-                  <div className="flex items-center justify-end px-2 border-r" style={{ borderColor: cellBorder }}>
-                    {level.volume > 0 ? (
-                      <span
-                        className="text-[12px]"
-                        style={{
-                          fontFamily: MONO,
-                          color: C.loss,
-                          fontWeight: isNearSpread ? 600 : 400,
-                          opacity: isNearSpread ? 1 : 0.78,
-                        }}
-                      >
-                        {level.volume.toFixed(2)}
-                      </span>
-                    ) : (
-                      <span className="rtx-dom-vol-placeholder text-[11px]" style={{ fontFamily: MONO }}>—</span>
-                    )}
-                  </div>
-                  <div className="flex items-center justify-end px-2 border-r" style={{ borderColor: cellBorder }}>
-                    <span
-                      className="rtx-dom-price rtx-dom-price--ask"
-                      style={{
-                        fontFamily: MONO,
-                        fontSize: typography.fontSize,
-                        fontWeight: isNearSpread ? 600 : 400,
-                        color: C.loss,
-                      }}
-                    >
-                      {priceBase}<span className="rtx-dom-price__pips" style={{ fontWeight: 600 }}>{pricePips}</span>
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-center">
-                    <button
-                      type="button"
-                      onClick={e => { e.stopPropagation(); onPlaceOrder?.(buildDepthOrderRequest('SELL', level.price, volume, depthExecutionForLevel('SELL', level.price, bestBid, bestAsk), digits, sl, tp)); }}
-                      onMouseDown={e => e.stopPropagation()}
-                      className="rtx-dom-trade-btn rtx-dom-trade-btn--sell"
-                      title={tr("Sell @ {{value0}}", { value0: formatPrice(level.price, digits ?? undefined) })}
-                      aria-label={tr("Sell @ {{value0}}", { value0: formatPrice(level.price, digits ?? undefined) })}
-                    >
-                      <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-                        <path d="M2 3.25L5 6.75L8 3.25Z" fill="currentColor" />
-                      </svg>
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+            {depthLevels.asks.map((level, i) => (
+              <DepthLadderRow
+                key={`ask-${level.price}`}
+                side="SELL"
+                price={level.price}
+                volume={level.volume}
+                isNearSpread={i === depthLevels.asks.length - 1}
+                digits={digits}
+                rowHeight={ROW_H}
+                fontSize={typography.fontSize}
+                ladderColumns={LADDER_COLUMNS}
+                onOrder={handleLadderRowOrder}
+              />
+            ))}
 
             {/* ── Spread row ── */}
             {(bestBid > 0 || bestAsk > 0) && (
@@ -1166,89 +1542,55 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
                 <span className="rtx-dom-spread__label uppercase" style={{ color: 'var(--text-secondary, #909098)', fontSize: 10.5, fontWeight: 500, letterSpacing: '0.06em' }}>
                   {tr("Spread")}</span>
                 <span className="rtx-dom-spread__badge uppercase" style={{ fontFamily: MONO }}>
-                  {digits === null
-                    ? String(Number((bestAsk - bestBid).toFixed(8)))
-                    : `${((bestAsk - bestBid) * Math.pow(10, digits)).toFixed(1)} ${tr("pts")}`}
+                  {isCrossedQuote
+                    ? tr("Crossed")
+                    : digits === null
+                      ? String(Number((bestAsk - bestBid).toFixed(8)))
+                      : `${((bestAsk - bestBid) * Math.pow(10, digits)).toFixed(1)} ${tr("pts")}`}
                 </span>
               </div>
             )}
 
             {/* ── BID (Buy) rows ── */}
-            {depthLevels.bids.map((level, i) => {
-              const isNearSpread = i === 0;
-              const [priceBase, pricePips] = splitLadderPrice(level.price, digits);
-              const cellBorder = 'color-mix(in srgb, var(--border-primary, #38383c) 58%, transparent)';
-              return (
-                <div
-                  key={`bid-${i}`}
-                  className={`rtx-depth-of-market__row rtx-dom-level rtx-dom-level--bid ${isNearSpread ? 'rtx-dom-level--best-bid' : ''} grid`}
-                  style={{
-                    gridTemplateColumns: ladderColumns,
-                    height: ROW_H,
-                    borderBottom: `1px solid ${cellBorder}`,
-                  }}
-                  onClick={() => onPlaceOrder?.(buildDepthOrderRequest('BUY', level.price, volume, depthExecutionForLevel('BUY', level.price, bestBid, bestAsk), digits, sl, tp))}
-                  onMouseDown={e => e.stopPropagation()}
-                >
-                  <div className="flex items-center justify-end px-2 border-r" style={{ borderColor: cellBorder }}>
-                    {level.volume > 0 ? (
-                      <span
-                        className="text-[12px]"
-                        style={{
-                          fontFamily: MONO,
-                          color: C.profit,
-                          fontWeight: isNearSpread ? 600 : 400,
-                          opacity: isNearSpread ? 1 : 0.78,
-                        }}
-                      >
-                        {level.volume.toFixed(2)}
-                      </span>
-                    ) : (
-                      <span className="rtx-dom-vol-placeholder text-[11px]" style={{ fontFamily: MONO }}>—</span>
-                    )}
-                  </div>
-                  <div className="flex items-center justify-end px-2 border-r" style={{ borderColor: cellBorder }}>
-                    <span
-                      className="rtx-dom-price rtx-dom-price--bid"
-                      style={{
-                        fontFamily: MONO,
-                        fontSize: typography.fontSize,
-                        fontWeight: isNearSpread ? 600 : 400,
-                        color: C.profit,
-                      }}
-                    >
-                      {priceBase}<span className="rtx-dom-price__pips" style={{ fontWeight: 600 }}>{pricePips}</span>
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-center">
-                    <button
-                      type="button"
-                      onClick={e => { e.stopPropagation(); onPlaceOrder?.(buildDepthOrderRequest('BUY', level.price, volume, depthExecutionForLevel('BUY', level.price, bestBid, bestAsk), digits, sl, tp)); }}
-                      onMouseDown={e => e.stopPropagation()}
-                      className="rtx-dom-trade-btn rtx-dom-trade-btn--buy"
-                      title={tr("Buy @ {{value0}}", { value0: formatPrice(level.price, digits ?? undefined) })}
-                      aria-label={tr("Buy @ {{value0}}", { value0: formatPrice(level.price, digits ?? undefined) })}
-                    >
-                      <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-                        <path d="M2 6.75L5 3.25L8 6.75Z" fill="currentColor" />
-                      </svg>
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+            {depthLevels.bids.map((level, i) => (
+              <DepthLadderRow
+                key={`bid-${level.price}`}
+                side="BUY"
+                price={level.price}
+                volume={level.volume}
+                isNearSpread={i === 0}
+                digits={digits}
+                rowHeight={ROW_H}
+                fontSize={typography.fontSize}
+                ladderColumns={LADDER_COLUMNS}
+                onOrder={handleLadderRowOrder}
+              />
+            ))}
           </div>
         </div>
       </div>
+
+      {(domError || isCrossedQuote) && (
+        <div
+          role="alert"
+          className="px-3 py-1 text-[11px] leading-[15px] text-red-400 bg-red-950/35 border-t border-red-500/30 shrink-0"
+        >
+          {domError || tr('Crossed quote — live Bid exceeds Ask; order entry is paused.')}
+        </div>
+      )}
 
       {/* ── Sell / Close / Buy Buttons ── */}
       <div className="rtx-dom-exec-footer flex items-center shrink-0" style={{ borderTop: '1px solid var(--border-primary)' }}>
         <button
           type="button"
-          onClick={() => onPlaceOrder?.(buildDepthOrderRequest('SELL', bestBid, volume, 'market', digits, sl, tp))}
+          onClick={() => submitDomOrder(
+            () => onPlaceOrder?.(buildDepthOrderRequest('SELL', bestBid, volume, 'market', digits, sl, tp)),
+            { side: 'SELL' },
+            isCrossedQuote,
+          )}
           onMouseDown={e => e.stopPropagation()}
           className="rtx-dom-exec-btn rtx-dom-exec-btn--sell"
-          title={tr("Sell {{value0}} at market", { value0: volume.toFixed(2) })}
+          title={tr("Sell {{value0}} at market", { value0: (isVolumeValid ? volume : 0).toFixed(volumeConstraints.precision) })}
         >
           <span className="rtx-dom-exec-btn__caption">{tr("Sell")}</span>
           <span className="rtx-dom-exec-btn__price">{bestBid > 0 ? formatPrice(bestBid, digits ?? undefined) : '—'}</span>
@@ -1265,10 +1607,14 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => onPlaceOrder?.(buildDepthOrderRequest('BUY', bestAsk, volume, 'market', digits, sl, tp))}
+          onClick={() => submitDomOrder(
+            () => onPlaceOrder?.(buildDepthOrderRequest('BUY', bestAsk, volume, 'market', digits, sl, tp)),
+            { side: 'BUY' },
+            isCrossedQuote,
+          )}
           onMouseDown={e => e.stopPropagation()}
           className="rtx-dom-exec-btn rtx-dom-exec-btn--buy"
-          title={tr("Buy {{value0}} at market", { value0: volume.toFixed(2) })}
+          title={tr("Buy {{value0}} at market", { value0: (isVolumeValid ? volume : 0).toFixed(volumeConstraints.precision) })}
         >
           <span className="rtx-dom-exec-btn__caption">{tr("Buy")}</span>
           <span className="rtx-dom-exec-btn__price">{bestAsk > 0 ? formatPrice(bestAsk, digits ?? undefined) : '—'}</span>

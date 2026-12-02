@@ -495,9 +495,12 @@ export const useTradingChartTradeOverlayRenderer = ({
       }
       if (historyCache.activeKeys !== activeKeys) {
         const all = historyCache.all;
+        const shouldHideHistoryTrade = (trade: ClosedTradeSnapshot): boolean => (
+          trade.source !== 'mt5-history' && activeTradeKeys.has(trade.key)
+        );
         let hidesAny = false;
-        for (let i = 0; i < all.length && !hidesAny; i++) hidesAny = activeTradeKeys.has(all[i].key);
-        historyCache.filtered = hidesAny ? all.filter((trade) => !activeTradeKeys.has(trade.key)) : all;
+        for (let i = 0; i < all.length && !hidesAny; i++) hidesAny = shouldHideHistoryTrade(all[i]);
+        historyCache.filtered = hidesAny ? all.filter((trade) => !shouldHideHistoryTrade(trade)) : all;
         historyCache.activeKeys = activeKeys;
       }
       const closedHistorySnapshots = historyCache.filtered;

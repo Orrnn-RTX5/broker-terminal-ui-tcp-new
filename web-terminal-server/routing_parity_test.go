@@ -1,9 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 )
 
 func TestClassifyBrokerRoute_ParityEndpoints(t *testing.T) {
@@ -642,6 +646,335 @@ func TestClassifyBrokerRoute_ParityEndpoints(t *testing.T) {
 			if gotPath != tc.wantRewPath {
 				t.Errorf("classifyBrokerRoute(%q, %s %s) rewrittenPath = %q, want %q",
 					tc.appKind, tc.method, tc.path, gotPath, tc.wantRewPath)
+			}
+		})
+	}
+}
+
+func TestClassifyBrokerRoute_ReportsSPAVersusBackendAPI(t *testing.T) {
+	cases := []struct {
+		name        string
+		path        string
+		wantService string
+		wantMatched bool
+	}{
+		// Manager UI SPA routes must fall through to serveEmbeddedSPA (matched=false).
+		{name: "spa daily", path: "/reports/daily", wantMatched: false},
+		{name: "spa agents", path: "/reports/agents", wantMatched: false},
+		{name: "spa agents-detailed", path: "/reports/agents-detailed", wantMatched: false},
+		{name: "spa accounts-growth", path: "/reports/accounts-growth", wantMatched: false},
+		{name: "spa orders-export", path: "/reports/orders-export", wantMatched: false},
+		{name: "spa server nested", path: "/reports/server/overview", wantMatched: false},
+
+		// Backend reports proxy endpoints still route to manager / reports.
+		{name: "api reports v1 root", path: "/reports/v1", wantService: "manager", wantMatched: true},
+		{name: "api reports v1 summary", path: "/reports/v1/summary", wantService: "manager", wantMatched: true},
+		{name: "api reports api v1 root", path: "/reports/api/v1", wantService: "manager", wantMatched: true},
+		{name: "api reports api v1 foo", path: "/reports/api/v1/foo", wantService: "manager", wantMatched: true},
+		{name: "reports health endpoint", path: "/reports/health", wantService: "reports", wantMatched: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "https://buldakmanager.orrnn.com"+tc.path, nil)
+			gotSvc, gotPath, gotMatched := classifyBrokerRoute("manager", req)
+			if gotMatched != tc.wantMatched {
+				t.Fatalf("classifyBrokerRoute(%q) matched = %v (service=%q), want %v",
+					tc.path, gotMatched, gotSvc, tc.wantMatched)
+			}
+			if gotSvc != tc.wantService {
+				t.Fatalf("classifyBrokerRoute(%q) service = %q, want %q", tc.path, gotSvc, tc.wantService)
+			}
+			if tc.wantMatched && gotPath != tc.path {
+				t.Fatalf("classifyBrokerRoute(%q) rewrittenPath = %q, want %q", tc.path, gotPath, tc.path)
+			}
+		})
+	}
+}
+
+func TestServeBrokerRuntimeConfigJS_EmitsPortalOriginsAndRelativeBinaryOrderURL(t *testing.T) {
+	srv := &WebTerminalServer{
+		defaultPort:       3000,
+		defaultBrokerID:   "fxtrust-tcp",
+		defaultBrokerName: "FXTrust-TCP-Live",
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3000/runtime-config.js", nil)
+	req.Host = "127.0.0.1:3000"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("X-Forwarded-Host", "buldakmanager.orrnn.com")
+
+	rec := httptest.NewRecorder()
+	srv.serveBrokerRuntimeConfigJS(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	const prefix = "(function(){var cfg="
+	const suffix = ";window.__RTX5_RUNTIME_CONFIG__=cfg;"
+	start := strings.Index(body, prefix)
+	end := strings.Index(body, suffix)
+	if start < 0 || end <= start+len(prefix) {
+		t.Fatalf("unexpected runtime-config JS envelope: %q", body)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(body[start+len(prefix):end]), &cfg); err != nil {
+		t.Fatalf("unmarshal runtime-config JSON: %v", err)
+	}
+
+	want := map[string]string{
+		"BINARY_ORDER_URL": "/__rtx5_binary_order",
+		"REPORTS_API_HOST": "https://buldakmanager.orrnn.com",
+		"FEED_STATUS_URL":  "https://buldakmanager.orrnn.com/ws/feed/status",
+		"FEED_WS_URL":      "wss://buldakmanager.orrnn.com/ws/feed",
+		"MANAGER_WS_HOST":  "wss://buldakmanager.orrnn.com",
+	}
+	for k, wv := range want {
+		if got, _ := cfg[k].(string); got != wv {
+			t.Errorf("cfg[%q] = %q, want %q", k, got, wv)
+		}
+	}
+}
+
+func TestClassifyBrokerRoute_StandardAndAuthParityEndpoints(t *testing.T) {
+	cases := []struct {
+		name        string
+		appKind     string
+		method      string
+		path        string
+		wantService string
+		wantRewPath string
+		wantMatched bool
+	}{
+		// ── Reports (:8095) & Manager Reports Proxy (:8091) ──
+		{
+			name:        "v1 standard root routes to reports",
+			appKind:     "manager",
+			method:      http.MethodGet,
+			path:        "/api/v1/standard",
+			wantService: "reports",
+			wantRewPath: "/api/v1/standard",
+			wantMatched: true,
+		},
+		{
+			name:        "v1 standard accounts routes to reports",
+			appKind:     "admin",
+			method:      http.MethodGet,
+			path:        "/api/v1/standard/accounts",
+			wantService: "reports",
+			wantRewPath: "/api/v1/standard/accounts",
+			wantMatched: true,
+		},
+		{
+			name:        "reports api v1 standard on manager routes to manager",
+			appKind:     "manager",
+			method:      http.MethodGet,
+			path:        "/reports/api/v1/standard",
+			wantService: "manager",
+			wantRewPath: "/reports/api/v1/standard",
+			wantMatched: true,
+		},
+		{
+			name:        "reports api v1 standard on admin routes to manager",
+			appKind:     "admin",
+			method:      http.MethodGet,
+			path:        "/reports/api/v1/standard",
+			wantService: "manager",
+			wantRewPath: "/reports/api/v1/standard",
+			wantMatched: true,
+		},
+		{
+			name:        "reports api v1 standard deals on manager routes to manager",
+			appKind:     "manager",
+			method:      http.MethodGet,
+			path:        "/reports/api/v1/standard/deals",
+			wantService: "manager",
+			wantRewPath: "/reports/api/v1/standard/deals",
+			wantMatched: true,
+		},
+		{
+			name:        "reports api v1 standard deals on admin routes to manager",
+			appKind:     "admin",
+			method:      http.MethodGet,
+			path:        "/reports/api/v1/standard/deals",
+			wantService: "manager",
+			wantRewPath: "/reports/api/v1/standard/deals",
+			wantMatched: true,
+		},
+
+		// ── Gateway (:8090) Auth & Execution Parity Endpoints ──
+		{
+			name:        "v2 positions close-by-multiple routes to gateway",
+			appKind:     "terminal",
+			method:      http.MethodPost,
+			path:        "/api/v2/positions/close-by-multiple",
+			wantService: "gateway",
+			wantRewPath: "/api/v2/positions/close-by-multiple",
+			wantMatched: true,
+		},
+		{
+			name:        "v2 orders request-quote routes to gateway",
+			appKind:     "terminal",
+			method:      http.MethodPost,
+			path:        "/api/v2/orders/request-quote",
+			wantService: "gateway",
+			wantRewPath: "/api/v2/orders/request-quote",
+			wantMatched: true,
+		},
+		{
+			name:        "v2 orders request-quote confirm routes to gateway",
+			appKind:     "terminal",
+			method:      http.MethodPost,
+			path:        "/api/v2/orders/request-quote/req-1/confirm",
+			wantService: "gateway",
+			wantRewPath: "/api/v2/orders/request-quote/req-1/confirm",
+			wantMatched: true,
+		},
+		{
+			name:        "v2 auth 2fa status on terminal routes to gateway",
+			appKind:     "terminal",
+			method:      http.MethodGet,
+			path:        "/api/v2/auth/2fa/status",
+			wantService: "gateway",
+			wantRewPath: "/api/v2/auth/2fa/status",
+			wantMatched: true,
+		},
+		{
+			name:        "v2 auth 2fa status on admin routes to gateway",
+			appKind:     "admin",
+			method:      http.MethodGet,
+			path:        "/api/v2/auth/2fa/status",
+			wantService: "gateway",
+			wantRewPath: "/api/v2/auth/2fa/status",
+			wantMatched: true,
+		},
+		{
+			name:        "v2 auth 2fa status on manager routes to gateway",
+			appKind:     "manager",
+			method:      http.MethodGet,
+			path:        "/api/v2/auth/2fa/status",
+			wantService: "gateway",
+			wantRewPath: "/api/v2/auth/2fa/status",
+			wantMatched: true,
+		},
+		{
+			name:        "v2 auth 2fa verify on terminal routes to gateway",
+			appKind:     "terminal",
+			method:      http.MethodPost,
+			path:        "/api/v2/auth/2fa/verify",
+			wantService: "gateway",
+			wantRewPath: "/api/v2/auth/2fa/verify",
+			wantMatched: true,
+		},
+		{
+			name:        "v2 auth 2fa verify on admin routes to gateway",
+			appKind:     "admin",
+			method:      http.MethodPost,
+			path:        "/api/v2/auth/2fa/verify",
+			wantService: "gateway",
+			wantRewPath: "/api/v2/auth/2fa/verify",
+			wantMatched: true,
+		},
+		{
+			name:        "v2 auth 2fa verify on manager routes to gateway",
+			appKind:     "manager",
+			method:      http.MethodPost,
+			path:        "/api/v2/auth/2fa/verify",
+			wantService: "gateway",
+			wantRewPath: "/api/v2/auth/2fa/verify",
+			wantMatched: true,
+		},
+		{
+			name:        "v2 subscriptions active routes to gateway",
+			appKind:     "terminal",
+			method:      http.MethodGet,
+			path:        "/api/v2/subscriptions/active",
+			wantService: "gateway",
+			wantRewPath: "/api/v2/subscriptions/active",
+			wantMatched: true,
+		},
+
+		// ── Manager (:8091) Report & Admin Parity Endpoints ──
+		{
+			name:        "v1 manager clients routes to manager",
+			appKind:     "manager",
+			method:      http.MethodGet,
+			path:        "/api/v1/manager/clients",
+			wantService: "manager",
+			wantRewPath: "/api/v1/manager/clients",
+			wantMatched: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "http://127.0.0.1:3000"+tc.path, nil)
+			gotSvc, gotPath, gotMatched := classifyBrokerRoute(tc.appKind, req)
+			if gotMatched != tc.wantMatched {
+				t.Fatalf("classifyBrokerRoute(%q, %s %s) matched = %v, want %v",
+					tc.appKind, tc.method, tc.path, gotMatched, tc.wantMatched)
+			}
+			if gotSvc != tc.wantService {
+				t.Errorf("classifyBrokerRoute(%q, %s %s) service = %q, want %q",
+					tc.appKind, tc.method, tc.path, gotSvc, tc.wantService)
+			}
+			if gotPath != tc.wantRewPath {
+				t.Errorf("classifyBrokerRoute(%q, %s %s) rewrittenPath = %q, want %q",
+					tc.appKind, tc.method, tc.path, gotPath, tc.wantRewPath)
+			}
+		})
+	}
+}
+
+func TestServeEmbeddedSPA_AssetsCacheHeadersAndNoSniff(t *testing.T) {
+	modTime := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	srv := &WebTerminalServer{
+		exeDir:        t.TempDir(),
+		localUIOnly:   true,
+		sessionTokens: make(map[string]string),
+		distRoot: fstest.MapFS{
+			"index.html":              &fstest.MapFile{Data: []byte("<!doctype html><html><body>app</body></html>"), ModTime: modTime},
+			"assets/app-abc123.js":    &fstest.MapFile{Data: []byte("console.log('ok');"), ModTime: modTime},
+			"assets/style-xyz789.css": &fstest.MapFile{Data: []byte("body{margin:0;}"), ModTime: modTime},
+		},
+	}
+
+	for _, assetPath := range []string{"/assets/app-abc123.js", "/assets/style-xyz789.css"} {
+		t.Run("asset_"+assetPath, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			srv.serveEmbeddedSPA(rec, httptest.NewRequest(http.MethodGet, assetPath, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s status = %d, want 200", assetPath, rec.Code)
+			}
+			cc := rec.Header().Get("Cache-Control")
+			if cc != "public, max-age=31536000, immutable" {
+				t.Fatalf("GET %s Cache-Control = %q, want %q", assetPath, cc, "public, max-age=31536000, immutable")
+			}
+			if strings.Contains(strings.ToLower(cc), "no-store") {
+				t.Fatalf("GET %s Cache-Control = %q, must not contain no-store", assetPath, cc)
+			}
+			if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Fatalf("GET %s X-Content-Type-Options = %q, want nosniff", assetPath, got)
+			}
+		})
+	}
+
+	for _, htmlPath := range []string{"/", "/index.html", "/trade"} {
+		t.Run("html_"+htmlPath, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			srv.serveEmbeddedSPA(rec, httptest.NewRequest(http.MethodGet, htmlPath, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s status = %d, want 200", htmlPath, rec.Code)
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+				t.Fatalf("GET %s Cache-Control = %q, want no-store", htmlPath, got)
+			}
+			if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+				t.Fatalf("GET %s Referrer-Policy = %q, want no-referrer", htmlPath, got)
+			}
+			if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Fatalf("GET %s X-Content-Type-Options = %q, want nosniff", htmlPath, got)
 			}
 		})
 	}

@@ -6,6 +6,7 @@
 
 import { formatSpreadDisplay } from '../utils/spread';
 import { formatPrice } from '../utils/symbolUtils';
+import { escapeCsvCell } from '../utils/marketWatchExport';
 import { readRegisteredSymbolPriceSpec } from './dailyChangePriceModeRegistry';
 import { watchlistV2Api } from '../api/trade';
 import { useAppStore } from '../store/useAppStore';
@@ -397,10 +398,10 @@ export function exportMarketWatchCSV(ticks: Record<string, MarketWatchTickLike>)
       csvPrice(tick.low),
       tick.volume || 0,
       timestamp
-    ].join(',');
+    ].map(escapeCsvCell).join(',');
   });
 
-  const csv = [headers.join(','), ...rows].join('\n');
+  const csv = [headers.map(escapeCsvCell).join(','), ...rows].join('\n');
   const blob = new Blob([csv], { type: 'text/csv' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

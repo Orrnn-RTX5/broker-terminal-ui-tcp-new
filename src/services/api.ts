@@ -125,7 +125,7 @@ import * as endpoints from '../api/endpoints';
 import type { ClosePositionRequestOptions } from '../api/trade';
 import {
   initializeTradeWebSocketClient,
-  isTradeOrderUuidV4,
+  isValidClientOrderId,
   type TradeSocketOrderFilled,
 } from '../api/tradeSocket';
 import {
@@ -191,10 +191,12 @@ import {
   resolveModifyPendingExpiryType,
   resolvePlacePendingExpiryType,
   sendBinaryTcpOrder,
+  type BinaryOrderFillPolicyInput,
   type BinaryOrderSubType,
   type BinaryTcpOrderParams,
   type DecodedBinaryOrderResp,
 } from './binaryTcpOrderClient';
+import { escapeCsvCell } from '../utils/marketWatchExport';
 // dealing begin
 import { dealingOrderHooks, DEALING_OUTCOME_PENDING_CODE } from './dealing/dealingRuntimeHooks';
 // dealing end
@@ -237,6 +239,183 @@ export interface ClosePositionResult {
   execMicros: number;
   status: 'closed' | 'partial_closed';
 }
+
+export interface BulkCloseFailedMember {
+  position_ticket: number;
+  symbol?: string;
+  error_code?: string;
+  message?: string;
+}
+
+export interface BulkClosePositionsResult {
+  closed: number;
+  total?: number;
+  closedTickets?: number[];
+  failedMembers?: BulkCloseFailedMember[];
+  inFlightCount?: number;
+  partial?: boolean;
+  profit?: number;
+  volume?: number;
+  execMicros?: number;
+  message: string;
+}
+
+interface ParsedBulkCloseSummary {
+  status: string;
+  parentId?: string;
+  closedCount?: number;
+  failedCount?: number;
+  inFlightCount?: number;
+  totalCount?: number;
+  membersTruncated: boolean;
+  members?: unknown[];
+  profit?: number;
+  volume?: number;
+}
+
+const BULK_CLOSE_POLL_INTERVAL_MS = 200;
+const BULK_CLOSE_POLL_MAX_WAIT_MS = 8_000;
+
+const toOptionalNonNegInt = (value: unknown): number | undefined => {
+  if (typeof value !== 'number' && typeof value !== 'string') return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : undefined;
+};
+
+const parseBulkCloseSummaryPayload = (raw: unknown): ParsedBulkCloseSummary | null => {
+  let obj: Record<string, unknown> | null = null;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    obj = raw as Record<string, unknown>;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('{')) return null;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  if (!obj) return null;
+  const looksLikeSummary =
+    'parent_id' in obj
+    || 'closed_count' in obj
+    || 'failed_count' in obj
+    || 'in_flight_count' in obj
+    || 'total_count' in obj
+    || 'members_truncated' in obj
+    || Array.isArray(obj.members)
+    || typeof obj.status === 'string';
+  if (!looksLikeSummary) return null;
+  const parentIdRaw = typeof obj.parent_id === 'string' && obj.parent_id.trim()
+    ? obj.parent_id.trim()
+    : typeof obj.client_order_id === 'string' && obj.client_order_id.trim()
+      ? obj.client_order_id.trim()
+      : undefined;
+  return {
+    status: typeof obj.status === 'string' ? obj.status.trim().toLowerCase() : '',
+    ...(parentIdRaw ? { parentId: parentIdRaw } : {}),
+    ...(toOptionalNonNegInt(obj.closed_count) !== undefined ? { closedCount: toOptionalNonNegInt(obj.closed_count) } : {}),
+    ...(toOptionalNonNegInt(obj.failed_count) !== undefined ? { failedCount: toOptionalNonNegInt(obj.failed_count) } : {}),
+    ...(toOptionalNonNegInt(obj.in_flight_count) !== undefined ? { inFlightCount: toOptionalNonNegInt(obj.in_flight_count) } : {}),
+    ...(toOptionalNonNegInt(obj.total_count) !== undefined ? { totalCount: toOptionalNonNegInt(obj.total_count) } : {}),
+    membersTruncated: obj.members_truncated === true,
+    ...(Array.isArray(obj.members) ? { members: obj.members } : {}),
+    ...(typeof obj.total_profit === 'number' && Number.isFinite(obj.total_profit) ? { profit: obj.total_profit } : {}),
+    ...(typeof obj.closed_volume === 'number' && Number.isFinite(obj.closed_volume) ? { volume: obj.closed_volume } : {}),
+  };
+};
+
+const extractBulkCloseMembers = (members: unknown[] | undefined): {
+  closedTickets: number[];
+  failedMembers: BulkCloseFailedMember[];
+  inFlightMembers: number;
+} => {
+  const closedTickets: number[] = [];
+  const failedMembers: BulkCloseFailedMember[] = [];
+  let inFlightMembers = 0;
+  if (!Array.isArray(members)) {
+    return { closedTickets, failedMembers, inFlightMembers };
+  }
+  const seenClosed = new Set<number>();
+  for (const item of members) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const status = String(rec.status ?? '').trim().toLowerCase();
+    const ticket = Number(rec.position_ticket ?? rec.ticket ?? rec.positionTicket ?? 0);
+    const validTicket = Number.isSafeInteger(ticket) && ticket > 0 ? ticket : 0;
+    if (status === 'closed' || status === 'accepted' || status === 'already_closed') {
+      if (validTicket > 0 && !seenClosed.has(validTicket)) {
+        seenClosed.add(validTicket);
+        closedTickets.push(validTicket);
+      }
+    } else if (status === 'in_flight' || status === 'pending') {
+      inFlightMembers += 1;
+    } else if (
+      status === 'rejected'
+      || status === 'refused'
+      || status === 'partial'
+      || status === 'unknown'
+      || status === 'failed'
+      || status === 'in_doubt'
+    ) {
+      const symbol = typeof rec.symbol === 'string' && rec.symbol.trim() ? rec.symbol.trim() : undefined;
+      const errorCode = typeof rec.error_code === 'string' && rec.error_code.trim() ? rec.error_code.trim() : undefined;
+      const message = typeof rec.message === 'string' && rec.message.trim() ? rec.message.trim() : undefined;
+      failedMembers.push({
+        position_ticket: validTicket,
+        ...(symbol ? { symbol } : {}),
+        ...(errorCode ? { error_code: errorCode } : {}),
+        ...(message ? { message } : {}),
+      });
+    }
+  }
+  return { closedTickets, failedMembers, inFlightMembers };
+};
+
+const pollBulkCloseMembers = async (
+  login: string | number,
+  parentId: string,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<ParsedBulkCloseSummary | null> => {
+  const endpoint = `/api/v2/accounts/${encodeURIComponent(String(login))}/close-all/${encodeURIComponent(parentId)}/members`;
+  const maxWaitMs = Math.max(
+    BULK_CLOSE_POLL_INTERVAL_MS,
+    Math.min(options?.timeoutMs ?? BULK_CLOSE_POLL_MAX_WAIT_MS, BULK_CLOSE_POLL_MAX_WAIT_MS),
+  );
+  const deadline = Date.now() + maxWaitMs;
+  let lastParsed: ParsedBulkCloseSummary | null = null;
+
+  while (true) {
+    if (options?.signal?.aborted) break;
+    try {
+      const raw = await apiClient.get<Record<string, unknown>>(
+        endpoint,
+        options?.signal ? { signal: options.signal } : undefined,
+      );
+      const parsed = parseBulkCloseSummaryPayload(raw);
+      if (parsed) {
+        lastParsed = parsed;
+        const { inFlightMembers } = extractBulkCloseMembers(parsed.members);
+        const stillInFlight = parsed.inFlightCount !== undefined
+          ? parsed.inFlightCount > 0
+          : (parsed.status === 'in_flight' || inFlightMembers > 0);
+        if (!stillInFlight && !parsed.membersTruncated) {
+          return parsed;
+        }
+      }
+    } catch {
+      return lastParsed;
+    }
+    if (Date.now() >= deadline || options?.signal?.aborted) {
+      break;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, BULK_CLOSE_POLL_INTERVAL_MS));
+  }
+  return lastParsed;
+};
 
 const PENDING_ORDER_SUBTYPE_BY_NAME: Record<string, BinaryOrderSubType> = {
   buy_limit: BINARY_ORDER_SUBTYPE_BUY_LIMIT,
@@ -1249,7 +1428,7 @@ export const positionsApi = {
     }
 
     const suppliedClientOrderId = String(opts.client_order_id ?? opts.clientOrderId ?? '').trim();
-    if (suppliedClientOrderId && !isTradeOrderUuidV4(suppliedClientOrderId)) {
+    if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
       throw new Error('client_order_id must be a UUID v4');
     }
 
@@ -1745,7 +1924,7 @@ export const positionsApi = {
     type: 'ALL' | 'WINNERS' | 'LOSERS',
     symbol?: string,
     options?: TradeActionTimingOptions & { expectedCount?: number },
-  ): Promise<{ closed: number; profit?: number; volume?: number; execMicros?: number; message: string }> {
+  ): Promise<BulkClosePositionsResult> {
     const login = resolveTradingLogin(accountId);
     const numericLogin = Number(login);
     const normalizedSymbol = symbol ? requireSymbol(symbol) : undefined;
@@ -1773,6 +1952,167 @@ export const positionsApi = {
       ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     };
 
+    const handleSummaryResponse = async (
+      resp: DecodedBinaryOrderResp,
+      initialSummary: ParsedBulkCloseSummary | null,
+      fallbackErrCode = '',
+      fallbackErrMessage = '',
+    ): Promise<BulkClosePositionsResult> => {
+      const effectiveClientOrderId = resp.clientOrderId || clientOrderId;
+      const errCode = (resp.errorCode || fallbackErrCode || '').trim();
+      const is202 = resp.status === 202;
+      const isSummaryFlow =
+        initialSummary !== null
+        || errCode === 'BULK_CLOSE_PARTIAL'
+        || errCode === 'LP_EXECUTION_PENDING'
+        || is202;
+
+      if (!isSummaryFlow) {
+        const closedCount = Math.max(
+          0,
+          Number(resp.orderTicket || resp.positionTicket || options?.expectedCount || 0),
+        );
+        const terminalAtMs = resolveBinaryTerminalAtMs(resp, intentAtMs, false);
+        recordTradeOrderLatency({
+          phase: 'placement_terminal',
+          transport: 'websocket',
+          traceId: toTradeOrderTraceId(effectiveClientOrderId),
+          clientOrderId: effectiveClientOrderId,
+          sessionScope,
+          ...(normalizedSymbol ? { symbol: normalizedSymbol } : {}),
+          ...(resp.volume > 0 ? { volume: resp.volume } : {}),
+          operationLabel: 'Bulk positions closed',
+          journalMessage: `Bulk positions closed (${closedCount} ${type.toLowerCase()}${normalizedSymbol ? ` ${normalizedSymbol}` : ''})`,
+          terminalStatus: 'filled',
+          totalMs: Math.max(0, terminalAtMs - intentAtMs),
+        });
+        return {
+          closed: closedCount,
+          ...(options?.expectedCount !== undefined ? { total: options.expectedCount } : {}),
+          closedTickets: undefined,
+          failedMembers: [],
+          inFlightCount: 0,
+          partial: false,
+          profit: resp.profit,
+          volume: resp.volume,
+          execMicros: resp.execMicros,
+          message: 'Closed ' + closedCount + ' positions',
+        };
+      }
+
+      let summary = initialSummary;
+      let polledSummary: ParsedBulkCloseSummary | null = null;
+      const parentId = summary?.parentId || effectiveClientOrderId;
+      const needsPoll = Boolean(
+        parentId
+        && (
+          is202
+          || (summary?.inFlightCount ?? 0) > 0
+          || summary?.status === 'in_flight'
+          || summary?.membersTruncated
+          || (errCode === 'LP_EXECUTION_PENDING' && !summary?.members)
+        ),
+      );
+      if (needsPoll && parentId) {
+        const polled = await pollBulkCloseMembers(login, parentId, {
+          signal: options?.signal,
+          timeoutMs: options?.timeoutMs,
+        });
+        if (polled) {
+          polledSummary = polled;
+          summary = polled;
+        }
+      }
+
+      const hasAuthoritativeMembers = Boolean(summary && !summary.membersTruncated && Array.isArray(summary.members));
+      const memberBreakdown = extractBulkCloseMembers(hasAuthoritativeMembers ? summary?.members : undefined);
+      const closedTickets = hasAuthoritativeMembers ? memberBreakdown.closedTickets : undefined;
+      const failedMembers = memberBreakdown.failedMembers;
+      const inFlightCount = summary?.inFlightCount !== undefined
+        ? summary.inFlightCount
+        : (summary?.status === 'in_flight'
+            ? Math.max(1, memberBreakdown.inFlightMembers)
+            : memberBreakdown.inFlightMembers);
+      const rawClosedCount = summary?.closedCount !== undefined
+        ? summary.closedCount
+        : hasAuthoritativeMembers
+          ? memberBreakdown.closedTickets.length
+          : (errCode === 'BULK_CLOSE_PARTIAL' ? Math.max(0, toFiniteNumber(resp.dealTicket, 0)) : 0);
+      const closedCount = Math.max(0, rawClosedCount);
+      const totalCount = summary?.totalCount
+        ?? (toFiniteNumber(resp.orderTicket, 0) > 0 ? Math.trunc(resp.orderTicket) : undefined)
+        ?? options?.expectedCount;
+      const failedCount = summary?.failedCount !== undefined
+        ? summary.failedCount
+        : Math.max(
+            failedMembers.length,
+            totalCount !== undefined ? Math.max(0, totalCount - closedCount - inFlightCount) : 0,
+          );
+      const polledResolvedSucceeded = Boolean(
+        polledSummary && !polledSummary.membersTruncated && polledSummary.status === 'succeeded',
+      );
+      const partial = Boolean(
+        (!polledResolvedSucceeded && (
+          errCode === 'BULK_CLOSE_PARTIAL'
+          || errCode === 'LP_EXECUTION_PENDING'
+          || is202
+        ))
+        || failedCount > 0
+        || inFlightCount > 0
+        || (summary?.status && summary.status !== 'succeeded')
+        || (totalCount !== undefined && closedCount < totalCount),
+      );
+
+      const terminalStatus: TradeOrderTerminalStatus = closedCount === 0 ? 'rejected' : 'filled';
+      const terminalAtMs = resolveBinaryTerminalAtMs(resp, intentAtMs, is202);
+      const detailParts = failedMembers
+        .map((m) => [
+          m.position_ticket > 0 ? `#${m.position_ticket}` : '',
+          m.symbol || '',
+          m.error_code || m.message || '',
+        ].filter(Boolean).join(' '))
+        .filter(Boolean);
+      const totalLabel = totalCount ?? (closedCount + failedCount + inFlightCount);
+      const firstFail = failedMembers[0];
+      const resolvedVolume = summary?.volume ?? resp.volume;
+      const resolvedProfit = summary?.profit ?? resp.profit;
+
+      const journalMessage = partial
+        ? `Bulk close partial: ${closedCount}/${totalLabel} closed${failedCount > 0 ? `, ${failedCount} failed` : inFlightCount > 0 ? `, ${inFlightCount} in flight` : ''}${detailParts.length > 0 ? ` (${detailParts.join(', ')})` : ''}`
+        : `Bulk positions closed (${closedCount} ${type.toLowerCase()}${normalizedSymbol ? ` ${normalizedSymbol}` : ''})`;
+
+      recordTradeOrderLatency({
+        phase: 'placement_terminal',
+        transport: 'websocket',
+        traceId: toTradeOrderTraceId(effectiveClientOrderId),
+        clientOrderId: effectiveClientOrderId,
+        sessionScope,
+        ...(normalizedSymbol ? { symbol: normalizedSymbol } : {}),
+        ...(resolvedVolume > 0 ? { volume: resolvedVolume } : {}),
+        operationLabel: partial
+          ? (closedCount === 0 ? 'Bulk close rejected' : 'Bulk close partial')
+          : 'Bulk positions closed',
+        journalMessage,
+        terminalStatus,
+        ...(partial && (firstFail?.error_code || errCode) ? { errorCode: firstFail?.error_code || errCode } : {}),
+        ...(partial && (firstFail?.message || fallbackErrMessage) ? { errorMessage: firstFail?.message || fallbackErrMessage } : {}),
+        totalMs: Math.max(0, terminalAtMs - intentAtMs),
+      });
+
+      return {
+        closed: closedCount,
+        ...(totalCount !== undefined ? { total: totalCount } : {}),
+        closedTickets,
+        failedMembers,
+        inFlightCount,
+        partial,
+        profit: resolvedProfit,
+        volume: resolvedVolume,
+        execMicros: resp.execMicros,
+        message: partial ? journalMessage : 'Closed ' + closedCount + ' positions',
+      };
+    };
+
     try {
       let resp: DecodedBinaryOrderResp;
       try {
@@ -1789,34 +2129,40 @@ export const positionsApi = {
         }
       }
 
-      const effectiveClientOrderId = resp.clientOrderId || clientOrderId;
-      const closedCount = Math.max(
-        0,
-        Number(resp.orderTicket || resp.positionTicket || options?.expectedCount || 0),
-      );
-      const terminalAtMs = resolveBinaryTerminalAtMs(resp, intentAtMs, resp.status === 202);
-      recordTradeOrderLatency({
-        phase: 'placement_terminal',
-        transport: 'websocket',
-        traceId: toTradeOrderTraceId(effectiveClientOrderId),
-        clientOrderId: effectiveClientOrderId,
-        sessionScope,
-        ...(normalizedSymbol ? { symbol: normalizedSymbol } : {}),
-        ...(resp.volume > 0 ? { volume: resp.volume } : {}),
-        operationLabel: 'Bulk positions closed',
-        journalMessage: `Bulk positions closed (${closedCount} ${type.toLowerCase()}${normalizedSymbol ? ` ${normalizedSymbol}` : ''})`,
-        terminalStatus: 'filled',
-        totalMs: Math.max(0, terminalAtMs - intentAtMs),
-      });
-      return {
-        closed: closedCount,
-        profit: resp.profit,
-        volume: resp.volume,
-        execMicros: resp.execMicros,
-        message: 'Closed ' + closedCount + ' positions',
-      };
+      const initialSummary = parseBulkCloseSummaryPayload(resp.message);
+      return await handleSummaryResponse(resp, initialSummary);
     } catch (err) {
       if (isBinaryTcpOrderError(err)) {
+        const parsedErrSummary = parseBulkCloseSummaryPayload(err.response?.message ?? err.backendMessage);
+        const isBulkSummaryError =
+          parsedErrSummary !== null
+          || err.code === 'BULK_CLOSE_PARTIAL'
+          || err.code === 'LP_EXECUTION_PENDING'
+          || err.status === 202;
+        if (isBulkSummaryError) {
+          const fallbackResp: DecodedBinaryOrderResp = err.response ?? {
+            version: 1,
+            action: BINARY_ORDER_ACTION_CLOSE_BULK,
+            status: err.status,
+            ok: false,
+            execMicros: err.execMicros,
+            orderTicket: 0,
+            positionTicket: 0,
+            dealTicket: 0,
+            fillPrice: 0,
+            volume: 0,
+            profit: 0,
+            commission: 0,
+            sl: 0,
+            tp: 0,
+            symbol: normalizedSymbol ?? '',
+            clientOrderId: err.clientOrderId || clientOrderId,
+            errorCode: err.code,
+            message: err.backendMessage || err.message,
+          };
+          return await handleSummaryResponse(fallbackResp, parsedErrSummary, err.code, err.backendMessage || err.message);
+        }
+
         const effectiveClientOrderId = err.clientOrderId || clientOrderId;
         const terminalAtMs = readBinaryErrorTerminalAtMs(err, intentAtMs) ?? tradeOrderNow();
         const terminalStatus: TradeOrderTerminalStatus = err.status === 504 ? 'expired' : 'rejected';
@@ -1877,7 +2223,7 @@ export const positionsApi = {
         : '';
 
     const rawSuppliedId = String(options?.client_order_id ?? options?.clientOrderId ?? '').trim();
-    if (rawSuppliedId && !isTradeOrderUuidV4(rawSuppliedId)) {
+    if (rawSuppliedId && !isValidClientOrderId(rawSuppliedId)) {
       throw new Error('client_order_id must be a UUID v4');
     }
     if (!isBinaryTcpOrderEnabled()) {
@@ -2007,9 +2353,26 @@ const createProvisionalMarketOrderTicket = (): number => {
   return -((Date.now() * 1000) + provisionalMarketOrderSequence);
 };
 
+type OrderFillPolicyInput = {
+  filling?: BinaryOrderFillPolicyInput | null;
+  fill_policy?: BinaryOrderFillPolicyInput | null;
+  fillPolicy?: BinaryOrderFillPolicyInput | null;
+};
+
+const resolveOrderFillingInput = (
+  data: OrderFillPolicyInput,
+): BinaryOrderFillPolicyInput | undefined => {
+  const raw = data.filling !== undefined && data.filling !== null
+    ? data.filling
+    : data.fill_policy !== undefined && data.fill_policy !== null
+      ? data.fill_policy
+      : data.fillPolicy;
+  return raw !== undefined && raw !== null ? raw : undefined;
+};
+
 export const ordersApi = {
   async placeMarketOrder(
-    data: endpoints.CreateOrderRequest,
+    data: endpoints.CreateOrderRequest & OrderFillPolicyInput,
     options: MarketOrderPlacementOptions = {},
   ): Promise<endpoints.Position> {
     const apiStartedAtMs = tradeOrderNow();
@@ -2054,7 +2417,7 @@ export const ordersApi = {
     const suppliedClientOrderId = typeof data.client_order_id === 'string'
       ? data.client_order_id.trim()
       : '';
-    if (suppliedClientOrderId && !isTradeOrderUuidV4(suppliedClientOrderId)) {
+    if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
       throw new Error('client_order_id must be a UUID v4');
     }
     if (!isBinaryTcpOrderEnabled()) {
@@ -2126,6 +2489,7 @@ export const ordersApi = {
         | (tp > 0 ? BINARY_ORDER_FLAG_HAS_TP : 0)
         | (hasTrailing ? BINARY_ORDER_FLAG_HAS_TRAILING : 0)
         | (hasExtras ? BINARY_ORDER_FLAG_HAS_EXTRAS : 0);
+      const fillingParam = resolveOrderFillingInput(data);
       const binaryParams: BinaryTcpOrderParams = {
         action: BINARY_ORDER_ACTION_PLACE_MARKET,
         accountLogin,
@@ -2139,6 +2503,7 @@ export const ordersApi = {
       };
       if (sl > 0) binaryParams.sl = sl;
       if (tp > 0) binaryParams.tp = tp;
+      if (fillingParam !== undefined) binaryParams.filling = fillingParam;
       if (hasExtras) {
         if (normalizedComment !== undefined) binaryParams.comment = normalizedComment;
         if (normalizedMagic !== undefined) binaryParams.magic = normalizedMagic;
@@ -2312,7 +2677,7 @@ export const ordersApi = {
   },
 
   async placePendingOrder(
-    data: endpoints.PendingOrderRequest & { expiryType?: number | null; expiry_type?: number | null },
+    data: endpoints.PendingOrderRequest & { expiryType?: number | null; expiry_type?: number | null } & OrderFillPolicyInput,
     options: MarketOrderPlacementOptions = {},
   ): Promise<endpoints.Order> {
     const { intentAtMs, sessionScope } = resolveActionIntentContext(options);
@@ -2382,11 +2747,12 @@ export const ordersApi = {
     }
     const expiration = normalizePendingExpiration(rawExpiration);
     const expiryType = resolvePlacePendingExpiryType(data.expiryType, data.expiry_type);
+    const fillingParam = resolveOrderFillingInput(data);
 
     const suppliedClientOrderId = typeof (data as { client_order_id?: unknown }).client_order_id === 'string'
       ? String((data as { client_order_id?: string }).client_order_id).trim()
       : '';
-    if (suppliedClientOrderId && !isTradeOrderUuidV4(suppliedClientOrderId)) {
+    if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
       throw new Error('client_order_id must be a UUID v4');
     }
     if (!isBinaryTcpOrderEnabled()) {
@@ -2418,6 +2784,7 @@ export const ordersApi = {
       ...(tp > 0 ? { tp } : {}),
       ...(expiration > 0 ? { expiration } : {}),
       ...(expiryType !== undefined ? { expiryType } : {}),
+      ...(fillingParam !== undefined ? { filling: fillingParam } : {}),
       ...(normalizedComment !== undefined ? { comment: normalizedComment } : {}),
       ...(normalizedMagic !== undefined ? { magic: normalizedMagic } : {}),
       ...(trailingStopParam !== undefined ? { trailingStop: trailingStopParam } : {}),
@@ -2819,7 +3186,7 @@ export const ordersApi = {
     const suppliedClientOrderId = typeof data.client_order_id === 'string'
       ? data.client_order_id.trim()
       : '';
-    if (suppliedClientOrderId && !isTradeOrderUuidV4(suppliedClientOrderId)) {
+    if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
       throw new Error('client_order_id must be a UUID v4');
     }
     if (!isBinaryTcpOrderEnabled()) {
@@ -3198,10 +3565,7 @@ const filterExportRowsByDate = <T extends ExportRow>(rows: T[], startDate: strin
   });
 };
 
-const csvEscape = (value: unknown): string => {
-  const text = value == null ? '' : String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-};
+const csvEscape = (value: unknown): string => escapeCsvCell(value);
 
 const rowsToCsv = (rows: ExportRow[]): string => {
   const columnSet = new Set<string>();

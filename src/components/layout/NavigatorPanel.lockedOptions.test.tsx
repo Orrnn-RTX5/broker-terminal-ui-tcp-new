@@ -1,6 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { commandBus } from '../../services/commandBus';
 import { NavigatorPanel } from './NavigatorPanel';
 
 const brokerApiMocks = vi.hoisted(() => ({
@@ -43,7 +44,6 @@ vi.mock('../LoginDialog', () => ({ LoginDialog: () => null }));
 vi.mock('../ChangePasswordDialog', () => ({ ChangePasswordDialog: () => null }));
 
 const lockedSections = [
-  { label: 'Indicators', child: 'Trend' },
   { label: 'Automated Strategies', child: 'Macd Sample' },
   { label: 'Scripts', child: 'CloseAllPositions' },
   { label: 'Services', child: 'Market' },
@@ -60,8 +60,13 @@ const getTreeRow = (label: string): HTMLElement => {
 
 describe('Navigator locked placeholder sections', () => {
   beforeEach(() => {
+    sessionStorage.clear();
     brokerApiMocks.getServers.mockReset().mockResolvedValue([]);
     brokerApiMocks.getBrokers.mockReset().mockResolvedValue({ brokers: [], count: 0 });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('shows the full directory broker name even when no logo exists', async () => {
@@ -110,5 +115,110 @@ describe('Navigator locked placeholder sections', () => {
       fireEvent.keyDown(row, { key: ' ' });
       expect(screen.queryByText(child)).not.toBeInTheDocument();
     });
+  });
+
+  it('unlocks Indicators to open Indicator List and add supported indicators while keeping Stochastic locked', async () => {
+    const dispatchSpy = vi.spyOn(commandBus, 'dispatch');
+    render(<NavigatorPanel />);
+
+    await waitFor(() => {
+      expect(brokerApiMocks.getServers).toHaveBeenCalledTimes(1);
+      expect(brokerApiMocks.getBrokers).toHaveBeenCalledTimes(1);
+    });
+
+    const indicatorsRow = getTreeRow('Indicators');
+    expect(indicatorsRow).not.toHaveAttribute('aria-disabled');
+    expect(indicatorsRow).toHaveClass('cursor-pointer');
+    expect(indicatorsRow.querySelector('.navigator-tree-item__lock')).toBeNull();
+    expect(screen.getByText('Trend')).toBeInTheDocument();
+    expect(screen.getByText('Oscillators')).toBeInTheDocument();
+    expect(screen.getByText('Volumes')).toBeInTheDocument();
+    expect(screen.getByText('Bill Williams')).toBeInTheDocument();
+
+    fireEvent.click(indicatorsRow);
+    expect(screen.queryByText('Trend')).not.toBeInTheDocument();
+    fireEvent.click(indicatorsRow);
+    expect(screen.getByText('Trend')).toBeInTheDocument();
+
+    fireEvent.doubleClick(indicatorsRow);
+    expect(dispatchSpy).toHaveBeenLastCalledWith({
+      type: 'OPEN_INDICATOR_LIST',
+      payload: {},
+    });
+
+    fireEvent.click(getTreeRow('Volumes'));
+    expect(dispatchSpy).toHaveBeenLastCalledWith({
+      type: 'OPEN_INDICATOR_LIST',
+      payload: { category: 'Volume' },
+    });
+
+    fireEvent.click(getTreeRow('Bill Williams'));
+    expect(dispatchSpy).toHaveBeenLastCalledWith({
+      type: 'OPEN_INDICATOR_LIST',
+      payload: { category: 'Bill Williams' },
+    });
+
+    const trendRow = getTreeRow('Trend');
+    fireEvent.doubleClick(trendRow);
+    expect(dispatchSpy).toHaveBeenLastCalledWith({
+      type: 'OPEN_INDICATOR_LIST',
+      payload: { category: 'Trend' },
+    });
+    expect(screen.getByText('Moving Average')).toBeInTheDocument();
+
+    fireEvent.click(getTreeRow('Moving Average'));
+    expect(dispatchSpy).toHaveBeenLastCalledWith({
+      type: 'ADD_INDICATOR',
+      payload: expect.objectContaining({
+        name: 'Moving Average',
+        indicatorType: 'ma',
+        params: { period: 20, type: 'SMA' },
+      }),
+    });
+
+    fireEvent.click(getTreeRow('Bollinger Bands'));
+    expect(dispatchSpy).toHaveBeenLastCalledWith({
+      type: 'ADD_INDICATOR',
+      payload: expect.objectContaining({
+        name: 'Bollinger Bands',
+        indicatorType: 'bb',
+        params: { period: 20, deviation: 2 },
+      }),
+    });
+
+    const oscillatorsRow = getTreeRow('Oscillators');
+    fireEvent.doubleClick(oscillatorsRow);
+    expect(dispatchSpy).toHaveBeenLastCalledWith({
+      type: 'OPEN_INDICATOR_LIST',
+      payload: { category: 'Oscillators' },
+    });
+
+    fireEvent.click(getTreeRow('RSI'));
+    expect(dispatchSpy).toHaveBeenLastCalledWith({
+      type: 'ADD_INDICATOR',
+      payload: expect.objectContaining({
+        name: 'RSI',
+        indicatorType: 'rsi',
+        params: { period: 14 },
+      }),
+    });
+
+    fireEvent.click(getTreeRow('MACD'));
+    expect(dispatchSpy).toHaveBeenLastCalledWith({
+      type: 'ADD_INDICATOR',
+      payload: expect.objectContaining({
+        name: 'MACD',
+        indicatorType: 'macd',
+        params: { fast: 12, slow: 26, signal: 9 },
+      }),
+    });
+
+    const stochasticRow = getTreeRow('Stochastic');
+    expect(stochasticRow).toHaveAttribute('aria-disabled', 'true');
+    expect(stochasticRow.querySelector('.navigator-tree-item__lock')).not.toBeNull();
+    const callsBeforeStochastic = dispatchSpy.mock.calls.length;
+    fireEvent.click(stochasticRow);
+    fireEvent.doubleClick(stochasticRow);
+    expect(dispatchSpy).toHaveBeenCalledTimes(callsBeforeStochastic);
   });
 });

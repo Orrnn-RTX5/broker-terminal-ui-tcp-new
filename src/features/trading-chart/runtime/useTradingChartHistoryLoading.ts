@@ -18,12 +18,14 @@ import {
   type CandleCacheMetadata,
   type CandleCacheSource,
 } from '../../../services/candleCache';
-import { chartDataService } from '../../../services/chartDataService';
+import { chartDataService, type OHLCData } from '../../../services/chartDataService';
 import { captureHistoryGapRequestScope } from '../../../services/chartHistoryGapRequests';
 import {
   aggregateM1CandlesToTimeframe,
+  fetchDerivedTimeframeCandlesFromBase,
   fetchDerivedTimeframeCandlesFromM1,
   getDerivedM1InitialTargetCandleLimit,
+  getPreferredAggregationBaseTimeframe,
   isM1DerivedFallbackTimeframe,
   prefersNativeTimeframeHistory,
 } from '../../../services/derivedTimeframeHistoryService';
@@ -186,6 +188,10 @@ const createBackgroundTimeframePreloader = ({
     }
   };
 
+  const isExtendedHourlyTimeframe = (tf: Timeframe): boolean => (
+    tf === 'H2' || tf === 'H3' || tf === 'H6' || tf === 'H8' || tf === 'H12'
+  );
+
   const preloadSingleTimeframe = async (
     tf: Timeframe,
     signal: AbortSignal,
@@ -196,19 +202,57 @@ const createBackgroundTimeframePreloader = ({
       ? getInitialHistoryCount(tf)
       : getTradingChartDefaultVisibleBars(tf);
     try {
-      const fetched = await chartDataService.fetchCandles({
-        symbol: selectedSymbol,
-        timeframe: tf,
-        count: requestedCount,
-        signal,
-      });
+      let fetched: OHLCData[] = [];
+      let source: CandleCacheSource = 'backend';
+      try {
+        fetched = await chartDataService.fetchCandles({
+          symbol: selectedSymbol,
+          timeframe: tf,
+          count: requestedCount,
+          signal,
+        });
+      } catch (error) {
+        if (isAbortError(error) || !isCurrent() || !isExtendedHourlyTimeframe(tf)) {
+          throw error;
+        }
+      }
       if (!isCurrent()) return;
+      if (fetched.length === 0 && isExtendedHourlyTimeframe(tf)) {
+        const cachedH1Key = buildHistoryCacheTarget('H1')?.key;
+        const cachedH1 = cachedH1Key ? candleCache.getLatest(cachedH1Key) : null;
+        if (cachedH1 && cachedH1.candles.length > 0) {
+          const aggregatedFromCache = aggregateM1CandlesToTimeframe(
+            cachedH1.candles,
+            tf,
+            explicitBrokerOffsetSeconds,
+          );
+          if (aggregatedFromCache.length >= getTradingChartDefaultVisibleBars(tf)) {
+            fetched = aggregatedFromCache;
+            source = 'derived-m1';
+          }
+        }
+        if (fetched.length === 0) {
+          const derivedFromH1 = await fetchDerivedTimeframeCandlesFromBase({
+            symbol: selectedSymbol,
+            targetTimeframe: tf,
+            baseTimeframe: 'H1',
+            signal,
+            targetCandleLimit: getTradingChartDefaultVisibleBars(tf),
+            maxM1Pages: 1,
+          });
+          if (!isCurrent()) return;
+          if (derivedFromH1.candles.length > 0) {
+            fetched = derivedFromH1.candles;
+            source = 'derived-m1';
+          }
+        }
+      }
       let prepared = getValidSortedCandles(fetched as Candle[]);
       if (prepared.length === 0) return;
       prepared = reconcileCandlesWithLiveQuote(prepared, 'preload history');
       prepared = resolveLatestFormingHistoryQuote(prepared, tf);
       if (prepared.length === 0 || !isCurrent()) return;
-      setHistoryCache(tf, prepared, explicitBrokerOffsetSeconds, 'backend');
+      setHistoryCache(tf, prepared, explicitBrokerOffsetSeconds, source);
       if (tf === 'M1') {
         warmDerivedTimeframesFromM1Seed(prepared);
       }
@@ -521,13 +565,62 @@ export function useTradingChartHistoryLoading({
         count: initialHistoryCount,
       }, async options => {
         if (!deriveInitialHistoryFromM1) {
-          const nativeCandles = await chartDataService.fetchCandles(options);
+          const isExtendedHourly = (
+            activeTf === 'H2'
+            || activeTf === 'H3'
+            || activeTf === 'H6'
+            || activeTf === 'H8'
+            || activeTf === 'H12'
+          );
+          let nativeCandles: Candle[] = [];
+          try {
+            nativeCandles = await chartDataService.fetchCandles(options);
+          } catch (error) {
+            if (isAbortError(error) || !isExtendedHourly) {
+              throw error;
+            }
+          }
           if (
             nativeCandles.length > 0
             || options.signal?.aborted
             || !isM1DerivedFallbackTimeframe(activeTf)
           ) {
             return nativeCandles;
+          }
+
+          const baseTf = getPreferredAggregationBaseTimeframe(activeTf);
+          if (baseTf && baseTf !== 'M1') {
+            const minCacheBars = Math.min(
+              getTradingChartDefaultVisibleBars(activeTf),
+              Math.max(1, getDerivedM1InitialTargetCandleLimit(activeTf)),
+            );
+            const cachedBaseKey = buildHistoryCacheTarget(baseTf as Timeframe)?.key;
+            const cachedBase = cachedBaseKey ? candleCache.getLatest(cachedBaseKey) : null;
+            if (cachedBase && cachedBase.candles.length > 0) {
+              const aggregatedFromCache = aggregateM1CandlesToTimeframe(
+                cachedBase.candles,
+                activeTf,
+                explicitBrokerOffsetSeconds,
+              );
+              if (aggregatedFromCache.length >= minCacheBars) {
+                historySource = 'derived-m1';
+                return aggregatedFromCache;
+              }
+            }
+            if (activeTf !== 'H4') {
+              const derivedFromBase = await fetchDerivedTimeframeCandlesFromBase({
+                symbol: selectedSymbol,
+                targetTimeframe: activeTf,
+                baseTimeframe: baseTf,
+                signal: options.signal,
+                targetCandleLimit: getDerivedM1InitialTargetCandleLimit(activeTf),
+                yieldBetweenPages: waitForProgressiveHistoryIdleTurn,
+              });
+              if (derivedFromBase.candles.length > 0) {
+                historySource = 'derived-m1';
+                return derivedFromBase.candles;
+              }
+            }
           }
 
           // Fall back to M1 aggregation only if the broker returned no native higher-TF bars.

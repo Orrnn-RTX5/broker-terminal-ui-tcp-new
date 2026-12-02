@@ -5,6 +5,7 @@
 
 import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
+import { storeDevtoolsOptions } from './storeDevtools';
 import { NEUTRAL_TERMINAL_TITLE } from '../services/brokerDisplayName';
 
 // Server Settings
@@ -383,7 +384,8 @@ export const useSettingsStore = create<SettingsStore>()(
           keyboardShortcuts: state.keyboardShortcuts,
         }),
       }
-    )
+    ),
+    storeDevtoolsOptions('settings-store')
   )
 );
 

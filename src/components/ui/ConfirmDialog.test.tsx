@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useConfirmStore } from '../../store/useConfirmStore';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -35,5 +35,38 @@ describe('ConfirmDialog keyboard safety', () => {
     await user.keyboard('{Escape}');
     await expect(result!).resolves.toBe(false);
     expect(screen.getByRole('button', { name: 'Open' })).toHaveFocus();
+  });
+
+  it('confirms pending order cancel on OK click and ignores drag-release clicks starting inside the dialog', async () => {
+    const user = userEvent.setup();
+    const onConfirmCancel = vi.fn();
+    render(
+      <>
+        <button
+          type="button"
+          onClick={async () => {
+            const ok = await useConfirmStore.getState().showConfirm('Cancel', 'pending order #34671?');
+            if (ok) onConfirmCancel(34671);
+          }}
+        >
+          Row Cancel
+        </button>
+        <ConfirmDialog />
+      </>,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Row Cancel' }));
+    const dialog = screen.getByRole('alertdialog', { name: 'Cancel' });
+    const backdrop = dialog.parentElement as HTMLElement;
+
+    // A pointer drag starting inside the dialog and releasing on backdrop must not cancel.
+    fireEvent.mouseDown(dialog);
+    fireEvent.click(backdrop);
+    expect(useConfirmStore.getState().isOpen).toBe(true);
+    expect(onConfirmCancel).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'OK' }));
+    expect(onConfirmCancel).toHaveBeenCalledTimes(1);
+    expect(onConfirmCancel).toHaveBeenCalledWith(34671);
   });
 });

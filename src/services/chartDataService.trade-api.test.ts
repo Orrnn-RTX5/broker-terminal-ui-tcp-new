@@ -1504,4 +1504,55 @@ describe('trade candle normalization and websocket cleanup', () => {
     client.unsubscribe('depth.EURUSD', handler);
     expect(parseSent(ws).at(-1)).toEqual({ action: 'unsubscribe', channel: 'depth.EURUSD', channels: ['depth.EURUSD'] });
   });
+
+  it('reloads gap candles via onSnapshot when desktop binaryTcpMarketStream drops and reconnects (false -> true)', async () => {
+    const ensureStartedSpy = vi
+      .spyOn(binaryTcpMarketStream as unknown as { ensureStarted: () => void }, 'ensureStarted')
+      .mockImplementation(() => {});
+    let stateCb: ((connected: boolean) => void) | null = null;
+    vi.spyOn(binaryTcpMarketStream, 'onStateChange').mockImplementation((cb) => {
+      stateCb = cb;
+      cb(true);
+      return () => { stateCb = null; };
+    });
+
+    const gapCandles = [
+      { time: 1760000400, open: 1.1, high: 1.12, low: 1.09, close: 1.11, volume: 12 },
+      { time: 1760000460, open: 1.11, high: 1.13, low: 1.1, close: 1.125, volume: 18 },
+    ];
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ symbol: 'EURUSD', timeframe: 'M1', candles: gapCandles }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    localStorage.setItem('auth_token', 'jwt-token');
+
+    const service = new ChartDataService();
+    const onConnected = vi.fn();
+    const onSnapshot = vi.fn();
+    const subscription = service.subscribeCandles({
+      symbol: 'EURUSD',
+      timeframe: 'M1',
+      onConnected,
+      onSnapshot,
+    });
+
+    expect(ensureStartedSpy).toHaveBeenCalled();
+    expect(onConnected).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Stream drops -> true -> false
+    stateCb?.(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Stream reconnects -> false -> true triggers onConnected AND gap catch-up fetchCandles -> onSnapshot
+    stateCb?.(true);
+    expect(onConnected).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => {
+      expect(onSnapshot).toHaveBeenCalledTimes(1);
+    });
+    expect(onSnapshot).toHaveBeenCalledWith(gapCandles);
+
+    subscription.close();
+  });
 });

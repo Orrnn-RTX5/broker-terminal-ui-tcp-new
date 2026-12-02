@@ -147,11 +147,23 @@ const runtimeApiRootUrl = (): string => runtimeApiV2BaseUrl().replace(/\/api\/v2
 
 const BRIDGE_CANDLE_TIMEFRAMES: Record<ApiTimeframe, string | null> = {
   M1: '1m',
+  M2: null,
+  M3: null,
+  M4: null,
   M5: '5m',
+  M6: null,
+  M10: null,
+  M12: null,
   M15: '15m',
+  M20: null,
   M30: '30m',
   H1: '1h',
+  H2: null,
+  H3: null,
   H4: '4h',
+  H6: null,
+  H8: null,
+  H12: null,
   D1: '1d',
   W1: null,
   MN: null,
@@ -686,15 +698,15 @@ export class ChartDataService {
    * socket layer and leaves scope/auth guards untouched (broker-agnostic).
    */
   refreshCandleStreams(): void {
-    if (isDesktopBackendTarget()) {
-      binaryTcpMarketStream.forceReconnect();
-    }
     for (const refresh of Array.from(this.candleStreamRefreshers)) {
       try {
         refresh();
       } catch {
         // Keep sibling streams isolated; one failed refresh must not block the rest.
       }
+    }
+    if (isDesktopBackendTarget()) {
+      binaryTcpMarketStream.forceReconnect();
     }
   }
 
@@ -820,8 +832,51 @@ export class ChartDataService {
 
     const attachBinaryTcpCandleStream = (): CandleStreamSubscription => {
       let binaryClosed = false;
+      let sawConnected = false;
+      let needsGapRecovery = false;
+      let gapRecoveryController: AbortController | null = null;
+      let gapRecoverySeq = 0;
+
+      const triggerGapRecovery = () => {
+        if (binaryClosed || !isScopeCurrent()) return;
+        gapRecoveryController?.abort();
+        const controller = new AbortController();
+        gapRecoveryController = controller;
+        const seq = ++gapRecoverySeq;
+        void this.fetchCandles({
+          symbol,
+          timeframe: apiTf,
+          count: FIRST_PAINT_HISTORY_COUNT,
+          signal: controller.signal,
+        }).then((candles) => {
+          if (binaryClosed || controller.signal.aborted || seq !== gapRecoverySeq || !isScopeCurrent()) {
+            return;
+          }
+          if (candles.length > 0) {
+            options.onSnapshot?.(candles);
+          }
+        }).catch((error) => {
+          if (binaryClosed || controller.signal.aborted || (error as Error)?.name === 'AbortError') {
+            return;
+          }
+          options.onError?.(error instanceof Error ? error : new Error('Candle stream gap recovery failed'));
+        }).finally(() => {
+          if (gapRecoveryController === controller) {
+            gapRecoveryController = null;
+          }
+        });
+      };
+
+      const refreshBinaryCandleStream = (): void => {
+        if (binaryClosed) return;
+        needsGapRecovery = true;
+        onDisconnected();
+      };
+      this.candleStreamRefreshers.add(refreshBinaryCandleStream);
+
       const unsubCandle = binaryTcpMarketStream.onCandle(symbol, (bc) => {
         if (binaryClosed) return;
+        sawConnected = true;
         const bcTf = this.normalizeTimeframe(bc.timeframe);
         if (bcTf !== apiTf) return;
         options.onCandle?.({
@@ -838,18 +893,31 @@ export class ChartDataService {
       });
 
       const unsubState = binaryTcpMarketStream.onStateChange((connected) => {
-        if (!binaryClosed) {
-          if (connected) {
-            options.onConnected?.();
-          } else {
-            onDisconnected();
+        if (binaryClosed) return;
+        if (connected) {
+          const shouldRecoverGap = needsGapRecovery;
+          sawConnected = true;
+          needsGapRecovery = false;
+          options.onConnected?.();
+          if (shouldRecoverGap) {
+            triggerGapRecovery();
           }
+        } else {
+          if (sawConnected) {
+            needsGapRecovery = true;
+          }
+          gapRecoveryController?.abort();
+          gapRecoveryController = null;
+          onDisconnected();
         }
       });
 
       return {
         close: () => {
           binaryClosed = true;
+          this.candleStreamRefreshers.delete(refreshBinaryCandleStream);
+          gapRecoveryController?.abort();
+          gapRecoveryController = null;
           unsubCandle();
           unsubState();
         },

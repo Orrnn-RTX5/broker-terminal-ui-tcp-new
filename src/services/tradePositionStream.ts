@@ -311,39 +311,14 @@ export function applyPositionStreamUpdate<T extends { id: number }>(
     && message.bulkClose
   ) {
     const bulk = message.bulkClose;
-    const explicitSet = bulk.closed_tickets.length > 0 ? new Set<number>(bulk.closed_tickets) : null;
-    const targetSymbol = bulk.symbol ? bulk.symbol.trim().toUpperCase() : '';
-    const filterType = String(bulk.filter_type ?? 'ALL').trim().toUpperCase();
+    if (bulk.closed_tickets.length === 0) {
+      return [...current];
+    }
+    const explicitSet = new Set<number>(bulk.closed_tickets);
     return current.filter((item) => {
       const pos = item as unknown as PositionRecord;
       const ticket = Number(pos?.id ?? pos?.ticket ?? 0);
-      if (explicitSet) return !explicitSet.has(ticket);
-      if (
-        bulk.account_login !== undefined
-        && pos?.account_login !== undefined
-        && Number(pos.account_login) > 0
-        && Number(pos.account_login) !== bulk.account_login
-      ) {
-        return true;
-      }
-      if (targetSymbol && String(pos?.symbol ?? '').trim().toUpperCase() !== targetSymbol) {
-        return true;
-      }
-      if (filterType === 'WINNERS') {
-        const profit = finiteNumber(pos?.profit ?? pos?.unrealizedPnL ?? pos?.unrealized_pl) ?? 0;
-        return !(profit > 0);
-      }
-      if (filterType === 'LOSERS') {
-        const profit = finiteNumber(pos?.profit ?? pos?.unrealizedPnL ?? pos?.unrealized_pl) ?? 0;
-        return !(profit < 0);
-      }
-      if (filterType === 'BUY_ONLY') {
-        return validSide(pos?.side ?? pos?.action) !== 'BUY';
-      }
-      if (filterType === 'SELL_ONLY') {
-        return validSide(pos?.side ?? pos?.action) !== 'SELL';
-      }
-      return false;
+      return !explicitSet.has(ticket);
     });
   }
   const previousById = new Map(current.map(position => [position.id, position]));
@@ -378,6 +353,13 @@ export function positionStreamNeedsReconciliation<T extends { id: number }>(
   current: readonly T[],
   message: DecodedPositionStreamMessage,
 ): boolean {
+  if (
+    (message.event === 'positions_bulk_closed' || message.event === 'bulk_closed')
+    && message.bulkClose
+    && message.bulkClose.closed_tickets.length === 0
+  ) {
+    return true;
+  }
   const byId = new Map(current.map(position => [position.id, position]));
   return message.rows.some(row => {
     if (row.update_kind !== 'pnl') return false;

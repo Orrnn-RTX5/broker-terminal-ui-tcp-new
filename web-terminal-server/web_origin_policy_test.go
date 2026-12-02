@@ -98,6 +98,9 @@ func TestIsAllowedWebTerminalOrigin_DerivedAndValidation(t *testing.T) {
 		// Loopback
 		{name: "loopback 127.0.0.1", host: "terminal.brokerx.io", origin: "http://127.0.0.1:5173", want: true},
 		{name: "loopback localhost", host: "terminal.brokerx.io", origin: "https://localhost:3000", want: true},
+		{name: "loopback ipv6", host: "terminal.brokerx.io", origin: "http://[::1]:5173", want: true},
+		{name: "loopback sub.localhost", host: "terminal.brokerx.io", origin: "http://sub.localhost:5173", want: true},
+		{name: "non-loopback evil-localhost", host: "terminal.brokerx.io", origin: "https://evil-localhost:5173", want: false},
 
 		// Empty Origin
 		{name: "empty origin allowed with host", host: "terminal.brokerx.io", origin: "", want: true},
@@ -132,6 +135,33 @@ func TestIsAllowedWebTerminalOrigin_DerivedAndValidation(t *testing.T) {
 
 	if isAllowedWebTerminalOrigin(nil) {
 		t.Fatal("isAllowedWebTerminalOrigin(nil) = true, want false")
+	}
+}
+
+func TestIsAllowedOriginHost(t *testing.T) {
+	applyTestOriginPolicy(t, "", "")
+
+	tests := []struct {
+		name       string
+		originHost string
+		reqHost    string
+		want       bool
+	}{
+		{name: "ipv4 loopback", originHost: "127.0.0.1", reqHost: "terminal.brokerx.io", want: true},
+		{name: "localhost", originHost: "localhost", reqHost: "terminal.brokerx.io", want: true},
+		{name: "ipv6 loopback", originHost: "::1", reqHost: "terminal.brokerx.io", want: true},
+		{name: "sub.localhost", originHost: "sub.localhost", reqHost: "terminal.brokerx.io", want: true},
+		{name: "nested sub.localhost", originHost: "a.b.localhost", reqHost: "terminal.brokerx.io", want: true},
+		{name: "suffix lookalike rejected", originHost: "evil-localhost", reqHost: "terminal.brokerx.io", want: false},
+		{name: "prefix lookalike rejected", originHost: "localhost.evil.com", reqHost: "terminal.brokerx.io", want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isAllowedOriginHost(tc.originHost, tc.reqHost); got != tc.want {
+				t.Fatalf("isAllowedOriginHost(%q, %q) = %v, want %v", tc.originHost, tc.reqHost, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -218,7 +248,7 @@ func TestWebSocketUpgradersOriginEnforcement(t *testing.T) {
 		srv := &WebTerminalServer{
 			sessionTokens: make(map[string]string),
 		}
-		srv.setDefaultBroker("", "", "127.0.0.1:4443")
+		srv.setDefaultBroker("", "", "127.0.0.1:1")
 		ts := httptest.NewServer(http.HandlerFunc(srv.serveBinaryOrderWS))
 		defer ts.Close()
 

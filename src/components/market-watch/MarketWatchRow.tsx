@@ -1,5 +1,5 @@
 import { resolveDailyChangeDisplayDigits } from '../../services/dailyChangePriceModeRegistry';
-import { memo, useMemo, useState, type CSSProperties, type FC, type ReactNode } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, type CSSProperties, type FC, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import type { MarketWatchLastPrice } from '../../hooks/useLastMarketWatchQuotes';
 import { useTick } from '../../store/useAppStore';
@@ -19,7 +19,6 @@ import { dailyChangeDescription } from '../../utils/dailyChangeSession';
 import { readCurrentMarketWatchDailyChangePrice, describeCurrentMarketWatchDailyChange } from '../../services/marketWatchDailyChangeCache';
 import { formatMarketWatchTime, type MarketWatchColumnId } from '../../utils/marketWatchView';
 import { getMarketWatchSymbolLabel } from '../../utils/marketWatchSource';
-import { ContextMenu, type ContextMenuItemConfig } from '../ui/ContextMenu';
 import { PriceDisplay } from '../ui/PriceDisplay';
 import {
   formatLastPriceTime,
@@ -47,44 +46,47 @@ const CORE_MARKET_WATCH_COLUMN_SET = new Set<MarketWatchColumnId>([
   'source',
 ]);
 
+const resolveLastQuoteDirection = (
+  previous: { symbol: string; value: number; direction: 'up' | 'down' | null },
+  symbol: string,
+  value: number,
+): 'up' | 'down' | null => {
+  if (previous.symbol !== symbol) return null;
+  if (value !== previous.value) {
+    return value > 0 && previous.value > 0
+      ? (value > previous.value ? 'up' : 'down')
+      : previous.direction;
+  }
+  return previous.direction;
+};
+
 function useLastQuoteDirection(symbol: string, value: number): 'up' | 'down' | null {
-  const [directionState, setDirectionState] = useState<{
+  const trackerRef = useRef<{
     symbol: string;
     value: number;
     direction: 'up' | 'down' | null;
-  }>(() => ({ symbol, value, direction: null }));
+  }>({ symbol, value, direction: null });
 
-  if (directionState.symbol !== symbol) {
-    setDirectionState({ symbol, value, direction: null });
-    return null;
-  }
+  // eslint-disable-next-line react-hooks/refs -- reads committed previous quote synchronously to compute direction without render-phase setState; ref mutates only on commit
+  const direction = resolveLastQuoteDirection(trackerRef.current, symbol, value);
 
-  if (value !== directionState.value) {
-    const nextDirection = value > 0 && directionState.value > 0
-      ? (value > directionState.value ? 'up' : 'down')
-      : directionState.direction;
-    setDirectionState({
-      symbol,
-      value,
-      direction: nextDirection,
-    });
-    return nextDirection;
-  }
+  useLayoutEffect(() => {
+    trackerRef.current = { symbol, value, direction };
+  });
 
-  return directionState.direction;
+  return direction;
 }
 
 interface MarketWatchRowProps {
   symbol: string;
+  rowParity: 'odd' | 'even';
   isSelected: boolean;
   isLive: boolean;
   isChartOpenable: boolean;
   /** Stable handlers shared by every row; the row passes its own symbol. */
   onSymbolClick: (symbol: string) => void;
-  onSymbolContextSelect: (symbol: string) => void;
+  onSymbolContextMenu: (symbol: string, event: ReactMouseEvent<HTMLTableRowElement>) => void;
   onSymbolDoubleClick: (symbol: string) => void;
-  /** Stable builder; called only when this row's context menu is opened. */
-  getContextMenuItems: (symbol: string) => ContextMenuItemConfig[];
   columns: readonly MarketWatchColumnId[];
   showMilliseconds: boolean;
   showLiveChangeActualValue?: boolean;
@@ -99,17 +101,15 @@ interface MarketWatchRowProps {
   rowRef?: (node: HTMLTableRowElement | null) => void;
 }
 
-const EMPTY_CONTEXT_MENU_ITEMS: ContextMenuItemConfig[] = [];
-
 const MarketWatchRowImpl: FC<MarketWatchRowProps> = ({
   symbol,
+  rowParity,
   isSelected,
   isLive,
   isChartOpenable,
   onSymbolClick,
-  onSymbolContextSelect,
+  onSymbolContextMenu,
   onSymbolDoubleClick,
-  getContextMenuItems,
   columns,
   showMilliseconds,
   showLiveChangeActualValue = false,
@@ -121,7 +121,6 @@ const MarketWatchRowImpl: FC<MarketWatchRowProps> = ({
   symbolUniverse,
   rowRef,
 }) => {
-  const [contextMenuItems, setContextMenuItems] = useState<ContextMenuItemConfig[]>(EMPTY_CONTEXT_MENU_ITEMS);
   const tr = useUiTranslation();
   const displaySymbol = getMarketWatchSymbolLabel(symbol, symbolUniverse);
   const tick = useTick(symbol);
@@ -230,7 +229,7 @@ const MarketWatchRowImpl: FC<MarketWatchRowProps> = ({
     const parsed = Number(value);
     return Number.isFinite(parsed) && parsed !== 0
       ? <PriceDisplay price={parsed} symbol={symbol} digits={digits} />
-      : <span style={{ color: '#50505a' }}>—</span>;
+      : <span style={{ color: 'var(--mw-desktop-muted, #64748b)' }}>—</span>;
   };
   // Time follows the newest market event that supplies a displayed value. A
   // Last/Daily-only exchange event is still a real Market Watch update even
@@ -241,9 +240,9 @@ const MarketWatchRowImpl: FC<MarketWatchRowProps> = ({
   ) ?? fallbackPrice?.asOf;
 
   return (
-    <ContextMenu items={contextMenuItems} variant={isLightSkin ? 'mt5-light' : 'mt5-dark'} density="compact">
       <tr
         ref={rowRef}
+        data-row-parity={rowParity}
         draggable={isChartOpenable}
         onDragStart={(event) => {
           if (!isChartOpenable) {
@@ -257,9 +256,7 @@ const MarketWatchRowImpl: FC<MarketWatchRowProps> = ({
         onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); onSymbolClick(symbol); }}
         onContextMenu={(event) => {
           event.currentTarget.focus({ preventScroll: true });
-          onSymbolContextSelect(symbol);
-          // Menu items are built only now, when the menu is about to open.
-          setContextMenuItems(getContextMenuItems(symbol));
+          onSymbolContextMenu(symbol, event);
         }}
         onDoubleClick={(event) => { event.preventDefault(); onSymbolDoubleClick(symbol); }}
         style={{
@@ -326,7 +323,7 @@ const MarketWatchRowImpl: FC<MarketWatchRowProps> = ({
           </td>
           {showAsk && (
             <td style={{ padding: '3px 4px', textAlign: 'right', opacity: 1 }}>
-              <span className="rtx-market-watch__price rtx-market-watch__price--ask rtx-market-watch__price--empty" style={{ fontSize: 13, color: '#36363e', opacity: 0.45 }}>—</span>
+              <span className="rtx-market-watch__price rtx-market-watch__price--ask rtx-market-watch__price--empty" style={{ fontSize: 13, color: 'var(--mw-desktop-muted, #64748b)' }}>—</span>
             </td>
           )}
         </> : <>
@@ -337,7 +334,7 @@ const MarketWatchRowImpl: FC<MarketWatchRowProps> = ({
               fontWeight: 500,
               color: hasData
                 ? (resolvedBidDirection ?? 'down') === 'up' ? quoteUpColor : quoteDownColor
-                : '#36363e',
+                : 'var(--mw-desktop-muted, #64748b)',
               opacity: hasData ? 1 : quoteDataOpacity,
               padding: '1px 4px',
               borderRadius: 3,
@@ -446,7 +443,7 @@ const MarketWatchRowImpl: FC<MarketWatchRowProps> = ({
                 ? (inlineDailyAmount !== null
                   ? `${formatDailyChange(inlineDailyAmount, effectiveDailyDigits)} (${formatDailyChange(dailyPct, 2, true)})`
                   : formatDailyChange(dailyPct, 2, true))
-                : <span style={{ color: '#50505a' }}>{!tick && !displayMetadata ? '…' : '—'}</span>}
+                : <span style={{ color: 'var(--mw-desktop-muted, #64748b)' }}>{!tick && !displayMetadata ? '…' : '—'}</span>}
             </span>
           </td>
         )}
@@ -478,14 +475,13 @@ const MarketWatchRowImpl: FC<MarketWatchRowProps> = ({
                 ) : resolved.formatted !== null ? (
                   resolved.formatted
                 ) : (
-                  <span style={{ color: '#50505a' }}>—</span>
+                  <span style={{ color: 'var(--mw-desktop-muted, #64748b)' }}>—</span>
                 )}
               </span>
             </td>
           );
         })}
       </tr>
-    </ContextMenu>
   );
 };
 

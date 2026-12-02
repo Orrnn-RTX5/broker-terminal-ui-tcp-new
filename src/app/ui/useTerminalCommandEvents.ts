@@ -364,7 +364,7 @@ export const useTerminalCommandEvents = ({
       // is OFF, route to the New Order ticket instead of placing immediately.
       // (Subsumes the inline oneClickTrading flag check: shared resolvers,
       // covered by quickTrade tests on both sides.)
-      if (resolveQuickTradeRoute(selectOneClickTrading(useSettingsStore.getState())) === 'confirm') {
+      if (resolveQuickTradeRoute(selectOneClickTrading(useSettingsStore.getState()) && isOneClickTradingAccepted()) === 'confirm') {
         openOrderPanelForSymbol(allowedSymbol || event.detail?.symbol);
         return;
       }
@@ -399,6 +399,21 @@ export const useTerminalCommandEvents = ({
         timeframe: targetTimeframe,
       });
     };
+    const handleOpenOrderEvent = (event: CustomEvent<{
+      symbol?: unknown;
+      orderType?: string;
+      side?: string;
+      price?: number;
+      draft?: { orderType?: string; side?: string; price?: number };
+    }>) => {
+      const detail = event.detail;
+      const draft = detail?.draft ?? (
+        detail?.side || detail?.orderType || detail?.price
+          ? { orderType: detail.orderType, side: detail.side, price: detail.price }
+          : undefined
+      );
+      openOrderPanelForSymbol(detail?.symbol, undefined, draft);
+    };
     const handleChangeChartType = (event: CustomEvent<{ chartType?: ChartType }>) => {
       const nextChartType = event.detail?.chartType;
       if (!nextChartType || !['candlestick', 'bar', 'line', 'area'].includes(nextChartType)) return;
@@ -414,8 +429,8 @@ export const useTerminalCommandEvents = ({
       ['openChart', handleOpenChart as EventListener],
       ['add-chart-panel', () => addChart()],
       ['request-chart-symbol-change', handleRequestChartSymbolChange as EventListener],
-      ['openOrderDialog', ((event: CustomEvent<{ symbol?: unknown; draft?: { orderType?: string; side?: string; price?: number } }>) => openOrderPanelForSymbol(event.detail?.symbol, undefined, event.detail?.draft)) as EventListener],
-      ['openNewOrder', ((event: CustomEvent<{ symbol?: unknown; draft?: { orderType?: string; side?: string; price?: number } }>) => openOrderPanelForSymbol(event.detail?.symbol, undefined, event.detail?.draft)) as EventListener],
+      ['openOrderDialog', handleOpenOrderEvent as EventListener],
+      ['openNewOrder', handleOpenOrderEvent as EventListener],
       ['openDepthOfMarket', handleOpenDOM as EventListener],
       ['openDataWindow', () => setShowDataWindow((visible) => !visible)],
       ['openChartProperties', handleOpenChartProperties as EventListener],

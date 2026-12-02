@@ -16,6 +16,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -75,7 +76,16 @@ func linkKey(brokerID, target string) string {
 }
 
 func isLoopbackTarget(target string) bool {
-	return strings.HasPrefix(target, "127.0.0.1:") || strings.HasPrefix(target, "localhost:")
+	host, port, err := net.SplitHostPort(strings.TrimSpace(target))
+	if err != nil || port == "" {
+		return false
+	}
+	return host == "127.0.0.1" || host == "::1" || strings.EqualFold(host, "localhost")
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	return h == "127.0.0.1" || h == "::1" || h == "localhost" || (strings.HasSuffix(h, ".localhost") && len(h) > len(".localhost"))
 }
 
 func (l *brokerLink) touch() { l.lastUsed.Store(time.Now().UnixNano()) }
@@ -335,10 +345,26 @@ func (c *WebTerminalServer) linkForRequest(r *http.Request) *brokerLink {
 		}
 	}
 	if r != nil {
-		if xbid := strings.TrimSpace(r.Header.Get("X-Broker-ID")); xbid != "" {
-			expectedTCP := strings.TrimSpace(r.Header.Get(expectedTCPHeader))
+		xbid := strings.TrimSpace(r.Header.Get("X-Broker-ID"))
+		expectedTCP := strings.TrimSpace(r.Header.Get(expectedTCPHeader))
+		fromExpectedFallback := false
+		if xbid == "" {
+			brokerIDs, targets := r.Header.Values(expectedBrokerHeader), r.Header.Values(expectedTCPHeader)
+			if len(brokerIDs) == 1 && len(targets) == 1 {
+				expBroker := strings.TrimSpace(brokerIDs[0])
+				expTCP := strings.TrimSpace(targets[0])
+				if expBroker != "" && expTCP != "" {
+					xbid = expBroker
+					expectedTCP = expTCP
+					fromExpectedFallback = true
+				}
+			}
+		}
+		if xbid != "" {
+			var resolved *brokerLink
 			c.mu.RLock()
 			var matched *DiscoveredBroker
+			exactTCPMatch := false
 			for i := range c.cachedBrokers {
 				cand := c.cachedBrokers[i]
 				if !strings.EqualFold(strings.TrimSpace(cand.BrokerID), xbid) || strings.TrimSpace(cand.TCPAddr) == "" {
@@ -347,6 +373,7 @@ func (c *WebTerminalServer) linkForRequest(r *http.Request) *brokerLink {
 				if expectedTCP != "" && strings.EqualFold(strings.TrimSpace(cand.TCPAddr), expectedTCP) {
 					b := cand
 					matched = &b
+					exactTCPMatch = true
 					break
 				}
 				if matched == nil {
@@ -355,15 +382,53 @@ func (c *WebTerminalServer) linkForRequest(r *http.Request) *brokerLink {
 				}
 			}
 			c.mu.RUnlock()
-			if matched != nil {
-				return c.ensureLink(matched.BrokerID, matched.BrokerName, matched.TCPAddr)
+			if matched != nil && (exactTCPMatch || expectedTCP == "") {
+				resolved = c.ensureLink(matched.BrokerID, matched.BrokerName, matched.TCPAddr)
 			}
-			c.linksMu.RLock()
-			existing := c.links[linkKey(xbid, "")]
-			c.linksMu.RUnlock()
-			if existing != nil {
-				existing.touch()
-				return existing
+			if resolved == nil {
+				c.linksMu.RLock()
+				existing := c.links[linkKey(xbid, expectedTCP)]
+				c.linksMu.RUnlock()
+				if existing != nil && c.matchesTerminalRouteForRequest(r, existing) {
+					existing.touch()
+					resolved = existing
+				} else {
+					firstIDMatch := existing
+					for _, l := range c.activeLinks() {
+						if l == nil {
+							continue
+						}
+						if !strings.EqualFold(l.id, xbid) && !strings.EqualFold(c.canonicalBrokerIDForLink(l), xbid) {
+							continue
+						}
+						if c.matchesTerminalRouteForRequest(r, l) {
+							l.touch()
+							resolved = l
+							break
+						}
+						if firstIDMatch == nil {
+							firstIDMatch = l
+						}
+					}
+					if resolved == nil && matched != nil {
+						resolved = c.ensureLink(matched.BrokerID, matched.BrokerName, matched.TCPAddr)
+					}
+					if resolved == nil && firstIDMatch != nil {
+						firstIDMatch.touch()
+						resolved = firstIDMatch
+					}
+				}
+			}
+			if resolved == nil {
+				if def := c.defaultLink(); def != nil && c.matchesTerminalRouteForRequest(r, def) {
+					resolved = def
+				}
+			}
+			if resolved != nil {
+				if fromExpectedFallback && sid != "" && c.matchesTerminalRouteForRequest(r, resolved) {
+					c.bindSession(sid, resolved)
+				}
+				return resolved
 			}
 		}
 	}
@@ -377,25 +442,33 @@ func (c *WebTerminalServer) canonicalBrokerIDForLink(link *brokerLink) string {
 	linkID := strings.TrimSpace(link.id)
 	target := strings.TrimSpace(link.target)
 	if target != "" {
+		isLocalLoopback := link.local && c.localBrokerID != "" && isLoopbackTarget(target)
 		c.mu.RLock()
 		firstAtTarget := ""
+		localMatch := ""
 		for _, b := range c.cachedBrokers {
-			if !strings.EqualFold(strings.TrimSpace(b.TCPAddr), target) {
-				continue
-			}
 			bid := strings.TrimSpace(b.BrokerID)
 			if bid == "" {
 				continue
 			}
-			if linkID != "" && strings.EqualFold(bid, linkID) {
-				c.mu.RUnlock()
-				return bid
+			if strings.EqualFold(strings.TrimSpace(b.TCPAddr), target) {
+				if linkID != "" && strings.EqualFold(bid, linkID) {
+					c.mu.RUnlock()
+					return bid
+				}
+				if firstAtTarget == "" {
+					firstAtTarget = bid
+				}
+				continue
 			}
-			if firstAtTarget == "" {
-				firstAtTarget = bid
+			if isLocalLoopback && linkID != "" && strings.EqualFold(bid, linkID) && localMatch == "" {
+				localMatch = bid
 			}
 		}
 		c.mu.RUnlock()
+		if localMatch != "" {
+			return localMatch
+		}
 		if firstAtTarget != "" {
 			return firstAtTarget
 		}
@@ -412,15 +485,88 @@ const (
 // captured by serveHTTP. Later changes to the browser session's binding
 // cannot redirect this request to another link.
 func (c *WebTerminalServer) matchesTerminalRoute(headers http.Header, link *brokerLink) bool {
+	return c.matchesTerminalRouteWithRequest(headers, nil, link)
+}
+
+func (c *WebTerminalServer) matchesTerminalRouteForRequest(r *http.Request, link *brokerLink) bool {
+	var headers http.Header
+	if r != nil {
+		headers = r.Header
+	}
+	return c.matchesTerminalRouteWithRequest(headers, r, link)
+}
+
+func (c *WebTerminalServer) matchesTerminalRouteWithRequest(headers http.Header, r *http.Request, link *brokerLink) bool {
 	brokerIDs, targets := headers.Values(expectedBrokerHeader), headers.Values(expectedTCPHeader)
 	if len(brokerIDs) == 0 && len(targets) == 0 {
 		return true
 	}
-	if len(brokerIDs) != 1 || len(targets) != 1 || link == nil || targets[0] == "" || targets[0] != link.target {
+	if len(brokerIDs) != 1 || len(targets) != 1 || link == nil {
 		return false
 	}
 	brokerID := brokerIDs[0]
-	return brokerID != "" && (brokerID == link.id || brokerID == c.canonicalBrokerIDForLink(link))
+	expectedTCP := targets[0]
+	if brokerID == "" || expectedTCP == "" {
+		return false
+	}
+	canonicalID := c.canonicalBrokerIDForLink(link)
+	if brokerID != link.id && (canonicalID == "" || brokerID != canonicalID) {
+		return false
+	}
+	if !link.local || !isLoopbackTarget(link.target) {
+		return expectedTCP == link.target
+	}
+
+	expHost, expPort, err := net.SplitHostPort(expectedTCP)
+	if err != nil || expHost == "" || expPort == "" {
+		return false
+	}
+	_, linkPort, err := net.SplitHostPort(link.target)
+	if err != nil || linkPort == "" || expPort != linkPort {
+		return false
+	}
+	if expectedTCP == link.target {
+		return true
+	}
+
+	c.mu.RLock()
+	for _, b := range c.cachedBrokers {
+		bid := strings.TrimSpace(b.BrokerID)
+		if bid == "" {
+			continue
+		}
+		if !strings.EqualFold(bid, link.id) &&
+			(canonicalID == "" || !strings.EqualFold(bid, canonicalID)) &&
+			(c.localBrokerID == "" || !strings.EqualFold(bid, c.localBrokerID)) {
+			continue
+		}
+		addr := strings.TrimSpace(b.TCPAddr)
+		if addr != "" && !isLoopbackTarget(addr) && strings.EqualFold(addr, expectedTCP) {
+			c.mu.RUnlock()
+			return true
+		}
+	}
+	publicTCP := strings.TrimSpace(c.publicTCP)
+	c.mu.RUnlock()
+
+	if (c.localBrokerID == "" || strings.EqualFold(link.id, c.localBrokerID)) &&
+		publicTCP != "" && !isLoopbackTarget(publicTCP) && strings.EqualFold(publicTCP, expectedTCP) {
+		return true
+	}
+
+	if r != nil {
+		_, _, reqHostOnly, _ := c.requestOrigin(r)
+		reqHost := strings.Trim(reqHostOnly, "[]")
+		if reqHost != "" && strings.EqualFold(expHost, reqHost) {
+			if policy := loadWebOriginPolicy(); policy.configured || policy.publicHost != "" {
+				return policy.allowsHost(strings.ToLower(expHost)) ||
+					strings.EqualFold(expHost, policy.publicHost) ||
+					isLoopbackHost(expHost)
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // requestSessionKey reads the session key without creating one.

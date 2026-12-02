@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,12 +34,16 @@ func newPerSessionTestServer(t *testing.T) *WebTerminalServer {
 
 func doJSON(t *testing.T, srv *WebTerminalServer, method, path, sid, body string) (int, map[string]any) {
 	t.Helper()
+	targetURL := path
+	if strings.HasPrefix(targetURL, "/") {
+		targetURL = "http://127.0.0.1:8443" + targetURL
+	}
 	var req *http.Request
 	if body != "" {
-		req = httptest.NewRequest(method, path, strings.NewReader(body))
+		req = httptest.NewRequest(method, targetURL, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 	} else {
-		req = httptest.NewRequest(method, path, nil)
+		req = httptest.NewRequest(method, targetURL, nil)
 	}
 	if sid != "" {
 		req.AddCookie(&http.Cookie{Name: "rtx5_wt_sid", Value: sid})
@@ -345,4 +351,366 @@ func TestSwitchBrokerReturnsCanonicalBrokerIDCasing(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"broker_id":"Orrnn"`) {
 		t.Fatalf("switch-broker body = %s, want canonical broker_id Orrnn", rec.Body.String())
 	}
+}
+
+func TestIsLoopbackTargetAndHost(t *testing.T) {
+	for _, tc := range []struct {
+		target string
+		want   bool
+	}{
+		{target: "127.0.0.1:4443", want: true},
+		{target: "[::1]:4443", want: true},
+		{target: "LOCALHOST:4443", want: true},
+		{target: "localhost:1", want: true},
+		{target: "127.0.0.2:1", want: false},
+		{target: "127.0.0.1", want: false},
+		{target: "127.0.0.1:", want: false},
+		{target: "example.com:4443", want: false},
+	} {
+		if got := isLoopbackTarget(tc.target); got != tc.want {
+			t.Fatalf("isLoopbackTarget(%q) = %t, want %t", tc.target, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		host string
+		want bool
+	}{
+		{host: "localhost", want: true},
+		{host: "LOCALHOST", want: true},
+		{host: "app.localhost", want: true},
+		{host: "127.0.0.1", want: true},
+		{host: "::1", want: true},
+		{host: "[::1]", want: true},
+		{host: "127.0.0.2", want: false},
+		{host: ".localhost", want: false},
+		{host: "evil.example", want: false},
+	} {
+		if got := isLoopbackHost(tc.host); got != tc.want {
+			t.Fatalf("isLoopbackHost(%q) = %t, want %t", tc.host, got, tc.want)
+		}
+	}
+}
+
+func TestCanonicalBrokerIDForLocalLoopbackLink(t *testing.T) {
+	cachedBrokers := []DiscoveredBroker{
+		{BrokerID: "alpha", BrokerName: "Alpha", TCPAddr: "185.126.217.108:4443", Online: true},
+		{BrokerID: "Broker-One", BrokerName: "BrokerOne", TCPAddr: "185.126.217.108:4443", Online: true},
+	}
+	srv := &WebTerminalServer{
+		localBrokerID: "broker-one",
+		localTarget:   "127.0.0.1:4443",
+		cachedBrokers: cachedBrokers,
+	}
+	link := srv.setDefaultBroker("broker-one", "BrokerOne", "127.0.0.1:4443")
+	if got := srv.canonicalBrokerIDForLink(link); got != "Broker-One" {
+		t.Fatalf("canonicalBrokerIDForLink(local) = %q, want %q", got, "Broker-One")
+	}
+}
+
+func TestMatchesTerminalRouteForRequest(t *testing.T) {
+	newReq := func(host, expBroker, expTCP string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "https://"+host+"/api/v2/auth/login", nil)
+		if expBroker != "" {
+			req.Header.Set(expectedBrokerHeader, expBroker)
+		}
+		if expTCP != "" {
+			req.Header.Set(expectedTCPHeader, expTCP)
+		}
+		return req
+	}
+
+	t.Run("local link accepts loopback, cachedBrokers, publicTCP, and trusted cold-start host", func(t *testing.T) {
+		srv := &WebTerminalServer{
+			defaultPort:   8443,
+			localBrokerID: "broker-one",
+			localTarget:   "127.0.0.1:4443",
+			cachedBrokers: []DiscoveredBroker{
+				{BrokerID: "Broker-One", BrokerName: "BrokerOne", TCPAddr: "185.126.217.108:4443", Online: true},
+				{BrokerID: "other", BrokerName: "Other", TCPAddr: "198.51.100.50:4443", Online: true},
+			},
+			publicTCP: "203.0.113.10:4443",
+		}
+		localLink := srv.setDefaultBroker("broker-one", "BrokerOne", "127.0.0.1:4443")
+
+		// Legacy client without binding headers.
+		if !srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "", ""), localLink) {
+			t.Fatal("expected legacy request without expected headers to match")
+		}
+		// Exact loopback target.
+		if !srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "broker-one", "127.0.0.1:4443"), localLink) {
+			t.Fatal("expected exact loopback target to match local link")
+		}
+		// Advertised cachedBrokers TCPAddr with canonical broker ID casing.
+		if !srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "Broker-One", "185.126.217.108:4443"), localLink) {
+			t.Fatal("expected advertised cachedBrokers TCPAddr to match local link")
+		}
+		// Another broker's cached TCPAddr must be rejected.
+		if srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "broker-one", "198.51.100.50:4443"), localLink) {
+			t.Fatal("must reject another broker's cached TCPAddr")
+		}
+		// publicTCP accepted on local link.
+		if !srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "broker-one", "203.0.113.10:4443"), localLink) {
+			t.Fatal("expected publicTCP to match local link")
+		}
+		// Wrong port rejected even for advertised IP / loopback / request host.
+		for _, badTCP := range []string{"127.0.0.1:5555", "185.126.217.108:5555", "203.0.113.10:5555", "trade.broker-one.test:5555"} {
+			if srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "broker-one", badTCP), localLink) {
+				t.Fatalf("expected wrong-port target %q to be rejected", badTCP)
+			}
+		}
+		// Wrong broker ID or wrong case rejected.
+		for _, badID := range []string{"other", "BROKER-ONE"} {
+			if srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", badID, "185.126.217.108:4443"), localLink) {
+				t.Fatalf("expected broker ID %q to be rejected", badID)
+			}
+		}
+		// Missing pair rejected.
+		if srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "broker-one", ""), localLink) {
+			t.Fatal("expected missing expectedTCP header to be rejected")
+		}
+		if srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "", "185.126.217.108:4443"), localLink) {
+			t.Fatal("expected missing expectedBroker header to be rejected")
+		}
+		// Forged host rejected even when request Host differs.
+		if srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "broker-one", "evil.example:4443"), localLink) {
+			t.Fatal("expected forged host evil.example:4443 to be rejected")
+		}
+	})
+
+	t.Run("cold-start trusted reqHost:port and origin policy enforcement", func(t *testing.T) {
+		srv := &WebTerminalServer{
+			defaultPort:   8443,
+			localBrokerID: "broker-one",
+			localTarget:   "127.0.0.1:4443",
+		}
+		localLink := srv.setDefaultBroker("broker-one", "BrokerOne", "127.0.0.1:4443")
+
+		// Without explicit web origin policy, matching request host + link port is accepted.
+		if !srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "broker-one", "trade.broker-one.test:4443"), localLink) {
+			t.Fatal("expected cold-start matching reqHost:port to be accepted when origin policy is unconfigured")
+		}
+		// Mismatched reqHost vs expectedTCP is rejected.
+		if srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "broker-one", "evil.example:4443"), localLink) {
+			t.Fatal("expected cold-start mismatched host to be rejected")
+		}
+
+		restore, invalid, okPub := setWebOriginPolicyForTest("*.broker-one.test", "terminal.broker-one.test")
+		if len(invalid) != 0 || !okPub {
+			t.Fatalf("unexpected origin policy parse result: invalid=%v okPub=%t", invalid, okPub)
+		}
+		defer restore()
+
+		if !srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "broker-one", "trade.broker-one.test:4443"), localLink) {
+			t.Fatal("expected allowed origin host to match on cold-start")
+		}
+		if !srv.matchesTerminalRouteForRequest(newReq("terminal.broker-one.test:8443", "broker-one", "terminal.broker-one.test:4443"), localLink) {
+			t.Fatal("expected publicHost to match on cold-start")
+		}
+		if !srv.matchesTerminalRouteForRequest(newReq("localhost:8443", "broker-one", "localhost:4443"), localLink) {
+			t.Fatal("expected loopback localhost to match on cold-start even with policy configured")
+		}
+		if !srv.matchesTerminalRouteForRequest(newReq("[::1]:8443", "broker-one", "[::1]:4443"), localLink) {
+			t.Fatal("expected IPv6 loopback [::1] to match on cold-start even with policy configured")
+		}
+		if srv.matchesTerminalRouteForRequest(newReq("evil.example:8443", "broker-one", "evil.example:4443"), localLink) {
+			t.Fatal("expected untrusted Host evil.example to be rejected when web origin policy is configured")
+		}
+	})
+
+	t.Run("remote link never allows loopback, advertised, publicTCP, or request host fallback", func(t *testing.T) {
+		srv := &WebTerminalServer{
+			defaultPort:   8443,
+			localBrokerID: "broker-one",
+			localTarget:   "127.0.0.1:4443",
+			cachedBrokers: []DiscoveredBroker{
+				{BrokerID: "tradex", BrokerName: "Tradex", TCPAddr: "198.51.100.20:4443", Online: true},
+				{BrokerID: "broker-one", BrokerName: "BrokerOne", TCPAddr: "185.126.217.108:4443", Online: true},
+			},
+			publicTCP: "203.0.113.10:4443",
+		}
+		remoteLink := srv.ensureLink("tradex", "Tradex", testRemoteTarget)
+		if remoteLink == nil || remoteLink.local {
+			t.Fatalf("expected non-local remoteLink, got %+v", remoteLink)
+		}
+
+		if !srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "tradex", testRemoteTarget), remoteLink) {
+			t.Fatal("expected exact remote target to match")
+		}
+		for _, disallowed := range []string{
+			"127.0.0.1:1",
+			"127.0.0.1:4443",
+			"198.51.100.20:4443",
+			"185.126.217.108:4443",
+			"203.0.113.10:4443",
+			"trade.broker-one.test:1",
+			"trade.broker-one.test:4443",
+		} {
+			if srv.matchesTerminalRouteForRequest(newReq("trade.broker-one.test:8443", "tradex", disallowed), remoteLink) {
+				t.Fatalf("remote link must never accept %q", disallowed)
+			}
+		}
+	})
+}
+
+func TestLinkForRequestPortalRestartRecovery(t *testing.T) {
+	newRestartedServer := func() (*WebTerminalServer, *brokerLink) {
+		srv := &WebTerminalServer{
+			defaultPort:   8443,
+			localBrokerID: "broker-one",
+			localTarget:   testLocalTarget,
+			sessionTokens: make(map[string]string),
+			cachedBrokers: []DiscoveredBroker{
+				{BrokerID: "broker-one", BrokerName: "Alpha_Prime", TCPAddr: testLocalTarget, Online: true},
+				{BrokerID: "broker-two", BrokerName: "Delta_Markets", TCPAddr: testRemoteTarget, Online: true},
+			},
+		}
+		def := srv.setDefaultBroker("broker-one", "Alpha_Prime", testLocalTarget)
+		if def == nil {
+			t.Fatal("default broker link was not created")
+		}
+		return srv, def
+	}
+
+	t.Run("recovers and re-binds secondary discovered broker when sessionBrokers is empty", func(t *testing.T) {
+		srv, def := newRestartedServer()
+
+		// Cookie present, sessionBrokers empty (as after portal restart), targeting secondary broker.
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8443/api/v2/auth/login", strings.NewReader(`{"login":1001}`))
+		req.AddCookie(&http.Cookie{Name: "rtx5_wt_sid", Value: "restarted-sess"})
+		req.Header.Set(expectedBrokerHeader, "broker-two")
+		req.Header.Set(expectedTCPHeader, testRemoteTarget)
+
+		resolved := srv.linkForRequest(req)
+		if resolved == nil || resolved == def || resolved.id != "broker-two" || resolved.target != testRemoteTarget {
+			t.Fatalf("linkForRequest resolved to %+v, want secondary broker-two at %s", resolved, testRemoteTarget)
+		}
+
+		// Session must now be re-bound so subsequent requests without X-RTX5-Expected-* stay on broker-two.
+		followUp := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8443/api/tcp-client/status", nil)
+		followUp.AddCookie(&http.Cookie{Name: "rtx5_wt_sid", Value: "restarted-sess"})
+		if got := srv.linkForRequest(followUp); got != resolved {
+			t.Fatalf("follow-up request resolved to %+v, want re-bound secondary link %+v", got, resolved)
+		}
+		if got := srv.linkForSession("restarted-sess"); got != resolved {
+			t.Fatalf("linkForSession(restarted-sess) = %+v, want %+v", got, resolved)
+		}
+
+		// End-to-end serveHTTP on a terminal route must not fall back to defaultLink or return 409.
+		rec := httptest.NewRecorder()
+		srv.serveHTTP(rec, req)
+		if rec.Code == http.StatusConflict {
+			t.Fatalf("portal-restart recovery returned 409 Conflict: %s", rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), testRemoteTarget) {
+			t.Fatalf("expected request to target %s (not defaultLink %s), got HTTP %d %s", testRemoteTarget, testLocalTarget, rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("anti-SSRF untrusted external IP in X-RTX5-Expected-TCP never dials or creates link", func(t *testing.T) {
+		srv, _ := newRestartedServer()
+
+		unlistedLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen unlisted: %v", err)
+		}
+		defer unlistedLn.Close()
+
+		var dialCount atomic.Int32
+		go func() {
+			for {
+				conn, aerr := unlistedLn.Accept()
+				if aerr != nil {
+					return
+				}
+				dialCount.Add(1)
+				_ = conn.Close()
+			}
+		}()
+
+		unlistedAddr := unlistedLn.Addr().String()
+		externalUnlisted := "203.0.113.99:4443"
+
+		cases := []struct {
+			name      string
+			expBroker string
+			expTCP    string
+		}{
+			{name: "known_broker_external_unlisted_ip", expBroker: "broker-two", expTCP: externalUnlisted},
+			{name: "unknown_broker_external_unlisted_ip", expBroker: "unlisted-broker", expTCP: externalUnlisted},
+			{name: "known_broker_local_unlisted_port", expBroker: "broker-two", expTCP: unlistedAddr},
+			{name: "unknown_broker_local_unlisted_port", expBroker: "unlisted-broker", expTCP: unlistedAddr},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				body := strings.NewReader(`{"login":9001}`)
+				initialLen := body.Len()
+				req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8443/api/v2/auth/login", body)
+				req.AddCookie(&http.Cookie{Name: "rtx5_wt_sid", Value: "ssrf-sess-" + tc.name})
+				req.Header.Set(expectedBrokerHeader, tc.expBroker)
+				req.Header.Set(expectedTCPHeader, tc.expTCP)
+
+				rec := httptest.NewRecorder()
+				srv.serveHTTP(rec, req)
+				if rec.Code != http.StatusConflict {
+					t.Fatalf("status = %d, want 409 Conflict (body=%s)", rec.Code, rec.Body.String())
+				}
+				if body.Len() != initialLen {
+					t.Fatalf("request body was read (%d bytes) despite SSRF target rejection", initialLen-body.Len())
+				}
+			})
+		}
+
+		if got := dialCount.Load(); got != 0 {
+			t.Fatalf("unlisted listener received %d dial(s), want 0", got)
+		}
+		srv.linksMu.RLock()
+		for k, l := range srv.links {
+			if l != nil && (l.target == externalUnlisted || l.target == unlistedAddr || strings.EqualFold(l.id, "unlisted-broker")) {
+				srv.linksMu.RUnlock()
+				t.Fatalf("unexpected link created for unlisted target: key=%q link=%+v", k, l)
+			}
+		}
+		for sid := range srv.sessionBrokers {
+			if strings.HasPrefix(sid, "ssrf-sess-") {
+				srv.linksMu.RUnlock()
+				t.Fatalf("untrusted session %q must not be bound in sessionBrokers", sid)
+			}
+		}
+		srv.linksMu.RUnlock()
+	})
+
+	t.Run("already-bound session in sessionBrokers still rejects stale X-RTX5-Expected-* with 409", func(t *testing.T) {
+		srv, _ := newRestartedServer()
+
+		// Bind session via portal-restart recovery to broker-two.
+		bindReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8443/api/v2/instruments", nil)
+		bindReq.AddCookie(&http.Cookie{Name: "rtx5_wt_sid", Value: "bound-sess"})
+		bindReq.Header.Set(expectedBrokerHeader, "broker-two")
+		bindReq.Header.Set(expectedTCPHeader, testRemoteTarget)
+		boundLink := srv.linkForRequest(bindReq)
+		if boundLink == nil || boundLink.id != "broker-two" {
+			t.Fatalf("failed to bind session to broker-two: %+v", boundLink)
+		}
+
+		// Subsequent request carrying stale broker-one headers must still resolve to boundLink and return 409.
+		for _, p := range []string{"/api/v2/auth/login", "/api/v2/orders"} {
+			body := strings.NewReader(`{"stale":"must-not-read"}`)
+			initialLen := body.Len()
+			staleReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8443"+p, body)
+			staleReq.AddCookie(&http.Cookie{Name: "rtx5_wt_sid", Value: "bound-sess"})
+			staleReq.Header.Set(expectedBrokerHeader, "broker-one")
+			staleReq.Header.Set(expectedTCPHeader, testLocalTarget)
+
+			if got := srv.linkForRequest(staleReq); got != boundLink {
+				t.Fatalf("%s: linkForRequest switched bound session to %+v, want %+v", p, got, boundLink)
+			}
+			rec := httptest.NewRecorder()
+			srv.serveHTTP(rec, staleReq)
+			if rec.Code != http.StatusConflict || body.Len() != initialLen {
+				t.Fatalf("%s: status=%d (want 409), read=%d bytes (want 0)", p, rec.Code, initialLen-body.Len())
+			}
+		}
+	})
 }

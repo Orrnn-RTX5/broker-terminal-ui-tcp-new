@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { createElement } from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrderPanelDialog } from '../components/OrderPanelDialog';
 import { useAppStore } from '../store/useAppStore';
@@ -65,15 +65,13 @@ vi.mock('../hooks/useLiveMarketData', () => ({
   }),
 }));
 
-type OrderParamsWithFilling = BinaryTcpOrderParams & { filling?: number | null };
+type OrderParamsWithFilling = BinaryTcpOrderParams;
 
 const FIXED_UUID = '123e4567-e89b-42d3-a456-426614174000';
 const FIXED_TOKEN = 'tok-p07s3';
 const FIXED_TOKEN_LEN = new TextEncoder().encode(FIXED_TOKEN).byteLength;
 const FIXED_REQ_ID = 42;
 const FILL_FLAG_ENV = 'VITE_BINARY_ORDER_FILLING_TLV_ENABLED';
-const UNSUPPORTED_FILL_REASON =
-  'Fill policy is not supported by the execution venue and is not sent';
 
 // Golden frames captured from unmodified origin/main (994efc5 / v1.2.5) with flag OFF.
 const GOLDEN_FRAMES = {
@@ -242,12 +240,12 @@ function encodeAllFrames(
   };
 }
 
-describe('P07-3 flag OFF (default): byte-identical frames and no 0x07 TLV', () => {
+describe('P07-3 flag OFF (default): byte-identical frames and no 0x18 TLV', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
   });
 
-  it('market bare frames (HTTP, WS Mode A, WS Mode B) are byte-identical to today with flag unset or "false", with or without filling (0, 1, 2)', async () => {
+  it('market bare frames (HTTP, WS Mode A, WS Mode B) are byte-identical to today with flag unset or "false", with or without filling (0..4)', async () => {
     for (const envValue of [undefined, 'false'] as const) {
       if (envValue === undefined) {
         vi.unstubAllEnvs();
@@ -260,7 +258,7 @@ describe('P07-3 flag OFF (default): byte-identical frames and no 0x07 TLV', () =
       expect(toHex(baseline.wsA)).toBe(GOLDEN_FRAMES.marketBare.wsA);
       expect(toHex(baseline.wsB)).toBe(GOLDEN_FRAMES.marketBare.wsB);
 
-      for (const filling of [0, 1, 2] as const) {
+      for (const filling of [0, 1, 2, 3, 4] as const) {
         const frames = encodeAllFrames(client, { ...marketBareBase(), filling });
         expect(toHex(frames.http)).toBe(GOLDEN_FRAMES.marketBare.http);
         expect(toHex(frames.wsA)).toBe(GOLDEN_FRAMES.marketBare.wsA);
@@ -275,11 +273,11 @@ describe('P07-3 flag OFF (default): byte-identical frames and no 0x07 TLV', () =
     }
   });
 
-  it('market frames with existing extras (comment, magic, trailingStop, trailingStep) are byte-identical to today with flag OFF and contain no 0x07 tag', async () => {
+  it('market frames with existing extras (comment, magic, trailingStop, trailingStep) are byte-identical to today with flag OFF and contain no 0x18 tag', async () => {
     vi.stubEnv(FILL_FLAG_ENV, 'false');
     const client = await loadOrderClient();
 
-    for (const filling of [undefined, 0, 1, 2] as const) {
+    for (const filling of [undefined, 0, 1, 2, 3, 4] as const) {
       const frames = encodeAllFrames(client, { ...marketExtrasBase(), filling });
       expect(toHex(frames.http)).toBe(GOLDEN_FRAMES.marketExtras.http);
       expect(toHex(frames.wsA)).toBe(GOLDEN_FRAMES.marketExtras.wsA);
@@ -295,11 +293,11 @@ describe('P07-3 flag OFF (default): byte-identical frames and no 0x07 TLV', () =
     }
   });
 
-  it('pending frames (bare and with existing extras) are byte-identical to today with flag OFF for filling omitted, 0, 1, and 2', async () => {
+  it('pending frames (bare and with existing extras) are byte-identical to today with flag OFF for filling omitted and 0..4', async () => {
     vi.unstubAllEnvs();
     const client = await loadOrderClient();
 
-    for (const filling of [undefined, 0, 1, 2] as const) {
+    for (const filling of [undefined, 0, 1, 2, 3, 4] as const) {
       const bare = encodeAllFrames(client, { ...pendingBareBase(), filling });
       expect(toHex(bare.http)).toBe(GOLDEN_FRAMES.pendingBare.http);
       expect(toHex(bare.wsA)).toBe(GOLDEN_FRAMES.pendingBare.wsA);
@@ -323,11 +321,11 @@ describe('P07-3 flag OFF (default): byte-identical frames and no 0x07 TLV', () =
     }
   });
 
-  it('close frames (full and partial) are byte-identical to today with flag OFF for filling omitted, 0, 1, and 2', async () => {
+  it('close frames (full and partial) are byte-identical to today with flag OFF for filling omitted and 0..4', async () => {
     vi.stubEnv(FILL_FLAG_ENV, 'false');
     const client = await loadOrderClient();
 
-    for (const filling of [undefined, 0, 1, 2] as const) {
+    for (const filling of [undefined, 0, 1, 2, 3, 4] as const) {
       const partial = encodeAllFrames(client, { ...closePartialBase(), filling });
       expect(toHex(partial.http)).toBe(GOLDEN_FRAMES.closePartial.http);
       expect(toHex(partial.wsA)).toBe(GOLDEN_FRAMES.closePartial.wsA);
@@ -349,7 +347,7 @@ describe('P07-3 flag OFF (default): byte-identical frames and no 0x07 TLV', () =
   });
 });
 
-describe('P07-3 flag ON: TLV 0x07 encoding for valid filling 0, 1, 2', () => {
+describe('P07-3 flag ON: TLV 0x18 encoding for valid filling 0..4 (1=FOK, 2=IOC, 3=RETURN, 4=BOC)', () => {
   beforeEach(() => {
     vi.stubEnv(FILL_FLAG_ENV, 'true');
   });
@@ -358,10 +356,10 @@ describe('P07-3 flag ON: TLV 0x07 encoding for valid filling 0, 1, 2', () => {
     vi.unstubAllEnvs();
   });
 
-  it('market order with filling 0 (FOK), 1 (IOC), 2 (RETURN) emits exact 3-byte TLV 07 01 <v> matching binaryDealingCodec across HTTP, WS Mode A, and WS Mode B', async () => {
+  it('market order with filling 1 (FOK), 2 (IOC), 3 (RETURN), 4 (BOC) and 0 (unspecified) emits exact 3-byte TLV 18 01 <v> matching binaryDealingCodec across HTTP, WS Mode A, and WS Mode B', async () => {
     const client = await loadOrderClient();
 
-    for (const filling of [0, 1, 2] as const) {
+    for (const filling of [0, 1, 2, 3, 4] as const) {
       const codecExpected = encodeReqExtrasBlock({ hasFilling: true, filling });
       expect(Array.from(codecExpected)).toEqual([3, 0, WIRE_EXTRA_TAG_FILLING, 1, filling]);
 
@@ -377,19 +375,33 @@ describe('P07-3 flag ON: TLV 0x07 encoding for valid filling 0, 1, 2', () => {
         const tlvs = parseTlvEntries(parsed.extrasBlock!);
         const fillingTlvs = tlvs.filter((t) => t.tag === WIRE_EXTRA_TAG_FILLING);
         expect(fillingTlvs).toHaveLength(1);
-        expect(Array.from(fillingTlvs[0].raw)).toEqual([0x07, 0x01, filling]);
+        expect(Array.from(fillingTlvs[0].raw)).toEqual([0x18, 0x01, filling]);
 
         const decoded = decodeReqExtrasBlock(parsed.extrasBlock!);
         expect(decoded.extras.hasFilling).toBe(true);
         expect(decoded.extras.filling).toBe(filling);
       }
     }
+
+    const namedCases: Array<[OrderParamsWithFilling['filling'], number]> = [
+      ['FOK', client.BINARY_ORDER_FILLING_FOK],
+      ['IOC', client.BINARY_ORDER_FILLING_IOC],
+      ['RETURN', client.BINARY_ORDER_FILLING_RETURN],
+      ['BOC', client.BINARY_ORDER_FILLING_BOC],
+    ];
+    for (const [name, expectedCode] of namedCases) {
+      const frames = encodeAllFrames(client, { ...marketBareBase(), filling: name });
+      for (const kind of ['http', 'wsA', 'wsB'] as const) {
+        const parsed = extractExtrasSlice(frames[kind], kind);
+        expect(Array.from(parsed.extrasBlock!)).toEqual([3, 0, 0x18, 1, expectedCode]);
+      }
+    }
   });
 
-  it('pending order with filling 0, 1, 2 emits exact 3-byte TLV 07 01 <v> matching binaryDealingCodec across HTTP, WS Mode A, and WS Mode B', async () => {
+  it('pending order with filling 0..4 emits exact 3-byte TLV 18 01 <v> matching binaryDealingCodec across HTTP, WS Mode A, and WS Mode B', async () => {
     const client = await loadOrderClient();
 
-    for (const filling of [0, 1, 2] as const) {
+    for (const filling of [0, 1, 2, 3, 4] as const) {
       const codecExpected = encodeReqExtrasBlock({ hasFilling: true, filling });
       const frames = encodeAllFrames(client, { ...pendingBareBase(), filling });
 
@@ -407,10 +419,10 @@ describe('P07-3 flag ON: TLV 0x07 encoding for valid filling 0, 1, 2', () => {
     }
   });
 
-  it('combines TLV 0x07 with existing TLVs (comment, magic, trailingStop, trailingStep) without corrupting other TLVs and keeps extras <= 512 bytes', async () => {
+  it('combines TLV 0x18 with existing TLVs (comment, magic, trailingStop, trailingStep) without corrupting other TLVs and keeps extras <= 512 bytes', async () => {
     const client = await loadOrderClient();
 
-    for (const filling of [0, 1, 2] as const) {
+    for (const filling of [0, 1, 2, 3, 4] as const) {
       const codecSingle = encodeReqExtrasBlock({ hasFilling: true, filling }).subarray(2);
 
       const mktFrames = encodeAllFrames(client, { ...marketExtrasBase(), filling });
@@ -483,7 +495,7 @@ describe('P07-3 flag ON: TLV 0x07 encoding for valid filling 0, 1, 2', () => {
     expect(decoded.extras.filling).toBe(WIRE_ORDER_FILLING_MAX);
   });
 
-  it('omitting filling (undefined or null) with flag ON remains byte-identical to today with no 0x07 TLV', async () => {
+  it('omitting filling (undefined or null) with flag ON remains byte-identical to today with no 0x18 TLV', async () => {
     const client = await loadOrderClient();
     for (const filling of [undefined, null] as const) {
       const market = encodeAllFrames(client, { ...marketBareBase(), filling });
@@ -499,7 +511,7 @@ describe('P07-3 flag ON: TLV 0x07 encoding for valid filling 0, 1, 2', () => {
   });
 });
 
-describe('P07-3 flag ON: invalid filling values (> 2, negative, non-integer) are refused and never sent', () => {
+describe('P07-3 flag ON: invalid filling values (> 4, negative, non-integer) are refused and never sent', () => {
   const originalWebSocket = globalThis.WebSocket;
   const originalFetch = globalThis.fetch;
 
@@ -514,7 +526,7 @@ describe('P07-3 flag ON: invalid filling values (> 2, negative, non-integer) are
     delete (globalThis as Record<string, unknown>).__RTX5_RUNTIME_CONFIG__;
   });
 
-  it.each([3, 4, 255, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+  it.each([5, 255, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
     'refuses invalid filling %s on market and pending frame encoders',
     async (badFilling) => {
       const client = await loadOrderClient();
@@ -528,7 +540,7 @@ describe('P07-3 flag ON: invalid filling values (> 2, negative, non-integer) are
     },
   );
 
-  it('sendBinaryTcpOrder rejects invalid filling (3, -1, 1.5) when flag is ON and never calls fetch or WebSocket.send', async () => {
+  it('sendBinaryTcpOrder rejects invalid filling (5, -1, 1.5) when flag is ON and never calls fetch or WebSocket.send', async () => {
     const client = await loadOrderClient();
     client.__resetBinaryOrderWsForTests();
 
@@ -555,7 +567,7 @@ describe('P07-3 flag ON: invalid filling values (> 2, negative, non-integer) are
       BINARY_ORDER_WS_URL: 'ws://127.0.0.1:18404/__rtx5_binary_order_ws',
     };
 
-    for (const badFilling of [3, -1, 1.5] as const) {
+    for (const badFilling of [5, -1, 1.5] as const) {
       await expect(
         Promise.resolve().then(() =>
           client.sendBinaryTcpOrder({
@@ -573,7 +585,7 @@ describe('P07-3 flag ON: invalid filling values (> 2, negative, non-integer) are
   });
 });
 
-describe('P07-3 guardrails: endpoints.ts strips fill_policy and OrderPanelDialog keeps fill control disabled (flag OFF and ON)', () => {
+describe('P07-3 Fill policy wiring: endpoints.ts preserves normalized fill_policy and OrderPanelDialog enables supported Fill policy selection (flag OFF and ON)', () => {
   const originalFetch = globalThis.fetch;
 
   afterEach(() => {
@@ -585,7 +597,7 @@ describe('P07-3 guardrails: endpoints.ts strips fill_policy and OrderPanelDialog
     vi.unstubAllEnvs();
   });
 
-  it('endpoints.ts tradingApi.modifyPendingOrder strips fill_policy with flag OFF and with flag ON', async () => {
+  it('endpoints.ts tradingApi normalizes and preserves valid fill_policy (FOK/IOC/RETURN/BOC) and rejects invalid values', async () => {
     for (const flagValue of ['false', 'true'] as const) {
       vi.stubEnv(FILL_FLAG_ENV, flagValue);
       vi.resetModules();
@@ -623,17 +635,38 @@ describe('P07-3 guardrails: endpoints.ts strips fill_policy and OrderPanelDialog
         price: 1.1234,
         sl: 1.12,
         tp: 1.13,
-        fill_policy: 'FOK',
-      } as Record<string, unknown>);
+        fill_policy: 'Immediate or Cancel',
+      });
 
-      const [, init] = fetchMock.mock.calls.at(-1) ?? [];
-      const sent = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-      expect(sent.price).toBe(1.1234);
-      expect(sent).not.toHaveProperty('fill_policy');
+      const [, modifyInit] = fetchMock.mock.calls.at(-1) ?? [];
+      const modifySent = JSON.parse(String(modifyInit?.body ?? '{}')) as Record<string, unknown>;
+      expect(modifySent.price).toBe(1.1234);
+      expect(modifySent.fill_policy).toBe('IOC');
+
+      await tradingApi.placeOrder({
+        login: 1001,
+        symbol: 'EURUSD',
+        side: 'BUY',
+        volume: 0.1,
+        fill_policy: 'Return',
+      });
+
+      const [, placeInit] = fetchMock.mock.calls.at(-1) ?? [];
+      const placeSent = JSON.parse(String(placeInit?.body ?? '{}')) as Record<string, unknown>;
+      expect(placeSent.fill_policy).toBe('RETURN');
+
+      await expect(
+        Promise.resolve().then(() =>
+          tradingApi.modifyPendingOrder(12345, {
+            price: 1.1234,
+            fill_policy: 'INVALID_POLICY' as never,
+          }),
+        ),
+      ).rejects.toThrow(/fill_policy/);
     }
   });
 
-  it('OrderPanelDialog keeps Fill policy tabs and select disabled with unsupported-venue reason when flag is OFF and when flag is ON', () => {
+  it('OrderPanelDialog enables supported Fill policy tabs and select, honors symbol bitmask (including bit 8 BOC), and submits selected policy', () => {
     for (const flagValue of ['false', 'true'] as const) {
       vi.stubEnv(FILL_FLAG_ENV, flagValue);
       localStorage.setItem('lastLotSize', '0.01');
@@ -649,29 +682,128 @@ describe('P07-3 guardrails: endpoints.ts strips fill_policy and OrderPanelDialog
         },
       });
 
+      const onSubmitOrder = vi.fn();
       render(
         createElement(OrderPanelDialog, {
           isOpen: true,
           onClose: vi.fn(),
           symbol: 'EURUSD',
           currentPrice: { bid: 1.085, ask: 1.0852 },
-          onSubmitOrder: vi.fn(),
+          onSubmitOrder,
           symbols: ['EURUSD'],
+          instruments: [{ symbol: 'EURUSD', digits: 5, filling_mode: 11 }], // 1(FOK) | 2(IOC) | 8(BOC)
         }),
       );
-
-      expect(screen.getByText(UNSUPPORTED_FILL_REASON)).toBeTruthy();
 
       const select = screen.getByLabelText('Fill policy', {
         selector: 'select',
       }) as HTMLSelectElement;
-      expect(select).toBeDisabled();
+      expect(select).not.toBeDisabled();
 
-      for (const tabLabel of ['Fill or Kill', 'Immediate or Cancel', 'Return'] as const) {
-        expect(screen.getByRole('tab', { name: tabLabel })).toBeDisabled();
-      }
+      expect(screen.getByRole('tab', { name: 'Fill or Kill' })).not.toBeDisabled();
+      expect(screen.getByRole('tab', { name: 'Immediate or Cancel' })).not.toBeDisabled();
+      expect(screen.getByRole('tab', { name: 'Return' })).toBeDisabled();
+      const bocTab = screen.getByRole('tab', { name: 'Book or Cancel' });
+      expect(bocTab).not.toBeDisabled();
+
+      fireEvent.click(bocTab);
+      expect(select.value).toBe('Book or Cancel');
+
+      fireEvent.click(screen.getByRole('button', { name: /buy by market/i }));
+      expect(onSubmitOrder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          symbol: 'EURUSD',
+          type: 'buy',
+          fillPolicy: 'Book or Cancel',
+        }),
+      );
 
       cleanup();
     }
+  });
+
+  it('useOrderExecution forwards OrderPanelDialog fillPolicy as filling 1..4 to api.orders.placeMarketOrder', async () => {
+    vi.resetModules();
+    const placeMarketOrderMock = vi.fn().mockResolvedValue({ ticket: 91, symbol: 'EURUSD', side: 'BUY', volume: 0.1 });
+    vi.doMock('../services/tradingAuthGate', () => ({
+      requireTradingAuth: vi.fn(() => true),
+    }));
+    vi.doMock('../services/api', () => ({
+      api: {
+        orders: {
+          placeMarketOrder: placeMarketOrderMock,
+          placePendingOrder: vi.fn(),
+        },
+      },
+    }));
+    vi.doMock('../app/trading/positionRuntime', () => ({
+      getChartEntryPriceForSymbol: vi.fn(() => 1.0852),
+      normalizePositions: vi.fn(() => [{ id: 91, symbol: 'EURUSD' }]),
+      upsertImmediatePosition: vi.fn(),
+    }));
+
+    const { renderHook, act } = await import('@testing-library/react');
+    const { useOrderExecution } = await import('../app/trading/useOrderExecution');
+    const { createTradeOperationContext } = await import('../features/trading/session/tradeOperationContext');
+    const ctx = createTradeOperationContext('broker:1001', 1001, 1);
+
+    const { result } = renderHook(() =>
+      useOrderExecution({
+        selectedMarketStatus: {
+          symbol: 'EURUSD',
+          status: 'open',
+          isOpen: true,
+          isTradeBlocked: false,
+          label: 'Market Open',
+          loading: false,
+          error: null,
+          refreshedAt: 1,
+        },
+        selectedSymbol: 'EURUSD',
+        volume: 0.1,
+        setVolume: vi.fn(),
+        domSymbol: 'EURUSD',
+        orderPanelSymbol: 'EURUSD',
+        getAllowedSymbol: (s) => String(s),
+        getLiveTradingLogin: () => 1001,
+        captureTradeOperationContext: () => ctx,
+        isTradeOperationContextCurrent: () => true,
+        refreshPositions: vi.fn().mockResolvedValue(undefined),
+        refreshOrdersAndHistory: vi.fn().mockResolvedValue(undefined),
+      }),
+    );
+
+    const cases = [
+      ['Fill or Kill', 1],
+      ['Immediate or Cancel', 2],
+      ['Return', 3],
+      ['Book or Cancel', 4],
+    ] as const;
+
+    for (const [fillPolicy, expectedCode] of cases) {
+      await act(async () => {
+        await result.current.handleOrderPanelSubmit({
+          type: 'buy',
+          symbol: 'EURUSD',
+          volume: 0.1,
+          fillPolicy,
+        });
+      });
+
+      expect(placeMarketOrderMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          symbol: 'EURUSD',
+          side: 'BUY',
+          volume: 0.1,
+          login: 1001,
+          filling: expectedCode,
+        }),
+        expect.objectContaining({ intentAtMs: expect.any(Number) }),
+      );
+    }
+
+    vi.doUnmock('../services/tradingAuthGate');
+    vi.doUnmock('../services/api');
+    vi.doUnmock('../app/trading/positionRuntime');
   });
 });

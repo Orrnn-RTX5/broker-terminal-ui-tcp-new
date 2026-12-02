@@ -11,7 +11,7 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 
 describe('pending order API', () => {
   beforeEach(() => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ ok: true })));
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({ ok: true }))));
     localStorage.clear();
     sessionStorage.clear();
     removeToken();
@@ -70,7 +70,7 @@ describe('pending order API', () => {
     expect(headers.get('Idempotency-Key')).toMatch(UUID_V4);
   });
 
-  it('keeps a caller-supplied client_order_id and rejects a non-UUID one', async () => {
+  it('keeps a caller-supplied client_order_id (UUID v4 or binary bo-...) and rejects invalid ones', async () => {
     setToken('test-access-token');
     const id = '6f1c2b0a-1d2e-4f3a-9b8c-7d6e5f4a3b2c';
     await tradingApi.placePendingOrder({
@@ -78,8 +78,33 @@ describe('pending order API', () => {
     });
     const [, init] = vi.mocked(fetch).mock.calls[0];
     expect(JSON.parse(String(init?.body ?? '{}')).client_order_id).toBe(id);
+
+    const boId = 'bo-a1b2c3d4-1';
+    await tradingApi.placePendingOrder({
+      login: 77, symbol: 'BTCUSD', side: 'sell', volume: 0.01, type: 'sell_limit', price: 66000, client_order_id: boId,
+    });
+    const [, boInit] = vi.mocked(fetch).mock.calls[1];
+    expect(JSON.parse(String(boInit?.body ?? '{}')).client_order_id).toBe(boId);
+
+    await tradingApi.modifyPendingOrder(123, { price: 65000, client_order_id: 'bo-test-1' });
+    const [, modifyInit] = vi.mocked(fetch).mock.calls[2];
+    expect(JSON.parse(String(modifyInit?.body ?? '{}')).client_order_id).toBe('bo-test-1');
+
+    await tradingApi.cancelOrder(123, 'bo-1');
+    const [, cancelInit] = vi.mocked(fetch).mock.calls[3];
+    expect(JSON.parse(String(cancelInit?.body ?? '{}')).client_order_id).toBe('bo-1');
+
     expect(() => tradingApi.placePendingOrder({
       login: 77, symbol: 'BTCUSD', side: 'sell', volume: 0.01, type: 'sell_limit', price: 66000, client_order_id: 'abc',
+    })).toThrow('client_order_id must be a UUID v4');
+    expect(() => tradingApi.placePendingOrder({
+      login: 77, symbol: 'BTCUSD', side: 'sell', volume: 0.01, type: 'sell_limit', price: 66000, client_order_id: 'bo-',
+    })).toThrow('client_order_id must be a UUID v4');
+    expect(() => tradingApi.placePendingOrder({
+      login: 77, symbol: 'BTCUSD', side: 'sell', volume: 0.01, type: 'sell_limit', price: 66000, client_order_id: 'bo-bad id',
+    })).toThrow('client_order_id must be a UUID v4');
+    expect(() => tradingApi.placePendingOrder({
+      login: 77, symbol: 'BTCUSD', side: 'sell', volume: 0.01, type: 'sell_limit', price: 66000, client_order_id: `bo-${'a'.repeat(38)}`,
     })).toThrow('client_order_id must be a UUID v4');
   });
 });

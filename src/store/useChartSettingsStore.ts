@@ -1,6 +1,12 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import {
+  getCommittedBrokerAccountSessionScope,
+  getCommittedBrokerAccountSessionScopeKey,
+  onCommittedBrokerAccountSessionScopeChange,
+  onSessionChange,
+} from "../services/brokerSession";
+import {
   isValidPeriodSeparatorInterval,
   type PeriodSeparatorInterval,
 } from "../utils/periodSeparators";
@@ -1262,7 +1268,16 @@ const hasCustomQuotePalette = (
   return !getChartDirectionalQuoteColors(properties, { isAdvancedUntitledLight: false }).isDefaultPalette;
 };
 
+interface ScopedChartSettingsSnapshot {
+  globalProperties: ChartProperties;
+  symbolProperties: Record<string, ChartProperties>;
+  activeColorSymbol: string | null;
+  syncQuoteColorsWithChart: boolean;
+}
+
 interface ChartSettingsState {
+  sessionScope: string | null;
+  scopedSettings: Record<string, ScopedChartSettingsSnapshot>;
   globalProperties: ChartProperties;
   symbolProperties: Record<string, ChartProperties>; // Allow specific overrides per chart symbol
   activeColorSymbol?: string | null;
@@ -1298,10 +1313,61 @@ interface ChartSettingsState {
   applySymbolPresetScheme: (symbol: string, scheme: ColorScheme | LegacyColorScheme) => void;
   setActiveColorSymbol: (symbol: string | null) => void;
   setSyncQuoteColorsWithChart: (enabled: boolean) => void;
-  inheritSymbolProperties: (from: string, to: string) => void;
+  inheritSymbolProperties: (from: string, to: string, sourceSessionScope?: string) => void;
   resetSymbolToDefaults: (symbol: string) => void;
   resetToDefaults: () => void;
 }
+
+const resolveCurrentChartSettingsScope = (): string | null => {
+  if (
+    typeof getCommittedBrokerAccountSessionScope !== "function"
+    || typeof getCommittedBrokerAccountSessionScopeKey !== "function"
+  ) {
+    return null;
+  }
+  return getCommittedBrokerAccountSessionScopeKey(getCommittedBrokerAccountSessionScope());
+};
+
+const findSymbolPropertiesKey = (
+  symbolProperties: Record<string, ChartProperties>,
+  symbol?: string | null,
+): string | undefined => {
+  const trimmed = symbol?.trim();
+  if (!trimmed) return undefined;
+  if (symbol && symbolProperties[symbol]) return symbol;
+  if (symbolProperties[trimmed]) return trimmed;
+  const upper = trimmed.toUpperCase();
+  if (symbolProperties[upper]) return upper;
+  return Object.keys(symbolProperties).find(
+    (key) => key.trim().toUpperCase() === upper,
+  );
+};
+
+const cloneChartProperties = (properties: ChartProperties): ChartProperties => ({
+  ...properties,
+  colors: { ...properties.colors },
+});
+
+const createDefaultScopedChartSettings = (): ScopedChartSettingsSnapshot => ({
+  globalProperties: cloneChartProperties(defaultChartProperties),
+  symbolProperties: {},
+  activeColorSymbol: null,
+  syncQuoteColorsWithChart: false,
+});
+
+const snapshotFromState = (
+  state: Pick<
+    ChartSettingsState,
+    "globalProperties" | "symbolProperties" | "activeColorSymbol" | "syncQuoteColorsWithChart"
+  >,
+): ScopedChartSettingsSnapshot => ({
+  globalProperties: cloneChartProperties(state.globalProperties),
+  symbolProperties: Object.fromEntries(
+    Object.entries(state.symbolProperties).map(([sym, props]) => [sym, cloneChartProperties(props)]),
+  ),
+  activeColorSymbol: state.activeColorSymbol ?? null,
+  syncQuoteColorsWithChart: Boolean(state.syncQuoteColorsWithChart),
+});
 
 const applyChartPropertyUpdate = <K extends keyof ChartProperties>(
   base: ChartProperties,
@@ -1398,6 +1464,8 @@ export const resolveChartQuoteColors = (
 export const useChartSettingsStore = create<ChartSettingsState>()(
   persist(
     (set) => ({
+      sessionScope: null,
+      scopedSettings: {},
       globalProperties: { ...defaultChartProperties },
       symbolProperties: {},
       activeColorSymbol: null,
@@ -1413,6 +1481,7 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
 
       updateGlobalProperty: (key, value) => {
         set((state) => ({
+          sessionScope: state.sessionScope ?? resolveCurrentChartSettingsScope(),
           ...(key === "colorScheme" || key === "colors" ? { activeColorSymbol: null } : {}),
           globalProperties: applyChartPropertyUpdate(state.globalProperties, key, value),
         }));
@@ -1420,6 +1489,7 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
 
       updateGlobalColor: (key, value) => {
         set((state) => ({
+          sessionScope: state.sessionScope ?? resolveCurrentChartSettingsScope(),
           activeColorSymbol: null,
           globalProperties: {
             ...state.globalProperties,
@@ -1445,6 +1515,7 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
           );
 
           return {
+            sessionScope: state.sessionScope ?? resolveCurrentChartSettingsScope(),
             activeColorSymbol: symbol,
             symbolProperties: {
               ...syncedSymbols,
@@ -1463,26 +1534,10 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
           const trimmed = symbol.trim();
           const upper = trimmed.toUpperCase();
           const matchedExistingKey = trimmed
-            ? (
-              state.symbolProperties[symbol]
-                ? symbol
-                : state.symbolProperties[trimmed]
-                  ? trimmed
-                  : state.symbolProperties[upper]
-                    ? upper
-                    : Object.keys(state.symbolProperties).find(
-                        (existingKey) => existingKey.trim().toUpperCase() === upper,
-                      )
-            )
+            ? findSymbolPropertiesKey(state.symbolProperties, symbol)
             : undefined;
           const matchedActiveColorKey = state.activeColorSymbol
-            ? (
-              state.symbolProperties[state.activeColorSymbol]
-                ? state.activeColorSymbol
-                : Object.keys(state.symbolProperties).find(
-                    (existingKey) => existingKey.trim().toUpperCase() === state.activeColorSymbol!.trim().toUpperCase(),
-                  )
-            )
+            ? findSymbolPropertiesKey(state.symbolProperties, state.activeColorSymbol)
             : undefined;
           const activeProps = matchedActiveColorKey
             ? state.symbolProperties[matchedActiveColorKey]
@@ -1506,6 +1561,7 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
           }
           nextSymbolProperties[symbol] = applyChartPropertyUpdate(baseProperties, key, value);
           return {
+            sessionScope: state.sessionScope ?? resolveCurrentChartSettingsScope(),
             ...(key === "colorScheme" || key === "colors" ? { activeColorSymbol: symbol } : {}),
             symbolProperties: nextSymbolProperties,
           };
@@ -1518,6 +1574,7 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
           const newColors = getPresetSchemeColors(scheme, state.globalProperties.colors);
 
           return {
+            sessionScope: state.sessionScope ?? resolveCurrentChartSettingsScope(),
             activeColorSymbol: null,
             globalProperties: {
               ...state.globalProperties,
@@ -1545,6 +1602,7 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
           );
 
           return {
+            sessionScope: state.sessionScope ?? resolveCurrentChartSettingsScope(),
             activeColorSymbol: symbol,
             symbolProperties: {
               ...syncedSymbols,
@@ -1561,26 +1619,66 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
       setActiveColorSymbol: (symbol) => {
         set((state) => {
           const normalized = symbol?.trim() || null;
-          return state.activeColorSymbol === normalized ? state : { activeColorSymbol: normalized };
+          return state.activeColorSymbol === normalized
+            ? state
+            : {
+                sessionScope: state.sessionScope ?? resolveCurrentChartSettingsScope(),
+                activeColorSymbol: normalized,
+              };
         });
       },
 
       setSyncQuoteColorsWithChart: (enabled) => {
         set((state) => {
           const next = Boolean(enabled);
-          return state.syncQuoteColorsWithChart === next ? state : { syncQuoteColorsWithChart: next };
+          return state.syncQuoteColorsWithChart === next
+            ? state
+            : {
+                sessionScope: state.sessionScope ?? resolveCurrentChartSettingsScope(),
+                syncQuoteColorsWithChart: next,
+              };
         });
       },
 
-      inheritSymbolProperties: (from, to) => {
+      inheritSymbolProperties: (from, to, sourceSessionScope) => {
         set((state) => {
-          const source = state.symbolProperties[from];
-          // The chart window keeps its Show-section choices when its rendered
-          // symbol settles from a fallback to the saved broker contract.
-          if (!source || from === to || state.symbolProperties[to]) return state;
+          const activeScope = resolveCurrentChartSettingsScope();
+          if (sourceSessionScope !== undefined && sourceSessionScope !== activeScope) {
+            return state;
+          }
+          if (state.sessionScope && activeScope && state.sessionScope !== activeScope) {
+            return state;
+          }
+
+          const trimmedFrom = from.trim();
+          const trimmedTo = to.trim();
+          if (!trimmedFrom || !trimmedTo) return state;
+
+          const sourceKey = findSymbolPropertiesKey(state.symbolProperties, trimmedFrom);
+          if (!sourceKey) return state;
+
+          // Never overwrite or shadow an existing target symbol's valid properties
+          // (including case/whitespace variants) when symbols settle or switch.
+          const targetKey = findSymbolPropertiesKey(state.symbolProperties, trimmedTo);
+          if (targetKey || trimmedFrom.toUpperCase() === trimmedTo.toUpperCase()) {
+            return state;
+          }
+
+          const source = state.symbolProperties[sourceKey];
+          if (!source) return state;
+
+          const isActiveColorSource = Boolean(
+            state.activeColorSymbol
+            && state.activeColorSymbol.trim().toUpperCase() === trimmedFrom.toUpperCase(),
+          );
+
           return {
-            activeColorSymbol: state.activeColorSymbol === from ? to : state.activeColorSymbol,
-            symbolProperties: { ...state.symbolProperties, [to]: source },
+            sessionScope: state.sessionScope ?? activeScope,
+            activeColorSymbol: isActiveColorSource ? to : state.activeColorSymbol,
+            symbolProperties: {
+              ...state.symbolProperties,
+              [to]: cloneChartProperties(source),
+            },
           };
         });
       },
@@ -1605,6 +1703,7 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
             delete remainingSymbolProperties[symbol];
           }
           return {
+            sessionScope: state.sessionScope ?? resolveCurrentChartSettingsScope(),
             activeColorSymbol: state.activeColorSymbol === symbol ? null : state.activeColorSymbol,
             syncQuoteColorsWithChart: false,
             symbolProperties: remainingSymbolProperties,
@@ -1613,7 +1712,8 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
       },
 
       resetToDefaults: () => {
-        set({
+        set((state) => ({
+          sessionScope: state.sessionScope ?? resolveCurrentChartSettingsScope(),
           globalProperties: { ...defaultChartProperties },
           activeColorSymbol: null,
           syncQuoteColorsWithChart: false,
@@ -1625,7 +1725,7 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
           backgroundLogoOpacityDefaultMigrationVersion: BACKGROUND_LOGO_OPACITY_DEFAULT_MIGRATION_VERSION,
           backgroundLogoDefaultOffMigrationVersion: BACKGROUND_LOGO_DEFAULT_OFF_MIGRATION_VERSION,
           fineGridDefaultMigrationVersion: FINE_GRID_DEFAULT_MIGRATION_VERSION,
-        });
+        }));
       },
     }),
     {
@@ -1633,70 +1733,179 @@ export const useChartSettingsStore = create<ChartSettingsState>()(
       storage: createJSONStorage(() => localStorage),
       merge: (persisted, current) => {
         const persistedState = persisted as Partial<ChartSettingsState> | undefined;
-        const volumeMigrated = applyVolumeBarsDefaultMigration(
-          normalizeChartProperties(persistedState?.globalProperties),
-          normalizeSymbolProperties(persistedState?.symbolProperties),
-          persistedState?.volumeBarsDefaultMigrationVersion,
+        const normalizeSnapshot = (
+          rawGlobal: PersistedChartProperties | undefined,
+          rawSymbols: Record<string, PersistedChartProperties> | undefined,
+          rawActiveColorSymbol: string | null | undefined,
+          rawSyncQuoteColors: boolean | undefined,
+        ) => {
+          const volumeMigrated = applyVolumeBarsDefaultMigration(
+            normalizeChartProperties(rawGlobal),
+            normalizeSymbolProperties(rawSymbols),
+            persistedState?.volumeBarsDefaultMigrationVersion,
+          );
+          const chartShiftMigrated = applyChartShiftDefaultMigration(
+            volumeMigrated.globalProperties,
+            volumeMigrated.symbolProperties,
+            persistedState?.chartShiftDefaultMigrationVersion,
+          );
+          const periodMigrated = applyPeriodSeparatorsDefaultMigration(
+            chartShiftMigrated.globalProperties,
+            chartShiftMigrated.symbolProperties,
+            persistedState?.periodSeparatorsDefaultMigrationVersion,
+          );
+          const ohlcMigrated = applyOhlcDefaultMigration(
+            periodMigrated.globalProperties,
+            periodMigrated.symbolProperties,
+            persistedState?.ohlcDefaultMigrationVersion,
+          );
+          const watermarkOpacityMigrated = applyBackgroundLogoOpacityDefaultMigration(
+            ohlcMigrated.globalProperties,
+            ohlcMigrated.symbolProperties,
+            persistedState?.backgroundLogoOpacityDefaultMigrationVersion,
+          );
+          const watermarkDefaultOffMigrated = applyBackgroundLogoDefaultOffMigration(
+            watermarkOpacityMigrated.globalProperties,
+            watermarkOpacityMigrated.symbolProperties,
+            persistedState?.backgroundLogoDefaultOffMigrationVersion,
+          );
+          const fineGridMigrated = applyFineGridDefaultMigration(
+            watermarkDefaultOffMigrated.globalProperties,
+            watermarkDefaultOffMigrated.symbolProperties,
+            persistedState?.fineGridDefaultMigrationVersion,
+          );
+          const needsPaletteMigration = (persistedState?.blueRedDefaultMigrationVersion ?? 0) < BLUE_RED_DEFAULT_MIGRATION_VERSION;
+          const resolvedGlobalProperties = needsPaletteMigration
+            ? migrateDefaultPalette(fineGridMigrated.globalProperties)
+            : fineGridMigrated.globalProperties;
+          const resolvedSymbolProperties = needsPaletteMigration
+            ? Object.fromEntries(Object.entries(fineGridMigrated.symbolProperties).map(([symbol, properties]) => [symbol, migrateDefaultPalette(properties)]))
+            : fineGridMigrated.symbolProperties;
+          const persistedActiveSymbol = rawActiveColorSymbol?.trim();
+          const resolvedActiveColorSymbol = (persistedActiveSymbol && resolvedSymbolProperties[persistedActiveSymbol])
+            ? persistedActiveSymbol
+            : Object.entries(resolvedSymbolProperties).find(([, properties]) => hasCustomQuotePalette(properties))?.[0] ?? null;
+
+          return {
+            globalProperties: resolvedGlobalProperties,
+            symbolProperties: resolvedSymbolProperties,
+            activeColorSymbol: resolvedActiveColorSymbol,
+            syncQuoteColorsWithChart: Boolean(rawSyncQuoteColors),
+            versions: {
+              volumeBarsDefaultMigrationVersion: volumeMigrated.volumeBarsDefaultMigrationVersion,
+              chartShiftDefaultMigrationVersion: chartShiftMigrated.chartShiftDefaultMigrationVersion,
+              periodSeparatorsDefaultMigrationVersion: periodMigrated.periodSeparatorsDefaultMigrationVersion,
+              ohlcDefaultMigrationVersion: ohlcMigrated.ohlcDefaultMigrationVersion,
+              backgroundLogoOpacityDefaultMigrationVersion: watermarkOpacityMigrated.backgroundLogoOpacityDefaultMigrationVersion,
+              backgroundLogoDefaultOffMigrationVersion: watermarkDefaultOffMigrated.backgroundLogoDefaultOffMigrationVersion,
+              fineGridDefaultMigrationVersion: fineGridMigrated.fineGridDefaultMigrationVersion,
+              blueRedDefaultMigrationVersion: BLUE_RED_DEFAULT_MIGRATION_VERSION,
+            },
+          };
+        };
+
+        const activeNormalized = normalizeSnapshot(
+          persistedState?.globalProperties,
+          persistedState?.symbolProperties,
+          persistedState?.activeColorSymbol,
+          persistedState?.syncQuoteColorsWithChart,
         );
-        const chartShiftMigrated = applyChartShiftDefaultMigration(
-          volumeMigrated.globalProperties,
-          volumeMigrated.symbolProperties,
-          persistedState?.chartShiftDefaultMigrationVersion,
-        );
-        const periodMigrated = applyPeriodSeparatorsDefaultMigration(
-          chartShiftMigrated.globalProperties,
-          chartShiftMigrated.symbolProperties,
-          persistedState?.periodSeparatorsDefaultMigrationVersion,
-        );
-        const ohlcMigrated = applyOhlcDefaultMigration(
-          periodMigrated.globalProperties,
-          periodMigrated.symbolProperties,
-          persistedState?.ohlcDefaultMigrationVersion,
-        );
-        const watermarkOpacityMigrated = applyBackgroundLogoOpacityDefaultMigration(
-          ohlcMigrated.globalProperties,
-          ohlcMigrated.symbolProperties,
-          persistedState?.backgroundLogoOpacityDefaultMigrationVersion,
-        );
-        const watermarkDefaultOffMigrated = applyBackgroundLogoDefaultOffMigration(
-          watermarkOpacityMigrated.globalProperties,
-          watermarkOpacityMigrated.symbolProperties,
-          persistedState?.backgroundLogoDefaultOffMigrationVersion,
-        );
-        const fineGridMigrated = applyFineGridDefaultMigration(
-          watermarkDefaultOffMigrated.globalProperties,
-          watermarkDefaultOffMigrated.symbolProperties,
-          persistedState?.fineGridDefaultMigrationVersion,
-        );
-        const needsPaletteMigration = (persistedState?.blueRedDefaultMigrationVersion ?? 0) < BLUE_RED_DEFAULT_MIGRATION_VERSION;
-        const resolvedGlobalProperties = needsPaletteMigration
-          ? migrateDefaultPalette(fineGridMigrated.globalProperties)
-          : fineGridMigrated.globalProperties;
-        const resolvedSymbolProperties = needsPaletteMigration
-          ? Object.fromEntries(Object.entries(fineGridMigrated.symbolProperties).map(([symbol, properties]) => [symbol, migrateDefaultPalette(properties)]))
-          : fineGridMigrated.symbolProperties;
-        const persistedActiveSymbol = persistedState?.activeColorSymbol?.trim();
-        const resolvedActiveColorSymbol = (persistedActiveSymbol && resolvedSymbolProperties[persistedActiveSymbol])
-          ? persistedActiveSymbol
-          : Object.entries(resolvedSymbolProperties).find(([, properties]) => hasCustomQuotePalette(properties))?.[0] ?? null;
+        const normalizedScopedSettings: Record<string, ScopedChartSettingsSnapshot> = {};
+        if (persistedState?.scopedSettings && typeof persistedState.scopedSettings === "object") {
+          for (const [scopeKey, entry] of Object.entries(persistedState.scopedSettings)) {
+            if (!scopeKey.startsWith("authenticated|") || !entry || typeof entry !== "object") continue;
+            const normalizedEntry = normalizeSnapshot(
+              entry.globalProperties,
+              entry.symbolProperties,
+              entry.activeColorSymbol,
+              entry.syncQuoteColorsWithChart,
+            );
+            normalizedScopedSettings[scopeKey] = {
+              globalProperties: normalizedEntry.globalProperties,
+              symbolProperties: normalizedEntry.symbolProperties,
+              activeColorSymbol: normalizedEntry.activeColorSymbol,
+              syncQuoteColorsWithChart: normalizedEntry.syncQuoteColorsWithChart,
+            };
+          }
+        }
 
         return {
           ...current,
           ...persistedState,
-          activeColorSymbol: resolvedActiveColorSymbol,
-          syncQuoteColorsWithChart: Boolean(persistedState?.syncQuoteColorsWithChart),
-          volumeBarsDefaultMigrationVersion: volumeMigrated.volumeBarsDefaultMigrationVersion,
-          chartShiftDefaultMigrationVersion: chartShiftMigrated.chartShiftDefaultMigrationVersion,
-          periodSeparatorsDefaultMigrationVersion: periodMigrated.periodSeparatorsDefaultMigrationVersion,
-          ohlcDefaultMigrationVersion: ohlcMigrated.ohlcDefaultMigrationVersion,
-          backgroundLogoOpacityDefaultMigrationVersion: watermarkOpacityMigrated.backgroundLogoOpacityDefaultMigrationVersion,
-          backgroundLogoDefaultOffMigrationVersion: watermarkDefaultOffMigrated.backgroundLogoDefaultOffMigrationVersion,
-          fineGridDefaultMigrationVersion: fineGridMigrated.fineGridDefaultMigrationVersion,
-          blueRedDefaultMigrationVersion: BLUE_RED_DEFAULT_MIGRATION_VERSION,
-          globalProperties: resolvedGlobalProperties,
-          symbolProperties: resolvedSymbolProperties,
+          sessionScope: typeof persistedState?.sessionScope === "string" ? persistedState.sessionScope : null,
+          scopedSettings: normalizedScopedSettings,
+          activeColorSymbol: activeNormalized.activeColorSymbol,
+          syncQuoteColorsWithChart: activeNormalized.syncQuoteColorsWithChart,
+          ...activeNormalized.versions,
+          globalProperties: activeNormalized.globalProperties,
+          symbolProperties: activeNormalized.symbolProperties,
         };
       },
     },
   ),
 );
+
+const switchChartSettingsScope = (
+  nextScopeKey: string | null,
+  authenticated: boolean,
+  forceResetActive = false,
+): void => {
+  const state = useChartSettingsStore.getState();
+  if (!forceResetActive && state.sessionScope === nextScopeKey) return;
+
+  const nextScopedSettings = { ...state.scopedSettings };
+  if (state.sessionScope && state.sessionScope.startsWith("authenticated|")) {
+    nextScopedSettings[state.sessionScope] = snapshotFromState(state);
+  }
+
+  const targetSnapshot = (
+    !forceResetActive
+    && authenticated
+    && nextScopeKey
+    && nextScopedSettings[nextScopeKey]
+  )
+    ? {
+        globalProperties: cloneChartProperties(nextScopedSettings[nextScopeKey].globalProperties),
+        symbolProperties: Object.fromEntries(
+          Object.entries(nextScopedSettings[nextScopeKey].symbolProperties).map(
+            ([sym, props]) => [sym, cloneChartProperties(props)],
+          ),
+        ),
+        activeColorSymbol: nextScopedSettings[nextScopeKey].activeColorSymbol,
+        syncQuoteColorsWithChart: nextScopedSettings[nextScopeKey].syncQuoteColorsWithChart,
+      }
+    : createDefaultScopedChartSettings();
+
+  useChartSettingsStore.setState({
+    sessionScope: nextScopeKey,
+    scopedSettings: nextScopedSettings,
+    ...targetSnapshot,
+  });
+};
+
+if (typeof onCommittedBrokerAccountSessionScopeChange === "function") {
+  onCommittedBrokerAccountSessionScopeChange((nextScope) => {
+    const nextScopeKey = typeof getCommittedBrokerAccountSessionScopeKey === "function"
+      ? getCommittedBrokerAccountSessionScopeKey(nextScope)
+      : null;
+    switchChartSettingsScope(nextScopeKey, Boolean(nextScope.authenticated && nextScope.accountId));
+  });
+}
+
+if (typeof onSessionChange === "function") {
+  onSessionChange((reason) => {
+    if (reason === "token_rotation") return;
+    const committedScope = typeof getCommittedBrokerAccountSessionScope === "function"
+      ? getCommittedBrokerAccountSessionScope()
+      : null;
+    const nextScopeKey = committedScope && typeof getCommittedBrokerAccountSessionScopeKey === "function"
+      ? getCommittedBrokerAccountSessionScopeKey(committedScope)
+      : null;
+    if (reason === "logout") {
+      switchChartSettingsScope(nextScopeKey, false, true);
+      return;
+    }
+    const authenticated = Boolean(committedScope?.authenticated && committedScope?.accountId);
+    switchChartSettingsScope(nextScopeKey, authenticated);
+  });
+}

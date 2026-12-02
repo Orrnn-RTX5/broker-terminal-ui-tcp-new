@@ -63,7 +63,7 @@ import {
 } from '../../../utils/chartSelectionPresentation';
 import type { PeriodSeparator } from '../../../utils/periodSeparators';
 import { getRawQuoteSides } from '../../../utils/spreadMarkup';
-import { resolveFormingCandleLiveClose } from '../../../utils/liveCandleQuote';
+import { resolveFormingCandleLiveClose, resolveRawChartTickPrice } from '../../../utils/liveCandleQuote';
 import type { SynchronizedMarketClockAnchor } from '../../../utils/synchronizedMarketClock';
 import { getChartDisplayOffsetSeconds, getTradingChartShiftRightOffset } from '../../../utils/chartTimeFormat';
 import {
@@ -182,6 +182,7 @@ interface UseTradingChartLiveCandleRuntimeOptions {
 interface RawLiveChartTickInput {
   rawBid: number;
   rawAsk: number;
+  chartPrice?: number;
   execBid: number;
   execAsk: number;
   rawTimestampMs: number;
@@ -656,8 +657,10 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
         lastTickKey = '';
       }
 
-      const { rawBid, rawAsk, execBid, execAsk, rawTimestampMs, sequence } = input;
-      const price = Number.isFinite(rawBid) && rawBid > 0 ? rawBid : rawAsk;
+      const { rawBid, rawAsk, chartPrice, execBid, execAsk, rawTimestampMs, sequence } = input;
+      const price = (chartPrice !== undefined && Number.isFinite(chartPrice) && chartPrice > 0)
+        ? chartPrice
+        : (Number.isFinite(rawBid) && rawBid > 0 ? rawBid : rawAsk);
       if (!Number.isFinite(price) || price <= 0) return;
       if (!Number.isFinite(rawTimestampMs) || rawTimestampMs <= 0) return;
 
@@ -667,7 +670,7 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
       reconcileSynchronizedCandleBoundary();
 
       const tickKey = sequence !== undefined
-        ? `seq:${sequence}:${rawBid}:${rawAsk}`
+        ? `seq:${sequence}:${rawBid}:${rawAsk}:${price}`
         : `${rawTimestampMs}:${rawBid}:${rawAsk}:${price}`;
       if (tickKey === lastTickKey) return;
       lastTickKey = tickKey;
@@ -745,7 +748,7 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
 
       const aggregationUpdates = candleAggregationService.processTick({
         symbol,
-        bid: rawBid,
+        bid: price,
         ask: rawAsk,
         timestamp: rawTimestampMs,
         volume: 1,
@@ -874,6 +877,7 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
         ingestLiveChartTick({
           rawBid: bt.bid,
           rawAsk: bt.ask,
+          chartPrice: resolveRawChartTickPrice(bt as Parameters<typeof resolveRawChartTickPrice>[0], symbol),
           execBid: Number(widened.bid ?? bt.bid),
           execAsk: Number(widened.ask ?? bt.ask),
           rawTimestampMs: bt.sourceTimestamp || bt.timestamp,
@@ -888,6 +892,7 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
         ingestLiveChartTick({
           rawBid,
           rawAsk,
+          chartPrice: resolveRawChartTickPrice(tick, symbol),
           execBid: Number(tick.bid ?? rawBid),
           execAsk: Number(tick.ask ?? rawAsk),
           rawTimestampMs: Number(tick.sourceTimestamp ?? tick.timestamp),
@@ -903,11 +908,14 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
       const rawSides = getRawQuoteSides(warmCachedTick);
       const rawBid = Number(rawSides?.bid ?? warmCachedTick.bid);
       const rawAsk = Number(rawSides?.ask ?? warmCachedTick.ask ?? rawBid);
+      const chartPrice = resolveRawChartTickPrice(warmCachedTick, symbol);
+      const effectiveWarmPrice = chartPrice ?? rawBid;
       const warmTs = Number(warmCachedTick.sourceTimestamp ?? warmCachedTick.timestamp);
-      if (Number.isFinite(rawBid) && rawBid > 0 && Number.isFinite(warmTs) && warmTs > 0) {
+      if (Number.isFinite(effectiveWarmPrice) && effectiveWarmPrice > 0 && Number.isFinite(warmTs) && warmTs > 0) {
         ingestLiveChartTick({
           rawBid,
           rawAsk,
+          chartPrice,
           execBid: Number(warmCachedTick.bid ?? rawBid),
           execAsk: Number(warmCachedTick.ask ?? rawAsk),
           rawTimestampMs: warmTs,

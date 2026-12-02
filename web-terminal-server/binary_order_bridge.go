@@ -275,7 +275,7 @@ func releaseWSFrameBuf(bufPtr *[]byte) {
 // with strict per-connection JWT isolation and 0.0ms direct RTO\x01 (:8190) dispatch.
 func (s *WebTerminalServer) serveBinaryOrderWS(w http.ResponseWriter, r *http.Request) {
 	clientKey := s.resolveClientSessionKey(w, r)
-	link := s.linkForSession(clientKey)
+	link := s.linkForRequest(r)
 	wsConn, err := binaryOrderWSUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -291,7 +291,9 @@ func (s *WebTerminalServer) serveBinaryOrderWS(w http.ResponseWriter, r *http.Re
 	}
 
 	wsConn.SetReadLimit(64 * 1024)
-	go rtx5tcp.PrewarmBinaryOrderGatewayPool()
+	if link != nil && link.local {
+		go rtx5tcp.PrewarmBinaryOrderGatewayPool()
+	}
 
 	var (
 		writeMu      sync.Mutex
@@ -544,12 +546,14 @@ func (s *WebTerminalServer) serveBinaryOrderWS(w http.ResponseWriter, r *http.Re
 				tok := string(msg[6 : 6+tokenLen])
 				connToken.Store(tok)
 				s.setSessionOrderToken(clientKey, tok)
-				go func(t string) {
-					_, _ = rtx5tcp.RawGatewayVerifyAccountSub(
-						rtx5tcp.EncodeBinaryAccountSub(rtx5tcp.BinaryAccountSub{AccountLogin: 0, AuthToken: t}),
-						2*time.Second,
-					)
-				}(tok)
+				if link != nil && link.local {
+					go func(t string) {
+						_, _ = rtx5tcp.RawGatewayVerifyAccountSub(
+							rtx5tcp.EncodeBinaryAccountSub(rtx5tcp.BinaryAccountSub{AccountLogin: 0, AuthToken: t}),
+							2*time.Second,
+						)
+					}(tok)
+				}
 			}
 			releaseWSFrameBuf(pooledPtr)
 			continue
@@ -750,7 +754,7 @@ func (s *WebTerminalServer) serveBinaryAccountSub(w http.ResponseWriter, r *http
 
 	clientKey := s.resolveClientSessionKey(w, r)
 	appKind := resolveWebAppKind(r)
-	link := s.linkForSession(clientKey)
+	link := s.linkForRequest(r)
 	if link == nil {
 		http.Error(w, errNoBrokerTarget.Error(), http.StatusServiceUnavailable)
 		return
@@ -767,8 +771,11 @@ func (s *WebTerminalServer) serveBinaryAccountSub(w http.ResponseWriter, r *http
 		// only becomes the tab's bound login for 0x3A once proven (gateway verify 200, or its own tunnel got
 		// an event for it); the app kind the client sent never grants anything.
 		s.setSessionOrderToken(clientKey, sub.AuthToken)
-		status, verr := rtx5tcp.RawGatewayVerifyAccountSub(cp, 3*time.Second)
-		verified := verr == nil && status == http.StatusOK
+		verified := false
+		if link != nil && link.local {
+			status, verr := rtx5tcp.RawGatewayVerifyAccountSub(cp, 3*time.Second)
+			verified = verr == nil && status == http.StatusOK
+		}
 		claim := sub.AccountLogin
 		if claim == 0 {
 			claim = -1

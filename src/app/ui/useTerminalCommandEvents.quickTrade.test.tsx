@@ -5,6 +5,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChartType, Timeframe } from '../../types/chart';
 import { useSettingsStore } from '../../store/useSettingsStore';
+import { useOneClickDisclaimerStore } from '../../store/useOneClickDisclaimerStore';
 import {
   useTerminalCommandEvents,
   type ChartObjectsTarget,
@@ -69,17 +70,20 @@ describe('useTerminalCommandEvents quickTrade one-click gate (SUI-T8)', () => {
 
   beforeEach(() => {
     useSettingsStore.getState().resetToDefaults();
+    useOneClickDisclaimerStore.getState().resetSessionAcceptance();
   });
 
   afterEach(() => {
     cleanups.forEach((cleanup) => cleanup());
     cleanups = [];
     useSettingsStore.getState().resetToDefaults();
+    useOneClickDisclaimerStore.getState().resetSessionAcceptance();
     vi.restoreAllMocks();
   });
 
   it('places instantly when one-click trading is on', () => {
     useSettingsStore.getState().updateTradeSettings({ oneClickTrading: true });
+    useOneClickDisclaimerStore.getState().setAcceptedInSession(true);
     const harness = renderQuickTrade();
     cleanups.push(harness.unmount);
 
@@ -88,6 +92,18 @@ describe('useTerminalCommandEvents quickTrade one-click gate (SUI-T8)', () => {
     expect(harness.placeOrder).toHaveBeenCalledTimes(1);
     expect(harness.placeOrder).toHaveBeenCalledWith('BUY', 'EURUSD');
     expect(harness.openOrderPanelForSymbol).not.toHaveBeenCalled();
+  });
+
+  it('routes to the confirm ticket when oneClickTrading=true is persisted without session disclaimer acceptance', () => {
+    useSettingsStore.getState().updateTradeSettings({ oneClickTrading: true });
+    useOneClickDisclaimerStore.getState().setAcceptedInSession(false);
+    const harness = renderQuickTrade();
+    cleanups.push(harness.unmount);
+
+    fireQuickTrade({ side: 'BUY', symbol: 'EURUSD' });
+
+    expect(harness.openOrderPanelForSymbol).toHaveBeenCalledWith('EURUSD');
+    expect(harness.placeOrder).not.toHaveBeenCalled();
   });
 
   it('opens the confirm ticket instead of placing when one-click trading is off', () => {

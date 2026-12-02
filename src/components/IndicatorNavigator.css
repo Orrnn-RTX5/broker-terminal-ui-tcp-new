@@ -15,7 +15,7 @@ html:root .rtx-indicator-dialog {
   --rtx-type-size: var(--rtx-ui-font-size);
   width: 480px;
   max-width: 100%;
-  height: min(390px, calc(100dvh - 48px));
+  height: min(460px, calc(100dvh - 48px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -187,7 +187,9 @@ html:root .rtx-indicator-details h4 {
   cursor: not-allowed;
 }
 
-.rtx-indicator-dialog button:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 3px; }
+.rtx-indicator-dialog button:focus-visible,
+.rtx-indicator-dialog input:focus-visible,
+.rtx-indicator-dialog select:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; }
 .rtx-indicator-empty {
   display: flex;
   flex-direction: column;
@@ -200,6 +202,286 @@ html:root .rtx-indicator-details h4 {
 }
 
 .rtx-indicator-empty p { margin: 0; overflow-wrap: anywhere; }
+
+/* Active Indicators Section */
+.rtx-indicator-active-section {
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--indicator-divider);
+}
+
+.rtx-indicator-active-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.rtx-indicator-clear-all {
+  --rtx-type-size: calc(var(--rtx-ui-font-size) - 1px);
+  padding: 2px 8px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--indicator-muted);
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
+.rtx-indicator-clear-all:hover {
+  color: var(--text-primary);
+  border-color: var(--border-tertiary);
+  background: var(--bg-quaternary);
+}
+
+.rtx-indicator-active-row {
+  gap: 10px;
+}
+
+.rtx-indicator-active-row.is-hidden .rtx-indicator-details,
+.rtx-indicator-active-row.is-hidden .rtx-indicator-swatch {
+  opacity: 0.5;
+}
+
+.rtx-indicator-swatch {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid rgb(255 255 255 / 24%);
+}
+
+html:root .rtx-indicator-active-name {
+  --rtx-type-size: var(--rtx-ui-font-size);
+  --rtx-type-weight: 500;
+  display: block;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rtx-indicator-active-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.rtx-indicator-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border-secondary);
+  border-radius: 5px;
+  background: var(--bg-quaternary);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.rtx-indicator-icon-btn:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-tertiary);
+}
+
+.rtx-indicator-icon-btn[aria-pressed='true'] {
+  color: var(--indicator-muted);
+}
+
+.rtx-indicator-icon-btn.is-danger:hover {
+  color: var(--accent-red, #ef5350);
+  border-color: color-mix(in srgb, var(--accent-red, #ef5350) 50%, var(--border-secondary));
+}
+
+/* Indicator Properties Panel */
+.rtx-indicator-props-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.rtx-indicator-props-subheader {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 16px 10px;
+  border-bottom: 1px solid var(--indicator-divider);
+  flex-shrink: 0;
+}
+
+.rtx-indicator-back {
+  --rtx-type-size: calc(var(--rtx-ui-font-size) - 1px);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 5px;
+  background: var(--bg-quaternary);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.rtx-indicator-back:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-tertiary);
+}
+
+.rtx-indicator-props-identity {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rtx-indicator-props-name {
+  --rtx-type-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rtx-indicator-props-badge {
+  --rtx-type-size: calc(var(--rtx-ui-font-size) - 1px);
+  color: var(--indicator-muted);
+}
+
+.rtx-indicator-props-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rtx-indicator-props-group {
+  margin: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--indicator-divider);
+  border-radius: 7px;
+}
+
+.rtx-indicator-props-group legend {
+  --rtx-type-size: calc(var(--rtx-ui-font-size) - 1px);
+  --rtx-type-weight: 600;
+  padding: 0 6px;
+  color: var(--indicator-muted);
+}
+
+.rtx-indicator-props-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.rtx-indicator-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rtx-indicator-field > label:first-child {
+  --rtx-type-size: calc(var(--rtx-ui-font-size) - 1px);
+  color: var(--indicator-muted);
+}
+
+html:root .rtx-indicator-dialog .rtx-indicator-field input[type='number'],
+html:root .rtx-indicator-dialog .rtx-indicator-field select {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-secondary) !important;
+  border-radius: 5px;
+  background: var(--bg-quaternary) !important;
+  color: var(--text-primary) !important;
+  box-shadow: none !important;
+}
+
+.rtx-indicator-color-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 5px;
+  background: var(--bg-quaternary);
+}
+
+html:root .rtx-indicator-dialog .rtx-indicator-color-wrap input[type='color'] {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 3px;
+  background: transparent !important;
+  cursor: pointer;
+}
+
+.rtx-indicator-color-hex {
+  --rtx-type-size: calc(var(--rtx-ui-font-size) - 1px);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.rtx-indicator-props-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--indicator-divider);
+  flex-shrink: 0;
+}
+
+.rtx-indicator-props-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rtx-indicator-props-reset,
+.rtx-indicator-props-cancel,
+.rtx-indicator-props-apply {
+  --rtx-type-size: calc(var(--rtx-ui-font-size) - 1px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 12px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 5px;
+  background: var(--bg-quaternary);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.rtx-indicator-props-reset:hover,
+.rtx-indicator-props-cancel:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-tertiary);
+}
+
+.rtx-indicator-props-apply {
+  --rtx-type-weight: 600;
+  background: var(--accent-blue, #2196f3);
+  border-color: var(--accent-blue, #2196f3);
+  color: #fff;
+}
+
+.rtx-indicator-props-apply:hover {
+  filter: brightness(1.08);
+}
 
 /* Use the terminal's explicit light surfaces instead of inherited legacy
    white panel tokens. Keep the row and one-line description geometry intact. */
@@ -217,21 +499,24 @@ html.rtx-advanced-view.rtx-skin-untitled-light .rtx-indicator-dialog {
   border-color: var(--rtx-light-border-strong);
 }
 
-html.rtx-advanced-view.rtx-skin-untitled-light .rtx-indicator-dialog > :is(.rtx-indicator-header, .rtx-indicator-search-wrap, .rtx-indicator-categories) {
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-indicator-dialog > :is(.rtx-indicator-header, .rtx-indicator-search-wrap, .rtx-indicator-categories, .rtx-indicator-props-subheader) {
   background: var(--rtx-light-panel-header);
 }
 
-html.rtx-advanced-view.rtx-skin-untitled-light .rtx-indicator-dialog > .rtx-indicator-list {
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-indicator-dialog > .rtx-indicator-list,
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-indicator-props-body,
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-indicator-props-footer {
   background: var(--rtx-light-panel);
 }
 
 @media (max-width: 540px) {
   .rtx-indicator-backdrop { padding: 12px; }
-  html:root .rtx-indicator-dialog { height: min(390px, calc(100dvh - 24px)); }
+  html:root .rtx-indicator-dialog { height: min(460px, calc(100dvh - 24px)); }
   .rtx-indicator-header { padding: 10px 14px 6px; }
   .rtx-indicator-search-wrap { padding: 0 14px 6px; }
   .rtx-indicator-categories { gap: 0 12px; padding: 0 14px; }
   .rtx-indicator-list { padding: 10px 14px 12px; }
   .rtx-indicator-row { gap: 10px; }
   .rtx-indicator-add { min-width: 60px; padding: 4px 7px; }
+  .rtx-indicator-props-grid { grid-template-columns: 1fr; }
 }

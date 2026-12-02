@@ -1,7 +1,28 @@
 export type ApiRole = 'user' | 'manager' | 'admin' | 'trader';
 export type TradeSide = 'buy' | 'sell';
 export type PendingOrderType = 'buy_limit' | 'sell_limit' | 'buy_stop' | 'sell_stop' | 'buy_stop_limit' | 'sell_stop_limit';
-export type Timeframe = 'M1' | 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'D1' | 'W1' | 'MN';
+export type Timeframe =
+  | 'M1'
+  | 'M2'
+  | 'M3'
+  | 'M4'
+  | 'M5'
+  | 'M6'
+  | 'M10'
+  | 'M12'
+  | 'M15'
+  | 'M20'
+  | 'M30'
+  | 'H1'
+  | 'H2'
+  | 'H3'
+  | 'H4'
+  | 'H6'
+  | 'H8'
+  | 'H12'
+  | 'D1'
+  | 'W1'
+  | 'MN';
 
 /** Optional backend account environment metadata; absence is not evidence of a real account. */
 export interface AccountClassificationFields {

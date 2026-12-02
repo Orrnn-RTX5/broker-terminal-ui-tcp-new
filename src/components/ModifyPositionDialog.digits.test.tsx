@@ -117,7 +117,7 @@ describe('ModifyPositionDialog spec digits (position.digits over name table)', (
         expect(slInput().disabled).toBe(false);
         expect(tpInput().disabled).toBe(false);
         expect(screen.getByRole('button', { name: /buy by market/i })).not.toBeNull();
-        expect(screen.queryByRole('button', { name: /modify #201/i })).toBeNull();
+        expect(screen.getByRole('button', { name: /modify #201/i })).not.toBeNull();
     });
 
     it('unknown digits: submit sends the typed value UNROUNDED', async () => {

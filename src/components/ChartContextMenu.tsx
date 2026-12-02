@@ -9,8 +9,10 @@ import ReactDOM from 'react-dom';
 import type { ChartType, Timeframe } from '../types/chart';
 import type { PayloadFor } from '../types/commands';
 import type { IndicatorConfig } from '../services/indicatorManager';
+import { getIndicatorSpec } from '../features/trading-chart/model/indicatorSpecs';
 import { commandBus } from '../services/commandBus';
 import { resolveDefaultTradeVolume, useSettingsStore } from '../store/useSettingsStore';
+import { isOneClickTradingAccepted } from '../store/useOneClickDisclaimerStore';
 import { useTemplates, useTemplateStore } from '../store/useTemplateStore';
 import type { ChartTemplate } from '../store/useTemplateStore';
 import type { ChartGridLineStyle, ChartGridType } from '../store/useChartSettingsStore';
@@ -20,7 +22,7 @@ import {
     CandlestickChart, BarChart2, LineChart, AreaChart, Search,
     Grid3X3, RefreshCw, Camera, Settings, ChevronRight,
     Activity, AlignJustify, Volume2, Layers,
-    Trash2, FileText, TrendingUp,
+    Trash2, FileText, TrendingUp, SlidersHorizontal,
     ArrowUp, ArrowDown, ArrowUpDown, PlusSquare, Type, Shapes, MoveHorizontal, MoveVertical,
     Eye, EyeOff, Image as ImageIcon,
 } from 'lucide-react';
@@ -37,8 +39,7 @@ export interface ChartPendingOrderDraft {
 // prefilled dialog, never an instant order).
 const isOneClickTradingEnabledFailClosed = (): boolean => {
     try {
-        const trade = useSettingsStore.getState()?.trade as { oneClickTrading?: unknown } | undefined;
-        return trade?.oneClickTrading === true;
+        return isOneClickTradingAccepted();
     } catch {
         return false;
     }
@@ -130,6 +131,11 @@ interface ChartContextMenuProps {
         params: Record<string, unknown>;
     }) => void;
     onDeleteIndicators: () => void;
+    onRemoveIndicator?: (id: string) => void;
+    onModifyIndicator?: (id: string) => void;
+    onToggleIndicator?: (id: string) => void;
+    onOpenIndicatorList?: (indicatorId?: string) => void;
+    indicatorsLocked?: boolean;
     onOpenNewOrder: (draft?: ChartPendingOrderDraft) => void;
     onOpenDOM: () => void;
     onOpenTemplateDialog: (mode: 'save' | 'load') => void;
@@ -525,6 +531,11 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
     onOpenZoomControls,
     onAddIndicator,
     onDeleteIndicators,
+    onRemoveIndicator,
+    onModifyIndicator,
+    onToggleIndicator,
+    onOpenIndicatorList,
+    indicatorsLocked = false,
     onOpenNewOrder,
     onOpenDOM,
     onOpenTemplateDialog,
@@ -593,7 +604,11 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
 
     if (!visible) return null;
 
-    const timeframes: Timeframe[] = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN'];
+    const timeframes: Timeframe[] = [
+        'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M10', 'M12', 'M15', 'M20', 'M30',
+        'H1', 'H2', 'H3', 'H4', 'H6', 'H8', 'H12',
+        'D1', 'W1', 'MN',
+    ];
 
     const indicators = [
         { name: 'Moving Average (SMA)', type: 'sma', params: { period: 20 } },
@@ -604,14 +619,14 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
     ];
 
     type DrawingToolOption = PayloadFor<'SELECT_TOOL'>['tool'];
-    const drawingTools: Array<{ name: string; tool: DrawingToolOption; icon: React.ReactNode }> = [
+    const drawingTools: Array<{ name: string; tool: DrawingToolOption; subtype?: string; icon: React.ReactNode }> = [
         { name: 'Trend Line', tool: 'trendline', icon: <MoveHorizontal size={12} /> },
         { name: 'Horizontal Line', tool: 'hline', icon: <MoveHorizontal size={12} /> },
         { name: 'Vertical Line', tool: 'vline', icon: <MoveVertical size={12} /> },
         { name: 'Fibonacci Retracement', tool: 'fibonacci', icon: <Activity size={12} /> },
         { name: 'Equidistant Channel', tool: 'channel', icon: <AlignJustify size={12} /> },
         { name: 'Text / Annotation', tool: 'text', icon: <Type size={12} /> },
-        { name: 'Rectangle', tool: 'rectangle', icon: <Shapes size={12} /> },
+        { name: 'Rectangle', tool: 'shapes', subtype: 'rectangle', icon: <Shapes size={12} /> },
     ];
 
     // Close the menu first and run the action only after the browser has painted
@@ -631,8 +646,11 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
         }));
     };
 
-    const handleSelectDrawingTool = (tool: DrawingToolOption) => {
-        closeThen(() => commandBus.dispatch({ type: 'SELECT_TOOL', payload: { tool, targetContextId } }));
+    const handleSelectDrawingTool = (tool: DrawingToolOption, subtype?: string) => {
+        closeThen(() => commandBus.dispatch({
+            type: 'SELECT_TOOL',
+            payload: { tool, ...(subtype ? { subtype } : {}), targetContextId },
+        }));
     };
 
     const handleOpenSaveTemplate = () => {
@@ -653,6 +671,76 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
         if (confirm(`Delete template "${name}"?`)) {
             deleteTemplate(id);
         }
+    };
+
+    const formatContextMenuIndicatorLabel = (indicator: IndicatorConfig): string => {
+        const spec = getIndicatorSpec(indicator.type);
+        const paramValues = spec
+            ? spec.parameters
+                .map((paramSpec) => indicator.parameters?.[paramSpec.key] ?? paramSpec.defaultValue)
+                .filter((value) => value !== undefined && value !== null && value !== '')
+            : Object.values(indicator.parameters ?? {}).filter(
+                (value) => typeof value === 'number' || typeof value === 'string',
+            );
+        return paramValues.length > 0
+            ? `${indicator.name} (${paramValues.join(', ')})`
+            : indicator.name;
+    };
+
+    const handleOpenIndicatorListAction = (indicatorId?: string) => {
+        closeThen(() => {
+            if (onOpenIndicatorList) {
+                onOpenIndicatorList(indicatorId);
+                return;
+            }
+            commandBus.dispatch({
+                type: 'OPEN_INDICATOR_LIST',
+                payload: {
+                    ...(indicatorId ? { indicatorId } : {}),
+                    targetContextId,
+                    symbol,
+                },
+            });
+        });
+    };
+
+    const handleModifyIndicatorAction = (indicatorId: string) => {
+        closeThen(() => {
+            if (onModifyIndicator) {
+                onModifyIndicator(indicatorId);
+                return;
+            }
+            commandBus.dispatch({
+                type: 'OPEN_INDICATOR_PROPERTIES',
+                payload: { indicatorId, targetContextId, symbol },
+            });
+        });
+    };
+
+    const handleToggleIndicatorAction = (indicatorId: string) => {
+        closeThen(() => {
+            if (onToggleIndicator) {
+                onToggleIndicator(indicatorId);
+                return;
+            }
+            commandBus.dispatch({
+                type: 'TOGGLE_INDICATOR',
+                payload: { id: indicatorId, targetContextId },
+            });
+        });
+    };
+
+    const handleRemoveIndicatorAction = (indicatorId: string) => {
+        closeThen(() => {
+            if (onRemoveIndicator) {
+                onRemoveIndicator(indicatorId);
+                return;
+            }
+            commandBus.dispatch({
+                type: 'REMOVE_INDICATOR',
+                payload: { id: indicatorId, targetContextId },
+            });
+        });
     };
 
     const menuContent = (
@@ -763,7 +851,7 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
                         ) : (
                             <MenuItem
                                 icon={<FileText size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-red, #ff4d4f)' }} />}
-                                label={tr("Pending Order")}
+                                label={tr("New Order")}
                                 shortcut="F9"
                                 highlight={false}
                                 disabled={replayBlocked}
@@ -916,6 +1004,60 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
                 label={tr("Indicator List")}
                 icon={<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="var(--ctx-icon, #8a8a9a)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="1.5" y="2" width="13" height="12" rx="1" /><polyline points="3 11 5 7.5 7.5 9.5 10 5.5 13 7" strokeWidth="1.3" /></svg>}
             >
+                <MenuItem
+                    icon={<SlidersHorizontal size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
+                    label={tr("Indicators List...")}
+                    shortcut="Ctrl+I"
+                    onClick={() => handleOpenIndicatorListAction()}
+                />
+                {currentIndicators.length > 0 && (
+                    <>
+                        <MenuSeparator />
+                        {currentIndicators.map((ind) => {
+                            const isVisible = ind.visible !== false;
+                            return (
+                                <Submenu
+                                    key={ind.id}
+                                    label={formatContextMenuIndicatorLabel(ind)}
+                                    icon={(
+                                        <span
+                                            style={{
+                                                width: 8,
+                                                height: 8,
+                                                borderRadius: '50%',
+                                                backgroundColor: ind.color || '#2196F3',
+                                                opacity: isVisible ? 1 : 0.4,
+                                                display: 'inline-block',
+                                            }}
+                                        />
+                                    )}
+                                >
+                                    <MenuItem
+                                        icon={<Settings size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-icon, #8a8a9a)' }} />}
+                                        label={tr("Properties...")}
+                                        disabled={indicatorsLocked}
+                                        onClick={() => handleModifyIndicatorAction(ind.id)}
+                                    />
+                                    <MenuItem
+                                        icon={isVisible
+                                            ? <EyeOff size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-icon, #8a8a9a)' }} />
+                                            : <Eye size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
+                                        label={isVisible ? tr("Hide") : tr("Show")}
+                                        disabled={indicatorsLocked}
+                                        onClick={() => handleToggleIndicatorAction(ind.id)}
+                                    />
+                                    <MenuItem
+                                        icon={<Trash2 size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-icon, #8a8a9a)' }} />}
+                                        label={tr("Delete")}
+                                        disabled={indicatorsLocked}
+                                        onClick={() => handleRemoveIndicatorAction(ind.id)}
+                                    />
+                                </Submenu>
+                            );
+                        })}
+                    </>
+                )}
+                <MenuSeparator />
                 {indicators.map((ind) => (
                     <MenuItem
                         key={ind.type}
@@ -932,10 +1074,10 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
             >
                 {drawingTools.map((tool) => (
                     <MenuItem
-                        key={tool.tool}
+                        key={tool.subtype ?? tool.tool}
                         icon={tool.icon}
                         label={tr(tool.name)}
-                        onClick={() => handleSelectDrawingTool(tool.tool)}
+                        onClick={() => handleSelectDrawingTool(tool.tool, tool.subtype)}
                     />
                 ))}
             </Submenu>
@@ -1166,7 +1308,7 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
             <MenuItem
                 icon={<Trash2 size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-icon, #8a8a9a)' }} />}
                 label={tr("Delete Indicators Window")}
-                disabled={currentIndicators.length === 0}
+                disabled={currentIndicators.length === 0 || indicatorsLocked}
                 onClick={() => closeThen(() => { onDeleteIndicators(); })}
             />
 

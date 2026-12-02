@@ -56,7 +56,8 @@ export const decodeTradeShare = (encoded: string): SharedChartTrade | null => {
     const raw = JSON.parse(json) as Record<string, unknown>;
     if (Number(raw.v) !== 1) return null;
     const symbol = normalizeExactBrokerSymbol(raw.s);
-    const timeframe = String(raw.f ?? '').trim().toUpperCase();
+    const rawTimeframe = String(raw.f ?? '').trim().toUpperCase();
+    const timeframe = rawTimeframe === 'MN1' ? 'MN' : rawTimeframe;
     const side = String(raw.d ?? '').toUpperCase();
     const ticket = toFinite(raw.k);
     const volume = toFinite(raw.q);

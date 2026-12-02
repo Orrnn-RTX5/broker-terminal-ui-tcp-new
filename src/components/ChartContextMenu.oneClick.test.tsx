@@ -7,10 +7,12 @@ import type { ComponentProps } from 'react';
 
 import { ChartContextMenu } from './ChartContextMenu';
 import { useSettingsStore } from '../store/useSettingsStore';
+import { useOneClickDisclaimerStore } from '../store/useOneClickDisclaimerStore';
 
 const setOneClick = (value: boolean) => {
   act(() => {
     useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: value } }));
+    useOneClickDisclaimerStore.getState().setAcceptedInSession(value);
   });
 };
 

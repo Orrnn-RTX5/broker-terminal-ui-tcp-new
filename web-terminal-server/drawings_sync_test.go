@@ -46,7 +46,7 @@ func newTestDrawingServer(t *testing.T, brokerID string) (*WebTerminalServer, st
 		defaultPort:   18403,
 		sessionTokens: make(map[string]string),
 	}
-	srv.setDefaultBroker(brokerID, strings.ToUpper(brokerID), "127.0.0.1:4443")
+	srv.setDefaultBroker(brokerID, strings.ToUpper(brokerID), "127.0.0.1:1")
 	hub := newDrawingSyncHub(storageDir)
 	hub.verifyTokenFn = func(context.Context, *brokerLink, string, drawingTokenClaims) error {
 		return nil
@@ -1677,7 +1677,7 @@ func TestDrawingSyncWSWriteErrorPeerStopsReading(t *testing.T) {
 	assertNoTempDrawingFiles(t, filepath.Join(storageDir, "test-broker"))
 }
 
-// --- b19-gs: corrupt-file preservation, lock-free cache-miss load, revision-ordered broadcast ---
+// --- corrupt-file preservation, lock-free cache-miss load, revision-ordered broadcast ---
 
 type drawingSyncLogCapture struct {
 	mu  sync.Mutex
@@ -3532,6 +3532,53 @@ func TestDrawingSubscriberSlicesAndBroadcastBuffer(t *testing.T) {
 	left, right := <-second.sendCh, <-third.sendCh
 	if len(left) == 0 || len(right) == 0 || &left[0] != &right[0] {
 		t.Fatal("broadcast did not share one encoded buffer")
+	}
+}
+
+func TestDrawingAuthTokenCacheScopedPerBroker(t *testing.T) {
+	srv, _ := newTestDrawingServer(t, "broker-a")
+	hub := srv.ensureDrawingHub()
+	linkA := srv.ensureLink("broker-a", "Broker A", "127.0.0.1:1")
+	linkB := srv.ensureLink("broker-b", "Broker B", "127.0.0.1:1")
+
+	var mu sync.Mutex
+	var verifyCalls []string
+	hub.verifyTokenFn = func(_ context.Context, link *brokerLink, _ string, _ drawingTokenClaims) error {
+		id := ""
+		if link != nil {
+			id = link.id
+		}
+		mu.Lock()
+		verifyCalls = append(verifyCalls, id)
+		mu.Unlock()
+		if id == "broker-b" {
+			return errors.New("token rejected by broker-b")
+		}
+		return nil
+	}
+
+	// Token without an embedded broker_id claim so authorization delegates broker verification to the target link.
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	payloadBytes, _ := json.Marshal(map[string]any{
+		"account_login": 200010,
+		"exp":           time.Now().Add(time.Hour).Unix(),
+	})
+	tok := hdr + "." + base64.RawURLEncoding.EncodeToString(payloadBytes) + ".test-sig"
+
+	if auth, status, err := srv.resolveDrawingAuth(nil, linkA, tok); err != nil || status != http.StatusOK || auth.BrokerID != "broker-a" {
+		t.Fatalf("broker-a initial auth failed: status=%d auth=%+v err=%v", status, auth, err)
+	}
+	if auth, status, err := srv.resolveDrawingAuth(nil, linkA, tok); err != nil || status != http.StatusOK || auth.BrokerID != "broker-a" {
+		t.Fatalf("broker-a cached auth failed: status=%d auth=%+v err=%v", status, auth, err)
+	}
+	if auth, status, err := srv.resolveDrawingAuth(nil, linkB, tok); err == nil || status != http.StatusUnauthorized {
+		t.Fatalf("expected broker-b auth rejection without reusing broker-a token cache, got status=%d auth=%+v err=%v", status, auth, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(verifyCalls) != 2 || verifyCalls[0] != "broker-a" || verifyCalls[1] != "broker-b" {
+		t.Fatalf("unexpected verifyTokenFn call sequence: %v (want [broker-a broker-b])", verifyCalls)
 	}
 }
 

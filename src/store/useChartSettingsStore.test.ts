@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  commitBrokerAccountSessionScope,
+  emitSessionChange,
+} from '../services/brokerSession';
 import {
   applyChartShiftDefaultMigration,
   applyFineGridDefaultMigration,
@@ -895,5 +899,139 @@ describe('chart settings trade history overlay defaults', () => {
     expect(
       normalizeChartProperties({ periodSeparatorInterval: 'invalid' as never }).periodSeparatorInterval,
     ).toBe('auto');
+  });
+
+  describe('session scope isolation and inheritSymbolProperties guards', () => {
+    const resetSessionAndSettings = () => {
+      localStorage.removeItem('rtx-chart-settings');
+      commitBrokerAccountSessionScope({
+        authenticated: false,
+        accountId: null,
+        brokerId: '',
+        serverUrl: '',
+      });
+      useChartSettingsStore.setState({
+        sessionScope: null,
+        scopedSettings: {},
+        globalProperties: { ...defaultChartProperties, colors: { ...defaultChartProperties.colors } },
+        symbolProperties: {},
+        activeColorSymbol: null,
+        syncQuoteColorsWithChart: false,
+      });
+    };
+
+    afterEach(() => {
+      resetSessionAndSettings();
+    });
+
+    it('isolates per-account chart settings across account switch and logout while preserving same-account refresh', async () => {
+      resetSessionAndSettings();
+
+      // Account A customizes XAUUSD and global properties
+      commitBrokerAccountSessionScope({
+        authenticated: true,
+        accountId: '1001',
+        brokerId: 'broker-a',
+        serverUrl: 'https://broker-a.example',
+      });
+      useChartSettingsStore.getState().updateSymbolProperty('XAUUSD', 'showOHLC', false);
+      useChartSettingsStore.getState().updateGlobalProperty('showGrid', false);
+      useChartSettingsStore.getState().setSyncQuoteColorsWithChart(true);
+
+      // Switch to Account B -> Account B starts clean and never sees Account A overrides
+      commitBrokerAccountSessionScope({
+        authenticated: true,
+        accountId: '1002',
+        brokerId: 'broker-a',
+        serverUrl: 'https://broker-a.example',
+      });
+      emitSessionChange('account_change');
+
+      expect(useChartSettingsStore.getState().symbolProperties).toEqual({});
+      expect(useChartSettingsStore.getState().globalProperties.showGrid).toBe(true);
+      expect(useChartSettingsStore.getState().syncQuoteColorsWithChart).toBe(false);
+
+      // Account B sets its own XAUUSD preference
+      useChartSettingsStore.getState().updateSymbolProperty('XAUUSD', 'showPeriodSeparators', false);
+
+      // Switch back to Account A -> Account A restores its own scoped preferences
+      commitBrokerAccountSessionScope({
+        authenticated: true,
+        accountId: '1001',
+        brokerId: 'broker-a',
+        serverUrl: 'https://broker-a.example',
+      });
+      emitSessionChange('account_change');
+
+      expect(useChartSettingsStore.getState().symbolProperties.XAUUSD?.showOHLC).toBe(false);
+      expect(useChartSettingsStore.getState().symbolProperties.XAUUSD?.showPeriodSeparators).toBe(true);
+      expect(useChartSettingsStore.getState().globalProperties.showGrid).toBe(false);
+
+      // Logout clears active chart settings to clean defaults for guest mode
+      commitBrokerAccountSessionScope({
+        authenticated: false,
+        accountId: null,
+        brokerId: 'broker-a',
+        serverUrl: 'https://broker-a.example',
+      });
+      emitSessionChange('logout');
+
+      expect(useChartSettingsStore.getState().symbolProperties).toEqual({});
+      expect(useChartSettingsStore.getState().globalProperties.showGrid).toBe(true);
+      expect(useChartSettingsStore.getState().syncQuoteColorsWithChart).toBe(false);
+    });
+
+    it('never inherits across account scopes or overwrites/shadows valid target symbol properties', () => {
+      resetSessionAndSettings();
+      const scopeA = 'authenticated|1001|broker-a|https://broker-a.example';
+      const scopeB = 'authenticated|1002|broker-a|https://broker-a.example';
+
+      commitBrokerAccountSessionScope({
+        authenticated: true,
+        accountId: '1001',
+        brokerId: 'broker-a',
+        serverUrl: 'https://broker-a.example',
+      });
+      useChartSettingsStore.getState().updateSymbolProperty('BTCUSD', 'showOHLC', false);
+
+      // Stale caller scope from another account must be rejected.
+      useChartSettingsStore.getState().inheritSymbolProperties('BTCUSD', 'ETHUSD', scopeB);
+      expect(useChartSettingsStore.getState().symbolProperties.ETHUSD).toBeUndefined();
+
+      // Existing case-variant target symbol properties must never be shadowed or overwritten.
+      useChartSettingsStore.setState({
+        symbolProperties: {
+          ...useChartSettingsStore.getState().symbolProperties,
+          eurusd: {
+            ...defaultChartProperties,
+            colors: { ...defaultChartProperties.colors },
+            showOHLC: true,
+            showGrid: false,
+          },
+        },
+      });
+      useChartSettingsStore.getState().inheritSymbolProperties('BTCUSD', 'EURUSD', scopeA);
+      expect(useChartSettingsStore.getState().symbolProperties.EURUSD).toBeUndefined();
+      expect(getChartPropertiesForSymbol(useChartSettingsStore.getState(), 'EURUSD')).toMatchObject({
+        showOHLC: true,
+        showGrid: false,
+      });
+
+      // Valid same-scope inheritance clones properties without aliasing the source object.
+      useChartSettingsStore.getState().inheritSymbolProperties('BTCUSD', 'XAUUSD', scopeA);
+      expect(useChartSettingsStore.getState().symbolProperties.XAUUSD?.showOHLC).toBe(false);
+      useChartSettingsStore.getState().updateSymbolProperty('XAUUSD', 'showOHLC', true);
+      expect(useChartSettingsStore.getState().symbolProperties.BTCUSD?.showOHLC).toBe(false);
+
+      // Account switch clears Account A source so a late inherit call cannot bleed into Account B.
+      commitBrokerAccountSessionScope({
+        authenticated: true,
+        accountId: '1002',
+        brokerId: 'broker-a',
+        serverUrl: 'https://broker-a.example',
+      });
+      useChartSettingsStore.getState().inheritSymbolProperties('BTCUSD', 'XAUUSD');
+      expect(useChartSettingsStore.getState().symbolProperties.XAUUSD).toBeUndefined();
+    });
   });
 });

@@ -8,9 +8,9 @@ import {
 } from '../config/api';
 import { getBackendTarget, getRuntimeBrokerConfiguration, isDesktopBackendTarget, normalizeBrokerInfoForTarget } from '../config/backendTarget.js';
 import { assertLiveOrdersAllowed } from '../features/bar-replay/liveOrderGuard';
-import { WEB_TERMINAL_SSO_SESSION_KEY } from '../app/session/sessionIdentity';
+import { readStoredActiveAccountLogin, WEB_TERMINAL_SSO_SESSION_KEY } from '../app/session/sessionIdentity';
 import { debugLog, redactUrlForDebugLog } from '../utils/debugLogging';
-import { commitBrokerAccountSessionScope, getAccessToken, getCommittedBrokerAccountSessionGeneration, getCommittedBrokerAccountSessionScope, getCommittedPasswordServerUrl, getRefreshToken as getBoundRefreshToken } from '../services/brokerSession';
+import { commitBrokerAccountSessionScope, emitSessionChange, getAccessToken, getCommittedBrokerAccountSessionGeneration, getCommittedBrokerAccountSessionScope, getCommittedPasswordServerUrl, getRefreshToken as getBoundRefreshToken, invalidateBrokerSessionHotCache } from '../services/brokerSession';
 import { captureBrokerPasswordRoute } from '../services/brokerPasswordRoute';
 import { CONFIGURED_WEB_SESSION_KEY } from '../services/webCredentialDeployment';
 import { clearCachedAccountSessions, getCachedAccountSession, migrateLegacyAccountSessionPasswords, rememberAccountSession } from '../services/accountSessionCache';
@@ -341,11 +341,384 @@ interface RefreshState {
   controller: AbortController;
 }
 
+export interface CoordinatedRefreshResult {
+  readonly accessToken: string;
+  readonly refreshToken?: string;
+  readonly expiresAt?: number;
+  readonly adoptedFromOtherTab: boolean;
+}
+
+export interface CoordinatedTokenRefreshParams {
+  readonly refreshEndpoint: string;
+  readonly refreshToken: string;
+  readonly expectedAccessToken?: string | null;
+  readonly brokerId?: string;
+  readonly accountId?: string | null;
+  readonly nativeGeneration?: string;
+  readonly nativeRoute?: ReturnType<typeof getDesktopTcpRoute> | null;
+  readonly webTcp?: boolean;
+  readonly isCurrent: () => boolean;
+}
+
+interface CoordinatedRefreshState {
+  promise: Promise<CoordinatedRefreshResult>;
+  controller: AbortController;
+}
+
 const refreshStates = new Map<string, RefreshState>();
-const requestContextFingerprintSeed = Math.floor(Math.random() * 0xffffffff) >>> 0;
+const coordinatedRefreshStates = new Map<string, CoordinatedRefreshState>();
+
+export const isSessionChangedError = (error: unknown): boolean => Boolean(
+  error
+  && typeof error === 'object'
+  && (('code' in error && (error as { code?: unknown }).code === 'SESSION_CHANGED')
+    || (error instanceof ApiError && (error.data as { code?: unknown } | undefined)?.code === 'SESSION_CHANGED')),
+);
+
+export const isTerminalTokenRefreshError = (error: unknown): boolean => {
+  if (!error || typeof error !== 'object' || isSessionChangedError(error)) return false;
+  if (error instanceof ApiError) {
+    if (error.message === 'Stale unauthorized response ignored') return false;
+    const data = error.data as { terminalAuthError?: unknown } | undefined;
+    if (data?.terminalAuthError === true) return true;
+    return error.status === 401 || error.status === 403;
+  }
+  const status = (error as { status?: unknown }).status;
+  return status === 401 || status === 403;
+};
+
+const createSessionChangedError = (message = 'The broker session changed during token refresh.'): ApiError =>
+  new ApiError(401, message, { code: 'SESSION_CHANGED' });
+
+const createTerminalRefreshError = (status: number, message: string): ApiError =>
+  new ApiError(status, message, { code: 'REFRESH_TERMINAL_AUTH_ERROR', terminalAuthError: true });
+
+const resolveRefreshExpiresAt = (data: Record<string, unknown>): number | undefined => {
+  if (data.expires_at) {
+    return parseTokenExpiresAt(data.expires_at) ?? undefined;
+  }
+  if (data.expires_in) {
+    const expiresIn = Number(data.expires_in);
+    if (Number.isFinite(expiresIn) && expiresIn > 0) {
+      return Date.now() + expiresIn * 1000;
+    }
+  }
+  return undefined;
+};
+
+const commitRefreshedTokensToStorage = ({
+  accessToken,
+  refreshToken,
+  expiresAt,
+}: {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt?: number;
+}): void => {
+  if (typeof window === 'undefined') return;
+  const previousToken = getToken();
+  for (const key of ['auth_token', 'refresh_token', 'token_expires_at'] as const) {
+    sessionStorage.removeItem(key);
+  }
+  localStorage.setItem('auth_token', accessToken);
+  if (refreshToken) {
+    localStorage.setItem('refresh_token', refreshToken);
+  }
+  if (expiresAt) {
+    localStorage.setItem('token_expires_at', String(expiresAt));
+  } else {
+    localStorage.removeItem('token_expires_at');
+  }
+  invalidateBrokerSessionHotCache();
+  if (previousToken !== accessToken) {
+    emitSessionChange('token_rotation');
+  }
+  dispatchTokenUpdated();
+};
+
+const CROSS_TAB_LOCK_OWNER_PREFIX = `tab_${Math.floor(Math.random() * 0xffffffff).toString(36)}`;
+const LOCAL_STORAGE_LOCK_TTL_MS = 40_000;
+const LOCAL_STORAGE_LOCK_WAIT_MS = 35_000;
+const LOCAL_STORAGE_LOCK_POLL_MS = 40;
+let localStorageLockCounter = 0;
+
+const readLocalStorageLockLease = (storageKey: string): { owner: string; expiresAt: number } | null => {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { owner?: unknown; expiresAt?: unknown } | null;
+    if (!parsed || typeof parsed.owner !== 'string' || typeof parsed.expiresAt !== 'number') return null;
+    return { owner: parsed.owner, expiresAt: parsed.expiresAt };
+  } catch {
+    return null;
+  }
+};
+
+const withLocalStorageRefreshLock = async <T>(
+  lockName: string,
+  fn: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> => {
+  throwIfAborted(signal);
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return fn();
+  }
+  const storageKey = `rtx5_lock_${lockName}`;
+  const owner = `${CROSS_TAB_LOCK_OWNER_PREFIX}_${++localStorageLockCounter}`;
+  const deadline = Date.now() + LOCAL_STORAGE_LOCK_WAIT_MS;
+  let acquired = false;
+
+  try {
+    while (true) {
+      throwIfAborted(signal);
+      const now = Date.now();
+      const existing = readLocalStorageLockLease(storageKey);
+      if (!existing || existing.expiresAt <= now || existing.owner === owner) {
+        localStorage.setItem(storageKey, JSON.stringify({
+          owner,
+          expiresAt: now + LOCAL_STORAGE_LOCK_TTL_MS,
+        }));
+        const confirmed = readLocalStorageLockLease(storageKey);
+        if (confirmed?.owner === owner) {
+          acquired = true;
+          break;
+        }
+      }
+      if (Date.now() >= deadline) {
+        // Lease expired or waiter timed out; proceed without deadlocking.
+        break;
+      }
+      await delay(LOCAL_STORAGE_LOCK_POLL_MS, signal);
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    // Restricted storage access; proceed directly.
+  }
+
+  throwIfAborted(signal);
+  try {
+    return await fn();
+  } finally {
+    if (acquired) {
+      try {
+        const current = readLocalStorageLockLease(storageKey);
+        if (current?.owner === owner) {
+          localStorage.removeItem(storageKey);
+        }
+      } catch {
+        // Ignore cleanup failures.
+      }
+    }
+  }
+};
+
+const withCrossTabRefreshLock = async <T>(
+  lockName: string,
+  fn: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> => {
+  throwIfAborted(signal);
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (locks && typeof locks.request === 'function') {
+    let entered = false;
+    try {
+      return await locks.request(lockName, { signal }, async () => {
+        throwIfAborted(signal);
+        entered = true;
+        return fn();
+      });
+    } catch (error) {
+      if (entered || signal?.aborted) throw error;
+      // Fall back to localStorage lease when Web Locks are blocked (e.g. opaque origin / restricted sandbox).
+    }
+  }
+  return withLocalStorageRefreshLock(lockName, fn, signal);
+};
+
+export const coordinateTokenRefresh = (
+  params: CoordinatedTokenRefreshParams,
+): Promise<CoordinatedRefreshResult> => {
+  const {
+    refreshEndpoint,
+    refreshToken,
+    expectedAccessToken = null,
+    brokerId = '',
+    accountId = null,
+    nativeGeneration = '',
+    nativeRoute = null,
+    webTcp = false,
+    isCurrent,
+  } = params;
+  const sessionGeneration = getCommittedBrokerAccountSessionGeneration();
+  const initialStoredLogin = typeof window !== 'undefined'
+    ? (localStorage.getItem('account_login') || sessionStorage.getItem('account_login') || '').trim()
+    : '';
+  const effectiveAccountLogin = String(accountId || '').trim() || initialStoredLogin;
+  const isSessionStillCurrent = (): boolean =>
+    isCurrent() && (!effectiveAccountLogin || ownsStoredAccountLogin(effectiveAccountLogin));
+
+  const refreshKey = JSON.stringify([
+    'refresh',
+    refreshEndpoint,
+    nativeGeneration,
+    sessionGeneration,
+    brokerId,
+    accountId || '',
+    refreshToken,
+  ]);
+  const existingState = coordinatedRefreshStates.get(refreshKey);
+  if (existingState) {
+    return existingState.promise;
+  }
+
+  const refreshController = new AbortController();
+  const refreshTimeoutId = setTimeout(() => refreshController.abort(), 30000);
+  const lockName = `rtx5_token_refresh_${getOpaqueRequestContextFingerprint(refreshEndpoint, brokerId, accountId || '')}`;
+
+  const refreshPromise = withCrossTabRefreshLock(lockName, async (): Promise<CoordinatedRefreshResult> => {
+    if (!isSessionStillCurrent()) {
+      throw createSessionChangedError('The broker session changed before token refresh.');
+    }
+
+    invalidateBrokerSessionHotCache();
+    const latestAccessToken = getToken();
+    const latestRefreshToken = getRefreshToken();
+    const latestExpiresAt = getStoredTokenExpiresAt();
+
+    if (!latestRefreshToken || !latestAccessToken) {
+      throw createTerminalRefreshError(401, 'Session expired before token refresh.');
+    }
+
+    const refreshRotatedInOtherTab = latestRefreshToken !== refreshToken;
+    const accessRotatedInOtherTab = Boolean(
+      expectedAccessToken
+      && latestAccessToken !== expectedAccessToken
+      && (!latestExpiresAt || latestExpiresAt > Date.now() + 5_000),
+    );
+    if (refreshRotatedInOtherTab || accessRotatedInOtherTab) {
+      if (!isSessionStillCurrent()) {
+        throw createSessionChangedError('The broker session changed before adopting rotated token.');
+      }
+      dispatchTokenUpdated();
+      return {
+        accessToken: latestAccessToken,
+        refreshToken: latestRefreshToken,
+        expiresAt: latestExpiresAt ?? undefined,
+        adoptedFromOtherTab: true,
+      };
+    }
+
+    assertBrokerRequestAllowed(refreshEndpoint, true);
+    const nativeHeaders = desktopCredentialRouteHeaders(refreshEndpoint, nativeGeneration)
+      || (nativeRoute && webTcpCredentialRouteHeaders(refreshEndpoint, nativeRoute));
+    if ((nativeGeneration || webTcp) && !nativeHeaders) {
+      throw createTerminalRefreshError(401, 'The refresh endpoint does not belong to this request.');
+    }
+
+    const refreshResponse = await fetch(refreshEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...nativeHeaders },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+      signal: refreshController.signal,
+      redirect: 'error',
+    });
+
+    if (!refreshResponse.ok) {
+      if (refreshResponse.status === 409) {
+        invalidateBrokerSessionHotCache();
+        const concurrentAccess = getToken();
+        const concurrentRefresh = getRefreshToken();
+        if (concurrentAccess && concurrentRefresh && concurrentRefresh !== refreshToken && isSessionStillCurrent()) {
+          dispatchTokenUpdated();
+          return {
+            accessToken: concurrentAccess,
+            refreshToken: concurrentRefresh,
+            expiresAt: getStoredTokenExpiresAt() ?? undefined,
+            adoptedFromOtherTab: true,
+          };
+        }
+        throw new ApiError(409, 'Refresh conflict during concurrent rotation', {
+          code: 'REFRESH_TRANSIENT_FAILURE',
+          transient: true,
+        });
+      }
+      if (refreshResponse.status === 401 || refreshResponse.status === 403) {
+        throw createTerminalRefreshError(refreshResponse.status, `Refresh failed with HTTP ${refreshResponse.status}`);
+      }
+      throw new ApiError(refreshResponse.status, `Refresh failed with HTTP ${refreshResponse.status}`, {
+        code: 'REFRESH_TRANSIENT_FAILURE',
+        transient: true,
+      });
+    }
+
+    const data = await readResponseJson<Record<string, unknown>>(
+      refreshResponse,
+      refreshController.signal,
+    );
+
+    if (!isSessionStillCurrent()) {
+      throw createSessionChangedError();
+    }
+
+    invalidateBrokerSessionHotCache();
+    if (getRefreshToken() !== refreshToken) {
+      const concurrentAccess = getToken();
+      const concurrentRefresh = getRefreshToken();
+      if (concurrentAccess && concurrentRefresh && isSessionStillCurrent()) {
+        dispatchTokenUpdated();
+        return {
+          accessToken: concurrentAccess,
+          refreshToken: concurrentRefresh,
+          expiresAt: getStoredTokenExpiresAt() ?? undefined,
+          adoptedFromOtherTab: true,
+        };
+      }
+      throw createSessionChangedError();
+    }
+
+    const nextAccessToken = typeof data.access_token === 'string'
+      ? data.access_token
+      : typeof data.token === 'string'
+        ? data.token
+        : null;
+    if (!nextAccessToken) {
+      throw new ApiError(500, 'No access token in refresh response');
+    }
+
+    const nextRefreshToken = typeof data.refresh_token === 'string' ? data.refresh_token : undefined;
+    const nextExpiresAt = resolveRefreshExpiresAt(data);
+
+    if (!isSessionStillCurrent()) {
+      throw createSessionChangedError();
+    }
+
+    commitRefreshedTokensToStorage({
+      accessToken: nextAccessToken,
+      refreshToken: nextRefreshToken,
+      expiresAt: nextExpiresAt,
+    });
+
+    return {
+      accessToken: nextAccessToken,
+      refreshToken: nextRefreshToken,
+      expiresAt: nextExpiresAt,
+      adoptedFromOtherTab: false,
+    };
+  }, refreshController.signal);
+
+  coordinatedRefreshStates.set(refreshKey, { promise: refreshPromise, controller: refreshController });
+  void refreshPromise.finally(() => {
+    clearTimeout(refreshTimeoutId);
+    if (coordinatedRefreshStates.get(refreshKey)?.promise === refreshPromise) {
+      coordinatedRefreshStates.delete(refreshKey);
+    }
+  }).catch(() => undefined);
+
+  return refreshPromise;
+};
 
 const getOpaqueRequestContextFingerprint = (...parts: Array<string | null>): string => {
-  let hash = (0x811c9dc5 ^ requestContextFingerprintSeed) >>> 0;
+  let hash = 0x811c9dc5;
   parts.forEach((part) => {
     const value = part ?? '';
     for (let index = 0; index < value.length; index += 1) {
@@ -441,6 +814,26 @@ const withBearerToken = (
   return { ...request, init: { ...request.init, headers } };
 };
 
+const resolveAuthorizedRefreshEndpoint = (
+  requestUrl: string,
+  baseRefreshEndpoint: string,
+  route: ReturnType<typeof captureAuthenticationRoute> | null | undefined,
+): string => {
+  const authRoute = !isDesktopBackendTarget() ? route?.passwordRoute : null;
+  const refreshEndpoint = authRoute
+    ? (baseRefreshEndpoint.endsWith('/api/refresh')
+      ? authRoute.baseUrl.replace(/\/api\/v2$/, '/api/refresh') : `${authRoute.baseUrl}/auth/refresh`)
+    : baseRefreshEndpoint;
+  assertBrokerRequestAllowed(requestUrl, true);
+  assertBrokerRequestAllowed(refreshEndpoint, true);
+  if (authRoute ? !route || getCommittedPasswordServerUrl(route.scope) !== authRoute.scope.serverUrl
+    : getUrlOrigin(requestUrl) !== getUrlOrigin(refreshEndpoint)
+      || (!isDesktopBackendTarget() && route?.scope.authenticated)) {
+    throw new ApiError(401, 'The refresh endpoint does not belong to this request.');
+  }
+  return refreshEndpoint;
+};
+
 const isRequestContextCurrent = (request: CapturedRequest): boolean => {
   const requestAccessToken = getRequestBearerToken(request.init);
   return Boolean(
@@ -452,9 +845,215 @@ const isRequestContextCurrent = (request: CapturedRequest): boolean => {
   );
 };
 
+const isRequestRouteCurrent = (request: CapturedRequest): boolean => {
+  const requestLogin = request.authenticationRoute?.scope.accountId;
+  return Boolean(
+    (request.authenticationRoute == null || ownsAuthenticationRoute(request.authenticationRoute))
+    && (!requestLogin || ownsStoredAccountLogin(requestLogin)),
+  );
+};
+
 const ownsStoredAccountLogin = (login: string): boolean => {
-  const storedLogin = localStorage.getItem('account_login') || sessionStorage.getItem('account_login');
-  return !storedLogin || storedLogin === login;
+  const normalizedLogin = String(login || '').trim();
+  if (!normalizedLogin) return true;
+  const activeSsoLogin = (readStoredActiveAccountLogin() || '').trim();
+  if (activeSsoLogin && activeSsoLogin !== normalizedLogin) return false;
+  const storedLogin = (localStorage.getItem('account_login') || sessionStorage.getItem('account_login') || '').trim();
+  return !storedLogin || storedLogin === normalizedLogin;
+};
+
+const canRecoverViaPasswordRoute = (
+  route: ReturnType<typeof captureAuthenticationRoute> | null | undefined,
+  requestUrl?: string,
+): boolean => {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined' || !supportsSavedLogins()) return false;
+  const { accountId: activeLogin, brokerId, serverUrl } = route?.scope || {};
+  const passwordRoute = route?.passwordRoute;
+  if (!activeLogin || !/^[1-9]\d*$/.test(activeLogin) || !Number.isSafeInteger(Number(activeLogin))) return false;
+  if (!brokerId || !serverUrl || !passwordRoute || !ownsAuthenticationRoute(route)) return false;
+  if (requestUrl && isDesktopBackendTarget() && getUrlOrigin(passwordRoute.loginEndpoint) !== getUrlOrigin(requestUrl)) {
+    return false;
+  }
+  if (getCommittedPasswordServerUrl(route.scope) !== passwordRoute.scope.serverUrl || !passwordRoute.isScopeCurrent()) {
+    return false;
+  }
+  return Boolean(
+    getCachedAccountSession({ brokerId, serverUrl, login: activeLogin })
+    && hasPersistedSavedAccount(brokerId, serverUrl, activeLogin),
+  );
+};
+
+export const hasRecoverablePasswordRoute = (): boolean =>
+  canRecoverViaPasswordRoute(publishedAuthenticationRoute);
+
+const TRANSIENT_AUTH_STATUSES = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
+
+const isTransientAuthFailure = (error: unknown): boolean => {
+  if (!error || typeof error !== 'object') return false;
+  if (error instanceof DOMException && error.name === 'TimeoutError') return true;
+  if (error instanceof TypeError) return true;
+  if (error instanceof ApiError) {
+    if (error.status === 0 || TRANSIENT_AUTH_STATUSES.has(error.status)) return true;
+    const data = error.data as { transient?: unknown } | undefined;
+    return data?.transient === true;
+  }
+  return false;
+};
+
+const attemptSavedLoginRecovery = async <T>(
+  originalRequest: CapturedRequest,
+  signal?: AbortSignal,
+): Promise<{ recovered: true; value: T } | { recovered: false }> => {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return { recovered: false };
+  const requestAccessToken = getRequestBearerToken(originalRequest.init);
+  const route = originalRequest.authenticationRoute;
+  const { accountId: activeLogin, brokerId, serverUrl } = route?.scope || {};
+  const passwordRoute = route?.passwordRoute;
+  const cachedSession = activeLogin && /^[1-9]\d*$/.test(activeLogin) && Number.isSafeInteger(Number(activeLogin)) && brokerId && serverUrl && requestAccessToken
+    && passwordRoute && ownsAuthenticationRoute(route) && requestAccessToken === getToken()
+    && (!isDesktopBackendTarget() || getUrlOrigin(passwordRoute.loginEndpoint) === getUrlOrigin(originalRequest.url))
+    ? getCachedAccountSession({ brokerId, serverUrl, login: activeLogin })
+    : null;
+  if (!cachedSession || !activeLogin || !brokerId || !serverUrl || !route || !passwordRoute || !supportsSavedLogins()) {
+    return { recovered: false };
+  }
+
+  assertBrokerRequestAllowed(originalRequest.url, true);
+  assertBrokerRequestAllowed(passwordRoute.loginEndpoint, true);
+  const stillCurrent = (token: string | null) => ownsAuthenticationRoute(route) && getToken() === token
+    && ownsStoredAccountLogin(activeLogin)
+    && getCommittedPasswordServerUrl(route.scope) === passwordRoute.scope.serverUrl && passwordRoute.isScopeCurrent()
+    && hasPersistedSavedAccount(brokerId, serverUrl, activeLogin);
+  const reloginKey = JSON.stringify(['relogin', route.generation, passwordRoute.loginEndpoint, route.routing, brokerId, serverUrl, activeLogin, requestAccessToken]);
+  let reloginState = refreshStates.get(reloginKey);
+  if (!reloginState) {
+    const reloginController = new AbortController();
+    const reloginTimeoutId = setTimeout(() => reloginController.abort(), 30000);
+    const unsubscribeVault = subscribeToSavedLoginRevision(() => reloginController.abort());
+    const ownsPasswordRoute = () => !reloginController.signal.aborted && stillCurrent(requestAccessToken);
+    const reloginPromise = (async (): Promise<string> => {
+      const revision = await readSavedLoginRevision();
+      const validateSavedPassword = async () => {
+        if (!ownsPasswordRoute() || await readSavedLoginRevision() !== revision || !ownsPasswordRoute()) {
+          reloginController.abort();
+          throw new ApiError(401, 'The saved login is unavailable for this session.');
+        }
+      };
+      await migrateLegacyAccountSessionPasswords();
+      if (!ownsPasswordRoute()) throw new ApiError(401, 'The broker session changed.');
+      const storedCredential = await loadSavedLogin(passwordRoute.scope, activeLogin, ownsPasswordRoute);
+      await validateSavedPassword();
+      if (!storedCredential?.password || storedCredential.login !== activeLogin || !ownsPasswordRoute()) {
+        throw new ApiError(401, 'The saved login is unavailable for this session.');
+      }
+      const { loginEndpoint } = passwordRoute;
+      assertBrokerRequestAllowed(loginEndpoint, true);
+      if (route.nativeGeneration && !nativeCredentialEndpointMatchesPage(loginEndpoint)) {
+        throw new ApiError(401, 'The desktop broker route changed.');
+      }
+      const webTcpHeaders = route.nativeRoute && webTcpCredentialRouteHeaders(loginEndpoint, route.nativeRoute);
+      if (route.webTcp && !webTcpHeaders) throw new ApiError(401, 'The web terminal route changed.');
+      let loginResponse: Response;
+      try {
+        loginResponse = await fetch(loginEndpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...desktopLoginRouteHeaders(route.nativeTcpTarget, loginEndpoint),
+            ...webTcpHeaders,
+          },
+          body: JSON.stringify({
+            login: Number(activeLogin),
+            password: storedCredential.password,
+            broker_id: brokerId,
+          }),
+          signal: reloginController.signal,
+          redirect: 'error',
+        });
+      } catch (networkErr) {
+        if (reloginController.signal.aborted) throw networkErr;
+        throw new ApiError(0, networkErr instanceof Error ? networkErr.message : 'Network error', { transient: true });
+      }
+      if (!loginResponse.ok) {
+        if (TRANSIENT_AUTH_STATUSES.has(loginResponse.status)) {
+          throw new ApiError(loginResponse.status, `Relogin failed with HTTP ${loginResponse.status}`, { transient: true });
+        }
+        throw new ApiError(loginResponse.status, 'Relogin failed');
+      }
+      const data = await readResponseJson<Record<string, unknown>>(
+        loginResponse,
+        reloginController.signal,
+      );
+      const nextAccessToken = typeof data.access_token === 'string'
+        ? data.access_token
+        : typeof data.token === 'string'
+          ? data.token
+          : null;
+      if (!nextAccessToken) {
+        throw new Error('No access token in relogin response');
+      }
+      let expiresAt: number | undefined;
+      if (data.expires_at) {
+        expiresAt = parseTokenExpiresAt(data.expires_at) ?? undefined;
+      } else if (data.expires_in) {
+        const expiresIn = Number(data.expires_in);
+        if (Number.isFinite(expiresIn)) {
+          expiresAt = Date.now() + expiresIn * 1000;
+        }
+      }
+      if ((data.broker_id && data.broker_id !== brokerId)
+        || (data.account_login != null && String(data.account_login) !== activeLogin)) {
+        throw new ApiError(401, 'The broker session changed during authentication.');
+      }
+      const nextRefreshToken = typeof data.refresh_token === 'string' ? data.refresh_token : undefined;
+      const applied = await runAtSavedLoginRevision(revision, () => {
+        if (!ownsPasswordRoute()) return false;
+        for (const [key, value] of [['auth_token', nextAccessToken], ['refresh_token', nextRefreshToken],
+          ['token_expires_at', expiresAt]] as const) {
+          sessionStorage.removeItem(key);
+          if (value) localStorage.setItem(key, String(value));
+          else localStorage.removeItem(key);
+        }
+        rememberAccountSession({ brokerId, serverUrl, login: activeLogin, expiresAt });
+        dispatchTokenUpdated();
+        return true;
+      });
+      if (!applied) {
+        reloginController.abort();
+        throw new ApiError(401, 'The broker session changed during authentication.');
+      }
+      return nextAccessToken;
+    })();
+    reloginState = { promise: reloginPromise, controller: reloginController };
+    refreshStates.set(reloginKey, reloginState);
+    void reloginPromise.finally(() => {
+      clearTimeout(reloginTimeoutId);
+      unsubscribeVault();
+      if (refreshStates.get(reloginKey)?.promise === reloginPromise) {
+        refreshStates.delete(reloginKey);
+      }
+    }).catch(() => undefined);
+  }
+  try {
+    const reloginToken = await awaitWithAbort(reloginState.promise, signal);
+    throwIfAborted(signal);
+    assertBrokerRequestAllowed(originalRequest.url, true);
+    if (!stillCurrent(reloginToken)) {
+      throw new ApiError(401, 'The broker session changed during token refresh.');
+    }
+    const retryRequest = withBearerToken(originalRequest, reloginToken);
+    const retryResponse = await fetch(retryRequest.url, retryRequest.init);
+    throwIfAborted(signal);
+    const value = await handleResponse<T>(retryResponse, {
+      ...retryRequest,
+      authRecoveryEnabled: false,
+    });
+    return { recovered: true, value };
+  } catch (error) {
+    if (signal?.aborted) throw getAbortReason(signal);
+    if (isTransientAuthFailure(error)) throw error;
+    return { recovered: false };
+  }
 };
 
 // Handle HTTP response while retaining the caller's abort lifecycle through
@@ -489,141 +1088,10 @@ const handleResponse = async <T>(
 
       if (!originalRequest?.context || !refreshToken || responseUrl.includes('/api/refresh')) {
         throwIfAborted(signal);
-        if (!responseUrl.includes('/api/refresh') && originalRequest && typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
-          const requestAccessToken = getRequestBearerToken(originalRequest.init);
-          const route = originalRequest.authenticationRoute;
-          const { accountId: activeLogin, brokerId, serverUrl } = route?.scope || {};
-          const passwordRoute = route?.passwordRoute;
-          const cachedSession = activeLogin && /^[1-9]\d*$/.test(activeLogin) && Number.isSafeInteger(Number(activeLogin)) && brokerId && serverUrl && requestAccessToken
-            && passwordRoute && ownsAuthenticationRoute(route) && requestAccessToken === getToken()
-            && (!isDesktopBackendTarget() || getUrlOrigin(passwordRoute.loginEndpoint) === getUrlOrigin(originalRequest.url))
-            ? getCachedAccountSession({ brokerId, serverUrl, login: activeLogin })
-            : null;
-          if (cachedSession && activeLogin && brokerId && serverUrl && route && passwordRoute && supportsSavedLogins()) {
-            assertBrokerRequestAllowed(originalRequest.url, true);
-            assertBrokerRequestAllowed(passwordRoute.loginEndpoint, true);
-            const stillCurrent = (token: string | null) => ownsAuthenticationRoute(route) && getToken() === token
-              && ownsStoredAccountLogin(activeLogin)
-              && getCommittedPasswordServerUrl(route.scope) === passwordRoute.scope.serverUrl && passwordRoute.isScopeCurrent()
-              && hasPersistedSavedAccount(brokerId, serverUrl, activeLogin);
-            const reloginKey = JSON.stringify(['relogin', route.generation, passwordRoute.loginEndpoint, route.routing, brokerId, serverUrl, activeLogin, requestAccessToken]);
-            let reloginState = refreshStates.get(reloginKey);
-            if (!reloginState) {
-              const reloginController = new AbortController();
-              const reloginTimeoutId = setTimeout(() => reloginController.abort(), 30000);
-              const unsubscribeVault = subscribeToSavedLoginRevision(() => reloginController.abort());
-              const ownsPasswordRoute = () => !reloginController.signal.aborted && stillCurrent(requestAccessToken);
-              const reloginPromise = (async (): Promise<string> => {
-                const revision = await readSavedLoginRevision();
-                const validateSavedPassword = async () => {
-                  if (!ownsPasswordRoute() || await readSavedLoginRevision() !== revision || !ownsPasswordRoute()) {
-                    reloginController.abort();
-                    throw new ApiError(401, 'The saved login is unavailable for this session.');
-                  }
-                };
-                await migrateLegacyAccountSessionPasswords();
-                if (!ownsPasswordRoute()) throw new ApiError(401, 'The broker session changed.');
-                const storedCredential = await loadSavedLogin(passwordRoute.scope, activeLogin, ownsPasswordRoute);
-                await validateSavedPassword();
-                if (!storedCredential?.password || storedCredential.login !== activeLogin || !ownsPasswordRoute()) {
-                  throw new ApiError(401, 'The saved login is unavailable for this session.');
-                }
-                const { loginEndpoint } = passwordRoute;
-                assertBrokerRequestAllowed(loginEndpoint, true);
-                if (route.nativeGeneration && !nativeCredentialEndpointMatchesPage(loginEndpoint)) {
-                  throw new ApiError(401, 'The desktop broker route changed.');
-                }
-                const webTcpHeaders = route.nativeRoute && webTcpCredentialRouteHeaders(loginEndpoint, route.nativeRoute);
-                if (route.webTcp && !webTcpHeaders) throw new ApiError(401, 'The web terminal route changed.');
-                const loginResponse = await fetch(loginEndpoint, {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    ...desktopLoginRouteHeaders(route.nativeTcpTarget, loginEndpoint),
-                    ...webTcpHeaders,
-                  },
-                  body: JSON.stringify({
-                    login: Number(activeLogin),
-                    password: storedCredential.password,
-                    broker_id: brokerId,
-                  }),
-                  signal: reloginController.signal,
-                  redirect: 'error',
-                });
-                if (!loginResponse.ok) {
-                  throw new Error('Relogin failed');
-                }
-                const data = await readResponseJson<Record<string, unknown>>(
-                  loginResponse,
-                  reloginController.signal,
-                );
-                const nextAccessToken = typeof data.access_token === 'string'
-                  ? data.access_token
-                  : typeof data.token === 'string'
-                    ? data.token
-                    : null;
-                if (!nextAccessToken) {
-                  throw new Error('No access token in relogin response');
-                }
-                let expiresAt: number | undefined;
-                if (data.expires_at) {
-                  expiresAt = parseTokenExpiresAt(data.expires_at) ?? undefined;
-                } else if (data.expires_in) {
-                  const expiresIn = Number(data.expires_in);
-                  if (Number.isFinite(expiresIn)) {
-                    expiresAt = Date.now() + expiresIn * 1000;
-                  }
-                }
-                if ((data.broker_id && data.broker_id !== brokerId)
-                  || (data.account_login != null && String(data.account_login) !== activeLogin)) {
-                  throw new ApiError(401, 'The broker session changed during authentication.');
-                }
-                const nextRefreshToken = typeof data.refresh_token === 'string' ? data.refresh_token : undefined;
-                const applied = await runAtSavedLoginRevision(revision, () => {
-                  if (!ownsPasswordRoute()) return false;
-                  for (const [key, value] of [['auth_token', nextAccessToken], ['refresh_token', nextRefreshToken],
-                    ['token_expires_at', expiresAt]] as const) {
-                    sessionStorage.removeItem(key);
-                    if (value) localStorage.setItem(key, String(value));
-                    else localStorage.removeItem(key);
-                  }
-                  rememberAccountSession({ brokerId, serverUrl, login: activeLogin, expiresAt });
-                  dispatchTokenUpdated();
-                  return true;
-                });
-                if (!applied) {
-                  reloginController.abort();
-                  throw new ApiError(401, 'The broker session changed during authentication.');
-                }
-                return nextAccessToken;
-              })();
-              reloginState = { promise: reloginPromise, controller: reloginController };
-              refreshStates.set(reloginKey, reloginState);
-              void reloginPromise.finally(() => {
-                clearTimeout(reloginTimeoutId);
-                unsubscribeVault();
-                if (refreshStates.get(reloginKey)?.promise === reloginPromise) {
-                  refreshStates.delete(reloginKey);
-                }
-              }).catch(() => undefined);
-            }
-            try {
-              const reloginToken = await awaitWithAbort(reloginState.promise, signal);
-              throwIfAborted(signal);
-              assertBrokerRequestAllowed(originalRequest.url, true);
-              if (!stillCurrent(reloginToken)) {
-                throw new ApiError(401, 'The broker session changed during token refresh.');
-              }
-              const retryRequest = withBearerToken(originalRequest, reloginToken);
-              const retryResponse = await fetch(retryRequest.url, retryRequest.init);
-              throwIfAborted(signal);
-              return handleResponse<T>(retryResponse, {
-                ...retryRequest,
-                authRecoveryEnabled: false,
-              });
-            } catch {
-              if (signal?.aborted) throw getAbortReason(signal);
-            }
+        if (!responseUrl.includes('/api/refresh') && originalRequest) {
+          const recovered = await attemptSavedLoginRecovery<T>(originalRequest, signal);
+          if (recovered.recovered) {
+            return recovered.value;
           }
         }
         if (!originalRequest || (ownsAuthenticationRoute(originalRequest.authenticationRoute)
@@ -637,101 +1105,49 @@ const handleResponse = async <T>(
 
       const context = originalRequest.context;
       const route = originalRequest.authenticationRoute;
-      const authRoute = !isDesktopBackendTarget() ? route?.passwordRoute : null;
-      const refreshEndpoint = authRoute
-        ? (context.refreshEndpoint.endsWith('/api/refresh')
-          ? authRoute.baseUrl.replace(/\/api\/v2$/, '/api/refresh') : `${authRoute.baseUrl}/auth/refresh`)
-        : context.refreshEndpoint;
-      assertBrokerRequestAllowed(originalRequest.url, true);
-      assertBrokerRequestAllowed(refreshEndpoint, true);
-      if (authRoute ? !route || getCommittedPasswordServerUrl(route.scope) !== authRoute.scope.serverUrl
-        : getUrlOrigin(originalRequest.url) !== getUrlOrigin(refreshEndpoint)
-          || (!isDesktopBackendTarget() && route?.scope.authenticated)) {
-        throw new ApiError(401, 'The refresh endpoint does not belong to this request.');
-      }
-      const refreshKey = JSON.stringify(['refresh', refreshEndpoint, refreshToken]);
-      let refreshState = refreshStates.get(refreshKey);
-      if (!refreshState) {
-        const refreshController = new AbortController();
-        const refreshTimeoutId = setTimeout(() => refreshController.abort(), 30000);
-        const refreshPromise = (async (): Promise<string> => {
-          const nativeGeneration = originalRequest.authenticationRoute?.nativeGeneration || '';
-          const nativeRoute = originalRequest.authenticationRoute?.nativeRoute;
-          const nativeHeaders = desktopCredentialRouteHeaders(refreshEndpoint, nativeGeneration)
-            || (nativeRoute && webTcpCredentialRouteHeaders(refreshEndpoint, nativeRoute));
-          if (!isRequestContextCurrent(originalRequest)) {
-            throw new ApiError(401, 'The broker session changed before token refresh.');
-          }
-          if ((nativeGeneration || originalRequest.authenticationRoute?.webTcp) && !nativeHeaders) {
-            throw new ApiError(401, 'The refresh endpoint does not belong to this request.');
-          }
-          const refreshResponse = await fetch(refreshEndpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...nativeHeaders },
-            body: JSON.stringify({ refresh_token: refreshToken }),
-            signal: refreshController.signal,
-            redirect: 'error',
-          });
-
-          if (!refreshResponse.ok) {
-            throw new Error('Refresh failed');
-          }
-
-          const data = await readResponseJson<Record<string, unknown>>(
-            refreshResponse,
-            refreshController.signal,
-          );
-
-          const nextAccessToken = typeof data.access_token === 'string'
-            ? data.access_token
-            : typeof data.token === 'string'
-              ? data.token
-              : null;
-          if (!nextAccessToken) {
-            throw new Error('No access token in refresh response');
-          }
-
-          if (isRequestContextCurrent(originalRequest)) {
-            setToken(nextAccessToken);
-            if (typeof data.refresh_token === 'string') {
-              setRefreshToken(data.refresh_token);
-            }
-            if (data.expires_at) {
-              const expiresAt = parseTokenExpiresAt(data.expires_at);
-              localStorage.setItem('token_expires_at', String(expiresAt || data.expires_at));
-            } else if (data.expires_in) {
-              const expiresIn = Number(data.expires_in);
-              if (Number.isFinite(expiresIn)) {
-                localStorage.setItem('token_expires_at', String(Date.now() + expiresIn * 1000));
-              }
-            }
-            dispatchTokenUpdated();
-          }
-          return nextAccessToken;
-        })();
-        refreshState = { promise: refreshPromise, controller: refreshController };
-        refreshStates.set(refreshKey, refreshState);
-        void refreshPromise.finally(() => {
-          clearTimeout(refreshTimeoutId);
-          if (refreshStates.get(refreshKey)?.promise === refreshPromise) {
-            refreshStates.delete(refreshKey);
-          }
-        }).catch(() => undefined);
-      }
+      const refreshEndpoint = resolveAuthorizedRefreshEndpoint(originalRequest.url, context.refreshEndpoint, route);
+      const requestAccessToken = getRequestBearerToken(originalRequest.init);
 
       let accessToken: string;
       try {
-        accessToken = await awaitWithAbort(refreshState.promise, signal);
+        const result = await awaitWithAbort(coordinateTokenRefresh({
+          refreshEndpoint,
+          refreshToken,
+          expectedAccessToken: requestAccessToken,
+          brokerId: route?.scope.brokerId || '',
+          accountId: route?.scope.accountId || null,
+          nativeGeneration: route?.nativeGeneration || '',
+          nativeRoute: route?.nativeRoute ?? null,
+          webTcp: Boolean(route?.webTcp),
+          isCurrent: () => isRequestRouteCurrent(originalRequest),
+        }), signal);
+        accessToken = result.accessToken;
       } catch (error) {
         if (signal?.aborted) throw getAbortReason(signal);
         if (error instanceof ApiError && error.message === 'Stale unauthorized response ignored') {
           throw error;
         }
-        if (isRequestContextCurrent(originalRequest)) {
-          removeToken();
-          dispatchUnauthorized(originalRequest.init);
+        if (isSessionChangedError(error)) {
+          throw new ApiError(401, 'The broker session changed during token refresh.');
         }
-        throw new ApiError(401, 'Session Expired');
+        if (isTerminalTokenRefreshError(error) || !getRefreshToken()) {
+          if (canRecoverViaPasswordRoute(originalRequest.authenticationRoute, originalRequest.url)) {
+            const recovered = await attemptSavedLoginRecovery<T>(originalRequest, signal);
+            if (recovered.recovered) {
+              return recovered.value;
+            }
+          }
+          if (isRequestContextCurrent(originalRequest) || isRequestRouteCurrent(originalRequest)) {
+            if (getToken() === requestAccessToken) {
+              removeToken();
+              dispatchUnauthorized(originalRequest.init);
+            }
+          }
+          throw new ApiError(401, 'Session Expired');
+        }
+        throw error instanceof ApiError
+          ? error
+          : new ApiError(0, error instanceof Error ? error.message : 'Network error');
       }
 
       throwIfAborted(signal);
@@ -991,7 +1407,7 @@ const createLegacyRequestContext = (
   const usesV2 = normalizedEndpoint.startsWith('/api/v2/') || url.includes('/api/v2/');
   const refreshEndpoint = nativeGeneration
     ? `${backendOrigin}${usesV2 ? '/api/v2/auth/refresh' : '/api/refresh'}`
-    : getDynamicUrl(usesV2 ? `${API_V2_BASE_URL}/auth/refresh` : `${getBaseUrl()}/api/refresh`);
+    : getDynamicUrl(usesV2 ? `${API_V2_BASE_URL || '/api/v2'}/auth/refresh` : `${getBaseUrl()}/api/refresh`);
   return Object.freeze({
     key: `legacy:${getOpaqueRequestContextFingerprint(backendOrigin, brokerId, accessToken, refreshToken)}`,
     backendOrigin,
@@ -1103,46 +1519,117 @@ const executeRequest = async <T>(
 
   try {
     if (!boundBase && !isAuthEndpoint && !operation) assertBrokerRequestAllowed(url, carriesCredentials);
-    const expiresAt = authenticationRoute?.tokenExpiresAt;
-    if (usesImplicitToken && implicitToken && (expiresAt ? expiresAt <= Date.now() : !authenticationRoute && isStoredTokenExpired())) {
-      removeToken();
-      dispatchUnauthorized();
-      throw new ApiError(401, 'Session Expired');
+    let activeAuthenticationRoute = authenticationRoute;
+    let activeBearer = bearer;
+    let activeAuthorization = authorization;
+    const expiresAt = activeAuthenticationRoute?.tokenExpiresAt;
+    if (usesImplicitToken && implicitToken && (expiresAt ? expiresAt <= Date.now() : !activeAuthenticationRoute && isStoredTokenExpired())) {
+      const preFlightRefreshToken = activeAuthenticationRoute?.refreshToken ?? getRefreshToken();
+      const preFlightContext = options?.requestContext
+        ?? (boundBase
+          ? (boundBase.usesV2 || normalizedEndpoint.startsWith('/api/v2/') ? boundBase.v2Context : boundBase.legacyContext)
+          : createLegacyRequestContext(
+            url,
+            normalizedEndpoint,
+            implicitToken,
+            activeAuthenticationRoute?.scope.brokerId || '',
+            activeAuthenticationRoute?.nativeGeneration || '',
+            preFlightRefreshToken,
+          ));
+      if (!preFlightRefreshToken || !preFlightContext) {
+        if (!canRecoverViaPasswordRoute(activeAuthenticationRoute, url)) {
+          removeToken();
+          dispatchUnauthorized();
+          throw new ApiError(401, 'Session Expired');
+        }
+      } else {
+        const refreshEndpoint = resolveAuthorizedRefreshEndpoint(url, preFlightContext.refreshEndpoint, activeAuthenticationRoute);
+        try {
+          const result = await awaitWithAbort(coordinateTokenRefresh({
+            refreshEndpoint,
+            refreshToken: preFlightRefreshToken,
+            expectedAccessToken: implicitToken,
+            brokerId: activeAuthenticationRoute?.scope.brokerId || '',
+            accountId: activeAuthenticationRoute?.scope.accountId || null,
+            nativeGeneration: activeAuthenticationRoute?.nativeGeneration || '',
+            nativeRoute: activeAuthenticationRoute?.nativeRoute ?? null,
+            webTcp: Boolean(activeAuthenticationRoute?.webTcp),
+            isCurrent: () => Boolean(
+              (activeAuthenticationRoute == null || ownsAuthenticationRoute(activeAuthenticationRoute))
+              && (!activeAuthenticationRoute?.scope.accountId || ownsStoredAccountLogin(activeAuthenticationRoute.scope.accountId)),
+            ),
+          }), controller.signal);
+          throwIfAborted(controller.signal);
+          if (activeAuthenticationRoute && !ownsAuthenticationRoute(activeAuthenticationRoute)) {
+            throw createSessionChangedError();
+          }
+          activeBearer = result.accessToken;
+          activeAuthorization = `Bearer ${result.accessToken}`;
+          if (activeAuthenticationRoute && publishedAuthenticationRoute && ownsAuthenticationRoute(publishedAuthenticationRoute)) {
+            activeAuthenticationRoute = publishedAuthenticationRoute;
+          }
+        } catch (error) {
+          if (controller.signal.aborted) throw getAbortReason(controller.signal);
+          if (isSessionChangedError(error)) {
+            throw error instanceof ApiError ? error : createSessionChangedError();
+          }
+          if (isTerminalTokenRefreshError(error) || !getRefreshToken()) {
+            if (!canRecoverViaPasswordRoute(activeAuthenticationRoute, url)) {
+              if (!activeAuthenticationRoute || ownsAuthenticationRoute(activeAuthenticationRoute)) {
+                removeToken();
+                dispatchUnauthorized();
+              }
+              throw new ApiError(401, 'Session Expired');
+            }
+          } else {
+            throw error instanceof ApiError
+              ? error
+              : new ApiError(0, error instanceof Error ? error.message : 'Network error');
+          }
+        }
+      }
     }
     const requestConfig = buildRequestConfig(
-      method, options, authorization, controller.signal, body,
+      method, options, activeAuthorization, controller.signal, body,
     );
-    const nativeGeneration = authenticationRoute?.nativeGeneration || '';
-    if (!(usesImplicitToken && generatedBearer) && bearer && ((nativeGeneration || authenticationRoute?.webTcp)
-      ? bearer !== authenticationRoute?.accessToken : !isDesktopBackendTarget() && bearer !== implicitToken)) {
+    const nativeGeneration = activeAuthenticationRoute?.nativeGeneration || '';
+    if (!(usesImplicitToken && generatedBearer) && activeBearer && ((nativeGeneration || activeAuthenticationRoute?.webTcp)
+      ? activeBearer !== activeAuthenticationRoute?.accessToken : !isDesktopBackendTarget() && activeBearer !== (activeAuthenticationRoute ? activeAuthenticationRoute.accessToken : getToken()))) {
       throw new ApiError(401, 'Credentials do not belong to the active deployment broker session.');
     }
-    const suspended = authenticationRoute?.suspended;
+    const suspended = activeAuthenticationRoute?.suspended;
     if (carriesCredentials && (nativeGeneration || suspended)) {
       if (suspended || (!boundBase && !nativeCredentialEndpointMatchesPage(url))) throw new ApiError(401, 'The desktop broker route changed.');
       if (isAuthEndpoint && (normalizedEndpoint.endsWith('/auth/refresh') || normalizedEndpoint === '/api/refresh')) {
         const submitted = (body as { refresh_token?: unknown } | null)?.refresh_token;
-        if (!submitted || submitted !== authenticationRoute?.refreshToken) throw new ApiError(401, 'The desktop broker session changed.');
+        if (!submitted || submitted !== activeAuthenticationRoute?.refreshToken) throw new ApiError(401, 'The desktop broker session changed.');
       }
       const headers = requestConfig.headers as Record<string, string>;
       const suppliedGeneration = headers['X-RTX5-Route-Generation'];
       if (suppliedGeneration && suppliedGeneration !== nativeGeneration) throw new ApiError(401, 'The desktop broker route changed.');
       headers['X-RTX5-Route-Generation'] = nativeGeneration;
       if (isAuthEndpoint && (normalizedEndpoint.endsWith('/auth/login') || normalizedEndpoint === '/api/login')) {
-        headers['X-RTX5-Expected-TCP'] ??= authenticationRoute?.nativeTcpTarget || '';
+        headers['X-RTX5-Expected-TCP'] ??= activeAuthenticationRoute?.nativeTcpTarget || '';
       }
-    } else if (carriesCredentials && authenticationRoute?.webTcp && authenticationRoute.nativeRoute) {
-      const binding = boundBase?.headers ?? webTcpCredentialRouteHeaders(url, authenticationRoute.nativeRoute);
+    } else if (carriesCredentials && activeAuthenticationRoute?.webTcp && activeAuthenticationRoute.nativeRoute) {
+      const binding = boundBase?.headers ?? webTcpCredentialRouteHeaders(url, activeAuthenticationRoute.nativeRoute);
       if (!binding) throw new ApiError(401, 'Credentials do not belong to this web terminal route.');
       Object.assign(requestConfig.headers as Record<string, string>, binding);
     }
-    const requestContext = !bearer || options?.authToken === null
+    const refreshedBoundBase = activeAuthenticationRoute?.requestBases
+      ? (baseUrl === activeAuthenticationRoute.requestBases.defaultBase
+        ? (options?.skipDynamicUrl ? activeAuthenticationRoute.requestBases.defaultDirect : activeAuthenticationRoute.requestBases.defaultDynamic)
+        : baseUrl === activeAuthenticationRoute.requestBases.v2Base
+          ? (options?.skipDynamicUrl ? activeAuthenticationRoute.requestBases.v2Direct : activeAuthenticationRoute.requestBases.v2Dynamic)
+          : boundBase)
+      : boundBase;
+    const requestContext = !activeBearer || options?.authToken === null
       ? null
       : options?.requestContext
-        ?? (boundBase && bearer === implicitToken
-          ? (boundBase.usesV2 || normalizedEndpoint.startsWith('/api/v2/') ? boundBase.v2Context : boundBase.legacyContext)
-          : createLegacyRequestContext(url, normalizedEndpoint, bearer, authenticationRoute?.scope.brokerId || '', nativeGeneration));
-    if (boundOrder && authenticationRoute?.requestRouteGeneration !== requestRouteGeneration) {
+        ?? (refreshedBoundBase && activeBearer === (activeAuthenticationRoute ? activeAuthenticationRoute.accessToken : implicitToken)
+          ? (refreshedBoundBase.usesV2 || normalizedEndpoint.startsWith('/api/v2/') ? refreshedBoundBase.v2Context : refreshedBoundBase.legacyContext)
+          : createLegacyRequestContext(url, normalizedEndpoint, activeBearer, activeAuthenticationRoute?.scope.brokerId || '', nativeGeneration));
+    if (boundOrder && activeAuthenticationRoute?.requestRouteGeneration !== requestRouteGeneration) {
       throw new ApiError(401, 'The broker route changed before this order was sent.');
     }
     const response = await fetch(url, requestConfig);
@@ -1150,7 +1637,7 @@ const executeRequest = async <T>(
       url,
       init: requestConfig,
       context: requestContext,
-      authenticationRoute: bearer ? authenticationRoute : null,
+      authenticationRoute: activeBearer ? activeAuthenticationRoute : null,
       credentialOperation: operation,
       authRecoveryEnabled: !shouldSkipAuth && options?.authToken !== null,
     });

@@ -1,4 +1,5 @@
 import type { Timeframe } from '../types/chart';
+import { CANDLE_TIMEFRAMES } from '../utils/timeframeBoundary';
 
 /**
  * Terminal chart defaults.
@@ -12,9 +13,7 @@ import type { Timeframe } from '../types/chart';
  */
 
 const SYMBOL_PATTERN = /^[A-Z0-9._-]{1,20}$/;
-const TIMEFRAMES: ReadonlySet<string> = new Set<Timeframe>([
-  'M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN',
-]);
+const TIMEFRAMES: ReadonlySet<string> = new Set<Timeframe>(CANDLE_TIMEFRAMES);
 const isTimeframe = (value: string): value is Timeframe => TIMEFRAMES.has(value);
 
 const readRuntimeValue = (...keys: string[]): string => {

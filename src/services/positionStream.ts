@@ -464,7 +464,7 @@ export const readPositionBulkCloseEvent = (message: unknown): PositionBulkCloseE
 export const reconcilePositionBulkClose = <T extends { id: number }>(
   current: T[],
   bulkClose: PositionBulkCloseEvent,
-): { positions: T[]; closedTickets: number[] } => {
+): { positions: T[]; closedTickets: number[]; needsRevalidation: boolean } => {
   const explicitSet = bulkClose.closed_tickets.length > 0
     ? new Set<number>(bulkClose.closed_tickets)
     : null;
@@ -526,7 +526,7 @@ export const reconcilePositionBulkClose = <T extends { id: number }>(
     }
   }
 
-  return { positions: remaining, closedTickets };
+  return { positions: remaining, closedTickets, needsRevalidation: explicitSet === null };
 };
 
 const SIDE_ONLY_ACTIONS = new Set(['buy', 'sell', 'long', 'short']);

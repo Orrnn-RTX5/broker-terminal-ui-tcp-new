@@ -5,6 +5,7 @@
 
 import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
+import { storeDevtoolsOptions } from './storeDevtools';
 
 export type AlertCondition =
   | 'price_above'
@@ -199,7 +200,8 @@ export const useAlertStore = create<AlertState>()(
           };
         },
       }
-    )
+    ),
+    storeDevtoolsOptions('alert-store')
   )
 );
 

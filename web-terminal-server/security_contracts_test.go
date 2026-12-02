@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -465,5 +466,39 @@ func TestWebTerminalStaticAndHTMLCaching(t *testing.T) {
 		if got := rec.Header().Get("Cache-Control"); strings.Contains(strings.ToLower(got), "no-store") {
 			t.Fatalf("GET %s Cache-Control = %q, must not contain no-store", staticPath, got)
 		}
+	}
+}
+
+func TestJSDrawerScriptsNoLoopbackFallbackOrInlineOnclickXSS(t *testing.T) {
+	toolbar := string(tcpToolbarJS)
+	if toolbar == "" {
+		t.Fatal("embedded tcpToolbarJS is empty")
+	}
+	if strings.Contains(toolbar, "127.0.0.1:4443") {
+		t.Fatal("tcp_toolbar.js must not contain hardcoded 127.0.0.1:4443 fallback")
+	}
+
+	drawer := string(securityDrawerJS)
+	if drawer == "" {
+		t.Fatal("embedded securityDrawerJS is empty")
+	}
+	if strings.Contains(drawer, `onclick="__rtx5SecAction`) || strings.Contains(drawer, "__rtx5SecAction") {
+		t.Fatal("security_drawer.js must not use inline __rtx5SecAction handlers")
+	}
+	inlineOnclickAttrRe := regexp.MustCompile(`(?i)\bonclick\s*=\s*["']`)
+	if inlineOnclickAttrRe.MatchString(drawer) {
+		t.Fatal("security_drawer.js must not contain inline HTML onclick attributes")
+	}
+	if strings.Contains(drawer, "'127.0.0.1'") || strings.Contains(drawer, `"127.0.0.1"`) {
+		t.Fatal("security_drawer.js must not hardcode 127.0.0.1 default")
+	}
+	if !strings.Contains(drawer, "addEventListener('click'") {
+		t.Fatal("security_drawer.js must attach a delegated click listener")
+	}
+	if !strings.Contains(drawer, "data-sec-action") {
+		t.Fatal("security_drawer.js must use data-sec-action attributes for delegated actions")
+	}
+	if !strings.Contains(drawer, `fetch('/api/tcp-client/status', { cache: 'no-store' })`) {
+		t.Fatal("security_drawer.js must poll /api/tcp-client/status with { cache: 'no-store' }")
 	}
 }

@@ -125,11 +125,23 @@ const DAY_SECONDS = 24 * 60 * 60;
 // terminal's timeframe implies the change period the same way.
 const AREA_TREND_PERIOD_DAYS: Record<string, number> = {
   M1: 1,
+  M2: 1,
+  M3: 1,
+  M4: 5,
   M5: 5,
+  M6: 5,
+  M10: 5,
+  M12: 30,
   M15: 30,
+  M20: 30,
   M30: 30,
   H1: 182,
+  H2: 182,
+  H3: 182,
   H4: 182,
+  H6: 182,
+  H8: 182,
+  H12: 182,
   D1: 365,
   W1: 5 * 365,
   MN: 10 * 365,
@@ -184,8 +196,10 @@ export const getAreaTrendSeriesOptions = (
     : { lineColor: theme.areaUpLine, topColor: theme.areaUpTop, bottomColor: theme.areaUpBottom }
 );
 
-const SESSION_GAP_SEPARATOR_TIMEFRAMES = new Set(['M1', 'M5', 'M15', 'M30', 'H1']);
-const DENSE_MINUTE_SEPARATOR_TIMEFRAMES = new Set(['M1', 'M5']);
+const SESSION_GAP_SEPARATOR_TIMEFRAMES = new Set([
+  'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M10', 'M12', 'M15', 'M20', 'M30', 'H1',
+]);
+const DENSE_MINUTE_SEPARATOR_TIMEFRAMES = new Set(['M1', 'M2', 'M3', 'M4', 'M5']);
 const MIN_SESSION_GAP_SEPARATOR_SECONDS = 12 * 60 * 60;
 const LIVE_PRICE_FALLBACK_DARK = '#000000';
 const LIVE_PRICE_FALLBACK_LIGHT = '#ffffff';

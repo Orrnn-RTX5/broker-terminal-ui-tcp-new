@@ -515,4 +515,35 @@ describe('useAppStore authenticated login commit', () => {
       accountId: null,
     });
   });
+
+  it('updates Zustand authToken, refreshToken, and tokenExpiresAt before dispatching auth:token-updated', () => {
+    const observed: Array<{
+      authToken: string | null;
+      refreshToken: string | null;
+      tokenExpiresAt: number | null;
+    }> = [];
+    const nextExpiry = Date.now() + 300_000;
+    const handleTokenUpdated = () => {
+      const state = useAppStore.getState();
+      observed.push({
+        authToken: state.authToken,
+        refreshToken: state.refreshToken,
+        tokenExpiresAt: state.tokenExpiresAt,
+      });
+    };
+
+    window.addEventListener('auth:token-updated', handleTokenUpdated);
+    try {
+      useAppStore.getState().setAuthenticated(true, '200001', 'old-access', 'old-refresh', Date.now() + 60_000);
+      useAppStore.getState().setAuthTokens('new-access', 'new-refresh', nextExpiry);
+    } finally {
+      window.removeEventListener('auth:token-updated', handleTokenUpdated);
+    }
+
+    expect(observed).toEqual([{
+      authToken: 'new-access',
+      refreshToken: 'new-refresh',
+      tokenExpiresAt: nextExpiry,
+    }]);
+  });
 });

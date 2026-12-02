@@ -109,6 +109,13 @@ describe('SymbolSpecificationDialog', () => {
       swapMode: 'Profit currency',
     });
     expect(buildSymbolSpecificationSnapshot({ filling_mode: 0 }).fillingMode).toBeNull();
+    expect(buildSymbolSpecificationSnapshot({ filling_mode: 1 }).fillingMode).toBe('Fill or Kill');
+    expect(buildSymbolSpecificationSnapshot({ filling_mode: 2 }).fillingMode).toBe('Immediate or Cancel');
+    expect(buildSymbolSpecificationSnapshot({ filling_mode: 3 }).fillingMode).toBe('Fill or Kill, Immediate or Cancel');
+    expect(buildSymbolSpecificationSnapshot({ filling_mode: 4 }).fillingMode).toBe('Return');
+    expect(buildSymbolSpecificationSnapshot({ filling_mode: 7 }).fillingMode).toBe('Fill or Kill, Immediate or Cancel, Return');
+    expect(buildSymbolSpecificationSnapshot({ filling_mode: 8 }).fillingMode).toBe('Book or Cancel');
+    expect(buildSymbolSpecificationSnapshot({ filling_mode: 15 }).fillingMode).toBe('All');
   });
 
   it('accepts live backend aliases and preserves advanced MT5 numeric fields', () => {

@@ -3,7 +3,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import AppShell from './AppShell';
+import AppShell, { hasStoredSessionCandidate } from './AppShell';
 
 const runtimeWindow = window as Window & {
   __RTX_RUNTIME_CONFIG__?: Record<string, unknown>;
@@ -264,5 +264,56 @@ describe('AppShell startup boundary', () => {
     await waitFor(() => expect(view.getByTestId('authenticated-terminal')).toBeTruthy());
     expect(shellMocks.terminalRender).toHaveBeenCalledWith(null);
     expect(view.queryByTestId('login-input')).toBeNull();
+  });
+
+  it('treats an expired access token with a refresh token as a restorable stored session candidate', () => {
+    localStorage.setItem('rtx_last_login', '200001');
+    localStorage.setItem('auth_token', 'expired-token');
+    localStorage.setItem('token_expires_at', String(Date.now() - 60_000));
+    expect(hasStoredSessionCandidate()).toBe(false);
+
+    localStorage.setItem('refresh_token', 'valid-refresh-token');
+    expect(hasStoredSessionCandidate()).toBe(true);
+  });
+
+  it('reloads once on vite:preloadError after mount without clearing auth state and avoids reload loops', async () => {
+    localStorage.setItem('auth_token', 'active-token');
+    localStorage.setItem('refresh_token', 'active-refresh');
+    const reloadSpy = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, reload: reloadSpy },
+    });
+
+    try {
+      const view = render(<AppShell />);
+      await waitFor(() => expect(view.getByTestId('authenticated-terminal')).toBeTruthy());
+
+      const firstEvent = new Event('vite:preloadError', { cancelable: true });
+      window.dispatchEvent(firstEvent);
+
+      expect(firstEvent.defaultPrevented).toBe(true);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      expect(sessionStorage.getItem('rtx_terminal_load_autoreload')).toBe('1');
+      expect(localStorage.getItem('auth_token')).toBe('active-token');
+      expect(localStorage.getItem('refresh_token')).toBe('active-refresh');
+
+      const secondEvent = new Event('vite:preloadError', { cancelable: true });
+      window.dispatchEvent(secondEvent);
+      expect(secondEvent.defaultPrevented).toBe(false);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+      view.unmount();
+      sessionStorage.removeItem('rtx_terminal_load_autoreload');
+      const afterUnmountEvent = new Event('vite:preloadError', { cancelable: true });
+      window.dispatchEvent(afterUnmountEvent);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
   });
 });

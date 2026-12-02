@@ -63,7 +63,7 @@ import { getChartGridRenderingOptions } from '../utils/chartGridOptions';
 import { createChartGridTimeProjection, type ChartGridTimeProjection } from '../utils/chartGridTimeProjection';
 import { getChartCandleCountdownText } from '../utils/chartCandleCountdown';
 import type { PeriodSeparator } from '../utils/periodSeparators';
-import { IndicatorManager, type IndicatorConfig } from '../services/indicatorManager';
+import { IndicatorManager, type IndicatorConfig, type IndicatorUpdatePatch } from '../services/indicatorManager';
 import { candleCache } from '../services/candleCache';
 import { createChartHistoryBackfillDiagnostics, createSelectedTimeframeHistoryCoordinator, resolveDeferredVisibleRangeHistoryAction, type ChartHistoryBackfillDiagnostics } from '../services/chartHistoryLoader';
 import { getChartPriceFromQuote, createRenderedPriceReference, isPriceCompatibleWithReference, normalizeCandlesToReference, resetLiveQuoteGuardState, type RenderedPriceReference } from '../services/chartPriceGuards';
@@ -494,6 +494,7 @@ export const TradingChart = React.memo(function TradingChart({
       getCanvas: () => findLargestChartCanvas(containerRef.current),
       getSymbol: () => chartExportMetadataRef.current.symbol,
       getTimeframe: () => chartExportMetadataRef.current.timeframe,
+      getIndicators: () => localIndicatorManagerRef.current?.getIndicators() ?? [],
       getDateRange: () => {
         const range = chartRef.current?.timeScale().getVisibleRange();
         if (!range) return undefined;
@@ -799,6 +800,11 @@ export const TradingChart = React.memo(function TradingChart({
     );
   }, [localIndicatorManager]);
 
+  const isIndicatorsLocked = useCallback(() => getChartObjectState(
+    useChartObjectStateStore.getState().byContext,
+    drawingRuntimeContextRef.current.contextId,
+  ).indicatorsLocked, []);
+
   const addLocalIndicator = useCallback((request: AddChartIndicatorRequest): boolean => {
     if (!chartRef.current) return false;
 
@@ -830,19 +836,53 @@ export const TradingChart = React.memo(function TradingChart({
       name: request.name,
       type: indicatorType,
       parameters,
-      visible: true,
-      color: typeof parameters.color === 'string' ? parameters.color : undefined,
+      visible: request.visible ?? true,
+      color: request.color ?? (typeof parameters.color === 'string' ? parameters.color : undefined),
+      ...(request.lineWidth !== undefined ? { lineWidth: request.lineWidth } : {}),
+      ...(request.lineStyle !== undefined ? { lineStyle: request.lineStyle } : {}),
+      ...(request.appliedPrice !== undefined ? { appliedPrice: request.appliedPrice } : {}),
+      ...(request.upperColor !== undefined ? { upperColor: request.upperColor } : {}),
+      ...(request.lowerColor !== undefined ? { lowerColor: request.lowerColor } : {}),
+      ...(request.window !== undefined ? { window: request.window } : {}),
     });
     refreshCurrentIndicators();
     persistCurrentIndicators();
     return true;
   }, [localIndicatorManager, persistCurrentIndicators, refreshCurrentIndicators]);
 
+  const updateLocalIndicator = useCallback((id: string, patch: IndicatorUpdatePatch): boolean => {
+    if (!chartRef.current || isIndicatorsLocked()) return false;
+    if (!localIndicatorManager.getIndicator(id)) return false;
+    localIndicatorManager.updateIndicator(id, patch);
+    refreshCurrentIndicators();
+    persistCurrentIndicators();
+    return true;
+  }, [isIndicatorsLocked, localIndicatorManager, persistCurrentIndicators, refreshCurrentIndicators]);
+
+  const removeLocalIndicator = useCallback((id: string): boolean => {
+    if (isIndicatorsLocked()) return false;
+    if (!localIndicatorManager.getIndicator(id)) return false;
+    localIndicatorManager.removeIndicator(id);
+    refreshCurrentIndicators();
+    persistCurrentIndicators();
+    return true;
+  }, [isIndicatorsLocked, localIndicatorManager, persistCurrentIndicators, refreshCurrentIndicators]);
+
+  const toggleLocalIndicator = useCallback((id: string): boolean => {
+    if (isIndicatorsLocked()) return false;
+    if (!localIndicatorManager.getIndicator(id)) return false;
+    localIndicatorManager.toggleIndicatorVisibility(id);
+    refreshCurrentIndicators();
+    persistCurrentIndicators();
+    return true;
+  }, [isIndicatorsLocked, localIndicatorManager, persistCurrentIndicators, refreshCurrentIndicators]);
+
   const clearLocalIndicators = useCallback(() => {
+    if (isIndicatorsLocked()) return;
     localIndicatorManager.clearAll();
     refreshCurrentIndicators();
     persistCurrentIndicators();
-  }, [localIndicatorManager, persistCurrentIndicators, refreshCurrentIndicators]);
+  }, [isIndicatorsLocked, localIndicatorManager, persistCurrentIndicators, refreshCurrentIndicators]);
 
   useEffect(() => {
     localIndicatorManager.setHidden(chartObjectState.indicatorsHidden);
@@ -2276,6 +2316,7 @@ useTradingChartInitialization({
       localIndicatorManager.clearAll();
     }
 
+    localIndicatorManager.setOHLCData([]);
     localIndicatorManager.loadFromStorage(indicatorStorageScope);
     loadedIndicatorStorageScopeRef.current = indicatorStorageScope;
     refreshCurrentIndicators();
@@ -2291,6 +2332,21 @@ useTradingChartInitialization({
       params: payload.params,
     });
   }), [addLocalIndicator, isChartCommandTarget, symbol]);
+
+  useEffect(() => commandBus.subscribe('UPDATE_INDICATOR', payload => {
+    if (!isChartCommandTarget(payload)) return;
+    updateLocalIndicator(payload.id, payload.patch);
+  }), [isChartCommandTarget, updateLocalIndicator]);
+
+  useEffect(() => commandBus.subscribe('REMOVE_INDICATOR', payload => {
+    if (!isChartCommandTarget(payload)) return;
+    removeLocalIndicator(payload.id);
+  }), [isChartCommandTarget, removeLocalIndicator]);
+
+  useEffect(() => commandBus.subscribe('TOGGLE_INDICATOR', payload => {
+    if (!isChartCommandTarget(payload)) return;
+    toggleLocalIndicator(payload.id);
+  }), [isChartCommandTarget, toggleLocalIndicator]);
 
   useEffect(() => commandBus.subscribe('REMOVE_ALL_INDICATORS', payload => {
     if (!isChartCommandTarget(payload)) return;
@@ -3801,16 +3857,20 @@ useTradingChartTradeRuntime({
     handleCtxGridTypeChange,
     handleCtxGridLineStyleChange,
     handleCtxDeleteIndicators,
+    handleCtxModifyIndicator,
     handleCtxOpenBackgroundImage,
     handleCtxOpenDOM,
+    handleCtxOpenIndicatorList,
     handleCtxOpenNewOrder,
     handleCtxOpenProperties,
     handleCtxRefresh,
+    handleCtxRemoveIndicator,
     handleCtxSaveAsPicture,
     handleCtxTimeframeChange,
     handleCtxToggleAutoScroll,
     handleCtxToggleBackgroundLogo,
     handleCtxToggleGrid,
+    handleCtxToggleIndicator,
     handleCtxToggleOHLC,
     handleCtxToggleTradeHistory,
     handleCtxToggleTradeHistoryLine,
@@ -3838,6 +3898,7 @@ useTradingChartTradeRuntime({
     persistCurrentIndicators,
     prevTimeframeRef,
     refreshCurrentIndicators,
+    removeLocalIndicator,
     resetViewportOnRefresh: handleResetViewportOnRefresh,
     setBackgroundImageDialogOpen,
     setCtxAutoScroll,
@@ -3850,6 +3911,7 @@ useTradingChartTradeRuntime({
     setTemplateDialogOpen,
     symbol,
     timeframe,
+    toggleLocalIndicator,
   });
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -3871,22 +3933,28 @@ return (
       ctxShowTradeHistoryLine={ctxShowTradeHistoryLine}
       ctxShowTradeLevels={ctxShowTradeLevels}
       currentIndicators={currentIndicators}
+      indicatorsHidden={chartObjectState.indicatorsHidden}
+      indicatorsLocked={chartObjectState.indicatorsLocked}
       drawingRuntimeContextRef={drawingRuntimeContextRef}
       handleContextMenu={handleContextMenu}
       handleCtxChartTypeChange={handleCtxChartTypeChange}
       handleCtxGridTypeChange={handleCtxGridTypeChange}
       handleCtxGridLineStyleChange={handleCtxGridLineStyleChange}
       handleCtxDeleteIndicators={handleCtxDeleteIndicators}
+      handleCtxModifyIndicator={handleCtxModifyIndicator}
       handleCtxOpenBackgroundImage={handleCtxOpenBackgroundImage}
       handleCtxOpenDOM={handleCtxOpenDOM}
+      handleCtxOpenIndicatorList={handleCtxOpenIndicatorList}
       handleCtxOpenNewOrder={handleCtxOpenNewOrder}
       handleCtxOpenProperties={handleCtxOpenProperties}
       handleCtxRefresh={handleCtxRefresh}
+      handleCtxRemoveIndicator={handleCtxRemoveIndicator}
       handleCtxSaveAsPicture={handleCtxSaveAsPicture}
       handleCtxTimeframeChange={handleCtxTimeframeChange}
       handleCtxToggleAutoScroll={handleCtxToggleAutoScroll}
       handleCtxToggleBackgroundLogo={handleCtxToggleBackgroundLogo}
       handleCtxToggleGrid={handleCtxToggleGrid}
+      handleCtxToggleIndicator={handleCtxToggleIndicator}
       handleCtxToggleOHLC={handleCtxToggleOHLC}
       handleCtxToggleTradeHistory={handleCtxToggleTradeHistory}
       handleCtxToggleTradeHistoryLine={handleCtxToggleTradeHistoryLine}

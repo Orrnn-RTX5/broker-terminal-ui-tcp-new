@@ -1611,24 +1611,24 @@ export const TopToolbarSearch: React.FC<TopToolbarSearchProps> = ({
     items.push(
       {
         id: 'toolbar-new-order',
-        title: 'Pending Order',
+        title: 'New Order',
         category: 'toolbar',
         categoryLabel: 'Top Toolbar',
         description: 'Open the Market / Pending Order execution ticket for the selected symbol',
         shortcut: 'F9',
-        keywords: ['pending order', 'new order', 'buy', 'sell', 'market order', 'limit order', 'stop order', 'trade', 'f9', 'ticket'],
+        keywords: ['new order', 'pending order', 'buy', 'sell', 'market order', 'limit order', 'stop order', 'trade', 'f9', 'ticket'],
         locations: [
           {
-            path: 'Top Toolbar → Pending Order (F9)',
+            path: 'Top Toolbar → New Order (F9)',
             hasActionSheet: false,
-            findElements: () => queryVisibleElements(['.rtx-toolbar-action--primary', '[aria-label*="Pending Order"]', '[aria-label*="New Order"]']),
+            findElements: () => queryVisibleElements(['.rtx-toolbar-action--primary', '[aria-label*="New Order"]', '[aria-label*="Pending Order"]']),
           },
         ],
         execute: () => {
           if (latestPropsRef.current.onNewOrder) {
             latestPropsRef.current.onNewOrder();
           } else {
-            document.querySelector<HTMLButtonElement>('.rtx-toolbar-action--primary, [aria-label*="Pending Order"], [aria-label*="New Order"]')?.click();
+            document.querySelector<HTMLButtonElement>('.rtx-toolbar-action--primary, [aria-label*="New Order"], [aria-label*="Pending Order"]')?.click();
           }
         },
       },
@@ -2013,17 +2013,29 @@ export const TopToolbarSearch: React.FC<TopToolbarSearchProps> = ({
       },
     );
 
-    // All 9 Timeframes
+    // All 21 Standard Timeframes
     const timeframes: Array<{ tf: Timeframe; alias: string; name: string; desc: string }> = [
       { tf: 'M1', alias: '1m', name: 'M1 Timeframe (1 Minute)', desc: 'Switch active chart to 1-minute candles' },
+      { tf: 'M2', alias: '2m', name: 'M2 Timeframe (2 Minutes)', desc: 'Switch active chart to 2-minute candles' },
+      { tf: 'M3', alias: '3m', name: 'M3 Timeframe (3 Minutes)', desc: 'Switch active chart to 3-minute candles' },
+      { tf: 'M4', alias: '4m', name: 'M4 Timeframe (4 Minutes)', desc: 'Switch active chart to 4-minute candles' },
       { tf: 'M5', alias: '5m', name: 'M5 Timeframe (5 Minutes)', desc: 'Switch active chart to 5-minute candles' },
+      { tf: 'M6', alias: '6m', name: 'M6 Timeframe (6 Minutes)', desc: 'Switch active chart to 6-minute candles' },
+      { tf: 'M10', alias: '10m', name: 'M10 Timeframe (10 Minutes)', desc: 'Switch active chart to 10-minute candles' },
+      { tf: 'M12', alias: '12m', name: 'M12 Timeframe (12 Minutes)', desc: 'Switch active chart to 12-minute candles' },
       { tf: 'M15', alias: '15m', name: 'M15 Timeframe (15 Minutes)', desc: 'Switch active chart to 15-minute candles' },
+      { tf: 'M20', alias: '20m', name: 'M20 Timeframe (20 Minutes)', desc: 'Switch active chart to 20-minute candles' },
       { tf: 'M30', alias: '30m', name: 'M30 Timeframe (30 Minutes)', desc: 'Switch active chart to 30-minute candles' },
       { tf: 'H1', alias: '1h', name: 'H1 Timeframe (1 Hour)', desc: 'Switch active chart to 1-hour candles' },
+      { tf: 'H2', alias: '2h', name: 'H2 Timeframe (2 Hours)', desc: 'Switch active chart to 2-hour candles' },
+      { tf: 'H3', alias: '3h', name: 'H3 Timeframe (3 Hours)', desc: 'Switch active chart to 3-hour candles' },
       { tf: 'H4', alias: '4h', name: 'H4 Timeframe (4 Hours)', desc: 'Switch active chart to 4-hour candles' },
+      { tf: 'H6', alias: '6h', name: 'H6 Timeframe (6 Hours)', desc: 'Switch active chart to 6-hour candles' },
+      { tf: 'H8', alias: '8h', name: 'H8 Timeframe (8 Hours)', desc: 'Switch active chart to 8-hour candles' },
+      { tf: 'H12', alias: '12h', name: 'H12 Timeframe (12 Hours)', desc: 'Switch active chart to 12-hour candles' },
       { tf: 'D1', alias: '1d', name: 'D1 Timeframe (Daily)', desc: 'Switch active chart to Daily candles' },
       { tf: 'W1', alias: '1w', name: 'W1 Timeframe (Weekly)', desc: 'Switch active chart to Weekly candles' },
-      { tf: 'MN', alias: '1m', name: 'MN Timeframe (Monthly)', desc: 'Switch active chart to Monthly candles' },
+      { tf: 'MN', alias: 'mn1', name: 'MN Timeframe (Monthly)', desc: 'Switch active chart to Monthly candles' },
     ];
     for (const { tf, alias, name, desc } of timeframes) {
       const code = name.split(' ')[0];

@@ -22,7 +22,7 @@ const SUBTYPE_BUY_LIMIT = 1;
 const FLAG_HAS_PRICE = 0x0020;
 const FLAG_HAS_EXPIRATION = 0x0080;
 const FLAG_HAS_EXTRAS = 0x0400;
-const TAG_EXPIRY_TYPE = 0x08;
+const TAG_EXPIRY_TYPE = 0x19;
 
 type ExpirationChoice = 'GTC' | 'Today' | 'Specified' | 'Specified day';
 
@@ -43,8 +43,8 @@ const MODES: readonly ModeExpectation[] = [
   {
     choice: 'Today',
     expiryCode: 1,
-    // 2026-06-10 23:59:59 local (system clock frozen at 2026-06-10 12:00:00)
-    expectedTimestamp: Math.floor(new Date(2026, 5, 10, 23, 59, 59, 0).getTime() / 1000),
+    // 2026-06-10 23:59:59 UTC (matches OrderPanelDialog Today UTC end-of-day alignment; clock frozen at 2026-06-10 12:00:00 local)
+    expectedTimestamp: Math.floor(Date.UTC(2026, 5, 10, 23, 59, 59, 0) / 1000),
     hasExpiration: true,
   },
   {
