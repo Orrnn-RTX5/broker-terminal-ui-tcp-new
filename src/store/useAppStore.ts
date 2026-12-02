@@ -12,7 +12,8 @@ import { createJSONStorage, devtools, persist, type StateStorage } from 'zustand
 import { storeDevtoolsOptions } from './storeDevtools';
 import { formatJournalLoginMessage, useSystemJournalStore } from './useSystemJournalStore';
 import { hasTradeHistoryPositionLevelChanges, rememberTradeHistoryPositionLevels } from '../utils/tradeHistoryLevelCache';
-import { isOlderPositionVersion, mergePositionRecord } from '../services/positionStream';
+import { applyPartialCloseToPosition, isOlderPositionVersion, mergePositionRecord } from '../services/positionStream';
+import { readPositionStateVersion } from '../services/positionStateVersion';
 import { answerOrder } from '../services/accountMetrics';
 import {
   commitBrokerAccountSessionScope,
@@ -124,6 +125,8 @@ export interface Position {
   price_tp?: number;
   unrealized_pl?: number;
   profit?: number;
+  volume_lots?: number;
+  lots?: number;
   quantity?: number;
   time_create?: string;
   open_time?: string;
@@ -235,6 +238,15 @@ export const isConfirmedOpenPosition = (ticket: unknown): boolean => (
 );
 // Ticket -> stamp of the last stream or local write that touched it.
 const touchedAt = new Map<number, number>();
+// Short-lived guard preventing same-version/unversioned lagging WS frames from
+// reverting a confirmed local partial-close volume back to its pre-close lot size.
+const PARTIAL_CLOSE_GUARD_TTL_MS = 15_000;
+const partialCloseGuard = new Map<number, {
+  baseVersion: string | null;
+  targetVolume: number;
+  stamp: number;
+  expiresAt: number;
+}>();
 // Start stamp of the newest committed complete read. Older complete reads are discarded.
 let lastCommittedReadStartedAt = 0;
 // Confirmed tickets that a later read omitted, with their expiry. Chart and Trade
@@ -447,7 +459,7 @@ interface AppState {
   setTicksBatch: (ticks: readonly AppTickEntry[]) => void;
   setTicks: (ticks: Record<string, Tick>) => void;
   setSelectedSymbol: (symbol: string) => void;
-  setPositions: (positions: Position[], options?: { closedTickets?: number[]; removedTickets?: number[]; touchedTickets?: readonly number[]; readStartedAt?: number; unlistedTickets?: readonly number[] }) => void;
+  setPositions: (positions: Position[], options?: { closedTickets?: number[]; removedTickets?: number[]; touchedTickets?: readonly number[]; partialReducedTickets?: readonly number[]; readStartedAt?: number; unlistedTickets?: readonly number[] }) => void;
   setOrders: (orders: Order[]) => void;
   setTrades: (trades: Trade[]) => void;
   /** Merges a limited (newest-rows) history refresh into the loaded list; see mergeTradeHistory. */
@@ -888,6 +900,7 @@ const resetPositionTrackingState = (): void => {
   closedPositionScope = '';
   confirmedAt.clear();
   touchedAt.clear();
+  partialCloseGuard.clear();
   closedBySnapshotTickets.clear();
   lastCommittedReadStartedAt = 0;
   lastHistoryCachePositions = null;
@@ -1225,6 +1238,7 @@ export const useAppStore: AppStore = create<AppState>()(
               closedPositionTickets.clear();
               confirmedAt.clear();
               touchedAt.clear();
+              partialCloseGuard.clear();
               closedBySnapshotTickets.clear();
             }
             for (const ticket of options.closedTickets ?? []) closedPositionTickets.add(Number(ticket));
@@ -1237,22 +1251,75 @@ export const useAppStore: AppStore = create<AppState>()(
               // Stream and local writes touch their tickets. A complete read that started
               // earlier must not close a ticket that a newer write has touched.
               const stamp = nextPositionsClock();
+              const prevByTicket = options.partialReducedTickets?.length
+                ? new Map(state.positions.map((position) => [Number(position.id), position]))
+                : null;
+              const incomingByTicket = options.partialReducedTickets?.length
+                ? new Map(positions.map((position) => [Number(position.id), position]))
+                : null;
               // Only the tickets this write concerns: a full-list write does not touch the rest.
               for (const ticket of options.touchedTickets ?? []) {
                 touchedAt.set(Number(ticket), stamp);
                 closedBySnapshotTickets.delete(Number(ticket));
               }
-              for (const ticket of removed) touchedAt.set(ticket, stamp);
-              for (const ticket of options.closedTickets ?? []) touchedAt.set(Number(ticket), stamp);
+              for (const ticket of options.partialReducedTickets ?? []) {
+                const ticketNum = Number(ticket);
+                const nextPos = incomingByTicket?.get(ticketNum);
+                const prevPos = prevByTicket?.get(ticketNum);
+                const targetVolume = Number(nextPos?.volume ?? nextPos?.quantity ?? 0);
+                if (targetVolume > 0) {
+                  const existingGuard = partialCloseGuard.get(ticketNum);
+                  const baseVersion = existingGuard?.baseVersion
+                    ?? (readPositionStateVersion(prevPos?.state_version_text ?? prevPos?.state_version) ?? null);
+                  partialCloseGuard.set(ticketNum, {
+                    baseVersion,
+                    targetVolume,
+                    stamp,
+                    expiresAt: Date.now() + PARTIAL_CLOSE_GUARD_TTL_MS,
+                  });
+                }
+              }
+              for (const ticket of removed) {
+                touchedAt.set(ticket, stamp);
+                partialCloseGuard.delete(Number(ticket));
+              }
+              for (const ticket of options.closedTickets ?? []) {
+                touchedAt.set(Number(ticket), stamp);
+                partialCloseGuard.delete(Number(ticket));
+              }
             }
             // Position streams can update on every tick. Index once so a burst
             // of filled orders merges in O(n), instead of doing an O(n) find
             // for every incoming row and blocking the next Buy/Sell click.
             const existingById = new Map(state.positions.map((position) => [position.id, position]));
+            const nowMs = Date.now();
             const nextPositions = positions.flatMap((incoming): Position[] => {
-              if (closedPositionTickets.has(Number(incoming.id)) || removed.has(Number(incoming.id))) return [];
+              const incomingTicket = Number(incoming.id);
+              if (closedPositionTickets.has(incomingTicket) || removed.has(incomingTicket)) return [];
               const existing = existingById.get(incoming.id);
               if (existing && isOlderPositionVersion(incoming, existing)) return [existing];
+              const guard = partialCloseGuard.get(incomingTicket);
+              if (guard) {
+                if (guard.expiresAt <= nowMs || (readStartedAt !== undefined && readStartedAt > guard.stamp)) {
+                  partialCloseGuard.delete(incomingTicket);
+                } else if (existing) {
+                  const incomingVer = readPositionStateVersion(incoming.state_version_text ?? incoming.state_version);
+                  const isNewerVersion = incomingVer !== null && (
+                    guard.baseVersion === null
+                    || isOlderPositionVersion({ state_version: guard.baseVersion }, { state_version: incomingVer })
+                  );
+                  if (isNewerVersion) {
+                    partialCloseGuard.delete(incomingTicket);
+                  } else {
+                    const incomingVol = Number(
+                      incoming.volume_lots ?? incoming.lots ?? incoming.volume ?? incoming.quantity ?? 0,
+                    );
+                    if (incomingVol > guard.targetVolume + 1e-8) {
+                      return [existing];
+                    }
+                  }
+                }
+              }
               // A row a stream or local write touched after this complete read started is newer than the read's row.
               if (existing && readStartedAt !== undefined) {
                 const touched = touchedAt.get(Number(incoming.id));
@@ -1692,6 +1759,19 @@ useAppStore.subscribe((state, previous) => {
   }
 });
 onCommittedBrokerAccountSessionScopeChange(resetPositionTrackingState);
+
+/** Apply an immediate partial-close reduction in the store and guard against lagging snapshots. */
+export const commitPartialPositionClose = (ticketId: number, remainingVol: number): void => {
+  const id = Number(ticketId);
+  if (!Number.isSafeInteger(id) || id <= 0 || !(remainingVol > 0)) return;
+  const current = useAppStore.getState().positions;
+  useAppStore.getState().setPositions(
+    current.map((position) => (
+      Number(position.id) === id ? applyPartialCloseToPosition(position, remainingVol) : position
+    )),
+    { touchedTickets: [id], partialReducedTickets: [id] },
+  );
+};
 
 // Selector for a single tick
 export const useTick = (symbol: string) => useAppStore((state) => {

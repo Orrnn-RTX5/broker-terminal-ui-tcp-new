@@ -119,13 +119,18 @@ const goLayer1Stored = (
         const offset = (Math.trunc(fixedS / 2) - balanceSB) * point;
         baseBid = mid - offset;
       }
-      baseAsk = baseBid + fixedSpread;
+      if (digits >= 0) {
+        baseBid = goRoundPrice(baseBid, digits);
+        baseAsk = goRoundPrice(baseBid + fixedSpread, digits);
+      } else {
+        baseAsk = baseBid + fixedSpread;
+      }
     } else {
       const bal = balanceSB * point;
       baseBid = rawBid + bal;
       baseAsk = rawAsk + bal;
     }
-    if (baseBid > baseAsk) {
+    if (baseBid > baseAsk || !(baseBid > 0) || !(baseAsk > 0)) {
       baseBid = rawBid;
       baseAsk = rawAsk;
     }

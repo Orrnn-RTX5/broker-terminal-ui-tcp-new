@@ -124,13 +124,18 @@ const goLayer1 = (
         const offset = (Math.trunc(fixedS / 2) - balanceSB) * point;
         baseBid = mid - offset;
       }
-      baseAsk = baseBid + fixedSpread;
+      if (digits >= 0) {
+        baseBid = goRoundPrice(baseBid, digits);
+        baseAsk = goRoundPrice(baseBid + fixedSpread, digits);
+      } else {
+        baseAsk = baseBid + fixedSpread;
+      }
     } else {
       const bal = balanceSB * point;
       baseBid = rawBid + bal;
       baseAsk = rawAsk + bal;
     }
-    if (baseBid > baseAsk) {
+    if (baseBid > baseAsk || !(baseBid > 0) || !(baseAsk > 0)) {
       baseBid = rawBid;
       baseAsk = rawAsk;
     }
@@ -362,8 +367,8 @@ describe('P01 round 8 trigger-path fixture (retired gate; tightened R2/R3 checks
     expect(totalDepthTopMismatches).toBe(0);
   });
 
-  it('skips exactly 268 rows, the pinned count where the trigger path and the market path differ', () => {
+  it('skips only the pinned count where the trigger path and the market path differ', () => {
     const skipped = [...groups.values()].reduce((sum, st) => sum + st.deferredToMarketPath, 0);
-    expect(skipped, 'rows skipped because the trigger value differs from the market-path value').toBe(268);
+    expect(skipped, 'rows skipped because the trigger value differs from the market-path value').toBe(155);
   });
 });

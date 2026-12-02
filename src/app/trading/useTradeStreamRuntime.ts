@@ -427,7 +427,12 @@ export const useTradeStreamRuntime = ({
             } else {
               const { position } = readPositionStreamEvent(data);
               if (!position) return;
-              const result = reconcilePositionStreamBatch(useAppStore.getState().positions, {
+              const currentPositions = useAppStore.getState().positions;
+              const eventTicket = Number(position.ticket ?? position.position_ticket ?? position.id ?? ticket ?? 0);
+              const prevVolume = eventTicket > 0
+                ? Number(currentPositions.find((item) => Number(item.id) === eventTicket)?.volume ?? 0)
+                : 0;
+              const result = reconcilePositionStreamBatch(currentPositions, {
                 mode: 'delta',
                 positions: [position],
               });
@@ -437,13 +442,22 @@ export const useTradeStreamRuntime = ({
                 reconcileOptimisticClosedPositions(result.positions as Position[]),
                 { closedTickets: result.closedTickets, touchedTickets },
               );
+              const nextVolume = eventTicket > 0
+                ? Number(result.positions.find((item) => Number(item.id) === eventTicket)?.volume ?? 0)
+                : 0;
+              const volumeReduced = prevVolume > 0 && nextVolume > 0 && nextVolume < prevVolume - 1e-8;
               if (
                 result.needsRevalidation
                 || eventName === 'position_opened'
                 || eventName === 'position_increased'
                 || eventName === 'position_partial_close'
+                || eventName === 'position_reduced'
+                || volumeReduced
               ) {
                 requestPositionSnapshotRevalidation();
+              }
+              if (eventName === 'position_partial_close' || eventName === 'position_reduced' || volumeReduced) {
+                scheduleStreamHistoryRefresh(acceptedLogin, 'close');
               }
             }
 

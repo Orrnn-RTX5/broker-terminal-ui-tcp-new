@@ -75,7 +75,7 @@ export function decodePositionStreamMessage(message: unknown): DecodedPositionSt
     if (Array.isArray(payload)) {
       const rows = payload.filter(record).map(row => ({ ...inherited, ...row }));
       const isDelta = rows.some(row => row.update_kind === 'pnl')
-        || (!listSnapshot && /^(position_(update|opened|modified|closed|deleted)|update|patch|open|close|closed|deleted)$/.test(event))
+        || (!listSnapshot && /^(position_(update|updated|opened|modified|partial_close|partial_closed|reduced|increased|closed|deleted)|update|patch|open|close|closed|deleted)$/.test(event))
         // An incomplete row collection has no authority to delete omitted
         // tickets. Empty arrays remain valid authoritative empty snapshots.
         || payload.length !== rows.length
@@ -173,7 +173,7 @@ type FieldGroup = {
 const fields: FieldGroup[] = [
   { aliases: ['symbol'], canonical: 'symbol', outputs: ['symbol'] },
   { aliases: ['side', 'action'], canonical: 'side', outputs: ['side'] },
-  { aliases: ['volume_lots', 'lots', 'quantity', 'volume'], canonical: 'volume_lots', outputs: ['volume', 'quantity'], numeric: true },
+  { aliases: ['volume_lots', 'lots', 'quantity', 'volume'], canonical: 'volume_lots', outputs: ['volume', 'volume_lots', 'lots', 'quantity'], numeric: true },
   { aliases: ['price_open', 'open_price', 'openPrice', 'entryPrice', 'chartEntryPrice', 'price'], canonical: 'price_open', outputs: ['openPrice', 'open_price', 'price_open'], numeric: true },
   { aliases: ['price_current', 'current_price', 'currentPrice', 'livePrice'], canonical: 'price_current', outputs: ['currentPrice', 'current_price', 'price_current'], numeric: true, display: true },
   { aliases: ['profit', 'unrealized_pl', 'unrealizedPnL', 'unrealized_pnl'], canonical: 'profit', outputs: ['profit', 'unrealizedPnL'], numeric: true, display: true },

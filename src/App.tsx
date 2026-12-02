@@ -31,7 +31,7 @@ import { OrderPanelDialog } from './components/OrderPanelDialog';
 // Separate import: loginRuntime.contract pins the component import line above.
 import { resolveOrderPanelSide, type OrderType } from './components/OrderPanelDialog';
 import { AlertsContainer } from './components/AlertsContainer';
-import { getPositionCloseScope, markPositionsClosed, unmarkPositionsClosed, useAppStore, type Account, type Position } from './store/useAppStore';
+import { commitPartialPositionClose, getPositionCloseScope, markPositionsClosed, unmarkPositionsClosed, useAppStore, type Account, type Position } from './store/useAppStore';
 import { useMarketDataStore } from './store/useMarketDataStore';
 import { terminateWorker } from './services/aggregationWorkerManager';
 import { refreshAllConnections } from './services/connectionRefresh';
@@ -1021,9 +1021,11 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     }
     closingTicketsRef.current.add(closeTicketKey);
 
-    const closingPositions = useAppStore.getState().positions.filter((position) => position.id === id) as Position[];
+    const closingPositions = useAppStore.getState().positions.filter((position) => Number(position.id) === id) as Position[];
     const existingPos = closingPositions[0];
-    const existingPosVolume = Number(existingPos?.volume ?? (existingPos as { quantity?: unknown } | undefined)?.quantity ?? 0);
+    const existingPosVolume = Number(
+      existingPos?.volume ?? existingPos?.volume_lots ?? existingPos?.lots ?? existingPos?.quantity ?? 0,
+    );
     const partialVol = typeof requestedVolume === 'number'
       && Number.isFinite(requestedVolume)
       && requestedVolume > 0
@@ -1077,12 +1079,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
         const appliedCloseVol = closedVol > 0 && closedVol < existingPosVolume ? closedVol : (partialVol ?? 0);
         const remainingVol = Math.max(0, Math.round((existingPosVolume - appliedCloseVol) * 1e8) / 1e8);
         if (remainingVol > 1e-8) {
-          useAppStore.getState().setPositions(
-            useAppStore.getState().positions.map((position) => (
-              position.id === id ? { ...position, volume: remainingVol } : position
-            )),
-            { touchedTickets: [id] },
-          );
+          commitPartialPositionClose(id, remainingVol);
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new Event('rtx:force-refresh-positions'));
           }

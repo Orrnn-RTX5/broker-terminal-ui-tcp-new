@@ -233,13 +233,18 @@ const goMarketAccountQuote = (
         const fixedBidOffset = (Math.trunc(fixedS / 2) - balanceSB) * point;
         baseBid = mid - fixedBidOffset;
       }
-      baseAsk = baseBid + fixedSpread;
+      if (digits >= 0) {
+        baseBid = goRoundPrice(baseBid, digits);
+        baseAsk = goRoundPrice(baseBid + fixedSpread, digits);
+      } else {
+        baseAsk = baseBid + fixedSpread;
+      }
     } else if (balanceSB !== 0) {
       const bal = balanceSB * point;
       baseBid += bal;
       baseAsk += bal;
     }
-    if (baseBid > baseAsk) {
+    if (baseBid > baseAsk || !(baseBid > 0) || !(baseAsk > 0)) {
       baseBid = rawBid;
       baseAsk = rawAsk;
     }
@@ -326,15 +331,19 @@ const computeIndependentReference = (
         const fixedSpread = fixedS * effPoint;
         const spread = rawAskTop - rawBidTop;
         if (Math.abs(spread - fixedSpread) <= effPoint * 1e-6) {
-          bidBaseShift = balanceSB * effPoint;
-          baseBidTop = rawBidTop + bidBaseShift;
+          baseBidTop = rawBidTop + balanceSB * effPoint;
         } else {
           const offset = (Math.trunc(fixedS / 2) - balanceSB) * effPoint;
-          bidBaseShift = spread / 2 - offset;
           baseBidTop = (rawAskTop + rawBidTop) / 2 - offset;
         }
-        baseAskTop = baseBidTop + fixedSpread;
-        askBaseShift = bidBaseShift + (fixedSpread - spread);
+        if (effDigits >= 0) {
+          baseBidTop = goRoundPrice(baseBidTop, effDigits);
+          baseAskTop = goRoundPrice(baseBidTop + fixedSpread, effDigits);
+        } else {
+          baseAskTop = baseBidTop + fixedSpread;
+        }
+        bidBaseShift = baseBidTop - rawBidTop;
+        askBaseShift = baseAskTop - rawAskTop;
       }
     } else {
       if (hasBid) {
@@ -346,7 +355,7 @@ const computeIndependentReference = (
         baseAskTop = rawAskTop + askBaseShift;
       }
     }
-    if (hasBid && hasAsk && baseBidTop > baseAskTop) {
+    if (hasBid && hasAsk && (baseBidTop > baseAskTop || !(baseBidTop > 0) || !(baseAskTop > 0))) {
       baseBidTop = rawBidTop;
       baseAskTop = rawAskTop;
       bidBaseShift = 0;

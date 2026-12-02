@@ -474,9 +474,9 @@ type GatewayPositionInput = GatewayPosition & {
 };
 
 export const normalizePosition = (raw: GatewayPosition): Position => {
-  const input = raw as GatewayPositionInput;
+  const input = raw as GatewayPositionInput & { lots?: unknown };
   const side = String(raw.side ?? raw.action ?? '').toLowerCase();
-  const volume = Number(raw.volume_lots ?? raw.volume ?? input.quantity ?? 0);
+  const volume = Number(raw.volume_lots ?? input.lots ?? raw.volume ?? input.quantity ?? 0);
   const openPrice = stripFloatPrecisionNoise(Number(raw.price_open ?? raw.open_price ?? input.openPrice ?? input.entryPrice ?? input.chartEntryPrice ?? input.price ?? 0));
   const backendCurrentPrice = readBackendNumber(raw.price_current ?? raw.current_price ?? input.currentPrice ?? input.livePrice);
   const backendProfit = readBackendNumber(raw.profit ?? input.unrealized_pl ?? input.unrealized_pnl ?? input.unrealizedPnL);
@@ -499,6 +499,8 @@ export const normalizePosition = (raw: GatewayPosition): Position => {
     symbol: (raw.symbol ?? '').toUpperCase(),
     side: side.includes('sell') || side === '1' ? 'SELL' : 'BUY',
     volume,
+    volume_lots: volume,
+    lots: volume,
     openPrice,
     currentPrice,
     hasBackendCurrentPrice,

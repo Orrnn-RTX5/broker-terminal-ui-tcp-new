@@ -18,7 +18,7 @@ import {
     X,
 } from 'lucide-react';
 import '../styles/modify-position-dialog.css';
-import { useAppStore, useTick } from '../store/useAppStore';
+import { commitPartialPositionClose, useAppStore, useTick } from '../store/useAppStore';
 import api from '../services/api';
 import { captureTradeOrderIntent } from '../services/orderLatencyTelemetry';
 import { describeProtectionRefusal, formatOrderError } from '../utils/orderError';
@@ -1124,8 +1124,25 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                     return;
                 }
             } else {
-                await api.positions.closePosition(position.id, partialVolume);
+                const closeResult = await api.positions.closePosition(position.id, partialVolume);
                 if (!isCurrentDialogSession(mutationContext)) return;
+                const resultObj = closeResult && typeof closeResult === 'object'
+                  ? (closeResult as { status?: string; closed_volume?: number; volume?: number })
+                  : undefined;
+                const closedVol = Number(resultObj?.closed_volume ?? resultObj?.volume ?? partialVolume ?? 0);
+                const existingVol = Number(position.volume ?? position.quantity ?? 0);
+                const isPartialClosed = resultObj?.status === 'partial_closed'
+                  || (partialVolume !== undefined && existingVol > 0 && existingVol - (closedVol > 0 ? closedVol : partialVolume) > 1e-8);
+                if (isPartialClosed && existingVol > 0) {
+                  const appliedCloseVol = closedVol > 0 && closedVol < existingVol ? closedVol : (partialVolume ?? 0);
+                  const remainingVol = Math.max(0, Math.round((existingVol - appliedCloseVol) * 1e8) / 1e8);
+                  if (remainingVol > 1e-8) {
+                    commitPartialPositionClose(position.id, remainingVol);
+                  }
+                }
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(new Event('rtx:force-refresh-positions'));
+                }
             }
             onCloseRef.current();
         } catch (err: unknown) {

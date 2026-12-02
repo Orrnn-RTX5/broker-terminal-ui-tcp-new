@@ -130,13 +130,13 @@ describe('P01 step 4: catalogue parsing and symbol edge cases', () => {
   });
 
   it('R3(c): when the market-order engine returns <= 0 for a side, the terminal keeps the documented positive base/raw price (never <= 0)', () => {
-    // Case 1: negative mBid (-10 / 26) in spreadMarkupEngineGoldenMarket.jsonl line 30 (p01extra:r3c_neg).
+    // Case 1: negative mBid (-59 / 14) after Layer 1 non-positive revert (db0aa32a, ram_symbol_reload_tcp.go:1609).
     const negEntry = entryOf({
       spreadMarkup: 64, fixedSpreadPoints: 31, spreadDiffBalancePoints: -28, tickSize: 1, digits: 0,
     });
     const negShown = applySpreadMarkupToQuote({ bid: 1, ask: 10 }, negEntry);
     expect(Object.is(negShown.bid, 1)).toBe(true);
-    expect(Object.is(negShown.ask, 26)).toBe(true);
+    expect(Object.is(negShown.ask, 14)).toBe(true);
 
     // Case 2: mBid rounds to 0 (0 / 0.004) in spreadMarkupEngineGoldenMarket.jsonl line 32 (p01extra:r3c_round0).
     const zeroEntry = entryOf({ spreadMarkup: 11, tickSize: 0.0001, digits: 3 });

@@ -133,7 +133,7 @@ export function normalizePosition(raw: unknown): NormalizedPositionRecord {
   const openTime = openTimestamp === undefined ? '' : timestampToIso(openTimestamp);
 
   const id = getPositionId(rec);
-  const volume = toFinite(rec.volume_lots ?? rec.volume ?? rec.quantity, 0);
+  const volume = toFinite(rec.volume_lots ?? rec.lots ?? rec.volume ?? rec.quantity, 0);
   const openPrice = stripFloatPrecisionNoise(toFinite(rec.price_open ?? rec.open_price ?? rec.openPrice ?? rec.price, 0));
   const currentPrice = stripFloatPrecisionNoise(toFinite(rec.price_current ?? rec.current_price ?? rec.currentPrice, 0));
   const unrealizedPnL = toFinite(rec.profit ?? rec.unrealized_pl ?? rec.unrealizedPnL, 0);
@@ -149,6 +149,7 @@ export function normalizePosition(raw: unknown): NormalizedPositionRecord {
     side: Number(rec.action) === 1 || ['sell', 'short'].includes(String(rec.side).toLowerCase()) ? 'SELL' as const : 'BUY' as const,
     volume,
     volume_lots: volume,
+    lots: volume,
     openPrice,
     currentPrice,
     openTime,
@@ -240,6 +241,41 @@ export const isClosedPositionRecord = (raw: unknown): boolean => {
   return hasOwnValue(rec, volumeKeys) && toFinite(firstDefined(rec, volumeKeys), 0) <= 0;
 };
 
+/** Scale a position immediately after a partial close while synchronizing all volume aliases. */
+export const applyPartialCloseToPosition = <T extends { id: number; volume: number }>(
+  position: T,
+  remainingVol: number,
+): T => {
+  const rec = position as unknown as Record<string, unknown>;
+  const prevVol = toFinite(rec.volume ?? rec.volume_lots ?? rec.lots ?? rec.quantity, 0);
+  const ratio = prevVol > 0 ? Math.max(0, Math.min(1, remainingVol / prevVol)) : 1;
+  const scaleField = (value: unknown): number | undefined => {
+    if (value === undefined || value === null || value === '') return undefined;
+    const num = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(num) ? Math.round(num * ratio * 1e8) / 1e8 : undefined;
+  };
+  const nextProfit = scaleField(rec.profit ?? rec.unrealizedPnL ?? rec.unrealized_pl);
+  const nextMargin = scaleField(rec.margin ?? rec.used_margin);
+  const nextSwap = scaleField(rec.swap ?? rec.storage);
+  return {
+    ...position,
+    volume: remainingVol,
+    volume_lots: remainingVol,
+    lots: remainingVol,
+    quantity: remainingVol,
+    ...(nextProfit !== undefined ? {
+      profit: nextProfit,
+      unrealizedPnL: nextProfit,
+      unrealized_pl: nextProfit,
+    } : {}),
+    ...(nextMargin !== undefined ? {
+      margin: nextMargin,
+      used_margin: nextMargin,
+    } : {}),
+    ...(nextSwap !== undefined ? { swap: nextSwap } : {}),
+  };
+};
+
 export const mergePositionRecord = <T extends object = NormalizedPositionRecord>(
   raw: unknown,
   existing?: T,
@@ -284,7 +320,7 @@ export const mergePositionRecord = <T extends object = NormalizedPositionRecord>
     normalized.price_time_msc = prev.price_time_msc;
   }
 
-  const volume = hasOwnValue(rec, ['volume_lots', 'volume', 'quantity']) ? normalized.volume : prev.volume;
+  const volume = hasOwnValue(rec, ['volume_lots', 'lots', 'volume', 'quantity']) ? normalized.volume : prev.volume;
   const openPrice = hasOwnValue(rec, ['price_open', 'open_price', 'openPrice', 'price'])
     ? normalized.openPrice
     : prev.openPrice;
@@ -314,6 +350,7 @@ export const mergePositionRecord = <T extends object = NormalizedPositionRecord>
     side: hasOwnValue(rec, ['action', 'side']) ? normalized.side : prev.side,
     volume,
     volume_lots: volume,
+    lots: volume,
     quantity: volume,
     openPrice,
     open_price: openPrice,
@@ -549,6 +586,27 @@ export const readPositionStreamEvent = (message: unknown): { event: string; posi
     ...(allowResult ? [value?.result] : []),
     value,
   ]).find((value): value is StreamRecord => getPositionId(value) > 0);
+  if (
+    position
+    && event === 'position_reduced'
+    && !hasOwnValue(position, ['volume_lots', 'lots', 'volume', 'quantity', 'remaining_volume'])
+  ) {
+    const totalVol = toFinite(position.volume_total, 0);
+    const closedVol = toFinite(position.volume_closed, 0);
+    const remainingVol = Math.round((totalVol - closedVol) * 1e8) / 1e8;
+    if (totalVol > 0 && closedVol > 0 && remainingVol > 1e-8) {
+      return {
+        event,
+        position: {
+          ...position,
+          volume: remainingVol,
+          volume_lots: remainingVol,
+          lots: remainingVol,
+          quantity: remainingVol,
+        },
+      };
+    }
+  }
   return { event, position };
 };
 

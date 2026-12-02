@@ -133,4 +133,30 @@ describe('account position stream reconciliation', () => {
     const result = reconcilePositionStreamBatch(current, { mode: 'delta', positions: [{ ticket: 1, price_current: 4330 }] });
     expect(result.positions).toHaveLength(120);
   });
+
+  it('updates volume immediately on WS position_updated and position_reduced partial-close events', () => {
+    const current = [normalizePosition({ ...gold, symbol: 'XAUUSD', side: 'sell', volume: 10, state_version: '5' })];
+    const updatedEvent = readPositionStreamEvent({
+      channel: 'positions.200001',
+      data: { type: 'position_updated', data: { ticket: gold.ticket, lots: 5, state_version: '6' } },
+    });
+    expect(updatedEvent.event).toBe('position_updated');
+    const afterUpdated = reconcilePositionStreamBatch(current, {
+      mode: 'delta',
+      positions: [updatedEvent.position!],
+    });
+    expect(afterUpdated.positions[0]).toMatchObject({ volume: 5, volume_lots: 5, lots: 5, quantity: 5, state_version: '6' });
+
+    const reducedEvent = readPositionStreamEvent({
+      channel: 'positions.200001',
+      data: { type: 'position_reduced', result: { ticket: gold.ticket, volume_closed: 5, volume_total: 10 } },
+    });
+    expect(reducedEvent.event).toBe('position_reduced');
+    const afterReduced = reconcilePositionStreamBatch(current, {
+      mode: 'delta',
+      positions: [reducedEvent.position!],
+    });
+    expect(afterReduced.positions[0]).toMatchObject({ volume: 5, volume_lots: 5, lots: 5, quantity: 5 });
+    expect(POSITION_CLOSED_EVENTS.has('position_reduced')).toBe(false);
+  });
 });

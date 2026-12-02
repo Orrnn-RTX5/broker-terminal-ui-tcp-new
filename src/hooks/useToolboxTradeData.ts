@@ -411,6 +411,16 @@ const mergePatchIntoPosition = (
     next.price_tp = tp;
   }
 
+  if (record && record.update_kind !== 'pnl') {
+    const volumePatch = readBackendNumber(record.volume_lots ?? record.lots ?? record.volume ?? record.quantity);
+    if (volumePatch !== undefined && volumePatch > 0) {
+      next.volume = volumePatch;
+      next.volume_lots = volumePatch;
+      next.lots = volumePatch;
+      next.quantity = volumePatch;
+    }
+  }
+
   if (record && (record.time_update !== undefined || record.time !== undefined)) {
     next.time_update = record.time_update ?? record.time;
   }

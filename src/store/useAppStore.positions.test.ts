@@ -5,6 +5,7 @@ import { commitBrokerAccountSessionScope } from '../services/brokerSession';
 import { flushTradeHistoryLevelCache, resetTradeHistoryLevelCacheForTests } from '../utils/tradeHistoryLevelCache';
 
 import {
+  commitPartialPositionClose,
   getPositionCloseScope,
   beginPositionsRead,
   getPositionsAuthoritativeSeq,
@@ -553,5 +554,66 @@ describe('session boundary isolation for retention timer and position tracking',
     // A fresh read starting at stamp 1 on the next account must NOT be rejected as older than r3.
     useAppStore.getState().setPositions([position(711), position(712), position(713)], { readStartedAt: 1 });
     expect(ids()).toEqual([711, 712, 713]);
+  });
+
+  it('commits real-time partial close volumes and resists lagging same-version WS and pre-close REST snapshots', () => {
+    useAppStore.getState().setAuthenticated(true, '200001', 'token-partial');
+    const preCloseRead = beginPositionsRead();
+    useAppStore.getState().setPositions([
+      position(720, {
+        symbol: 'XAUUSD',
+        side: 'SELL',
+        volume: 10,
+        volume_lots: 10,
+        lots: 10,
+        quantity: 10,
+        margin: 1000,
+        used_margin: 1000,
+        profit: 120,
+        unrealizedPnL: 120,
+        unrealized_pl: 120,
+        swap: -4,
+        state_version: '5',
+      }),
+    ]);
+
+    commitPartialPositionClose(720, 5);
+    expect(useAppStore.getState().positions[0]).toMatchObject({
+      id: 720,
+      volume: 5,
+      volume_lots: 5,
+      lots: 5,
+      quantity: 5,
+      margin: 500,
+      used_margin: 500,
+      profit: 60,
+      unrealizedPnL: 60,
+      unrealized_pl: 60,
+      swap: -2,
+    });
+
+    // Lagging REST snapshot started before partial close must not revert volume back to 10.
+    useAppStore.getState().setPositions([
+      position(720, { symbol: 'XAUUSD', side: 'SELL', volume: 10, volume_lots: 10, state_version: '5' }),
+    ], { readStartedAt: preCloseRead });
+    expect(useAppStore.getState().positions[0]).toMatchObject({ volume: 5, volume_lots: 5, quantity: 5 });
+
+    // Lagging same-version WS frame must not revert volume back to 10.
+    useAppStore.getState().setPositions([
+      position(720, { symbol: 'XAUUSD', side: 'SELL', volume: 10, volume_lots: 10, state_version: '5' }),
+    ]);
+    expect(useAppStore.getState().positions[0]).toMatchObject({ volume: 5, volume_lots: 5, quantity: 5 });
+
+    // Newer structural WS version clears the guard cleanly and updates state.
+    useAppStore.getState().setPositions([
+      position(720, { symbol: 'XAUUSD', side: 'SELL', volume: 5, volume_lots: 5, state_version: '6', profit: 58 }),
+    ]);
+    expect(useAppStore.getState().positions[0]).toMatchObject({
+      volume: 5,
+      volume_lots: 5,
+      quantity: 5,
+      state_version: '6',
+      profit: 58,
+    });
   });
 });

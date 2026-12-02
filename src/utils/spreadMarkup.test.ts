@@ -168,3 +168,17 @@ describe('resolvePositionClosePrice', () => {
     expect(resolvePositionClosePrice('BUY', undefined)).toBeNull();
   });
 });
+
+describe('fixed spread bid-first rounding invariant (BUG-0120)', () => {
+  it('keeps fixed spread exact without +1pt jitter across 5,000 XAUUSD ticks', () => {
+    const entry = { points: 0, tickSize: 0.01, digits: 2, fixedSpreadPoints: 30, spreadBalancePoints: 0 };
+    for (let i = 0; i < 5000; i += 1) {
+      const rawBid = roundPriceToDigits(4280 + i * 0.01, 2);
+      const rawSpreadPts = (i % 41) + 1;
+      const rawAsk = roundPriceToDigits(rawBid + rawSpreadPts * 0.01, 2);
+      const shaped = applySpreadMarkupToQuote({ bid: rawBid, ask: rawAsk }, entry);
+      const spreadPts = Math.round((shaped.ask - shaped.bid) * 100);
+      expect(spreadPts).toBe(30);
+    }
+  });
+});

@@ -351,12 +351,40 @@ describe('P01 round 3 step 2: half-tick cases through the shaped path (RAM engin
     expect(asks[0].price).toBe(150.126);
   });
 
-  it('EURUSD (digits 5): odd fixed S=7, SB=0, raw 1.10000 / 1.10001 -> 1.09997 / 1.10005', () => {
-    // Reconciled to real Go RAM engine (shapeAccountQuoteP at ram_symbol_reload_tcp.go:1193-1211,
-    // roundPrice at ram_mt5_phase5.go:29-39; fixture src/utils/__fixtures__/spreadMarkupEngineGolden.jsonl line 7):
-    //   unrounded bid = 1.0999749999999997 -> roundPrice(*1e5) = 1.09997
-    //   unrounded ask = 1.100045 -> roundPrice(*1e5) = 1.10005
+  it('EURUSD (digits 5): odd fixed S=7, SB=0, raw 1.10000 / 1.10001 -> 1.09997 / 1.10004', () => {
+    // Reconciled to real Go RAM engine (db0aa32a bid-first rounding in shapeInstrumentBaseQuoteParams at ram_symbol_reload_tcp.go:1593-1595):
+    //   bid = roundPrice(1.0999749999999997, 5) = 1.09997
+    //   ask = roundPrice(1.09997 + 0.00007, 5) = 1.10004
     const entry = entryOf({ fixedSpreadPoints: 7, spreadBalancePoints: 0, tickSize: 0.00001, digits: 5 });
+    const quote = applySpreadMarkupToQuote({ bid: 1.1, ask: 1.10001 }, entry);
+    expect(quote.bid).toBe(1.09997);
+    expect(quote.ask).toBe(1.10004);
+    const bids = applySpreadMarkupToBookLevels([{ price: 1.1 }], 'bid', entry, [{ price: 1.10001 }]);
+    const asks = applySpreadMarkupToBookLevels([{ price: 1.10001 }], 'ask', entry, [{ price: 1.1 }]);
+    expect(bids[0].price).toBe(1.09997);
+    expect(asks[0].price).toBe(1.10004);
+  });
+
+  it('EURUSD (digits 5): odd fixed S=9, odd SB=-3, raw 1.10000 / 1.10003 -> 1.09995 / 1.10004', () => {
+    // Reconciled to real Go RAM engine (db0aa32a bid-first rounding in shapeInstrumentBaseQuoteParams at ram_symbol_reload_tcp.go:1593-1595):
+    //   bid = roundPrice(1.0999450000000002, 5) = 1.09995
+    //   ask = roundPrice(1.09995 + 0.00009, 5) = 1.10004
+    const entry = entryOf({ fixedSpreadPoints: 9, spreadBalancePoints: -3, tickSize: 0.00001, digits: 5 });
+    const quote = applySpreadMarkupToQuote({ bid: 1.1, ask: 1.10003 }, entry);
+    expect(quote.bid).toBe(1.09995);
+    expect(quote.ask).toBe(1.10004);
+    const bids = applySpreadMarkupToBookLevels([{ price: 1.1 }], 'bid', entry, [{ price: 1.10003 }]);
+    const asks = applySpreadMarkupToBookLevels([{ price: 1.10003 }], 'ask', entry, [{ price: 1.1 }]);
+    expect(bids[0].price).toBe(1.09995);
+    expect(asks[0].price).toBe(1.10004);
+  });
+
+  it('EURUSD (digits 5): odd fixed S=5, odd SB=+1, odd m=3, raw 1.10000 / 1.10001 -> 1.09997 / 1.10005', () => {
+    // Reconciled to real Go RAM engine (db0aa32a bid-first rounding in shapeInstrumentBaseQuoteParams at ram_symbol_reload_tcp.go:1593-1595):
+    //   Layer 1 rounds bid first, then round(bid + 0.00005, 5); Layer 2 applies m=3 (bid -2pts, ask +1pt).
+    const entry = entryOf({
+      spreadMarkup: 3, fixedSpreadPoints: 5, spreadBalancePoints: 1, tickSize: 0.00001, digits: 5,
+    });
     const quote = applySpreadMarkupToQuote({ bid: 1.1, ask: 1.10001 }, entry);
     expect(quote.bid).toBe(1.09997);
     expect(quote.ask).toBe(1.10005);
@@ -364,39 +392,6 @@ describe('P01 round 3 step 2: half-tick cases through the shaped path (RAM engin
     const asks = applySpreadMarkupToBookLevels([{ price: 1.10001 }], 'ask', entry, [{ price: 1.1 }]);
     expect(bids[0].price).toBe(1.09997);
     expect(asks[0].price).toBe(1.10005);
-  });
-
-  it('EURUSD (digits 5): odd fixed S=9, odd SB=-3, raw 1.10000 / 1.10003 -> 1.09995 / 1.10003', () => {
-    // Reconciled to real Go RAM engine (shapeAccountQuoteP at ram_symbol_reload_tcp.go:1193-1211,
-    // roundPrice at ram_mt5_phase5.go:29-39; fixture src/utils/__fixtures__/spreadMarkupEngineGolden.jsonl line 8):
-    //   unrounded bid = 1.0999450000000002 -> roundPrice(*1e5) = 1.09995
-    //   unrounded ask = 1.1000349999999998 -> roundPrice(*1e5) = 1.10003
-    const entry = entryOf({ fixedSpreadPoints: 9, spreadBalancePoints: -3, tickSize: 0.00001, digits: 5 });
-    const quote = applySpreadMarkupToQuote({ bid: 1.1, ask: 1.10003 }, entry);
-    expect(quote.bid).toBe(1.09995);
-    expect(quote.ask).toBe(1.10003);
-    const bids = applySpreadMarkupToBookLevels([{ price: 1.1 }], 'bid', entry, [{ price: 1.10003 }]);
-    const asks = applySpreadMarkupToBookLevels([{ price: 1.10003 }], 'ask', entry, [{ price: 1.1 }]);
-    expect(bids[0].price).toBe(1.09995);
-    expect(asks[0].price).toBe(1.10003);
-  });
-
-  it('EURUSD (digits 5): odd fixed S=5, odd SB=+1, odd m=3, raw 1.10000 / 1.10001 -> 1.09997 / 1.10006', () => {
-    // Reconciled to real Go RAM engine (shapeAccountQuoteP at ram_symbol_reload_tcp.go:1193-1211,
-    // widenQuoteForSpreadTermsUnits at spread_markup.go:144-160, roundPrice at ram_mt5_phase5.go:29-39;
-    // fixture src/utils/__fixtures__/spreadMarkupEngineGolden.jsonl line 9):
-    //   unrounded bid = 1.0999749999999997 -> roundPrice(*1e5) = 1.09997
-    //   unrounded ask = 1.100055 -> roundPrice(*1e5) = 1.10006
-    const entry = entryOf({
-      spreadMarkup: 3, fixedSpreadPoints: 5, spreadBalancePoints: 1, tickSize: 0.00001, digits: 5,
-    });
-    const quote = applySpreadMarkupToQuote({ bid: 1.1, ask: 1.10001 }, entry);
-    expect(quote.bid).toBe(1.09997);
-    expect(quote.ask).toBe(1.10006);
-    const bids = applySpreadMarkupToBookLevels([{ price: 1.1 }], 'bid', entry, [{ price: 1.10001 }]);
-    const asks = applySpreadMarkupToBookLevels([{ price: 1.10001 }], 'ask', entry, [{ price: 1.1 }]);
-    expect(bids[0].price).toBe(1.09997);
-    expect(asks[0].price).toBe(1.10006);
   });
 
   it('EURUSD (digits 5): fixed S=6, SB=0, odd D=5, odd B=-1, raw 1.10000 / 1.10001 -> 1.09993 / 1.10004', () => {

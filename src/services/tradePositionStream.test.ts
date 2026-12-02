@@ -266,4 +266,43 @@ describe('position stream ordering and sparse updates', () => {
       profit: false, price_current: { amount: '' }, margin: true } }), normalize);
     expect(result[0]).toEqual(original);
   });
+
+  it('synchronizes volume_lots and lots when partial close updates arrive as volume or lots', () => {
+    const original = position({
+      volume: 10,
+      volume_lots: 10,
+      lots: 10,
+      quantity: 10,
+      state_version: '5',
+    });
+    const frame = decode({
+      data: {
+        positions: [{
+          ticket: 17,
+          symbol: 'XAUUSD',
+          side: 'sell',
+          volume: 5,
+          price_open: 4300,
+          price_current: 4295,
+          profit: 50,
+          state_version: '6',
+        }],
+      },
+    });
+    const [updated] = applyPositionStreamUpdate([original], { ...frame, kind: 'patch', source: 'rest' }, normalize);
+    expect(updated).toMatchObject({
+      volume: 5,
+      volume_lots: 5,
+      lots: 5,
+      quantity: 5,
+      state_version: '6',
+    });
+    expect(mergePositionRecord(updated, original)).toMatchObject({
+      volume: 5,
+      volume_lots: 5,
+      lots: 5,
+      quantity: 5,
+      state_version: '6',
+    });
+  });
 });

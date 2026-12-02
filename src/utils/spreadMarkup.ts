@@ -548,16 +548,21 @@ const marketSides = (
         const fixedSpread = fixed * point;
         const spread = rawAsk - rawBid;
         if (Math.abs(spread - fixedSpread) <= point * 1e-6) {
-          baseBidShift = balance * point;
-          baseBid = rawBid + baseBidShift;
+          baseBid = rawBid + balance * point;
         } else {
           // Mid-based: the base bid sits (trunc(fixed / 2) - balance) points below the mid of the raw pair.
           const offset = (Math.trunc(fixed / 2) - balance) * point;
-          baseBidShift = spread / 2 - offset;
           baseBid = (rawAsk + rawBid) / 2 - offset;
         }
-        baseAsk = baseBid + fixedSpread;
-        baseAskShift = baseBidShift + (fixedSpread - spread);
+        // Round bid FIRST so ask = round(bid + fixedSpread) never drifts by +1pt (BUG-0120, db0aa32a).
+        if (digits >= 0) {
+          baseBid = roundPriceToDigits(baseBid, digits);
+          baseAsk = roundPriceToDigits(baseBid + fixedSpread, digits);
+        } else {
+          baseAsk = baseBid + fixedSpread;
+        }
+        baseBidShift = baseBid - rawBid;
+        baseAskShift = baseAsk - rawAsk;
       }
     } else {
       if (hasBid) {
@@ -569,8 +574,8 @@ const marketSides = (
         baseAsk = rawAsk + baseAskShift;
       }
     }
-    // A crossed base pair reverts to the raw pair (shapeInstrumentBaseQuote); the shifts revert with it.
-    if (hasBid && hasAsk && baseBid > baseAsk) {
+    // Crossed or non-positive base pair reverts to raw (ram_symbol_reload_tcp.go:1609).
+    if (hasBid && hasAsk && (baseBid > baseAsk || !(baseBid > 0) || !(baseAsk > 0))) {
       baseBid = rawBid;
       baseAsk = rawAsk;
       baseBidShift = 0;
