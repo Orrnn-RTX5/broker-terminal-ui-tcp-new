@@ -44,6 +44,7 @@ vi.mock('./layout/JournalTab', () => ({ JournalTab: () => null }));
 vi.mock('./layout/NewsTab', () => ({ NewsTab: () => <div data-testid="mock-news-tab" /> }));
 vi.mock('./layout/CompanyTab', () => ({ CompanyTab: () => <div data-testid="mock-company-tab" /> }));
 vi.mock('../features/bottom-dock/alerts/AlertsTab', () => ({ AlertsTab: () => <div data-testid="mock-alerts-tab" /> }));
+vi.mock('../features/bottom-dock/mailbox/MailboxTab', () => ({ MailboxTab: () => <div data-testid="mock-mailbox-tab" /> }));
 
 const TAB_LABELS = [
     'Trade',
@@ -125,7 +126,7 @@ describe('Toolbox header close control', () => {
             expect(onClose).toHaveBeenCalledTimes(sectionsClosed);
         }
 
-        expect(sectionsClosed).toBe(8);
+        expect(sectionsClosed).toBe(9);
         expect(openSpy).not.toHaveBeenCalled();
         expect(onCloseBulk).not.toHaveBeenCalled();
         expect(onClosePosition).not.toHaveBeenCalled();
@@ -133,7 +134,7 @@ describe('Toolbox header close control', () => {
         expect(onCancelOrder).not.toHaveBeenCalled();
     });
 
-    it('removes Historical Data, Articles, Code Base, and Experts, opens Exposure/Alerts/Company in-app like News, and keeps Mailbox/Calendar locked', async () => {
+    it('removes Historical Data, Articles, Code Base, and Experts, opens Exposure/Alerts/Company/Mailbox in-app like News, and keeps Calendar locked', async () => {
         const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
         const { container } = render(
             <BottomDock
@@ -148,7 +149,6 @@ describe('Toolbox header close control', () => {
         }
 
         const lockedTabs = [
-            'Mailbox',
             'Calendar',
         ];
 
@@ -164,6 +164,16 @@ describe('Toolbox header close control', () => {
         const contentArea = container.querySelector<HTMLElement>('.rtx-bottom-dock__content')!;
         expect(screen.getByRole('button', { name: /^News/ })).toBeEnabled();
         expect(within(contentArea).queryByTestId('mock-company-tab')).toBeNull();
+        expect(within(contentArea).queryByTestId('mock-mailbox-tab')).toBeNull();
+
+        const mailboxTab = screen.getByRole('button', { name: 'Mailbox — Broker mailbox messages' });
+        expect(mailboxTab).toBeEnabled();
+        expect(mailboxTab).not.toHaveClass('rtx-dock-tab--locked');
+        await act(async () => { fireEvent.click(mailboxTab); });
+        expect(openSpy).not.toHaveBeenCalled();
+        expect(mailboxTab).toHaveClass('active-tab');
+        const mailboxContent = await within(contentArea).findByTestId('mock-mailbox-tab');
+        expect(mailboxContent.parentElement).not.toHaveAttribute('hidden');
 
         const companyTab = screen.getByRole('button', { name: 'Company — Broker company information' });
         expect(companyTab).toBeEnabled();
@@ -171,6 +181,7 @@ describe('Toolbox header close control', () => {
 
         expect(openSpy).not.toHaveBeenCalled();
         expect(companyTab).toHaveClass('active-tab');
+        expect(mailboxContent.parentElement).toHaveAttribute('hidden');
         const companyContent = await within(contentArea).findByTestId('mock-company-tab');
         expect(companyContent.parentElement).not.toHaveAttribute('hidden');
 

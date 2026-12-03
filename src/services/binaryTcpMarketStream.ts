@@ -28,6 +28,7 @@ import {
 } from './binaryTcpOrderClient';
 import { getAccessToken, getAccountLogin, onSessionChange } from './brokerSession';
 import { getDesktopTcpRoute } from './desktopBrokerRouting';
+import { BINARY_TAB_ID } from './tradeStreamMessage';
 // dealing begin
 import {
   DEALING_WIRE_TRADE_EVENT_KIND,
@@ -79,6 +80,10 @@ export interface DecodedBinaryTick {
   timestamp: number;
   sourceTimestamp: number;
   sequence: number;
+  bidHigh?: number;
+  bidLow?: number;
+  askHigh?: number;
+  askLow?: number;
   dailyOpen?: number;
   high24h?: number;
   low24h?: number;
@@ -454,9 +459,10 @@ export function encodeBinaryAccountSub(accountLogin: number, token: string): Uin
 
 interface SymbolDayStats {
   utcDay: number;
-  openBid: number;
   highBid: number;
   lowBid: number;
+  highAsk: number;
+  lowAsk: number;
 }
 
 class BinaryTcpMarketStream {
@@ -546,6 +552,22 @@ class BinaryTcpMarketStream {
         if (this.hasConsumers()) this.forceReconnect();
       });
 
+      window.addEventListener('offline', () => {
+        if (this.reconnectTimer !== null) {
+          clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = null;
+        }
+        if (this.abortController) {
+          try { this.abortController.abort(); } catch { /* ignore */ }
+          this.abortController = null;
+        }
+        this.boundAccountKey = null;
+        this.inFlightAccountKey = null;
+        this.running = false;
+        this.accumLen = 0;
+        this.setConnected(false);
+      });
+
       const handleWakeRecovery = () => {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         if (!this.hasConsumers() || !this.isSupported()) return;
@@ -610,6 +632,7 @@ class BinaryTcpMarketStream {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
+        'X-RTX5-Tab-Id': BINARY_TAB_ID,
         ...(generation && { 'X-RTX5-Route-Generation': generation }),
       },
       body: buf as BodyInit,
@@ -849,8 +872,9 @@ class BinaryTcpMarketStream {
   }
 
   private async connectStreamLoop(): Promise<void> {
-    if (!this.isSupported()) {
+    if (!this.isSupported() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
       this.running = false;
+      this.setConnected(false);
       return;
     }
 
@@ -886,6 +910,7 @@ class BinaryTcpMarketStream {
         headers: {
           Accept: 'application/octet-stream',
           'Cache-Control': 'no-cache',
+          'X-RTX5-Tab-Id': BINARY_TAB_ID,
         },
         cache: 'no-store',
       });
@@ -1244,16 +1269,14 @@ class BinaryTcpMarketStream {
 
       let stats = this.dayStats.get(symbol);
       if (!stats || stats.utcDay !== utcDay) {
-        stats = { utcDay, openBid: bid, highBid: bid, lowBid: bid };
+        stats = { utcDay, highBid: bid, lowBid: bid, highAsk: ask, lowAsk: ask };
         this.dayStats.set(symbol, stats);
       } else {
         if (bid > stats.highBid) stats.highBid = bid;
         if (bid < stats.lowBid) stats.lowBid = bid;
+        if (ask > stats.highAsk) stats.highAsk = ask;
+        if (ask < stats.lowAsk) stats.lowAsk = ask;
       }
-
-      const dailyChange = stats.openBid > 0
-        ? ((bid - stats.openBid) / stats.openBid) * 100
-        : 0;
 
       const decoded: DecodedBinaryTick = {
         symbol,
@@ -1263,10 +1286,10 @@ class BinaryTcpMarketStream {
         timestamp,
         sourceTimestamp: timestamp,
         sequence,
-        dailyOpen: stats.openBid,
-        high24h: stats.highBid,
-        low24h: stats.lowBid,
-        dailyChange,
+        bidHigh: stats.highBid,
+        bidLow: stats.lowBid,
+        askHigh: stats.highAsk,
+        askLow: stats.lowAsk,
       };
 
       this.latestTicks.set(symbol, decoded);

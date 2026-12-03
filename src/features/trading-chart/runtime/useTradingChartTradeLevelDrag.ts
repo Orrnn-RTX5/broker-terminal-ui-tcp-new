@@ -1175,9 +1175,16 @@ export const useTradingChartTradeLevelDrag = ({
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') handlePointerCancel();
     };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !dragState) return;
+      event.preventDefault();
+      event.stopPropagation();
+      handlePointerCancel();
+    };
 
     interactionRoot.addEventListener('pointerdown', handlePointerDown, true);
     interactionRoot.addEventListener('lostpointercapture', handlePointerCancel);
+    window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
     window.addEventListener('pointercancel', handlePointerCancel);
@@ -1187,6 +1194,7 @@ export const useTradingChartTradeLevelDrag = ({
     return () => {
       interactionRoot.removeEventListener('pointerdown', handlePointerDown, true);
       interactionRoot.removeEventListener('lostpointercapture', handlePointerCancel);
+      window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerCancel);

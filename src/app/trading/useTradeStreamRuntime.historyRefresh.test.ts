@@ -2,6 +2,21 @@
 
 import { renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+
+const binaryOrderMock = vi.hoisted(() => ({
+  enabled: false,
+  activeCount: 0,
+}));
+
+vi.mock('../../services/binaryTcpOrderClient', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../services/binaryTcpOrderClient')>();
+  return {
+    ...actual,
+    isBinaryTcpOrderEnabled: () => binaryOrderMock.enabled,
+    getActiveBinaryTcpOrderCount: () => binaryOrderMock.activeCount,
+  };
+});
+
 import { beginPositionsRead, useAppStore, type Position } from '../../store/useAppStore';
 import { useTradeStreamRuntime } from './useTradeStreamRuntime';
 import {
@@ -58,6 +73,8 @@ describe('stream-driven history refetch', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.clear();
+    binaryOrderMock.enabled = false;
+    binaryOrderMock.activeCount = 0;
     useAppStore.getState().reset();
     useAppStore.setState({ accountId: String(LOGIN), isAuthenticated: true });
     handler = undefined;
@@ -69,7 +86,12 @@ describe('stream-driven history refetch', () => {
       subscribe,
       isSessionActive: () => true,
       getAcceptedChannelLogin: (channel?: string) => (
-        channel?.startsWith('positions.') || channel?.startsWith('orders.') || channel?.startsWith('deals.') ? LOGIN : null
+        channel?.startsWith('positions.')
+        || channel?.startsWith('orders.')
+        || channel?.startsWith('deals.')
+        || channel?.startsWith('state.')
+          ? LOGIN
+          : null
       ),
       getLiveTradingLogin: () => liveLogin,
       incrementPositionsStreamVersion: vi.fn(),
@@ -244,5 +266,70 @@ describe('stream-driven history refetch', () => {
 
     vi.advanceTimersByTime(STREAM_CLOSE_FALLBACK_MS * 4);
     expect(refreshOrdersAndHistory).toHaveBeenCalledTimes(1);
+  });
+
+  describe('remote pending-order refresh vs in-flight binary orders', () => {
+    beforeEach(() => {
+      binaryOrderMock.enabled = true;
+      binaryOrderMock.activeCount = 0;
+    });
+
+    it.each([
+      { label: 'orders.* create', channel: `orders.${LOGIN}`, payload: { type: 'order_created', data: { ticket: 902001, symbol: 'ETHUSD' } } },
+      { label: 'rtx5.pending_orders.* modify SL/TP', channel: `rtx5.pending_orders.${LOGIN}`, payload: { type: 'pending_order_modified', data: { ticket: 902002, sl: 2300, tp: 2500 } } },
+      { label: 'pending_orders.* cancel', channel: `pending_orders.${LOGIN}`, payload: { type: 'order_cancelled', data: { ticket: 902003 } } },
+      { label: 'orders.* order_updated SL/TP', channel: `orders.${LOGIN}`, payload: { type: 'order_updated', data: { ticket: 902004, price_sl: 2310, price_tp: 2490 } } },
+      { label: 'state.<login> entity=orders', channel: `state.${LOGIN}`, payload: { type: 'state_changed', data: { entity: 'orders' } } },
+      { label: 'rtx5.state.<login> entity=pending_orders', channel: `rtx5.state.${LOGIN}`, payload: { type: 'state_changed', entity: 'pending_orders' } },
+    ])('refreshes orders immediately without 1.2s timer on $label when no binary order is in flight', ({ channel, payload }) => {
+      deliver(channel, payload);
+
+      // Should not wait 1200ms when getActiveBinaryTcpOrderCount() === 0
+      vi.advanceTimersByTime(STREAM_HISTORY_LEAD_MS);
+      expect(refreshOrdersAndHistory).toHaveBeenCalledTimes(1);
+      expect(refreshOrdersAndHistory).toHaveBeenLastCalledWith(LOGIN, { skipHistory: true });
+
+      vi.advanceTimersByTime(2_000);
+      expect(refreshOrdersAndHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it('coalesces state.<login> (entity=orders) and bridged orders.<login> into a single orders-only refresh without trade-stream-recovered churn', () => {
+      const recovered = vi.fn();
+      window.addEventListener('rtx:trade-stream-recovered', recovered);
+      try {
+        deliver(`state.${LOGIN}`, { type: 'state_changed', data: { entity: 'orders' } });
+        deliver(`orders.${LOGIN}`, { type: 'state_changed', data: { entity: 'orders' } });
+
+        vi.advanceTimersByTime(STREAM_HISTORY_LEAD_MS);
+        expect(refreshOrdersAndHistory).toHaveBeenCalledTimes(1);
+        expect(refreshOrdersAndHistory).toHaveBeenLastCalledWith(LOGIN, { skipHistory: true });
+        expect(recovered).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener('rtx:trade-stream-recovered', recovered);
+      }
+    });
+
+    it('keeps the 1200ms backoff intact while a local binary order is in flight (getActiveBinaryTcpOrderCount() > 0)', () => {
+      binaryOrderMock.activeCount = 1;
+      deliver(`rtx5.pending_orders.${LOGIN}`, {
+        type: 'order_modified',
+        data: { ticket: 902005, sl: 2305, tp: 2510 },
+      });
+
+      vi.advanceTimersByTime(STREAM_HISTORY_LEAD_MS);
+      expect(refreshOrdersAndHistory).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1_149);
+      expect(refreshOrdersAndHistory).not.toHaveBeenCalled();
+
+      // Still active at 1200ms -> defers by another 600ms
+      vi.advanceTimersByTime(1);
+      expect(refreshOrdersAndHistory).not.toHaveBeenCalled();
+
+      binaryOrderMock.activeCount = 0;
+      vi.advanceTimersByTime(600);
+      expect(refreshOrdersAndHistory).toHaveBeenCalledTimes(1);
+      expect(refreshOrdersAndHistory).toHaveBeenLastCalledWith(LOGIN, { skipHistory: true });
+    });
   });
 });

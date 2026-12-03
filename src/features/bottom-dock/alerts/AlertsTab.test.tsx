@@ -4,12 +4,26 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { Profiler } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { commitBrokerAccountSessionScope } from '../../../services/brokerSession';
+import { getCurrentBrokerAccountSessionScopeKey } from '../sessionScope';
+import { DEFAULT_ALERT_MT5_METADATA } from '../../../services/alertsService';
+import {
+  createLocalTimeAlert,
+  evaluateServerPriceAlerts,
+  resetServerPriceAlertMonitorForTests,
+  useServerPriceAlertMonitor,
+} from '../../../services/serverPriceAlertMonitor';
+import { useNotificationStore } from '../../../store/useNotificationStore';
+import {
+  registerDailyChangePriceModes,
+  resetDailyChangePriceModeRegistryForTests,
+} from '../../../services/dailyChangePriceModeRegistry';
 import { useAppStore } from '../../../store/useAppStore';
 
-const { fetchMock, createMock, deleteMock } = vi.hoisted(() => ({
+const { fetchMock, createMock, deleteMock, replaceMock } = vi.hoisted(() => ({
   fetchMock: vi.fn(),
   createMock: vi.fn(),
   deleteMock: vi.fn(),
+  replaceMock: vi.fn(),
 }));
 
 vi.mock('../../../services/alertsService', async () => {
@@ -19,6 +33,7 @@ vi.mock('../../../services/alertsService', async () => {
     fetchPriceAlerts: fetchMock,
     createPriceAlert: createMock,
     deletePriceAlert: deleteMock,
+    replacePriceAlert: replaceMock,
   };
 });
 
@@ -26,16 +41,25 @@ import { AlertsTab } from './AlertsTab';
 
 describe('AlertsTab', () => {
   beforeEach(() => {
+    localStorage.clear();
+    resetServerPriceAlertMonitorForTests();
+    useNotificationStore.setState({ notifications: [] });
     fetchMock.mockReset();
     createMock.mockReset();
     deleteMock.mockReset();
+    replaceMock.mockReset();
     commitBrokerAccountSessionScope({
       authenticated: true,
       accountId: '9001',
       brokerId: 'broker-a',
       serverUrl: 'https://broker-a.test',
     });
-    useAppStore.setState({ isAuthenticated: true, selectedSymbol: 'EURUSD', ticks: {} });
+    useAppStore.setState({
+      isAuthenticated: true,
+      isInvestorSession: false,
+      selectedSymbol: 'EURUSD',
+      ticks: {},
+    });
   });
 
   afterEach(() => {
@@ -206,5 +230,382 @@ describe('AlertsTab', () => {
     expect(screen.getByLabelText('Alert symbol')).toHaveValue('EURUSD');
     expect(screen.getByLabelText('Target price')).toHaveValue(null);
     expect(screen.getByLabelText('Alert message')).toHaveValue('');
+  });
+
+  it('rejects numeric strings and symbols missing from the loaded broker catalog (NEW-BUG-I)', async () => {
+    fetchMock.mockResolvedValue([]);
+    registerDailyChangePriceModes([
+      { symbol: 'EURUSD', digits: 5 },
+      { symbol: 'XAUUSD', digits: 2 },
+    ]);
+
+    try {
+      render(<AlertsTab active />);
+      expect(await screen.findByRole('status')).toHaveTextContent('No price alerts configured');
+
+      fireEvent.click(screen.getByRole('button', { name: 'New Alert' }));
+      fireEvent.change(screen.getByLabelText('Alert symbol'), { target: { value: '0.50000' } });
+      fireEvent.change(screen.getByLabelText('Target price'), { target: { value: '1.105' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create Alert' }));
+
+      expect(screen.getByRole('alert')).toHaveTextContent('Invalid or unknown symbol');
+      expect(createMock).not.toHaveBeenCalled();
+
+      fireEvent.change(screen.getByLabelText('Alert symbol'), { target: { value: 'UNKNOWN_SYM' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create Alert' }));
+
+      expect(screen.getByRole('alert')).toHaveTextContent('Invalid or unknown symbol');
+      expect(createMock).not.toHaveBeenCalled();
+    } finally {
+      resetDailyChangePriceModeRegistryForTests();
+    }
+  });
+
+  it('triggers matching live alerts on tick evaluation and persists triggered status across refresh (BUG-0143)', async () => {
+    const alertRow = {
+      id: 42,
+      symbol: 'BTCUSD',
+      condition: 'below' as const,
+      price: 60185.74,
+      message: 'Drop watch',
+      triggered: false,
+      triggeredAt: null,
+      createdAt: 1763860000000,
+    };
+    fetchMock.mockResolvedValue([alertRow]);
+
+    render(<AlertsTab active />);
+    expect(await screen.findByText('Drop watch')).toBeInTheDocument();
+    expect(screen.getByText('Active', { selector: '.rtx-alerts-status' })).toBeInTheDocument();
+
+    act(() => {
+      evaluateServerPriceAlerts(`auth:${getCurrentBrokerAccountSessionScopeKey()}`, {
+        BTCUSD: { bid: 59690, ask: 59700 },
+      });
+    });
+
+    expect(await screen.findByText('Triggered', { selector: '.rtx-alerts-status' })).toBeInTheDocument();
+    expect(useNotificationStore.getState().notifications.some((n) => n.title === 'Price Alert Triggered')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('Triggered', { selector: '.rtx-alerts-status' })).toBeInTheDocument();
+  });
+
+  it('supports Enable/Disable toggle and inline Edit + right-click context menu (BUG-0144)', async () => {
+    fetchMock.mockResolvedValueOnce([
+      {
+        id: 51,
+        symbol: 'EURUSD',
+        condition: 'above',
+        price: 1.12,
+        message: 'Initial note',
+        triggered: false,
+        triggeredAt: null,
+        createdAt: 1763860000000,
+      },
+    ]);
+    replaceMock.mockResolvedValueOnce({
+      created: {
+        id: 52,
+        symbol: 'EURUSD',
+        condition: 'above',
+        price: 1.15,
+        message: 'Updated note',
+        triggered: false,
+        triggeredAt: null,
+        createdAt: 1763860200000,
+      },
+      deletedId: 51,
+    });
+
+    render(<AlertsTab active />);
+    expect(await screen.findByText('Initial note')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disable alert 51' }));
+    expect(screen.getByText('Disabled', { selector: '.rtx-alerts-status' })).toBeInTheDocument();
+
+    // Disabled alert does not trigger on matching tick.
+    act(() => {
+      evaluateServerPriceAlerts(`auth:${getCurrentBrokerAccountSessionScopeKey()}`, {
+        EURUSD: { bid: 1.13, ask: 1.1302 },
+      });
+    });
+    expect(screen.getByText('Disabled', { selector: '.rtx-alerts-status' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit alert 51' }));
+    fireEvent.change(screen.getByLabelText('Target price'), { target: { value: '1.15' } });
+    fireEvent.change(screen.getByLabelText('Alert message'), { target: { value: 'Updated note' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Alert' }));
+
+    expect(await screen.findByText('Updated note')).toBeInTheDocument();
+    expect(replaceMock).toHaveBeenCalledWith(51, {
+      symbol: 'EURUSD',
+      condition: 'above',
+      price: 1.15,
+      message: 'Updated note',
+    });
+  });
+
+  it('supports MT5 Source (Bid/Ask/Last), Action (Sound/Notification), Sound selector, Timeout, Max iterations, Expiration, and reload persistence', async () => {
+    const futureExp = '2099-01-01T12:00:00';
+    const createdAlert = {
+      id: 77,
+      symbol: 'EURUSD',
+      condition: 'above' as const,
+      price: 1.125,
+      message: 'Ask breakout',
+      triggered: false,
+      triggeredAt: null,
+      createdAt: 1763860500000,
+    };
+    fetchMock.mockResolvedValue([createdAlert]);
+    createMock.mockResolvedValueOnce(createdAlert);
+
+    const { unmount } = render(<AlertsTab active />);
+    expect(await screen.findByText('Ask breakout')).toBeInTheDocument();
+
+    // Open form to create a new alert with MT5 fields
+    fetchMock.mockResolvedValueOnce([createdAlert]);
+    fireEvent.click(screen.getByRole('button', { name: 'New Alert' }));
+
+    const sourceSelect = screen.getByLabelText('Alert source');
+    const actionSelect = screen.getByLabelText('Alert action');
+    const soundSelect = screen.getByLabelText('Alert sound');
+
+    expect(soundSelect).toBeEnabled();
+    fireEvent.change(actionSelect, { target: { value: 'notification' } });
+    expect(soundSelect).toBeDisabled();
+    fireEvent.change(actionSelect, { target: { value: 'sound' } });
+    expect(soundSelect).toBeEnabled();
+
+    fireEvent.change(sourceSelect, { target: { value: 'ask' } });
+    fireEvent.change(screen.getByLabelText('Alert symbol'), { target: { value: 'EURUSD' } });
+    fireEvent.change(screen.getByLabelText('Alert condition'), { target: { value: 'above' } });
+    fireEvent.change(screen.getByLabelText('Target price'), { target: { value: '1.125' } });
+    fireEvent.change(soundSelect, { target: { value: 'ok' } });
+    fireEvent.change(screen.getByLabelText('Alert expiration'), { target: { value: futureExp } });
+    fireEvent.change(screen.getByLabelText('Alert timeout (seconds)'), { target: { value: '25' } });
+    fireEvent.change(screen.getByLabelText('Max iterations'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText('Alert message'), { target: { value: 'Ask breakout' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Alert' }));
+    await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
+
+    expect(createMock).toHaveBeenCalledWith({
+      symbol: 'EURUSD',
+      condition: 'above',
+      price: 1.125,
+      message: 'Ask breakout',
+    });
+
+    expect(screen.getByText('Ask')).toBeInTheDocument();
+    expect(screen.getByText('Sound (OK)')).toBeInTheDocument();
+    expect(screen.getByText('0 / 3')).toBeInTheDocument();
+
+    // Simulate reload: clear in-memory monitor cache and remount AlertsTab
+    unmount();
+    resetServerPriceAlertMonitorForTests();
+
+    render(<AlertsTab active />);
+    expect(await screen.findByText('Ask breakout')).toBeInTheDocument();
+    expect(screen.getByText('Ask')).toBeInTheDocument();
+    expect(screen.getByText('Sound (OK)')).toBeInTheDocument();
+    expect(screen.getByText('0 / 3')).toBeInTheDocument();
+
+    // Bid above target should NOT trigger an Ask alert; Ask >= target increments iterations to 1 / 3
+    act(() => {
+      evaluateServerPriceAlerts(`auth:${getCurrentBrokerAccountSessionScopeKey()}`, {
+        EURUSD: { bid: 1.13, ask: 1.124 },
+      });
+    });
+    expect(screen.getByText('0 / 3')).toBeInTheDocument();
+
+    act(() => {
+      evaluateServerPriceAlerts(`auth:${getCurrentBrokerAccountSessionScopeKey()}`, {
+        EURUSD: { bid: 1.124, ask: 1.126 },
+      });
+    });
+    expect(await screen.findByText('1 / 3')).toBeInTheDocument();
+    expect(screen.getByText('Active', { selector: '.rtx-alerts-status' })).toBeInTheDocument();
+  });
+
+  it('creates, triggers, displays, and deletes client-side Time alerts without calling price-alert endpoints', async () => {
+    fetchMock.mockResolvedValue([]);
+
+    render(<AlertsTab active />);
+    expect(await screen.findByRole('status')).toHaveTextContent('No price alerts configured');
+
+    fireEvent.click(screen.getByRole('button', { name: 'New Alert' }));
+    fireEvent.change(screen.getByLabelText('Alert source'), { target: { value: 'time' } });
+
+    expect(screen.getByLabelText('Alert symbol')).toBeDisabled();
+    expect(screen.getByLabelText('Alert condition')).toBeDisabled();
+    const targetTimeInput = screen.getByLabelText('Target time');
+    fireEvent.change(targetTimeInput, { target: { value: '2026-12-03T10:30:00' } });
+    fireEvent.change(screen.getByLabelText('Alert action'), { target: { value: 'notification' } });
+    fireEvent.change(screen.getByLabelText('Alert message'), { target: { value: 'London fix' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Alert' }));
+
+    expect(await screen.findByText('London fix')).toBeInTheDocument();
+    expect(createMock).not.toHaveBeenCalled();
+    expect(screen.getByText('Time')).toBeInTheDocument();
+    expect(screen.getByText('At')).toBeInTheDocument();
+    expect(screen.getByText('Notification')).toBeInTheDocument();
+
+    const targetMs = new Date(2026, 11, 3, 10, 30, 0).getTime();
+    act(() => {
+      evaluateServerPriceAlerts(`auth:${getCurrentBrokerAccountSessionScopeKey()}`, {}, targetMs + 1000);
+    });
+    expect(await screen.findByText('Triggered', { selector: '.rtx-alerts-status' })).toBeInTheDocument();
+    expect(screen.getByText('1 / 1')).toBeInTheDocument();
+
+    const deleteBtn = screen.getByRole('button', { name: /Delete alert -\d+/ });
+    fireEvent.click(deleteBtn);
+    await waitFor(() => {
+      expect(screen.queryByText('London fix')).not.toBeInTheDocument();
+    });
+    expect(deleteMock).not.toHaveBeenCalled();
+  });
+
+  it('shows Expired status for past-expiration alerts and prevents triggering', async () => {
+    fetchMock.mockResolvedValueOnce([]);
+    createMock.mockResolvedValueOnce({
+      id: 88,
+      symbol: 'GBPUSD',
+      condition: 'above',
+      price: 1.3,
+      message: 'Already expired',
+      triggered: false,
+      triggeredAt: null,
+      createdAt: 1763860000000,
+    });
+
+    render(<AlertsTab active />);
+    expect(await screen.findByRole('status')).toHaveTextContent('No price alerts configured');
+
+    fireEvent.click(screen.getByRole('button', { name: 'New Alert' }));
+    fireEvent.change(screen.getByLabelText('Alert symbol'), { target: { value: 'GBPUSD' } });
+    fireEvent.change(screen.getByLabelText('Target price'), { target: { value: '1.30' } });
+    fireEvent.change(screen.getByLabelText('Alert expiration'), { target: { value: '2020-01-01T00:00:00' } });
+    fireEvent.change(screen.getByLabelText('Alert message'), { target: { value: 'Already expired' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Alert' }));
+
+    expect(await screen.findByText('Already expired')).toBeInTheDocument();
+    expect(screen.getByText('Expired', { selector: '.rtx-alerts-status' })).toBeInTheDocument();
+
+    act(() => {
+      evaluateServerPriceAlerts(`auth:${getCurrentBrokerAccountSessionScopeKey()}`, {
+        GBPUSD: { bid: 1.35, ask: 1.3502 },
+      });
+    });
+    expect(screen.getByText('Expired', { selector: '.rtx-alerts-status' })).toBeInTheDocument();
+  });
+
+  it('enforces read-only guard in investor sessions and blocks all alert mutations', async () => {
+    useAppStore.setState({ isAuthenticated: true, isInvestorSession: true });
+    fetchMock.mockResolvedValueOnce([
+      {
+        id: 91,
+        symbol: 'EURUSD',
+        condition: 'above',
+        price: 1.12,
+        message: 'Read-only watch',
+        triggered: false,
+        triggeredAt: null,
+        createdAt: 1763860000000,
+      },
+    ]);
+
+    render(<AlertsTab active />);
+
+    expect(await screen.findByText('Read-only watch')).toBeInTheDocument();
+    const readOnlyBadge = screen.getByText('Read-Only');
+    expect(readOnlyBadge).toHaveAttribute('role', 'status');
+    expect(readOnlyBadge).toHaveAttribute('title', 'Read-only investor session');
+
+    const newAlertBtn = screen.getByRole('button', { name: 'New Alert' });
+    const toggleBtn = screen.getByRole('button', { name: 'Disable alert 91' });
+    const editBtn = screen.getByRole('button', { name: 'Edit alert 91' });
+    const deleteBtn = screen.getByRole('button', { name: 'Delete alert 91' });
+
+    expect(newAlertBtn).toBeDisabled();
+    expect(toggleBtn).toBeDisabled();
+    expect(editBtn).toBeDisabled();
+    expect(deleteBtn).toBeDisabled();
+
+    fireEvent.click(newAlertBtn);
+    fireEvent.click(toggleBtn);
+    fireEvent.click(editBtn);
+    fireEvent.click(deleteBtn);
+
+    const row = screen.getByText('Read-only watch').closest('tr');
+    expect(row).not.toBeNull();
+    if (row) {
+      fireEvent.doubleClick(row);
+      fireEvent.contextMenu(row, { clientX: 120, clientY: 140 });
+    }
+
+    expect(screen.queryByLabelText('Alert symbol')).not.toBeInTheDocument();
+
+    const editMenuItem = screen.getByText('Edit Alert').closest('[role="menuitem"]');
+    const disableMenuItem = screen.getByText('Disable Alert').closest('[role="menuitem"]');
+    const deleteMenuItem = screen.getByText('Delete Alert').closest('[role="menuitem"]');
+    expect(editMenuItem).toHaveAttribute('aria-disabled', 'true');
+    expect(disableMenuItem).toHaveAttribute('aria-disabled', 'true');
+    expect(deleteMenuItem).toHaveAttribute('aria-disabled', 'true');
+
+    if (editMenuItem) fireEvent.click(editMenuItem);
+    if (disableMenuItem) fireEvent.click(disableMenuItem);
+    if (deleteMenuItem) fireEvent.click(deleteMenuItem);
+
+    expect(screen.queryByLabelText('Alert symbol')).not.toBeInTheDocument();
+    expect(screen.getByText('Active', { selector: '.rtx-alerts-status' })).toBeInTheDocument();
+    expect(createMock).not.toHaveBeenCalled();
+    expect(replaceMock).not.toHaveBeenCalled();
+    expect(deleteMock).not.toHaveBeenCalled();
+  });
+
+  it('does not register a duplicate 1000ms interval in AlertsTab when an active timed alert exists', async () => {
+    const scope = `auth:${getCurrentBrokerAccountSessionScopeKey()}`;
+    const targetTimeMs = Date.now() + 60_000;
+    const seeded = createLocalTimeAlert(scope, {
+      message: 'Canonical timer watch',
+      targetTimeMs,
+      mt5Meta: {
+        ...DEFAULT_ALERT_MT5_METADATA,
+        source: 'time',
+        targetTimeMs,
+      },
+    });
+    expect(seeded).not.toBeNull();
+
+    fetchMock.mockResolvedValue([]);
+    const setIntervalSpy = vi.spyOn(window, 'setInterval');
+
+    try {
+      const { unmount } = render(<AlertsTab active />);
+      expect(await screen.findByText('Canonical timer watch')).toBeInTheDocument();
+
+      const tabOneSecondIntervals = setIntervalSpy.mock.calls.filter(([, delay]) => delay === 1000);
+      expect(tabOneSecondIntervals).toHaveLength(0);
+
+      unmount();
+      setIntervalSpy.mockClear();
+
+      function MonitorAndAlertsHarness() {
+        useServerPriceAlertMonitor();
+        return <AlertsTab active />;
+      }
+
+      render(<MonitorAndAlertsHarness />);
+      expect(await screen.findByText('Canonical timer watch')).toBeInTheDocument();
+
+      const combinedOneSecondIntervals = setIntervalSpy.mock.calls.filter(([, delay]) => delay === 1000);
+      expect(combinedOneSecondIntervals).toHaveLength(1);
+    } finally {
+      setIntervalSpy.mockRestore();
+    }
   });
 });

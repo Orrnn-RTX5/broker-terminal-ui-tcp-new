@@ -2,6 +2,29 @@ import { ApiError, apiClient, type ApiRequestOptions } from '../api/client';
 import { API_V2_BASE_URL } from '../config/api';
 
 export type ServerAlertCondition = 'above' | 'below' | 'cross';
+export type AlertSource = 'bid' | 'ask' | 'last' | 'time';
+export type AlertAction = 'sound' | 'notification';
+export type AlertSound = 'alert' | 'chime' | 'ok' | 'timeout';
+
+export interface AlertMt5Metadata {
+  source: AlertSource;
+  action: AlertAction;
+  sound: AlertSound;
+  expiresAt: number | null;
+  timeoutSec: number;
+  maxIterations: number | null;
+  targetTimeMs: number | null;
+}
+
+export const DEFAULT_ALERT_MT5_METADATA: AlertMt5Metadata = {
+  source: 'bid',
+  action: 'sound',
+  sound: 'alert',
+  expiresAt: null,
+  timeoutSec: 10,
+  maxIterations: 1,
+  targetTimeMs: null,
+};
 
 export interface ServerPriceAlert {
   id: number;
@@ -12,6 +35,17 @@ export interface ServerPriceAlert {
   triggered: boolean;
   triggeredAt: number | null;
   createdAt: number;
+  enabled?: boolean;
+  source?: AlertSource;
+  action?: AlertAction;
+  sound?: AlertSound;
+  expiresAt?: number | null;
+  timeoutSec?: number;
+  maxIterations?: number | null;
+  iterationCount?: number;
+  lastTriggeredAt?: number | null;
+  expired?: boolean;
+  targetTimeMs?: number | null;
 }
 
 export interface CreateServerPriceAlertInput {
@@ -35,7 +69,53 @@ export class AlertsServiceError extends Error {
 }
 
 const VALID_CONDITIONS = new Set<ServerAlertCondition>(['above', 'below', 'cross']);
+const VALID_SOURCES = new Set<AlertSource>(['bid', 'ask', 'last', 'time']);
+const VALID_ACTIONS = new Set<AlertAction>(['sound', 'notification']);
+const VALID_SOUNDS = new Set<AlertSound>(['alert', 'chime', 'ok', 'timeout']);
 const UNAVAILABLE_STATUSES = new Set([404, 501, 502, 503]);
+
+export const normalizeAlertMt5Metadata = (raw: unknown): AlertMt5Metadata => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_ALERT_MT5_METADATA };
+  }
+  const record = raw as Record<string, unknown>;
+  const rawSource = String(record.source ?? '').trim().toLowerCase();
+  const source: AlertSource = VALID_SOURCES.has(rawSource as AlertSource)
+    ? (rawSource as AlertSource)
+    : DEFAULT_ALERT_MT5_METADATA.source;
+  const rawAction = String(record.action ?? '').trim().toLowerCase();
+  const action: AlertAction = VALID_ACTIONS.has(rawAction as AlertAction)
+    ? (rawAction as AlertAction)
+    : DEFAULT_ALERT_MT5_METADATA.action;
+  const rawSound = String(record.sound ?? '').trim().toLowerCase();
+  const sound: AlertSound = VALID_SOUNDS.has(rawSound as AlertSound)
+    ? (rawSound as AlertSound)
+    : DEFAULT_ALERT_MT5_METADATA.sound;
+  const expiresRaw = toFiniteNumber(record.expiresAt);
+  const expiresAt = expiresRaw !== null && expiresRaw > 0 ? Math.trunc(expiresRaw) : null;
+  const timeoutRaw = toFiniteNumber(record.timeoutSec);
+  const timeoutSec = timeoutRaw !== null && timeoutRaw >= 0 ? Math.trunc(timeoutRaw) : DEFAULT_ALERT_MT5_METADATA.timeoutSec;
+  const maxIterRaw = record.maxIterations === null ? null : toFiniteNumber(record.maxIterations);
+  const maxIterations = maxIterRaw === null
+    ? null
+    : maxIterRaw >= 1
+      ? Math.trunc(maxIterRaw)
+      : maxIterRaw === 0
+        ? null
+        : DEFAULT_ALERT_MT5_METADATA.maxIterations;
+  const targetTimeRaw = toFiniteNumber(record.targetTimeMs);
+  const targetTimeMs = targetTimeRaw !== null && targetTimeRaw > 0 ? Math.trunc(targetTimeRaw) : null;
+
+  return {
+    source,
+    action,
+    sound,
+    expiresAt,
+    timeoutSec,
+    maxIterations,
+    targetTimeMs,
+  };
+};
 
 const alertsV2Options = (options?: ApiRequestOptions): ApiRequestOptions => ({
   ...options,
@@ -195,4 +275,18 @@ export async function deletePriceAlert(
   } catch (error) {
     throw mapAlertsServiceError(error);
   }
+}
+
+export async function replacePriceAlert(
+  oldId: number | string,
+  input: CreateServerPriceAlertInput,
+  options?: { signal?: AbortSignal },
+): Promise<{ created: ServerPriceAlert; deletedId: number }> {
+  const numericOldId = Number(oldId);
+  if (!Number.isFinite(numericOldId) || numericOldId <= 0) {
+    throw new AlertsServiceError('validation', 'Valid alert ID is required', 400);
+  }
+  const created = await createPriceAlert(input, options);
+  const deleted = await deletePriceAlert(numericOldId, options);
+  return { created, deletedId: deleted.id };
 }

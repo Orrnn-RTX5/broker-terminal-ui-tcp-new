@@ -22,6 +22,7 @@ vi.mock('./marketWatchQuoteCache', () => quoteCacheMocks);
 
 import {
   enqueueLiveTick,
+  enqueueSnapshotTick,
   flushLiveTicks,
   isLiveMarketDataFrozen,
   reapplyAccountSpreadMarkupToCachedTicks,
@@ -840,5 +841,70 @@ describe('liveTickDispatcher market data freeze', () => {
     runFrame(300); // Market's 200 ms retry; App must not replay an old batch.
     expect([marketSpy.mock.calls.length, appSpy.mock.calls.length]).toEqual([3, 4]);
     expect(useMarketDataStore.getState().symbolData.USDJPY.currentTick?.bid).toBe(152);
+  });
+
+  it('merges delayed REST session anchors (open/close/session high-low) behind newer 0x21 ticks and widens monotonically (BUG-0151)', () => {
+    const dayTs = Date.UTC(2026, 8, 28, 12, 0, 5);
+    const restTs = Date.UTC(2026, 8, 28, 12, 0, 0);
+
+    // 1. Live 0x21 tick arrives first with client-observed Bid/Ask extremes and no fabricated open
+    enqueueLiveTick('XAUUSD', {
+      ...tick('XAUUSD', 4150.16, dayTs),
+      ask: 4150.46,
+      bidHigh: 4151.0,
+      bidLow: 4149.0,
+      askHigh: 4151.3,
+      askLow: 4149.3,
+    });
+    flushLiveTicks();
+
+    // 2. REST /api/v2/quotes session seed arrives slightly older (freshness < 0)
+    enqueueSnapshotTick('XAUUSD', {
+      symbol: 'XAUUSD',
+      bid: 4148.0,
+      ask: 4148.3,
+      spread: 0.3,
+      timestamp: restTs,
+      sourceTimestamp: restTs,
+      open: 4274.42,
+      close: 4272.74,
+      bidHigh: 4277.01,
+      bidLow: 4140.53,
+      askHigh: 4283.46,
+      askLow: 4140.87,
+    });
+    flushLiveTicks();
+
+    expect(useAppStore.getState().ticks.XAUUSD).toMatchObject({
+      bid: 4150.16,
+      ask: 4150.46,
+      sourceTimestamp: dayTs,
+      open: 4274.42,
+      close: 4272.74,
+      bidHigh: 4277.01,
+      bidLow: 4140.53,
+      askHigh: 4283.46,
+      askLow: 4140.87,
+    });
+
+    // 3. Subsequent 0x21 tick widens askHigh above 4283.46 while keeping open and lows intact
+    enqueueLiveTick('XAUUSD', {
+      ...tick('XAUUSD', 4280.0, dayTs + 1_000),
+      ask: 4285.0,
+      bidHigh: 4280.0,
+      bidLow: 4280.0,
+      askHigh: 4285.0,
+      askLow: 4285.0,
+    });
+    flushLiveTicks();
+
+    expect(useAppStore.getState().ticks.XAUUSD).toMatchObject({
+      open: 4274.42,
+      close: 4272.74,
+      bidHigh: 4280.0,
+      bidLow: 4140.53,
+      askHigh: 4285.0,
+      askLow: 4140.87,
+    });
   });
 });

@@ -67,7 +67,10 @@ type superAdminFeed struct {
 	epMu     sync.Mutex
 	epCtx    context.Context
 	epCancel context.CancelFunc
-	cur      *rtx5tcp.MuxSession // the session that feeds hub
+	cur      atomic.Pointer[rtx5tcp.MuxSession] // the session that feeds hub (atomic so control frames never take epMu)
+
+	dialSemOnce sync.Once
+	dialSem     chan struct{} // 1-buffered semaphore replacing TryLock polling for Super Admin dials
 
 	rdMu       sync.Mutex
 	rdTabs     int
@@ -95,12 +98,10 @@ func (c *WebTerminalServer) superAdminHub() *webBinaryMarketHub {
 
 // superAdminControlFrame is the :9100 session's control handler (runs on the mux read loop).
 func (c *WebTerminalServer) superAdminControlFrame(s *rtx5tcp.MuxSession, frameType uint8, _ uint32, _ uint8, payload []byte) {
-	f := &c.saFeed
-	f.epMu.Lock()
-	if f.cur == s {
-		c.superAdminHub().handleControlFrame(frameType, payload)
+	if c.saFeed.cur.Load() != s {
+		return
 	}
-	f.epMu.Unlock()
+	c.superAdminHub().handleControlFrame(frameType, payload)
 }
 
 // ---- session epoch --------------------------------------------------------------------------------------------
@@ -108,30 +109,28 @@ func (c *WebTerminalServer) superAdminControlFrame(s *rtx5tcp.MuxSession, frameT
 // beginSession starts a new epoch for session s: the hub cache is cleared and the previous epoch (if any) ends.
 func (f *superAdminFeed) beginSession(h *webBinaryMarketHub, s *rtx5tcp.MuxSession) {
 	f.epMu.Lock()
+	f.cur.Store(nil)
 	h.clearMarketCache()
 	if f.epCancel != nil {
 		f.epCancel()
 	}
 	f.epCtx, f.epCancel = context.WithCancel(context.Background())
-	f.cur = s
+	f.cur.Store(s)
 	f.epMu.Unlock()
 }
 
 // endSession ends the epoch when s (the current feeding session) is gone: attached tabs are closed.
 func (f *superAdminFeed) endSession(s *rtx5tcp.MuxSession) {
 	f.epMu.Lock()
-	if f.cur == s && f.epCancel != nil {
+	if f.cur.Load() == s && f.epCancel != nil {
+		f.cur.Store(nil)
 		f.epCancel()
-		f.cur = nil
 	}
 	f.epMu.Unlock()
 }
 
 func (f *superAdminFeed) isFeedSession(s *rtx5tcp.MuxSession) bool {
-	f.epMu.Lock()
-	ok := f.cur == s
-	f.epMu.Unlock()
-	return ok
+	return f.cur.Load() == s
 }
 
 func (f *superAdminFeed) epoch() context.Context {
@@ -153,21 +152,16 @@ func (c *WebTerminalServer) superAdminTabContext(parent context.Context) (contex
 
 // ---- hub attach -----------------------------------------------------------------------------------------------
 
-// attachDirect registers a tab on this hub and returns its latest snapshot (same contract as brokerLink.attachSub).
-func (h *webBinaryMarketHub) attachDirect(s *webBinaryStreamSub) ([]rtx5tcp.BinaryTick, []rtx5tcp.BinaryDepth) {
-	h.mu.Lock()
-	sn := h.copySnapshotLocked()
-	h.subs[s] = struct{}{}
-	s.src.Store(h)
-	h.mu.Unlock()
-	return sn.ticks, sn.depths
+// attachDirect registers a tab on this hub and returns its cached pre-encoded snapshot (same contract as brokerLink.attachSub).
+func (h *webBinaryMarketHub) attachDirect(s *webBinaryStreamSub) [][]byte {
+	return h.attachWithSnapshot(s)
 }
 
 func (h *webBinaryMarketHub) detachDirect(s *webBinaryStreamSub) {
 	s.closed.Store(true)
-	h.mu.Lock()
+	h.subsMu.Lock()
 	delete(h.subs, s)
-	h.mu.Unlock()
+	h.subsMu.Unlock()
 }
 
 // ---- :9100 session upkeep -------------------------------------------------------------------------------------

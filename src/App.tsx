@@ -5,7 +5,7 @@ import { getChartMarketSourceIdentity } from './utils/chartLoginTransition';
 import { getLogoUrl, getWebTerminalTitle, isSameTerminalLabel, useTerminalBrokerInfo } from './hooks/useTerminalTitle';
 import { buildBrokerDirectoryLogoUrl } from './components/BrokerLogoImage';
 import { brokerDisplayName } from './services/brokerDisplayName';
-import { applyBrokerChrome } from './services/brokerPresentation';
+import { applyBrokerChrome, getLoginTitle } from './services/brokerPresentation';
 import { getBackendTarget, getRuntimeBrokerConfiguration } from './config/backendTarget.js';
 import { ChartSymbolDropdown } from './components/ChartSymbolDropdown';
 import { translateUi } from './hooks/useUiTranslation';
@@ -32,6 +32,7 @@ import { OrderPanelDialog } from './components/OrderPanelDialog';
 import { resolveOrderPanelSide, type OrderType } from './components/OrderPanelDialog';
 import { AlertsContainer } from './components/AlertsContainer';
 import { commitPartialPositionClose, getPositionCloseScope, markPositionsClosed, unmarkPositionsClosed, useAppStore, type Account, type Position } from './store/useAppStore';
+import { isReadOnlyAccountSession } from './services/readOnlySession';
 import { useMarketDataStore } from './store/useMarketDataStore';
 import { terminateWorker } from './services/aggregationWorkerManager';
 import { refreshAllConnections } from './services/connectionRefresh';
@@ -134,6 +135,7 @@ import { useTradeRefreshController } from './app/trading/useTradeRefreshControll
 import { FloatingTerminalPanels } from './app/ui/FloatingTerminalPanels';
 import { useFloatingTerminalPanels } from './app/ui/useFloatingTerminalPanels';
 import { useTradeStreamRuntime } from './app/trading/useTradeStreamRuntime';
+import { useServerPriceAlertMonitor } from './services/serverPriceAlertMonitor';
 import { useAccountSnapshotRuntime } from './app/trading/useAccountSnapshotRuntime';
 import {
   useTerminalCommandEvents,
@@ -890,34 +892,61 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
 
   // Every launch opens the shipped default arrangement while restoring the
   // last selected symbol and timeframe in web and desktop builds. Account
-  // switches reset the panes; a same-source guest login keeps the public
-  // chart already on the screen. Saved per-account layouts are neither
-  // restored nor auto-saved at startup.
+  // Restores saved per-account/guest dock layouts across reloads when present;
+  // fresh launches/un-saved accounts open defaults, while same-source guest
+  // logins keep the public chart already on the screen.
   const hasBootedLayoutRef = useRef(false);
   useEffect(() => {
     // A same-source guest login keeps its existing chart hosts and selection.
-    // A new launch, account switch or changed broker still opens the defaults.
+    // A new launch or account without a saved dock layout still opens defaults.
     if (!guestChartLoginContinuity.preserveGuestLayout) {
       const persistedSymbol = readPersistedSelectedSymbol();
       const restoredTimeframe = readPersistedTimeframe() || DEFAULT_CHART_TIMEFRAME;
-      useDockLayoutStore.getState().resetToDefaultLayout();
-      if (persistedSymbol) {
-        useDockLayoutStore.getState().updatePanelProps('chart-default-container', {
-          title: `${persistedSymbol},${restoredTimeframe}`,
-          props: { symbol: persistedSymbol, timeframe: restoredTimeframe },
-        });
+      const layoutScope = isAuthenticated && accountId ? accountId : undefined;
+      const restoredSavedLayout = useDockLayoutStore.getState().loadLayout(layoutScope);
+      if (restoredSavedLayout) {
+        const pickActiveOrFirstChart = (
+          node: ReturnType<typeof useDockLayoutStore.getState>['layout']['root'],
+        ): { symbol?: string; timeframe?: string } | null => {
+          if (node.component === 'Chart') return (node.props as { symbol?: string; timeframe?: string } | undefined) ?? null;
+          if (!Array.isArray(node.children)) return null;
+          const ordered = node.activeTabId
+            ? [...node.children].sort((a, b) => (a.id === node.activeTabId ? -1 : b.id === node.activeTabId ? 1 : 0))
+            : node.children;
+          for (const child of ordered) {
+            const found = pickActiveOrFirstChart(child);
+            if (found) return found;
+          }
+          return null;
+        };
+        const restoredChart = pickActiveOrFirstChart(useDockLayoutStore.getState().layout.root);
+        const nextSymbol = (typeof restoredChart?.symbol === 'string' && restoredChart.symbol.trim())
+          || persistedSymbol
+          || DEFAULT_CHART_SYMBOL;
+        const nextTimeframe = (typeof restoredChart?.timeframe === 'string' && restoredChart.timeframe.trim())
+          || restoredTimeframe;
         // eslint-disable-next-line react-hooks/set-state-in-effect -- syncs React symbol/timeframe state with restored dock layout on auth/account boot
-        setSelectedSymbol(persistedSymbol);
+        setSelectedSymbol(nextSymbol);
+        setTimeframe(nextTimeframe as Timeframe);
       } else {
-        if (restoredTimeframe !== DEFAULT_CHART_TIMEFRAME) {
+        useDockLayoutStore.getState().resetToDefaultLayout();
+        if (persistedSymbol) {
           useDockLayoutStore.getState().updatePanelProps('chart-default-container', {
-            title: `${DEFAULT_CHART_SYMBOL || 'Chart'},${restoredTimeframe}`,
-            props: { timeframe: restoredTimeframe },
+            title: `${persistedSymbol},${restoredTimeframe}`,
+            props: { symbol: persistedSymbol, timeframe: restoredTimeframe },
           });
+          setSelectedSymbol(persistedSymbol);
+        } else {
+          if (restoredTimeframe !== DEFAULT_CHART_TIMEFRAME) {
+            useDockLayoutStore.getState().updatePanelProps('chart-default-container', {
+              title: `${DEFAULT_CHART_SYMBOL || 'Chart'},${restoredTimeframe}`,
+              props: { timeframe: restoredTimeframe },
+            });
+          }
+          setSelectedSymbol(DEFAULT_CHART_SYMBOL);
         }
-        setSelectedSymbol(DEFAULT_CHART_SYMBOL);
+        setTimeframe(restoredTimeframe);
       }
-      setTimeframe(restoredTimeframe);
     }
     hasBootedLayoutRef.current = true;
 
@@ -928,7 +957,14 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
 
     setRestoredLayoutAccountId('');
     setRestoredLayoutAccountId(accountId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs strictly on auth/accountId transitions; re-running when preserveGuestLayout clears would reset retained guest charts
   }, [isAuthenticated, accountId]);
+
+  useEffect(() => {
+    if (!hasBootedLayoutRef.current) return;
+    if (isAuthenticated && (!accountId || restoredLayoutAccountId !== accountId)) return;
+    useDockLayoutStore.getState().saveLayout(isAuthenticated && accountId ? accountId : undefined);
+  }, [dockLayout, isAuthenticated, accountId, restoredLayoutAccountId]);
 
   // Broker config warmup — operating values come from the broker's own
   // /api/v2/broker/config document (white-label: no per-broker literals in
@@ -978,7 +1014,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
       }
     };
     idlePostTradeSyncTimerRef.current = window.setTimeout(attemptSync, 1500);
-  }, []);
+  }, [getLiveTradingLogin, postTradeRefresh]);
 
   useEffect(() => () => {
     if (idlePostTradeSyncTimerRef.current !== null && typeof window !== 'undefined') {
@@ -992,6 +1028,10 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     volumeOrOptions?: number | { showFailureFeedback?: boolean; intentAtMs?: number },
     maybeOptions: { showFailureFeedback?: boolean; intentAtMs?: number } = {},
   ): Promise<boolean> => {
+    if (isReadOnlyAccountSession()) {
+      publishOrderFeedback([feedbackLabel('Read-only investor session — trading is disabled')], 'warning');
+      return false;
+    }
     const requestedVolume = typeof volumeOrOptions === 'number' ? volumeOrOptions : undefined;
     const {
       showFailureFeedback = true,
@@ -1376,6 +1416,10 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
   };
 
   const handleModifyPosition = async (id: number, sl: number, tp: number) => {
+    if (isReadOnlyAccountSession()) {
+      publishOrderFeedback([feedbackLabel('Read-only investor session — trading is disabled')], 'warning');
+      return;
+    }
     const intentAtMs = captureTradeOrderIntent();
     const position = (useAppStore.getState().positions as Position[])
       .find((candidate) => candidate.id === id)
@@ -1705,12 +1749,13 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
   });
   // T12: FULL reconnect for every caller (toolbar + Network Rescan). Each
   // transport reuses its own existing reconnect/refresh entry point.
+  const reloadMarketSnapshot = activeMarketSnapshot.reload;
   const refreshDesktopConnection = useCallback(() => {
     refreshAllConnections({
       reconnectTradeStream: reconnect,
-      reloadMarketSnapshot: () => activeMarketSnapshot.reload(),
+      reloadMarketSnapshot,
     });
-  }, [activeMarketSnapshot.reload, reconnect]);
+  }, [reconnect, reloadMarketSnapshot]);
   const previousTradeConnectionStateRef = useRef(connectionState);
 
   useEffect(() => {
@@ -1844,6 +1889,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     refreshOrdersAndHistory: postTradeRefresh.refreshOrdersAndHistory,
     reloadMarketSymbols: activeMarketSnapshot.reload,
   });
+  useServerPriceAlertMonitor();
   const {
     placeOrder,
     handleDepthOrder,
@@ -2122,6 +2168,12 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
 
       document.title = title;
       window.electron?.window?.setTitle(title);
+    } else {
+      const loginTitle = getLoginTitle();
+      const showServer = server && !isSameTerminalLabel(server, loginTitle);
+      const loggedOutTitle = showServer ? `${loginTitle} - ${server}` : loginTitle;
+      document.title = loggedOutTitle;
+      window.electron?.window?.setTitle(loggedOutTitle);
     }
 
     if (isAuthenticated || activeBrokerId || effectiveChromeLogoUrl) {
@@ -2226,15 +2278,37 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
   // Opening the ticket is a navigation action, so it follows the active chart
   // and chart/catalog eligibility. The stricter live-trading gate remains in
   // handleOrderPanelSubmit, where an order can actually be sent.
-  const [orderPanelDraft, setOrderPanelDraft] = useState<{ orderType?: OrderType; price?: number; side?: 'BUY' | 'SELL' } | null>(null);
+  const [orderPanelDraft, setOrderPanelDraft] = useState<{
+    orderType?: OrderType;
+    price?: number;
+    side?: 'BUY' | 'SELL';
+    volume?: number;
+    sl?: number;
+    tp?: number;
+    slPoints?: number;
+    tpPoints?: number;
+  } | null>(null);
 
   const openOrderPanelForSymbol = useCallback((
     requestedSymbol?: unknown,
     requestedPrice?: { bid: number; ask: number },
-    requestedDraft?: { orderType?: string; side?: string; price?: number },
+    requestedDraft?: {
+      orderType?: string;
+      side?: string;
+      price?: number;
+      volume?: number;
+      sl?: number;
+      tp?: number;
+      slPoints?: number;
+      tpPoints?: number;
+    },
   ): boolean => {
     if (!isAuthenticatedRef.current) {
       window.dispatchEvent(new Event('rtx:requestTradeLogin'));
+      return false;
+    }
+    if (isReadOnlyAccountSession()) {
+      publishOrderFeedback([feedbackLabel('Read-only investor session — trading is disabled')], 'warning');
       return false;
     }
     const explicitSymbol = normalizeSymbolName(requestedSymbol);
@@ -2272,14 +2346,27 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     const sidePrefix = draftSide === 'BUY' ? 'Buy' : draftSide === 'SELL' ? 'Sell' : null;
     const draftPriceField = (Number.isFinite(draftPrice) && draftPrice > 0 ? { price: draftPrice } : {});
     const draftSideField = (draftSide ? { side: draftSide } : {});
+    const draftVolume = Number(requestedDraft?.volume);
+    const draftSl = Number(requestedDraft?.sl);
+    const draftTp = Number(requestedDraft?.tp);
+    const draftSlPoints = Number(requestedDraft?.slPoints);
+    const draftTpPoints = Number(requestedDraft?.tpPoints);
+    const draftExtraFields = {
+      ...(Number.isFinite(draftVolume) && draftVolume > 0 ? { volume: draftVolume } : {}),
+      ...(Number.isFinite(draftSl) && draftSl > 0 ? { sl: draftSl } : {}),
+      ...(Number.isFinite(draftTp) && draftTp > 0 ? { tp: draftTp } : {}),
+      ...(Number.isFinite(draftSlPoints) && draftSlPoints > 0 ? { slPoints: draftSlPoints } : {}),
+      ...(Number.isFinite(draftTpPoints) && draftTpPoints > 0 ? { tpPoints: draftTpPoints } : {}),
+    };
+    const hasExtraDraftFields = Object.keys(draftExtraFields).length > 0;
     setOrderPanelDraft(
       draftType.includes('stop') && draftType.includes('limit')
-        ? { orderType: sidePrefix ? `${sidePrefix} Stop Limit` : 'Stop Limit Order', ...draftPriceField, ...draftSideField }
+        ? { orderType: sidePrefix ? `${sidePrefix} Stop Limit` : 'Stop Limit Order', ...draftPriceField, ...draftSideField, ...draftExtraFields }
         : draftType.includes('stop')
-          ? { orderType: sidePrefix ? `${sidePrefix} Stop` : 'Stop Order', ...draftSideField, ...draftPriceField }
+          ? { orderType: sidePrefix ? `${sidePrefix} Stop` : 'Stop Order', ...draftSideField, ...draftPriceField, ...draftExtraFields }
           : draftType.includes('limit')
-            ? { orderType: sidePrefix ? `${sidePrefix} Limit` : 'Limit Order', ...draftSideField, ...draftPriceField }
-            : (draftSide ? { ...draftSideField } : null),
+            ? { orderType: sidePrefix ? `${sidePrefix} Limit` : 'Limit Order', ...draftSideField, ...draftPriceField, ...draftExtraFields }
+            : (draftSide || hasExtraDraftFields ? { ...draftSideField, ...draftExtraFields } : null),
     );
     setOrderPanelSessionKey(currentOrderPanelSessionKey);
     setOrderPanelOpen(true);
@@ -2581,6 +2668,11 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
                 initialOrderType={orderPanelDraft?.orderType}
                 initialPrice={orderPanelDraft?.price}
                 initialSide={orderPanelDraft?.side}
+                initialVolume={orderPanelDraft?.volume}
+                initialSl={orderPanelDraft?.sl}
+                initialTp={orderPanelDraft?.tp}
+                initialSlPoints={orderPanelDraft?.slPoints}
+                initialTpPoints={orderPanelDraft?.tpPoints}
               />
             </ErrorBoundary>
           )}

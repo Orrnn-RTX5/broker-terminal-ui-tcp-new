@@ -172,4 +172,23 @@ describe('pending order sweep wire (binary channel stop-limit / expiry / comment
     expect((params.flags ?? 0) & BINARY_ORDER_FLAG_HAS_EXTRAS).toBe(BINARY_ORDER_FLAG_HAS_EXTRAS);
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it('sets HAS_EXPIRATION and expiration=0 when clearing pending order expiry back to GTC (T1807)', async () => {
+    await api.orders.modifyPendingOrder(112233, {
+      price: 2301,
+      time_in_force: 'GTC',
+      expiry: 0,
+    });
+
+    expect(mocks.sendBinaryTcpOrder).toHaveBeenCalledTimes(1);
+    const params = mocks.sendBinaryTcpOrder.mock.calls[0][0];
+    expect(params).toMatchObject({
+      action: BINARY_ORDER_ACTION_MODIFY_PENDING,
+      ticket: 112233,
+      price: 2301,
+      expiration: 0,
+    });
+    expect((params.flags ?? 0) & BINARY_ORDER_FLAG_HAS_EXPIRATION).toBe(BINARY_ORDER_FLAG_HAS_EXPIRATION);
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });

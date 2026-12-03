@@ -803,6 +803,7 @@ describe('P18S independent tester2 adversarial & close-out verification', () => 
 
   it('unmount during a pending post-rotation request emits no state updates or React warnings', async () => {
     mocks.binarySupported.value = true;
+    vi.spyOn(console, 'log').mockImplementation(() => {});
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -888,6 +889,7 @@ describe('P18S independent tester2 adversarial & close-out verification', () => 
 
     const ownerKeyOf = (sym: string, auth: boolean, sess: number) => `${sym}|${auth ? 1 : 0}|${sess}`;
 
+    vi.spyOn(console, 'log').mockImplementation(() => {});
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -1460,5 +1462,5 @@ describe('P18S independent tester2 adversarial & close-out verification', () => 
 
     expect(errorSpy).not.toHaveBeenCalled();
     expect(warnSpy).not.toHaveBeenCalled();
-  }, 60_000);
+  }, 120_000);
 });

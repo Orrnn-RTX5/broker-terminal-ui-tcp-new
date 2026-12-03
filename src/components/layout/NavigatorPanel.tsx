@@ -5,6 +5,7 @@ import { useBrokerAccountSessionScope } from '../../hooks/useBrokerAccountSessio
 import { Icon } from '../ui/Icon';
 import React, { lazy, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAppStore, type SavedAccount } from '../../store/useAppStore';
+import { isReadOnlyAccountSession } from '../../services/readOnlySession';
 import { ArrowDownToLine, ArrowUpFromLine, FileCode } from 'lucide-react';
 import { ContextMenu, type ContextMenuItemConfig } from '../ui/ContextMenu';
 import { RetainedLazyFeature } from '../../startup/RetainedLazyFeature';
@@ -265,6 +266,7 @@ export const NavigatorPanel: React.FC = () => {
             accountServerIdentities: getSavedAccountServerIdentities(),
             storedBrokerLogo: storageMatches ? stored : undefined,
         };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- recomputes committed session scope & broker storage snapshot on scope or server-name change
     }, [sessionScope, knownBrokerServerName]);
 
     // Keep every saved account for future login. While authenticated, scope the tree to
@@ -647,6 +649,9 @@ export const NavigatorPanel: React.FC = () => {
                             const accountType = resolveTradingAccountType(data) ?? bookmark.accountType;
                             applySession(token, accountType ? { ...bookmark, accountType, isLive: accountType === 'real' } : bookmark,
                                 data.refresh_token, expiresAt);
+                            if (data.investor === true || data.login_type === 'investor') {
+                                useAppStore.getState().setInvestorSession(true);
+                            }
                             return true;
                         });
                         if (!applied) request.abort();
@@ -701,8 +706,9 @@ export const NavigatorPanel: React.FC = () => {
         {
             label: 'Change Password',
             icon: <Icon name="lock" size="xs" />,
-            disabled: !isAccountActive(acc),
+            disabled: !isAccountActive(acc) || isReadOnlyAccountSession(),
             action: () => {
+                if (isReadOnlyAccountSession()) return;
                 setSelectedAccountForPassword(acc);
                 setChangePasswordDialogOpen(true);
             }
@@ -836,6 +842,12 @@ export const NavigatorPanel: React.FC = () => {
                                                     onItemClick={isAuthenticated ? undefined : () => openLoginForSavedAccount(acc)}
                                                     onItemDoubleClick={() => {
                                                         void handleSwitchAccount(acc);
+                                                    }}
+                                                    onItemKeyDown={(event) => {
+                                                        if (event.key !== 'Delete') return;
+                                                        event.preventDefault();
+                                                        event.stopPropagation();
+                                                        setAccountPendingDelete({ account: acc, scopeKey: menuScopeKey });
                                                     }}
                                                 />
                                             </ContextMenu>
@@ -1135,6 +1147,7 @@ function TreeItem({
     isLast = false,
     onItemClick,
     onItemDoubleClick,
+    onItemKeyDown,
     onContextMenu,
     isFavorite = false,
     accountActive,
@@ -1149,6 +1162,7 @@ function TreeItem({
     isLast?: boolean;
     onItemClick?: () => void;
     onItemDoubleClick?: (event: React.MouseEvent<HTMLDivElement>) => void;
+    onItemKeyDown?: React.KeyboardEventHandler<HTMLDivElement>;
     onContextMenu?: React.MouseEventHandler<HTMLDivElement>;
     isFavorite?: boolean;
     accountActive?: boolean;
@@ -1220,6 +1234,8 @@ function TreeItem({
                     }`}
                 data-account-active={accountActive === undefined ? undefined : String(accountActive)}
                 aria-disabled={disabled || undefined}
+                tabIndex={!disabled && onItemKeyDown ? 0 : undefined}
+                onKeyDown={disabled ? undefined : onItemKeyDown}
                 onContextMenu={disabled ? undefined : onContextMenu}
                 aria-label={disabled ? tr("{{value0}}, currently unavailable", { value0: label }) : undefined}
                 title={disabled ? tr("{{value0}} is currently unavailable", { value0: label }) : (tooltip ?? (hint ? `${label} (${hint})` : label))}

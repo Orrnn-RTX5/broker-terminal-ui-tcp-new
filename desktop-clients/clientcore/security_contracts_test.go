@@ -253,7 +253,7 @@ func TestSaveFile_TraversalSanitization(t *testing.T) {
 			"filename": fname,
 			"content":  payloadText,
 		})
-		r := httptest.NewRequest(http.MethodPost, "/api/tcp-client/save-file", bytes.NewReader(payload))
+		r := newAuthorizedBridgeReq(dc, http.MethodPost, "/api/tcp-client/save-file", payload)
 		w := httptest.NewRecorder()
 		dc.serveHTTP(w, r)
 		if w.Code != http.StatusOK {
@@ -299,6 +299,23 @@ func TestSaveFile_TraversalSanitization(t *testing.T) {
 			if _, existed := beforeExeParentEntries[name]; !existed {
 				t.Fatalf("save-file(%q) created unexpected entry in exeDir parent %s: %s", fname, exeParent, name)
 			}
+		}
+	}
+
+	// Reject ADS colons and dangerous extensions
+	for _, badName := range []string{
+		"broker.lic:Zone.Identifier",
+		"drop.exe",
+		"run.ps1",
+		"payload.bat",
+		"script.cmd.",
+	} {
+		payload, _ := json.Marshal(map[string]string{"filename": badName, "content": "abc"})
+		r := newAuthorizedBridgeReq(dc, http.MethodPost, "/api/tcp-client/save-file", payload)
+		w := httptest.NewRecorder()
+		dc.serveHTTP(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("save-file(%q) status = %d, want 400", badName, w.Code)
 		}
 	}
 }

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useChartObjectStateStore } from '../store/useChartObjectStateStore';
 import { DRAWING_SYNC_CLIENT_ID, drawingApi } from './drawingApi';
 import { drawingManager } from './drawingManager';
-import { drawingSyncService } from './drawingSyncService';
+import { drawingSyncService, resolveDrawingSyncWsUrl } from './drawingSyncService';
 
 const createMockChart = () => {
   const timeScale = {
@@ -210,5 +210,34 @@ describe('drawingSyncService real-time multi-device sync', () => {
       expect.objectContaining({ id: 'snap-tl-1', type: 'trendline' }),
     ]);
     expect(useChartObjectStateStore.getState().byContext['chart-eurusd-m1']?.drawingsHidden).toBe(true);
+  });
+
+  it('never places auth tokens in the drawing sync WS query string and skips server sync when unauthenticated (BUG-0129)', async () => {
+    vi.restoreAllMocks();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 500 }));
+    const g = globalThis as Record<string, unknown>;
+    const prevSync = g.__RTX5_RUNTIME_CONFIG__;
+    const prevRuntime = g.__RTX_RUNTIME_CONFIG__;
+    g.__RTX5_RUNTIME_CONFIG__ = { DRAWING_SYNC_WS_URL: 'wss://sync.example/__rtx5_drawing_ws' };
+    g.__RTX_RUNTIME_CONFIG__ = {
+      API_HOST: 'https://broker.example',
+      WS_HOST: 'wss://broker.example',
+      BROKER_ID: 'broker-a',
+      FEED_BROKER_ID: 'broker-a',
+      DEFAULT_MT5_SERVER: 'broker-a-Live',
+    };
+    try {
+      const wsUrl = resolveDrawingSyncWsUrl();
+      expect(wsUrl).toContain('wss://sync.example/__rtx5_drawing_ws?clientId=');
+      expect(wsUrl).not.toMatch(/[?&]token=/i);
+
+      await expect(drawingApi.saveDrawing({ id: 'guest-1', type: 'line', points: [] }, 'EURUSD')).resolves.toBe('');
+      await expect(drawingApi.deleteDrawing('guest-1')).resolves.toBeUndefined();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      g.__RTX5_RUNTIME_CONFIG__ = prevSync;
+      g.__RTX_RUNTIME_CONFIG__ = prevRuntime;
+      fetchSpy.mockRestore();
+    }
   });
 });

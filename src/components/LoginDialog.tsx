@@ -47,7 +47,7 @@ import {
     isPlaceholderBrokerLogoUrl,
     normalizeSameOriginHttpsUrl,
 } from './BrokerLogoImage';
-import { User, X, ChevronDown, LockKeyhole, Eye, EyeOff, Copy, Check, LoaderCircle, Server, AlertCircle } from 'lucide-react';
+import { User, X, ChevronDown, LockKeyhole, ShieldCheck, Eye, EyeOff, Copy, Check, LoaderCircle, Server, AlertCircle } from 'lucide-react';
 import '../styles/login-dialog.css';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useSavedLogin } from '../hooks/useSavedLogin';
@@ -84,6 +84,21 @@ const isAbortError = (err: unknown): boolean =>
 
 const getErrorMessage = (err: unknown, fallback: string): string =>
     err instanceof Error ? err.message : fallback;
+
+const isOtpChallengeError = (err: unknown): boolean => {
+    if (!err || typeof err !== 'object') return false;
+    const candidate = err as { message?: unknown; code?: unknown; data?: Record<string, unknown> };
+    const text = [
+        typeof candidate.code === 'string' ? candidate.code : '',
+        typeof candidate.message === 'string' ? candidate.message : '',
+        typeof candidate.data?.error === 'string' ? candidate.data.error : '',
+        typeof candidate.data?.code === 'string' ? candidate.data.code : '',
+    ].join(' ');
+    if (candidate.data && (candidate.data.otp_required === true || candidate.data.two_factor_required === true || candidate.data.mfa_required === true)) {
+        return true;
+    }
+    return /\b(?:otp|totp|2fa|two[-_ ]?factor|mfa)(?:[-_ ]?(?:required|challenge|invalid|code))?\b/i.test(text);
+};
 
 const normalizeBrokerId = (value: unknown): string => String(value ?? '').trim();
 
@@ -171,6 +186,9 @@ export function LoginDialog({
     );
     const [searchQuery, setSearchQuery] = useState('');
     const [showPassword, setShowPassword] = useState(false);
+    const [showOtpField, setShowOtpField] = useState(false);
+    const [otpRequired, setOtpRequired] = useState(false);
+    const [otpCode, setOtpCode] = useState('');
     const { copied: passwordCopied, copy: copyPassword, reset: resetPasswordCopy } = useCopyFeedback();
     const [dropdownOpen, setDropdownOpen] = useState(false);
     const [healthStatus, setHealthStatus] = useState<'checking' | 'online' | 'offline' | null>(null);
@@ -185,6 +203,7 @@ export function LoginDialog({
     const [error, setError] = useState<string | null>(null);
     const loginInputRef = useRef<HTMLInputElement>(null);
     const passwordInputRef = useRef<HTMLInputElement>(null);
+    const otpInputRef = useRef<HTMLInputElement>(null);
     const dropdownRef = useRef<HTMLDivElement>(null);
     const dialogRef = useRef<HTMLDivElement>(null);
     const { dragStyle, dragHandleProps } = useDraggableSheet({ isOpen, elementRef: dialogRef });
@@ -256,6 +275,9 @@ export function LoginDialog({
         invalidatePendingLogin();
         setLoading(false);
         setShowPassword(false);
+        setOtpCode('');
+        setOtpRequired(false);
+        setShowOtpField(false);
         resetPasswordCopy();
         onClose();
     }, [invalidatePendingLogin, onClose, resetPasswordCopy]);
@@ -270,12 +292,18 @@ export function LoginDialog({
             userSelectedBrokerRef.current = null;
             // eslint-disable-next-line react-hooks/set-state-in-effect -- resets retained health status when the mounted dialog closes
             setHealthStatus(null);
+            setOtpCode('');
+            setOtpRequired(false);
+            setShowOtpField(false);
             resetPasswordCopy();
             invalidatePendingLogin();
             return undefined;
         }
         setError(null);
         setShowPassword(false);
+        setOtpCode('');
+        setOtpRequired(false);
+        setShowOtpField(false);
         resetPasswordCopy();
         setSearchQuery('');
         const selectTimer = setTimeout(() => loginInputRef.current?.select(), 100);
@@ -423,6 +451,10 @@ export function LoginDialog({
         runPostSelectChecks();
     };
 
+    const directoryHandlersRef = useRef({ runHealthCheck, applySelectedBroker });
+    // eslint-disable-next-line react-hooks/refs -- keeps latest broker selection and health check callbacks accessible without re-triggering directory fetch
+    directoryHandlersRef.current = { runHealthCheck, applySelectedBroker };
+
     const handleSelectBroker = (item: BrokerServerItem) => {
         applySelectedBroker(item, true);
     };
@@ -466,7 +498,7 @@ export function LoginDialog({
             setSelectedBroker(lockedFallback);
             setSearchQuery(lockedFallback.broker_name);
             setDropdownOpen(false);
-            void runHealthCheck(resolveBrokerExtApiUrl(lockedFallback), lockedFallback.broker_id);
+            void directoryHandlersRef.current.runHealthCheck(resolveBrokerExtApiUrl(lockedFallback), lockedFallback.broker_id);
         }
         const directoryRequest = !isDesktop && !configuration.discoveryBaseUrl
             ? Promise.resolve(lockedFallback ? [lockedFallback] : [])
@@ -514,7 +546,7 @@ export function LoginDialog({
                         && String(currentSelected.broker_name || '') === String(selectedDiscoveryBroker.broker_name || '')
                     );
                     if (!sameBrokerSelection) {
-                        applySelectedBroker(selectedDiscoveryBroker, false);
+                        directoryHandlersRef.current.applySelectedBroker(selectedDiscoveryBroker, false);
                     }
                 }
             })
@@ -525,7 +557,7 @@ export function LoginDialog({
                     setBrokerList([lockedFallback]);
                     setSelectedBroker(current => current || lockedFallback);
                     setSearchQuery(current => current || lockedFallback.broker_name);
-                    void runHealthCheck(resolveBrokerExtApiUrl(lockedFallback), lockedFallback.broker_id);
+                    void directoryHandlersRef.current.runHealthCheck(resolveBrokerExtApiUrl(lockedFallback), lockedFallback.broker_id);
                     return;
                 }
                 setError('Broker servers are unavailable. Please reopen this dialog to retry.');
@@ -647,11 +679,22 @@ export function LoginDialog({
             if (!isCurrentRequest() || !operation.isCurrent()) return;
             const { validateSavedPassword } = operation;
             if (validateSavedPassword && !await validateSavedPassword(passwordRoute.scope, passwordRoute.isScopeCurrent)) return;
+            const trimmedOtp = otpCode.trim();
+            if (otpRequired && !trimmedOtp) {
+                setError(tr('Please enter your 6-digit authenticator code.'));
+                setTimeout(() => otpInputRef.current?.focus(), 0);
+                return;
+            }
             markAuthenticationRequestStarted();
             const data = await authV2Api.login({
                 username: login.trim(),
                 password,
                 broker_id: submitBroker.broker_id,
+                ...(trimmedOtp ? {
+                    otp_code: trimmedOtp,
+                    totp_code: trimmedOtp,
+                    code: trimmedOtp,
+                } : {}),
             }, {
                 baseUrl: passwordRoute.baseUrl,
                 skipDynamicUrl: true,
@@ -671,6 +714,13 @@ export function LoginDialog({
             }
 
             const token = data.access_token || data.token;
+            if (!token && (data.otp_required === true || data.two_factor_required === true || data.mfa_required === true)) {
+                setOtpRequired(true);
+                setShowOtpField(true);
+                setError(tr('Two-factor authentication code is required. Enter your 6-digit code and log in again.'));
+                setTimeout(() => otpInputRef.current?.focus(), 0);
+                return;
+            }
             if (!token) throw new Error('No authentication token received');
             markAuthenticationAccepted();
 
@@ -760,6 +810,9 @@ export function LoginDialog({
                         lastUsed: Date.now(),
                     } : undefined,
                 );
+                if (data.investor === true || data.login_type === 'investor') {
+                    useAppStore.getState().setInvestorSession(true);
+                }
                 const sessionGeneration = passwordSaveUnavailable ? getCommittedBrokerAccountSessionGeneration() : undefined;
                 window.dispatchEvent(new Event('auth:token-updated'));
                 markPostAuthenticationPhase('auth-store-commit');
@@ -807,6 +860,13 @@ export function LoginDialog({
             }
         } catch (err: unknown) {
             if (!isCurrentRequest() || !operation.isCurrent()) return;
+            if (isOtpChallengeError(err)) {
+                setOtpRequired(true);
+                setShowOtpField(true);
+                setError(getErrorMessage(err, tr('Two-factor authentication code is required.')));
+                setTimeout(() => otpInputRef.current?.focus(), 0);
+                return;
+            }
             setError(getErrorMessage(err, 'Authentication failed'));
         } finally {
             operation.dispose();
@@ -1018,6 +1078,51 @@ export function LoginDialog({
                             </div>
                         </div>
                     </div>
+
+                    {/* Optional / Required Two-Factor Authentication Code */}
+                    {showOtpField || otpRequired ? (
+                        <div className="rtx-login-field">
+                            <div className="rtx-login-field-heading">
+                                <label htmlFor={`${dialogId}-otp`} className="rtx-login-label text-[14px] leading-5 font-medium">
+                                    {tr("Authenticator Code (2FA)")}
+                                </label>
+                                {otpRequired && (
+                                    <span className="text-[11px] font-medium text-amber-400">{tr("Required")}</span>
+                                )}
+                            </div>
+                            <div className="rtx-login-control">
+                                <ShieldCheck size={17} className="rtx-login-field-icon" aria-hidden="true" />
+                                <input
+                                    id={`${dialogId}-otp`}
+                                    ref={otpInputRef}
+                                    type="text"
+                                    inputMode="numeric"
+                                    autoComplete="one-time-code"
+                                    maxLength={12}
+                                    disabled={loading}
+                                    value={otpCode}
+                                    onChange={(e) => setOtpCode(e.target.value)}
+                                    className="rtx-login-input tracking-[0.12em]"
+                                    placeholder={tr("6-digit or recovery code")}
+                                    aria-label={tr("Authenticator Code (2FA)")}
+                                />
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="flex justify-end -mt-1 mb-1">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setShowOtpField(true);
+                                    setTimeout(() => otpInputRef.current?.focus(), 0);
+                                }}
+                                disabled={loading}
+                                className="text-[12px] text-[var(--rtx-accent,#3b82f6)] hover:underline cursor-pointer bg-transparent border-0 p-0"
+                            >
+                                {tr("Have a 2FA code?")}
+                            </button>
+                        </div>
+                    )}
 
                     {/* Server / Broker Dropdown */}
                     {!isDesktop && <div className="rtx-login-field">

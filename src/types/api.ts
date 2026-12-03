@@ -59,6 +59,10 @@ export interface AuthLoginRequest {
   email?: string;
   password: string;
   broker_id?: string;
+  login_type?: 'master' | 'investor';
+  otp_code?: string;
+  totp_code?: string;
+  code?: string;
 }
 
 export interface AuthRegisterRequest {
@@ -111,6 +115,28 @@ export interface AuthTokenResponse extends AccountClassificationFields {
   feed_status_url?: string;
   expires_at?: number | string;
   expires_in?: number;
+  investor?: boolean;
+  login_type?: 'master' | 'investor' | string;
+  otp_required?: boolean;
+  two_factor_required?: boolean;
+  mfa_required?: boolean;
+}
+
+export interface TwoFactorEnrollResponse {
+  enrolled: boolean;
+  enabled: boolean;
+  secret: string;
+  otpauth_uri: string;
+  recovery_codes: string[];
+}
+
+export interface TwoFactorVerifyResponse {
+  verified: boolean;
+  enabled: boolean;
+}
+
+export interface TwoFactorDisableResponse {
+  disabled: boolean;
 }
 
 export interface ChangePasswordRequest {

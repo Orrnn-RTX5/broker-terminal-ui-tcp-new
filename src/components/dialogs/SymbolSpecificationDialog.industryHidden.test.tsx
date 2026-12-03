@@ -32,6 +32,7 @@ const BASELINE_EMPTY_MAIN_ROWS: ReadonlyArray<[string, string]> = [
   ['Contract size', DASH],
   ['Spread', DASH],
   ['Stops level', DASH],
+  ['Freeze level', DASH],
   ['Margin currency', DASH],
   ['Profit currency', DASH],
   ['Calculation', DASH],

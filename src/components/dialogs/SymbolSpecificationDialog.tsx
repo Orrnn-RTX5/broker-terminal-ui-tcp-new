@@ -1,3 +1,4 @@
+import { useCopyFeedback } from '../../hooks/useCopyFeedback';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { useFloatingPanelDrag } from '../../hooks/useFloatingPanelDrag';
 import i18n from '../../i18n';
@@ -491,9 +492,16 @@ const populateSessionsByDay = (
     } else {
       const quotesValue = entryRecord.quotes ?? entryRecord.quote ?? entryRecord.quote_sessions ?? entryRecord.quoteSessions;
       const tradeValue = entryRecord.trade ?? entryRecord.trading ?? entryRecord.trade_sessions ?? entryRecord.tradeSessions;
+      const quoteStart = formatClockValue(entryRecord.quote_from ?? entryRecord.quoteFrom);
+      const quoteEnd = formatClockValue(entryRecord.quote_to ?? entryRecord.quoteTo);
+      const tradeStart = formatClockValue(entryRecord.trade_from ?? entryRecord.tradeFrom);
+      const tradeEnd = formatClockValue(entryRecord.trade_to ?? entryRecord.tradeTo);
       if (quotesValue !== undefined || tradeValue !== undefined) {
         row.quotes = formatSessionRanges(quotesValue);
         row.trade = formatSessionRanges(tradeValue);
+      } else if ((quoteStart && quoteEnd) || (tradeStart && tradeEnd)) {
+        if (quoteStart && quoteEnd) row.quotes = [...row.quotes, `${quoteStart}-${quoteEnd}`];
+        if (tradeStart && tradeEnd) row.trade = [...row.trade, `${tradeStart}-${tradeEnd}`];
       } else {
         const ranges = formatSessionRanges(entryRecord);
         row.quotes = ranges;
@@ -931,8 +939,8 @@ export const buildSymbolSpecificationSnapshot = (
   const tradingEnabled = readBoolean(records, [
     'trading_enabled', 'tradingEnabled', 'enabled', 'is_enabled', 'isEnabled', 'status',
   ]);
-  const rawFillingMode = readRaw(records, ['filling_mode', 'fillingMode', 'trade_fill_flags', 'tradeFillFlags']);
-  const rawExpirationMode = readRaw(records, ['expiration_mode', 'expirationMode', 'order_expiration_flags', 'orderExpirationFlags']);
+  const rawFillingMode = readRaw(records, ['fill_flags', 'fillFlags', 'filling_mode', 'fillingMode', 'trade_fill_flags', 'tradeFillFlags']);
+  const rawExpirationMode = readRaw(records, ['expiration_flags', 'expirationFlags', 'expiration_mode', 'expirationMode', 'order_expiration_flags', 'orderExpirationFlags']);
   const rawOrderMode = readRaw(records, ['order_mode', 'orderMode', 'order_flags', 'orderFlags']);
   const rawStartTime = readRaw(records, ['start_time', 'startTime']);
   const rawExpirationTime = readRaw(records, ['expiration_time', 'expirationTime']);
@@ -966,7 +974,7 @@ export const buildSymbolSpecificationSnapshot = (
     contractSizeUnit: readString(records, ['contract_size_unit', 'contractSizeUnit', 'contract_unit', 'contractUnit']),
     contractSizeDisplay: readString(records, ['contract_size_display', 'contractSizeDisplay']),
     stopsLevel: readNumber(records, ['stops_level', 'stopsLevel', 'trade_stops_level', 'tradeStopsLevel']),
-    freezeLevel: readNumber(records, ['freeze_level', 'freezeLevel', 'trade_freeze_level', 'tradeFreezeLevel']),
+    freezeLevel: readNumber(records, ['freeze_level_points', 'freezeLevelPoints', 'freeze_level', 'freezeLevel', 'trade_freeze_level', 'tradeFreezeLevel']),
     tickSize: readNumber(records, ['tick_size', 'tickSize', 'trade_tick_size', 'tradeTickSize', 'point_size', 'pointSize', 'point']),
     tickValue: readNumber(records, ['tick_value', 'tickValue', 'trade_tick_value', 'tradeTickValue']),
     tickValueProfit: readNumber(records, ['tick_value_profit', 'tickValueProfit', 'trade_tick_value_profit', 'tradeTickValueProfit']),
@@ -1454,6 +1462,147 @@ const DEFAULT_FALLBACK_MARGIN_RATES: readonly SymbolSpecificationMarginRate[] = 
   },
 ];
 
+const formatMarginPerLot = (
+  value: number | null,
+  rowCurrency: string | null,
+  tableCurrency: string | null,
+  approximate: boolean,
+): string => {
+  if (value === null) return '—';
+  const formatted = formatGroupedNumber(value, 2, 2) ?? '—';
+  const prefixed = `${approximate ? '~' : ''}${formatted}`;
+  if (!rowCurrency || rowCurrency.toUpperCase() === tableCurrency?.toUpperCase()) return prefixed;
+  return `${prefixed} ${rowCurrency}`;
+};
+
+const buildMarginRatesHeaderMeta = (
+  mode: string | null,
+  basis: string | null,
+  currency: string | null,
+  asOf: number | string | null,
+  tr: (key: string) => string,
+) => {
+  const headingDetails = [mode, basis]
+    .filter((value): value is string => Boolean(value))
+    .map(formatMarginHeadingPart);
+  if (currency) headingDetails.push(currency.toUpperCase());
+  const heading = headingDetails.length > 0
+    ? `${tr('Margin rates')}: ${headingDetails.join(', ')}`
+    : tr('Margin rates');
+  const asOfText = formatDate(asOf);
+  const perLotHeading = currency ? `${currency.toLowerCase()} / lot` : 'usd / lot';
+  return { heading, asOfText, perLotHeading };
+};
+
+const formatMarginRateRowValues = (
+  rate: SymbolSpecificationMarginRate,
+  tableCurrency: string | null,
+) => ({
+  initialText: formatGroupedNumber(rate.initial, 7, 7) ?? '—',
+  initialPerLotText: formatMarginPerLot(rate.initialPerLot, rate.currency, tableCurrency, rate.initialPerLotApproximate),
+  maintenanceText: formatGroupedNumber(rate.maintenance, 7, 7) ?? '—',
+  maintenancePerLotText: formatMarginPerLot(rate.maintenancePerLot, rate.currency, tableCurrency, rate.maintenancePerLotApproximate),
+});
+
+const buildSymbolSpecificationText = ({
+  symbol,
+  displayDescription,
+  mainRows,
+  swapRateRows,
+  snapshot,
+  tr,
+}: {
+  symbol: string;
+  displayDescription: string | null;
+  mainRows: DisplayRow[];
+  swapRateRows: DisplayRow[];
+  snapshot: SymbolSpecificationSnapshot;
+  tr: (key: string) => string;
+}): string => {
+  const sections: string[] = [];
+  const headerLine = `${symbol}${displayDescription ? `, ${displayDescription}` : ''}`;
+  const mainLines = mainRows
+    .filter((row): row is DisplayRow & { value: string } => row.value !== null)
+    .map((row) => `${tr(row.label)}\t${row.value}`);
+  sections.push([headerLine, ...mainLines].join('\n'));
+
+  const availableSwapRows = swapRateRows.filter(
+    (row): row is DisplayRow & { value: string } => row.value !== null,
+  );
+  if (availableSwapRows.length > 0) {
+    sections.push([
+      tr('Swap rates'),
+      ...availableSwapRows.map((row) => `${tr(row.label)}\t${row.value}`),
+    ].join('\n'));
+  }
+
+  if (snapshot.commissionSchedules.length > 0) {
+    const commissionLines: string[] = [];
+    for (const schedule of snapshot.commissionSchedules) {
+      commissionLines.push(`${tr(schedule.title)}${schedule.description ? ` | ${schedule.description}` : ''}`);
+      for (const tier of schedule.tiers) {
+        const tierLabel = tier.range ?? tier.label ?? tr('Commission');
+        commissionLines.push(`${tierLabel}\t${tier.value}`);
+      }
+    }
+    sections.push(commissionLines.join('\n'));
+  }
+
+  const hasAnySessionSchedule = snapshot.sessions.some((s) => s.quotes.length > 0 || s.trade.length > 0);
+  const emptySessionCell = hasAnySessionSchedule ? '' : '—';
+  const sessionsHeading = snapshot.sessionTimeZone
+    ? `${tr('Sessions')} (${snapshot.sessionTimeZone})`
+    : tr('Sessions');
+  sections.push([
+    `${sessionsHeading}\t${tr('Quotes')}\t${tr('Trade')}`,
+    ...snapshot.sessions.map((session) => {
+      const quotesText = session.quotes.length > 0 ? session.quotes.join(', ') : emptySessionCell;
+      const tradeText = session.trade.length > 0 ? session.trade.join(', ') : emptySessionCell;
+      return `${tr(session.label)}\t${quotesText}\t${tradeText}`;
+    }),
+  ].join('\n'));
+
+  if (snapshot.marginSpreads.length > 0) {
+    sections.push([
+      `${tr('Spreads')}\t${tr('Leg A')}\t${tr('Leg B')}\t${tr('Margin')}`,
+      ...snapshot.marginSpreads.map(
+        (spread) => `${spread.name}\t${spread.legA}\t${spread.legB}\t${spread.margin ?? '—'}`,
+      ),
+    ].join('\n'));
+  }
+
+  const effectiveRates = snapshot.marginRates.length > 0
+    ? snapshot.marginRates
+    : DEFAULT_FALLBACK_MARGIN_RATES;
+  const { heading, asOfText, perLotHeading } = buildMarginRatesHeaderMeta(
+    snapshot.marginRatesMode,
+    snapshot.marginRatesBasis,
+    snapshot.marginRatesCurrency,
+    snapshot.marginRatesAsOf,
+    tr,
+  );
+  const marginLines: string[] = [
+    `${heading}${asOfText ? ` (${tr('As of')} ${asOfText})` : ''}\t${tr('Initial')}\t${perLotHeading}\t${tr('Maintenance')}\t${perLotHeading}`,
+  ];
+  effectiveRates.forEach((rate, index) => {
+    const groupStart = Boolean(rate.range) && (index === 0 || effectiveRates[index - 1]?.label !== rate.label);
+    if (groupStart) {
+      marginLines.push(tr(rate.label));
+    }
+    const rowLabel = rate.range ?? tr(rate.label);
+    const {
+      initialText,
+      initialPerLotText,
+      maintenanceText,
+      maintenancePerLotText,
+    } = formatMarginRateRowValues(rate, snapshot.marginRatesCurrency);
+    marginLines.push(`${rowLabel}\t${initialText}\t${initialPerLotText}\t${maintenanceText}\t${maintenancePerLotText}`);
+  });
+  sections.push(marginLines.join('\n'));
+
+  return sections.join('\n\n');
+};
+
 const MarginRatesTable = ({
   rates,
   mode,
@@ -1473,22 +1622,7 @@ const MarginRatesTable = ({
 }) => {
   const tr = useUiTranslation();
   const effectiveRates = rates.length > 0 ? rates : DEFAULT_FALLBACK_MARGIN_RATES;
-  const headingDetails = [mode, basis]
-    .filter((value): value is string => Boolean(value))
-    .map(formatMarginHeadingPart);
-  if (currency) headingDetails.push(currency.toUpperCase());
-  const heading = headingDetails.length > 0
-    ? `${tr('Margin rates')}: ${headingDetails.join(', ')}`
-    : tr('Margin rates');
-  const asOfText = formatDate(asOf);
-  const perLotHeading = currency ? `${currency.toLowerCase()} / lot` : 'usd / lot';
-  const formatPerLot = (value: number | null, rowCurrency: string | null, approximate: boolean): string => {
-    if (value === null) return '—';
-    const formatted = formatGroupedNumber(value, 2, 2) ?? '—';
-    const prefixed = `${approximate ? '~' : ''}${formatted}`;
-    if (!rowCurrency || rowCurrency.toUpperCase() === currency?.toUpperCase()) return prefixed;
-    return `${prefixed} ${rowCurrency}`;
-  };
+  const { heading, asOfText, perLotHeading } = buildMarginRatesHeaderMeta(mode, basis, currency, asOf, tr);
   const headerKey = 'margin-rates:header';
   const isHeaderSelected = selectedRowKey === headerKey;
 
@@ -1525,10 +1659,12 @@ const MarginRatesTable = ({
               const isGroupSelected = selectedRowKey === groupKey;
               const rowKey = `margin-rate:${rate.label}:${rate.range ?? 'all'}:${index}`;
               const isRowSelected = selectedRowKey === rowKey;
-              const initialText = formatGroupedNumber(rate.initial, 7, 7) ?? '—';
-              const initialPerLotText = formatPerLot(rate.initialPerLot, rate.currency, rate.initialPerLotApproximate);
-              const maintenanceText = formatGroupedNumber(rate.maintenance, 7, 7) ?? '—';
-              const maintenancePerLotText = formatPerLot(rate.maintenancePerLot, rate.currency, rate.maintenancePerLotApproximate);
+              const {
+                initialText,
+                initialPerLotText,
+                maintenanceText,
+                maintenancePerLotText,
+              } = formatMarginRateRowValues(rate, currency);
               return (
                 <React.Fragment key={`${rate.label}-${rate.range ?? 'all'}-${index}`}>
                   {groupStart && (
@@ -1613,6 +1749,7 @@ export const SymbolSpecificationDialog: React.FC<SymbolSpecificationDialogProps>
   const [rect, setRect] = useState<DialogRect>(centeredDialogRect);
   const [isResizing, setIsResizing] = useState(false);
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
+  const { copied, copy: copySpecification, reset: resetCopy } = useCopyFeedback(1500);
   const snapshot = useMemo(
     () => buildSymbolSpecificationSnapshot(instrument, fallbackInstrument),
     [fallbackInstrument, instrument],
@@ -1714,7 +1851,8 @@ export const SymbolSpecificationDialog: React.FC<SymbolSpecificationDialogProps>
 
   useEffect(() => {
     if (isOpen && contentRef.current) contentRef.current.scrollTop = 0;
-  }, [isOpen, symbol]);
+    resetCopy();
+  }, [isOpen, symbol, resetCopy]);
 
   if (!isOpen) return null;
 
@@ -1734,11 +1872,17 @@ export const SymbolSpecificationDialog: React.FC<SymbolSpecificationDialogProps>
     { label: 'Contract size', value: formatContractSize(snapshot) ?? '—', kind: 'decimal' },
     { label: 'Spread', value: formatSpread(snapshot) ?? '—', kind: 'integer' },
     { label: 'Stops level', value: formatNumber(snapshot.stopsLevel) ?? '—', kind: 'integer' },
+    { label: 'Freeze level', value: formatNumber(snapshot.freezeLevel) ?? '—', kind: 'integer' },
+    { label: 'Base currency', value: snapshot.baseCurrency, kind: 'text' },
     { label: 'Margin currency', value: snapshot.marginCurrency ?? '—', kind: 'text' },
     { label: 'Profit currency', value: snapshot.profitCurrency ?? '—', kind: 'text' },
+    { label: 'Deposit currency', value: snapshot.depositCurrency, kind: 'text' },
     { label: 'Calculation', value: snapshot.calculationMode ?? '—', kind: 'enum' },
     { label: 'Tick size', value: formatNumber(snapshot.tickSize), kind: 'decimal' },
     { label: 'Tick value', value: formatNumber(snapshot.tickValue), kind: 'decimal' },
+    { label: 'Tick value profit', value: formatNumber(snapshot.tickValueProfit), kind: 'decimal' },
+    { label: 'Tick value loss', value: formatNumber(snapshot.tickValueLoss), kind: 'decimal' },
+    { label: 'Margin rate', value: formatNumber(snapshot.marginRate), kind: 'decimal' },
     { label: 'Initial margin', value: formatNumber(snapshot.marginInitial), kind: 'decimal' },
     { label: 'Maintenance margin', value: formatNumber(snapshot.marginMaintenance), kind: 'decimal' },
     { label: 'Hedged margin', value: hedgedMargin ?? '—', kind: 'decimal' },
@@ -1747,6 +1891,15 @@ export const SymbolSpecificationDialog: React.FC<SymbolSpecificationDialogProps>
     { label: 'Ticks history', value: snapshot.ticksHistory, kind: 'enum' },
     { label: 'Liquidity rate', value: formatGroupedNumber(snapshot.liquidityRate, 3, 3), kind: 'decimal' },
     { label: 'Trade', value: snapshot.tradeMode ?? '—', kind: 'enum' },
+    {
+      label: 'Trading enabled',
+      value: snapshot.tradingEnabled === null
+        ? null
+        : snapshot.tradingEnabled
+          ? tr('Enabled')
+          : tr('Disabled'),
+      kind: 'enum',
+    },
     { label: 'Execution', value: (isTradeDisabled ? null : snapshot.executionMode) ?? '—', kind: 'enum' },
     { label: 'GTC mode', value: (isTradeDisabled ? null : snapshot.gtcMode) ?? '—', kind: 'enum' },
     { label: 'Filling', value: (isTradeDisabled ? null : snapshot.fillingMode) ?? '—', kind: 'enum' },
@@ -1759,6 +1912,7 @@ export const SymbolSpecificationDialog: React.FC<SymbolSpecificationDialogProps>
     { label: 'Swap type', value: snapshot.swapMode ?? '—', kind: 'enum' },
     { label: 'Swap long', value: formatNumber(snapshot.swapLong) ?? '—', kind: 'decimal' },
     { label: 'Swap short', value: formatNumber(snapshot.swapShort) ?? '—', kind: 'decimal' },
+    { label: 'Swap rollover day', value: snapshot.swapRolloverDay, kind: 'calendar' },
     { label: 'First trade', value: formatDate(snapshot.startTime), kind: 'calendar' },
     { label: 'Last trade', value: formatDate(snapshot.expirationTime), kind: 'calendar' },
     { label: 'Face value', value: formatNumber(snapshot.faceValue), kind: 'decimal' },
@@ -1782,6 +1936,18 @@ export const SymbolSpecificationDialog: React.FC<SymbolSpecificationDialogProps>
   const pageUrl = safeWebUrl(snapshot.pageUrl);
   const displayDescription = resolveSymbolDescription(symbol, snapshot.description) || null;
   const isRequestPending = requestStatus === 'loading' || requestStatus === 'idle';
+  const handleCopySpecification = () => {
+    if (isRequestPending) return;
+    const text = buildSymbolSpecificationText({
+      symbol,
+      displayDescription,
+      mainRows,
+      swapRateRows,
+      snapshot,
+      tr,
+    });
+    void copySpecification(text);
+  };
 
   const isSymbolBannerSelected = selectedRowKey === 'symbol-banner';
 
@@ -1914,7 +2080,7 @@ export const SymbolSpecificationDialog: React.FC<SymbolSpecificationDialogProps>
           color: #ffffff;
           transition: all 100ms ease;
         }
-        .rtx-symbol-specification-dialog .rtx-spec-close-btn:hover {
+        .rtx-symbol-specification-dialog .rtx-spec-close-btn:not(:disabled):hover {
           border-color: #e2e8f0;
           background: #363b42;
           color: #ffffff;
@@ -1926,8 +2092,8 @@ export const SymbolSpecificationDialog: React.FC<SymbolSpecificationDialogProps>
           background: #ffffff;
           color: #0f172a;
         }
-        .theme-light .rtx-symbol-specification-dialog .rtx-spec-close-btn:hover,
-        .rtx-skin-untitled-light .rtx-symbol-specification-dialog .rtx-spec-close-btn:hover {
+        .theme-light .rtx-symbol-specification-dialog .rtx-spec-close-btn:not(:disabled):hover,
+        .rtx-skin-untitled-light .rtx-symbol-specification-dialog .rtx-spec-close-btn:not(:disabled):hover {
           border-color: #334155;
           background: #e2e8f0;
         }
@@ -2078,7 +2244,17 @@ export const SymbolSpecificationDialog: React.FC<SymbolSpecificationDialogProps>
           </div>
         </div>
 
-        <footer className="flex h-[42px] shrink-0 items-center justify-center bg-[var(--mw-spec-bg,var(--bg-secondary))] px-3">
+        <footer className="flex h-[42px] shrink-0 items-center justify-center gap-2 bg-[var(--mw-spec-bg,var(--bg-secondary))] px-3">
+          <button
+            type="button"
+            disabled={isRequestPending}
+            aria-label={copied ? tr('Copied') : tr('Copy')}
+            title={copied ? tr('Copied') : tr('Copy')}
+            onClick={handleCopySpecification}
+            className="rtx-spec-close-btn h-[23px] min-w-[100px] border px-4 text-[12px] focus:outline-none focus:ring-1 focus:ring-inset focus:ring-white/60 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {copied ? tr('Copied') : tr('Copy')}
+          </button>
           <button
             type="button"
             onClick={onClose}

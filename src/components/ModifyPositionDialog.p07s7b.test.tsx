@@ -298,7 +298,7 @@ describe('P07-7b T50d E2E: ModifyPositionDialog -> api.orders.modifyPendingOrder
       expect(decoded.symbol).toBe('');
       expect(decoded.token).toBe(FIXED_TOKEN);
       expect(decoded.expiration).toBe(expectedExpiration);
-      expect(decoded.hasExpiration).toBe(expectedExpiration > 0);
+      expect(decoded.hasExpiration).toBe(expectedExpiration > 0 || scenario === 'CLEAR_TO_GTC');
       expect(decoded.hasExtras).toBe(false);
       expect(decoded.extrasBlock).toBeNull();
 
@@ -351,13 +351,14 @@ describe('P07-7b T50d E2E: ModifyPositionDialog -> api.orders.modifyPendingOrder
     expect(decoded.extrasBlock).toBeNull();
   });
 
-  it('switch ON: clearing expiry back to GTC omits HAS_EXPIRATION and emits NO 0x19', async () => {
+  it('switch ON: clearing expiry back to GTC sets HAS_EXPIRATION with expiration=0 and emits TLV 19 01 00', async () => {
     const { frame } = await runModifyDialogE2E(true, 'CLEAR_TO_GTC');
     const decoded = inspectModifyFrame(frame);
     expect(decoded.action).toBe(ACTION_MODIFY_PENDING);
     expect(decoded.expiration).toBe(0);
-    expect(decoded.hasExpiration).toBe(false);
-    expect(decoded.hasExtras).toBe(false);
-    expect(decoded.extrasBlock).toBeNull();
+    expect(decoded.hasExpiration).toBe(true);
+    expect(decoded.hasExtras).toBe(true);
+    expect(decoded.tlvEntries).toEqual([[TAG_EXPIRY_TYPE, 1, 0]]);
+    expect(decoded.extrasBlock).toEqual([3, 0, TAG_EXPIRY_TYPE, 1, 0]);
   });
 });

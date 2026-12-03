@@ -94,6 +94,7 @@ export type GatewayDeal = {
   order?: number;
   position_ticket?: number;
   position_id?: number;
+  position_identifier?: number;
   position?: number;
   account_login?: number;
   symbol?: string;
@@ -102,7 +103,9 @@ export type GatewayDeal = {
   type?: string | number;
   entry?: string | number;
   volume?: number;
+  volume_closed?: number;
   price?: number;
+  price_position?: number;
   profit?: number;
   swap?: number;
   commission?: number;
@@ -288,10 +291,45 @@ const asStandaloneClosedDeal = (deal: Trade): Trade => ({
   historySource: 'deal',
 });
 
+const oppositeDealSide = (side: unknown): string => {
+  const upper = String(side ?? '').trim().toUpperCase();
+  if (upper === 'BUY') return 'SELL';
+  if (upper === 'SELL') return 'BUY';
+  return upper;
+};
+
+type DealWithReversalMetadata = Trade & {
+  volumeClosed?: number;
+  pricePosition?: number;
+  positionIdentifier?: number;
+  priorPositionTicket?: number;
+};
+
+const synthesizeOpeningDealFromClosingInOut = (closingDeal: DealWithReversalMetadata): DealWithReversalMetadata | null => {
+  if (!isEntryInOutDeal(closingDeal)) return null;
+  const side = oppositeDealSide(closingDeal.side);
+  const pricePosition = finiteNumberOrUndefined(closingDeal.pricePosition) ?? 0;
+  const closedVol = finiteNumberOrUndefined(closingDeal.volumeClosed);
+  return {
+    ...closingDeal,
+    entry: 'entry_in',
+    type: 'entry_in',
+    side,
+    volume: closedVol && closedVol <= Number(closingDeal.volume || 0) ? closedVol : closingDeal.volume,
+    openPrice: stripFloatPrecisionNoise(pricePosition),
+    closePrice: stripFloatPrecisionNoise(pricePosition),
+    profit: 0,
+    commission: 0,
+    swap: 0,
+    fee: 0,
+  };
+};
+
 const buildClosedDealHistoryTrade = (groupDeals: Trade[], id: number): Trade | null => {
   const sorted = sortDealsChronologically(groupDeals);
   const openingDeals = sorted.filter(isEntryInDeal);
-  const openingDeal = openingDeals[0] ?? sorted.find(isEntryInOutDeal);
+  const firstInOut = sorted.find(isEntryInOutDeal) as DealWithReversalMetadata | undefined;
+  const openingDeal = openingDeals[0] ?? (firstInOut ? synthesizeOpeningDealFromClosingInOut(firstInOut) : undefined);
   const closingDeals = sorted.filter((deal) => isEntryOutDeal(deal) || isEntryInOutDeal(deal));
   const closingDeal = closingDeals.at(-1);
   if (!openingDeal || !closingDeal) return null;
@@ -313,7 +351,14 @@ const buildClosedDealHistoryTrade = (groupDeals: Trade[], id: number): Trade | n
   const commission = sorted.reduce((sum, deal) => sum + Number(deal.commission ?? 0), 0);
   const swap = sorted.reduce((sum, deal) => sum + Number(deal.swap ?? 0), 0);
   const fee = sorted.reduce((sum, deal) => sum + Number(deal.fee ?? 0), 0);
-  const closedVolume = closingDeals.reduce((sum, deal) => sum + Number(deal.volume ?? 0), 0);
+  const closedVolume = closingDeals.reduce((sum, deal) => {
+    const meta = deal as DealWithReversalMetadata;
+    const volClosed = isEntryInOutDeal(deal)
+      ? finiteNumberOrUndefined(meta.volumeClosed)
+      : undefined;
+    const rawVol = Number(deal.volume ?? 0);
+    return sum + (volClosed && volClosed <= rawVol ? volClosed : rawVol);
+  }, 0);
   const comment = [...sorted].reverse().find((deal) => String(deal.comment ?? '').trim())?.comment;
   const magicNumber = openingDeal.magicNumber ?? closingDeal.magicNumber;
   const contractSize = openingDeal.contractSize ?? closingDeal.contractSize;
@@ -323,7 +368,7 @@ const buildClosedDealHistoryTrade = (groupDeals: Trade[], id: number): Trade | n
     id,
     type: 'closed',
     status: 'closed',
-    side: openingDeal.side || closingDeal.side || '',
+    side: openingDeal.side || oppositeDealSide(closingDeal.side) || '',
     volume: closedVolume || openingDeal.volume || closingDeal.volume || 0,
     openPrice: stripFloatPrecisionNoise(weightedPrice(openingDeals.length > 0 ? openingDeals : [openingDeal], 'openPrice') ?? openingDeal.openPrice),
     closePrice: stripFloatPrecisionNoise((weightedPrice(closingDeals, 'closePrice') ?? closingDeal.closePrice ?? closingDeal.openPrice) as number),
@@ -383,7 +428,71 @@ export const collapseDealHistory = (deals: Trade[]): Trade[] => {
   const unkeyedEntryDeals: Trade[] = [];
   const closedHistory: Trade[] = [];
 
-  for (const deal of deals) {
+  // Split ENTRY_INOUT deals that both close a prior netting position (volume_closed)
+  // and open a reversed exposure (volume - volume_closed) so each leg collapses cleanly.
+  const chronologicalDeals = sortDealsChronologically(deals) as DealWithReversalMetadata[];
+  const followupTicketsByPriorId = new Map<number, number[]>();
+  for (const deal of chronologicalDeals) {
+    if (isEntryInOutDeal(deal)) continue;
+    const priorId = finiteNumberOrUndefined(deal.positionIdentifier);
+    const currentId = finiteNumberOrUndefined(deal.positionId);
+    if (priorId && currentId && priorId !== currentId) {
+      const queue = followupTicketsByPriorId.get(priorId) ?? [];
+      if (!queue.includes(currentId)) queue.push(currentId);
+      followupTicketsByPriorId.set(priorId, queue);
+    }
+  }
+
+  const expandedDeals: DealWithReversalMetadata[] = [];
+  for (const deal of chronologicalDeals) {
+    if (!isEntryInOutDeal(deal)) {
+      expandedDeals.push(deal);
+      continue;
+    }
+    const totalVol = Number(deal.volume ?? 0);
+    const closedVol = finiteNumberOrUndefined(deal.volumeClosed);
+    const reopenedVol = closedVol && closedVol > 0 && totalVol > closedVol + 1e-9
+      ? stripFloatPrecisionNoise(totalVol - closedVol)
+      : 0;
+    const rawPosId = finiteNumberOrUndefined(deal.positionId);
+    const priorKeyId = finiteNumberOrUndefined(deal.positionIdentifier) ?? rawPosId;
+    const orderTicket = finiteNumberOrUndefined(deal.orderTicket);
+    let newPositionTicket = rawPosId;
+    if (priorKeyId && rawPosId === priorKeyId) {
+      const candidates = followupTicketsByPriorId.get(priorKeyId);
+      if (orderTicket && orderTicket !== priorKeyId) {
+        newPositionTicket = orderTicket;
+        if (candidates) {
+          const idx = candidates.indexOf(orderTicket);
+          if (idx !== -1) candidates.splice(idx, 1);
+        }
+      } else if (candidates && candidates.length > 0) {
+        newPositionTicket = candidates.shift();
+      }
+    }
+
+    expandedDeals.push({
+      ...deal,
+      ...(priorKeyId ? { positionId: priorKeyId } : {}),
+      ...(closedVol && closedVol > 0 && closedVol <= totalVol ? { volume: closedVol } : {}),
+    });
+
+    if (reopenedVol > 0) {
+      expandedDeals.push({
+        ...deal,
+        entry: 'entry_in',
+        type: 'entry_in',
+        volume: reopenedVol,
+        profit: 0,
+        commission: 0,
+        swap: 0,
+        fee: 0,
+        ...(newPositionTicket ? { positionId: newPositionTicket } : {}),
+      });
+    }
+  }
+
+  for (const deal of expandedDeals) {
     const isMtEntry = isEntryInDeal(deal) || isEntryOutDeal(deal) || isEntryInOutDeal(deal);
     const positionId = finiteNumberOrUndefined(deal.positionId);
 
@@ -404,7 +513,39 @@ export const collapseDealHistory = (deals: Trade[]): Trade[] => {
   }
 
   for (const groupDeals of explicitPositionGroups.values()) {
-    const positionId = finiteNumberOrUndefined(groupDeals[0]?.positionId);
+    const sortedGroup = sortDealsChronologically(groupDeals);
+    const openingLegs = sortedGroup.filter(isEntryInDeal);
+    const closingLegs = sortedGroup.filter((d) => isEntryOutDeal(d) || isEntryInOutDeal(d));
+    const positionId = finiteNumberOrUndefined(sortedGroup[0]?.positionId);
+
+    // If a Netting lifecycle kept multiple reversal epochs under one shared positionId,
+    // split them chronologically whenever an entry_inout completes an epoch before a later open.
+    const inOutIndices = sortedGroup.reduce<number[]>((acc, d, idx) => {
+      if (isEntryInOutDeal(d)) acc.push(idx);
+      return acc;
+    }, []);
+    if (inOutIndices.length > 0 && (inOutIndices.length > 1 || (closingLegs.length > 1 && openingLegs.length > 1))) {
+      let start = 0;
+      for (const idx of inOutIndices) {
+        const segment = sortedGroup.slice(start, idx + 1);
+        const segId = finiteNumberOrUndefined((segment[0] as DealWithReversalMetadata | undefined)?.positionId)
+          ?? positionId
+          ?? segment[0]?.id;
+        const collapsed = segId ? buildClosedDealHistoryTrade(segment, segId) : null;
+        if (collapsed) closedHistory.push(collapsed);
+        start = idx + 1;
+      }
+      if (start < sortedGroup.length) {
+        const tail = sortedGroup.slice(start);
+        const tailPosId = finiteNumberOrUndefined((tail.at(-1) as DealWithReversalMetadata | undefined)?.positionId)
+          ?? positionId
+          ?? tail[0]?.id;
+        const collapsed = tailPosId ? buildClosedDealHistoryTrade(tail, tailPosId) : null;
+        if (collapsed) closedHistory.push(collapsed);
+      }
+      continue;
+    }
+
     const collapsed = positionId
       ? buildClosedDealHistoryTrade(groupDeals, positionId)
       : null;
@@ -492,7 +633,7 @@ export const normalizePosition = (raw: GatewayPosition): Position => {
   const digits = resolveSpecDigits(raw.digits);
   return {
     ...raw,
-    id: Number((raw as { position_ticket?: unknown }).position_ticket ?? raw.position_id ?? raw.ticket ?? input.id ?? 0),
+    id: Number((raw as { position_ticket?: unknown }).position_ticket ?? raw.ticket ?? input.id ?? raw.position_id ?? 0),
     state_version: raw.state_version_text ?? raw.state_version,
     protection_version: raw.protection_version,
     price_time_msc: raw.price_time_msc,
@@ -554,6 +695,9 @@ export const normalizeDeal = (raw: GatewayDeal, index = 0): Trade => {
   const time = raw.time_ms ?? raw.time;
   const dealTicket = finiteNumberOrUndefined(raw.ticket ?? raw.deal ?? index);
   const positionId = finiteNumberOrUndefined(raw.position_ticket ?? raw.position_id ?? raw.position);
+  const positionIdentifier = finiteNumberOrUndefined(raw.position_identifier ?? raw.position_id);
+  const volumeClosed = finiteNumberOrUndefined(raw.volume_closed);
+  const pricePosition = finiteNumberOrUndefined(raw.price_position);
   const fee = finiteValueOrUndefined(raw.fee);
   const magicNumber = finiteValueOrUndefined(raw.magic);
   const contractSize = finiteNumberOrUndefined(raw.contract_size ?? raw.contractSize);
@@ -574,6 +718,9 @@ export const normalizeDeal = (raw: GatewayDeal, index = 0): Trade => {
     commission: Number(raw.commission ?? 0),
     swap: Number(raw.swap ?? 0),
     positionId,
+    ...(positionIdentifier !== undefined ? { positionIdentifier } : {}),
+    ...(volumeClosed !== undefined ? { volumeClosed } : {}),
+    ...(pricePosition !== undefined ? { pricePosition } : {}),
     orderTicket: finiteNumberOrUndefined(raw.order_ticket ?? raw.order),
     dealTicket,
     dealType,

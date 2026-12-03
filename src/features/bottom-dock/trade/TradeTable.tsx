@@ -28,13 +28,20 @@ import {
   resolveTradeProfit,
   toBackendFinancialNumber,
 } from '../../../components/BottomDock.trade';
+import { getExposureContractSize } from '../../../components/BottomDock.exposure';
 import { dispatchChartPositionAction } from '../../../utils/chartTradeControls';
 import { buildTradeShareUrl, copyTextToClipboard } from '../../../utils/tradeShareLink';
 import { Icon } from '../../../components/ui/Icon';
 import { TradeMetricValue, UnavailableTradeMetric } from './TradeMetricValue';
 import {
+  computeTradeChangePercent,
+  computeTradeMarketValue,
+  formatTradeChangePercentValue,
+  formatTradeGroupedNumber,
   getTradeColumnDef,
   METRIC_UNAVAILABLE,
+  readTradeMagicNumber,
+  TRADE_COLUMN_DEFS,
   TRADE_COLUMN_HOVER_COMMENTS,
   TRADE_FOOTER_METRIC_COMMENTS,
   TRADE_FIXED_COLUMN_DEFS,
@@ -47,10 +54,12 @@ import {
   type TradeProfitMode,
   type TradeSortColumn,
   type TradeSortState,
+  type TradeVolumeMode,
 } from './tradeTabModel';
 
 type TradeTableProps = {
   account: Account | null;
+  autoArrange?: boolean;
   columnWidths: TradeColumnWidths;
   /** Pending placement rows followed by the sorted open positions (raw, without live prices). */
   displayedLivePositions: ToolboxTradePosition[];
@@ -74,6 +83,7 @@ type TradeTableProps = {
   formatTradeTime: (value?: number | string | null) => string;
   formatTradeVolume: (position: ToolboxTradePosition) => number | string;
   getPositionKey: (position: ToolboxTradePosition) => string;
+  getTradeContractSize?: (position: ToolboxTradePosition) => number | null;
   getTradePointsValue: (position: ToolboxTradePosition) => number | null;
   handleTradeContextMenu: (
     event: ReactMouseEvent<HTMLElement>,
@@ -86,10 +96,12 @@ type TradeTableProps = {
   oneClickTrading?: boolean;
   openModifyPosition: (position: ToolboxTradePosition) => void;
   profitMode: TradeProfitMode;
+  readOnly?: boolean;
   resizingColumn: TradeColumnWidthKey | null;
   selectedPositionKey: string | null;
   setColumnWidths: Dispatch<SetStateAction<TradeColumnWidths>>;
   setSelectedPositionKey: Dispatch<SetStateAction<string | null>>;
+  showGrid?: boolean;
   sortState: TradeSortState;
   startColumnResize: (event: ReactMouseEvent, key: TradeColumnWidthKey) => void;
   toggleFooterMetricMenu: (trigger: HTMLButtonElement, position?: { x: number; y: number }) => void;
@@ -98,6 +110,7 @@ type TradeTableProps = {
   visibleOptionalColumnCount: number;
   visibleTradeColumns: TradeColumnDef[];
   visibleTradeTableWidth: number;
+  volumeMode?: TradeVolumeMode;
 };
 
 type TradeTableRowProps = Pick<TradeTableProps,
@@ -107,7 +120,6 @@ type TradeTableRowProps = Pick<TradeTableProps,
   | 'formatTradePrice'
   | 'formatTradeTime'
   | 'formatTradeVolume'
-  | 'getPositionKey'
   | 'getTradePointsValue'
   | 'handleTradeContextMenu'
   | 'isColumnVisible'
@@ -116,12 +128,16 @@ type TradeTableRowProps = Pick<TradeTableProps,
   | 'oneClickTrading'
   | 'openModifyPosition'
   | 'profitMode'
-  | 'selectedPositionKey'
+  | 'readOnly'
   | 'setSelectedPositionKey'
-  | 'visibleOptionalColumnCount'
 > & {
   position: ToolboxTradePosition;
+  positionKey: string;
+  isSelected: boolean;
   rowParity: 'odd' | 'even';
+  showGrid: boolean;
+  volumeMode: TradeVolumeMode;
+  getTradeContractSize: (position: ToolboxTradePosition) => number | null;
   tr: ReturnType<typeof useUiTranslation>;
   modifyPositionLabel: string;
   contextMenuLabel: string;
@@ -135,9 +151,50 @@ const WINDOW_DEFAULT_ROW_HEIGHT = 30;
 const noopSubscribe = () => () => {};
 const zeroSnapshot = () => 0;
 
+const TRADE_COLUMN_INDEX_BY_KEY = TRADE_COLUMN_DEFS.reduce((acc, column, index) => {
+  acc[column.key] = index;
+  return acc;
+}, {} as Record<TradeColumnKey, number>);
+
+const SHARE_ICON_SVG = (
+  <svg width="16" height="16" viewBox="0 0 16 16" shapeRendering="geometricPrecision" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="11.5" cy="3.5" r="1.75" />
+    <circle cx="4" cy="8" r="1.75" />
+    <circle cx="11.5" cy="12.5" r="1.75" />
+    <path d="M5.5 7.1 10 4.4M5.5 8.9 10 11.6" />
+  </svg>
+);
+
+const REVERSE_ICON_SVG = (
+  <svg width="16" height="16" viewBox="0 0 16 16" shapeRendering="geometricPrecision" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4.5 12.5V7a3.5 3.5 0 0 1 7 0v4.5" />
+    <path d="M9.25 9.5 11.5 11.75 13.75 9.5" />
+  </svg>
+);
+
+const DOUBLE_ICON_SVG = (
+  <svg width="16" height="16" viewBox="0 0 16 16" shapeRendering="geometricPrecision" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5.5 12.5V3.5" />
+    <path d="M3.5 5.5 5.5 3.5 7.5 5.5" />
+    <path d="M11.5 12.5V3.5" />
+    <path d="M9.5 5.5 11.5 3.5 13.5 5.5" />
+  </svg>
+);
+
+const CLOSE_ICON_SVG = (
+  <svg width="16" height="16" viewBox="0 0 16 16" shapeRendering="geometricPrecision" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round">
+    <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+  </svg>
+);
+
 const TradeTableRow = memo(function TradeTableRow({
   position,
+  positionKey,
+  isSelected,
   rowParity,
+  showGrid,
+  volumeMode,
+  getTradeContractSize,
   tr,
   modifyPositionLabel,
   contextMenuLabel,
@@ -147,7 +204,6 @@ const TradeTableRow = memo(function TradeTableRow({
   formatTradePrice,
   formatTradeTime,
   formatTradeVolume,
-  getPositionKey,
   getTradePointsValue,
   handleTradeContextMenu,
   isColumnVisible,
@@ -156,22 +212,27 @@ const TradeTableRow = memo(function TradeTableRow({
   oneClickTrading,
   openModifyPosition,
   profitMode,
-  selectedPositionKey,
+  readOnly = false,
   setSelectedPositionKey,
 }: TradeTableRowProps) {
+  const latestPositionRef = useRef(position);
+  useLayoutEffect(() => {
+    latestPositionRef.current = position;
+  }, [position]);
+
+  const cellDividerClass = showGrid ? 'border-r border-zinc-800/45' : '';
   const placementState = position.placementState;
   const isPendingPlacement = Boolean(placementState && !['filled', 'confirmed'].includes(placementState));
+  const isActionDisabled = isPendingPlacement || readOnly;
   const isTerminalPlacementFailure = placementState === 'rejected' || placementState === 'expired';
   const placementPlaceholder = isTerminalPlacementFailure ? '-' : '…';
   const positionId = position.id;
   const ticket = position.ticket ?? position.id;
-  const positionKey = getPositionKey(position);
-  const isSelected = selectedPositionKey === positionKey;
   const symbolLabel = position.symbol ?? '-';
   const openTime = position.time_create
     ?? position.openTime ?? position.open_time ?? position.time_open ?? position.time ?? position.chartEntryTime;
   const sideLabel = String(position.side ?? '').toLowerCase() || '-';
-  const volumeLabel = String(formatTradeVolume(position));
+  const rawLots = Number(position.volume);
   const rawOpenPrice = Number(
     position.price_open ?? position.open_price ?? position.openPrice ?? position.entryPrice
     ?? position.chartEntryPrice ?? position.price,
@@ -180,14 +241,39 @@ const TradeTableRow = memo(function TradeTableRow({
   const rawTakeProfit = position.price_tp ?? position.tp;
   const positionDigits = (position as { digits?: unknown }).digits;
   const accountLoginLabel = String(position.account_login ?? '-');
-  const placementError = [position.placementErrorCode, position.placementErrorMessage].filter(Boolean).join(': ');
+  const placementError = position.placementErrorCode
+    ? (position.placementErrorMessage
+      ? `${position.placementErrorCode}: ${position.placementErrorMessage}`
+      : String(position.placementErrorCode))
+    : (position.placementErrorMessage ? String(position.placementErrorMessage) : '');
   const commentLabel = String(placementError || position.comment || '-');
+
+  const showTicket = isColumnVisible('ticket');
+  const showTime = isColumnVisible('time');
+  const showVolume = isColumnVisible('volume');
+  const volumeLabel = showVolume || volumeMode === 'lots' ? String(formatTradeVolume(position)) : '';
+  const lotsLabel = volumeMode === 'lots'
+    ? volumeLabel
+    : (Number.isFinite(rawLots) ? rawLots.toFixed(2) : '0.00');
+  const showPriceOpen = isColumnVisible('priceOpen');
+  const showSl = isColumnVisible('sl');
+  const showTp = isColumnVisible('tp');
+  const showPriceCurrent = isColumnVisible('priceCurrent');
+  const showMarketValue = isColumnVisible('marketValue');
+  const showCommission = isColumnVisible('commission');
+  const showSwap = isColumnVisible('swap');
+  const showTimeUpdate = isColumnVisible('timeUpdate');
+  const showChangePercent = isColumnVisible('changePercent');
+  const showMagicNumber = isColumnVisible('magicNumber');
+  const showProfit = isColumnVisible('profit');
+  const rawMagicNumber = showMagicNumber ? readTradeMagicNumber(position as never) : '';
 
   // Quotes change current price and P/L far more often than position identity,
   // entry details or protection levels. Preserve that presentation per row.
   const normalizedSide = String(position.side ?? '').trim().toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
   const {
     placementLabel, ticketLabel, timeLabel, openPriceLabel, stopLossLabel, takeProfitLabel,
+    volumeTitleLabel, magicNumberLabel, magicNumberTitle,
     placementSummary, rowComment, stopLossTitle, takeProfitTitle,
     stopLossActionLabel, takeProfitActionLabel,
     shareActionLabel, shareTitle,
@@ -200,11 +286,16 @@ const TradeTableRow = memo(function TradeTableRow({
         : placementState === 'rejected' ? tr('Rejected')
           : placementState === 'expired' ? tr('Expired') : '--';
     const ticketLabel = isPendingPlacement ? placementLabel : String(ticket ?? '-');
-    const timeLabel = formatTradeTime(openTime);
-    const openPriceLabel = isPendingPlacement ? placementPlaceholder : formatTradePrice(rawOpenPrice, symbolLabel, positionDigits);
-    const stopLossLabel = formatTradeLevel(rawStopLoss, symbolLabel, positionDigits);
-    const takeProfitLabel = formatTradeLevel(rawTakeProfit, symbolLabel, positionDigits);
-    const rowSummary = [symbolLabel, tr(sideLabel), tr('{{value0}} lots', { value0: volumeLabel })].join(' · ');
+    const timeLabel = showTime ? formatTradeTime(openTime) : '';
+    const openPriceLabel = !showPriceOpen ? '' : isPendingPlacement ? placementPlaceholder : formatTradePrice(rawOpenPrice, symbolLabel, positionDigits);
+    const stopLossLabel = showSl ? formatTradeLevel(rawStopLoss, symbolLabel, positionDigits) : '';
+    const takeProfitLabel = showTp ? formatTradeLevel(rawTakeProfit, symbolLabel, positionDigits) : '';
+    const volumeTitleLabel = showVolume
+      ? tr(volumeMode === 'lots' ? 'Volume: {{value0}} lots' : 'Amount: {{value0}}', { value0: volumeLabel })
+      : '';
+    const magicNumberLabel = showMagicNumber ? rawMagicNumber : '';
+    const magicNumberTitle = showMagicNumber ? tr('Magic Number: {{value0}}', { value0: magicNumberLabel }) : '';
+    const rowSummary = [symbolLabel, tr(sideLabel), tr('{{value0}} lots', { value0: lotsLabel })].join(' · ');
     const placementSummary = `${placementLabel} · ${rowSummary}${isTerminalPlacementFailure ? `: ${placementError || tr('Order failed')}` : ''}`;
     const rowComment = isPendingPlacement
       ? placementSummary
@@ -212,14 +303,16 @@ const TradeTableRow = memo(function TradeTableRow({
     const sameSideDirection = normalizedSide === 'SELL' ? tr('Sell') : tr('Buy');
     const oppositeSideDirection = normalizedSide === 'SELL' ? tr('Buy') : tr('Sell');
     const shareBaseLabel = tr('Share position');
-    const reverseBaseLabel = `${tr('Reverse position')} (${tr('Trade')} ${volumeLabel} ${tr('Lots')} ${oppositeSideDirection})`;
-    const doubleBaseLabel = `${tr('Double position')} (${tr('Trade')} ${volumeLabel} ${tr('Lots')} ${sameSideDirection})`;
+    const reverseBaseLabel = `${tr('Reverse position')} (${tr('Trade')} ${lotsLabel} ${tr('Lots')} ${oppositeSideDirection})`;
+    const doubleBaseLabel = `${tr('Double position')} (${tr('Trade')} ${lotsLabel} ${tr('Lots')} ${sameSideDirection})`;
     return {
-      placementLabel, ticketLabel, timeLabel, openPriceLabel, stopLossLabel, takeProfitLabel, placementSummary, rowComment,
-      stopLossTitle: `${tr('Stop Loss: {{value0}}', { value0: stopLossLabel })} · ${modifyPositionLabel}`,
-      takeProfitTitle: `${tr('Take Profit: {{value0}}', { value0: takeProfitLabel })} · ${modifyPositionLabel}`,
-      stopLossActionLabel: `${modifyPositionLabel} · ${tr('Stop Loss:')} #${positionId}`,
-      takeProfitActionLabel: `${modifyPositionLabel} · ${tr('Take Profit:')} #${positionId}`,
+      placementLabel, ticketLabel, timeLabel, openPriceLabel, stopLossLabel, takeProfitLabel,
+      volumeTitleLabel, magicNumberLabel, magicNumberTitle,
+      placementSummary, rowComment,
+      stopLossTitle: showSl ? `${tr('Stop Loss: {{value0}}', { value0: stopLossLabel })} · ${modifyPositionLabel}` : '',
+      takeProfitTitle: showTp ? `${tr('Take Profit: {{value0}}', { value0: takeProfitLabel })} · ${modifyPositionLabel}` : '',
+      stopLossActionLabel: showSl ? `${modifyPositionLabel} · ${tr('Stop Loss:')} #${positionId}` : '',
+      takeProfitActionLabel: showTp ? `${modifyPositionLabel} · ${tr('Take Profit:')} #${positionId}` : '',
       shareActionLabel: isPendingPlacement ? `${placementLabel} · ${shareBaseLabel}` : shareBaseLabel,
       shareTitle: isPendingPlacement ? rowComment : shareBaseLabel,
       reverseActionLabel: isPendingPlacement ? `${placementLabel} · ${reverseBaseLabel}` : reverseBaseLabel,
@@ -231,38 +324,82 @@ const TradeTableRow = memo(function TradeTableRow({
     };
   }, [
     contextMenuLabel, formatTradeLevel, formatTradePrice, formatTradeTime, isPendingPlacement,
-    isTerminalPlacementFailure, modifyPositionLabel, normalizedSide, openTime, placementError, placementPlaceholder,
-    placementState, positionDigits, positionId, rawOpenPrice, rawStopLoss, rawTakeProfit, sideLabel, symbolLabel, ticket, tr, volumeLabel,
+    isTerminalPlacementFailure, lotsLabel, modifyPositionLabel, normalizedSide, openTime, placementError, placementPlaceholder,
+    placementState, positionDigits, positionId, rawMagicNumber, rawOpenPrice, rawStopLoss, rawTakeProfit,
+    showMagicNumber, showPriceOpen, showSl, showTime, showTp, showVolume,
+    sideLabel, symbolLabel, ticket, tr, volumeLabel, volumeMode,
   ]);
 
   // Rows built by applyLiveQuoteToPosition already carry the live profit; other rows resolve it here.
-  const profitValue = (position as { profitSource?: unknown }).profitSource !== undefined
-    ? ((position as { livePnL?: number | null }).livePnL ?? null)
-    : (resolveTradeProfit(position).value as number | null);
-  const pointsValue = getTradePointsValue(position);
-  const profitIsPositive = profitMode === 'points'
-    ? pointsValue !== null && pointsValue >= 0 : profitValue !== null && profitValue >= 0;
-  const profitIsAvailable = profitMode === 'points' ? pointsValue !== null : profitValue !== null;
-  const rawCurrentPrice = position.hasBackendCurrentPrice === false
-    ? null : toBackendFinancialNumber(position.price_current ?? position.current_price ?? position.currentPrice);
-  const currentPriceLabel = isPendingPlacement ? placementPlaceholder
-    : rawCurrentPrice === null ? METRIC_UNAVAILABLE : formatTradePrice(rawCurrentPrice, symbolLabel, positionDigits);
-  const profitLabel = isPendingPlacement ? placementPlaceholder
-    : profitMode === 'points' ? formatTradePoints(position)
-      : profitValue === null || Number.isNaN(profitValue) ? METRIC_UNAVAILABLE : formatMoney(profitValue);
+  const profitValue = !showProfit
+    ? null
+    : (position as { profitSource?: unknown }).profitSource !== undefined
+      ? ((position as { livePnL?: number | null }).livePnL ?? null)
+      : (resolveTradeProfit(position).value as number | null);
+  const pointsValue = showProfit && profitMode === 'points' ? getTradePointsValue(position) : null;
+  const profitIsPositive = !showProfit
+    ? false
+    : profitMode === 'points'
+      ? pointsValue !== null && pointsValue >= 0
+      : profitValue !== null && profitValue >= 0;
+  const profitIsAvailable = !showProfit
+    ? false
+    : profitMode === 'points'
+      ? pointsValue !== null
+      : profitValue !== null;
+  const needLivePrice = showPriceCurrent || showMarketValue || showChangePercent;
+  const rawCurrentPrice = !needLivePrice
+    ? null
+    : position.hasBackendCurrentPrice === false
+      ? null : toBackendFinancialNumber(position.price_current ?? position.current_price ?? position.currentPrice);
+  const currentPriceLabel = !showPriceCurrent
+    ? ''
+    : isPendingPlacement ? placementPlaceholder
+      : rawCurrentPrice === null ? METRIC_UNAVAILABLE : formatTradePrice(rawCurrentPrice, symbolLabel, positionDigits);
+  const effectiveMarketPrice = rawCurrentPrice !== null && Number.isFinite(rawCurrentPrice) && rawCurrentPrice > 0
+    ? rawCurrentPrice
+    : rawOpenPrice;
+  const marketValue = !showMarketValue || isPendingPlacement
+    ? null
+    : computeTradeMarketValue(effectiveMarketPrice, position.volume, getTradeContractSize(position));
+  const marketValueLabel = !showMarketValue
+    ? ''
+    : isPendingPlacement || marketValue === null
+      ? METRIC_UNAVAILABLE
+      : formatTradeGroupedNumber(marketValue, 2);
+  const changePercent = !showChangePercent || isPendingPlacement
+    ? null
+    : computeTradeChangePercent(rawOpenPrice, rawCurrentPrice);
+  const changePercentLabel = !showChangePercent
+    ? ''
+    : isPendingPlacement
+      ? METRIC_UNAVAILABLE
+      : formatTradeChangePercentValue(changePercent);
+  const changePercentColorClass = isPendingPlacement || changePercent === null
+    ? 'text-zinc-500'
+    : changePercent > 0
+      ? 'text-profit'
+      : changePercent < 0
+        ? 'text-loss'
+        : 'text-zinc-100';
+  const profitLabel = !showProfit
+    ? ''
+    : isPendingPlacement ? placementPlaceholder
+      : profitMode === 'points' ? formatTradePoints(position)
+        : profitValue === null || Number.isNaN(profitValue) ? METRIC_UNAVAILABLE : formatMoney(profitValue);
   const profitTitleLabel = useMemo(() => tr(profitMode === 'points' ? 'Profit Points' : 'Profit'), [profitMode, tr]);
   const swap = position.swap;
-  const swapLabel = useMemo(() => formatMoney(swap), [formatMoney, swap]);
+  const swapLabel = useMemo(() => (showSwap ? formatMoney(swap) : ''), [formatMoney, showSwap, swap]);
   const commission = position.commission;
-  const commissionLabel = useMemo(() => formatMoney(commission), [commission, formatMoney]);
+  const commissionLabel = useMemo(() => (showCommission ? formatMoney(commission) : ''), [commission, formatMoney, showCommission]);
   const updateTime = position.time_update;
-  const timeUpdateLabel = useMemo(() => formatTradeTime(updateTime), [formatTradeTime, updateTime]);
+  const timeUpdateLabel = useMemo(() => (showTimeUpdate ? formatTradeTime(updateTime) : ''), [formatTradeTime, showTimeUpdate, updateTime]);
 
   const leadingCells = useMemo(() => (
     <Fragment>
       {/* symbol */}
-      <td className="pl-4 pr-1.5 py-[2px] border-r border-zinc-800 text-left font-normal text-zinc-100 whitespace-nowrap" title={tr('Symbol: {{value0}}', { value0: symbolLabel })}>
-        {isPendingPlacement && !isColumnVisible('ticket') ? (
+      <td className={`pl-4 pr-1.5 py-[2px] ${cellDividerClass} text-left font-normal text-zinc-100 whitespace-nowrap`} title={tr('Symbol: {{value0}}', { value0: symbolLabel })}>
+        {isPendingPlacement && !showTicket ? (
           <span className="flex min-w-0 flex-col">
             <span className="truncate">{symbolLabel}</span>
             <span className={`truncate ${isTerminalPlacementFailure ? 'text-loss' : 'text-zinc-400'}`}>{placementLabel}</span>
@@ -271,20 +408,20 @@ const TradeTableRow = memo(function TradeTableRow({
       </td>
 
       {/* ticket */}
-      {isColumnVisible('ticket') && (
-        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 font-normal tabular-nums truncate" title={isPendingPlacement ? placementSummary : tr('Ticket: {{value0}}', { value0: ticketLabel })}>{ticketLabel}</td>
+      {showTicket && (
+        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 font-normal tabular-nums truncate`} title={isPendingPlacement ? placementSummary : tr('Ticket: {{value0}}', { value0: ticketLabel })}>{ticketLabel}</td>
       )}
 
       {/* time_create */}
-      {isColumnVisible('time') && (
-        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 whitespace-nowrap" title={tr('Open time: {{value0}}', { value0: timeLabel })}>
+      {showTime && (
+        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 whitespace-nowrap`} title={tr('Open time: {{value0}}', { value0: timeLabel })}>
           {timeLabel}
         </td>
       )}
 
       {/* side */}
       {isColumnVisible('side') && (
-        <td className="rtx-trade-side-cell px-1.5 py-[2px] border-r border-zinc-800 text-center font-normal text-[13px] text-zinc-100" title={tr('Type: {{value0}}', { value0: tr(sideLabel) })}>
+        <td className={`rtx-trade-side-cell px-1.5 py-[2px] ${cellDividerClass} text-center font-normal text-[13px] text-zinc-100`} title={tr('Type: {{value0}}', { value0: tr(sideLabel) })}>
           <div className="flex items-center justify-center">
             <span>{tr(sideLabel)}</span>
           </div>
@@ -292,27 +429,27 @@ const TradeTableRow = memo(function TradeTableRow({
       )}
 
       {/* volume */}
-      {isColumnVisible('volume') && (
-        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center font-normal text-zinc-100 tabular-nums" title={tr('Volume: {{value0}} lots', { value0: volumeLabel })}>
+      {showVolume && (
+        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal text-zinc-100 tabular-nums`} title={volumeTitleLabel}>
           {volumeLabel}
         </td>
       )}
 
       {/* price_open */}
-      {isColumnVisible('priceOpen') && (
-        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 tabular-nums" title={tr('Open price: {{value0}}', { value0: openPriceLabel })}>
+      {showPriceOpen && (
+        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums`} title={tr('Open price: {{value0}}', { value0: openPriceLabel })}>
           {openPriceLabel}
         </td>
       )}
     </Fragment>
-  ), [isColumnVisible, isPendingPlacement, isTerminalPlacementFailure, openPriceLabel, placementLabel, placementSummary, sideLabel, symbolLabel, ticketLabel, timeLabel, tr, volumeLabel]);
+  ), [cellDividerClass, isColumnVisible, isPendingPlacement, isTerminalPlacementFailure, openPriceLabel, placementLabel, placementSummary, showPriceOpen, showTicket, showTime, showVolume, sideLabel, symbolLabel, ticketLabel, timeLabel, tr, volumeLabel, volumeTitleLabel]);
 
   const accountCells = useMemo(() => (
     <Fragment>
       {/* commission */}
-      {isColumnVisible('commission') && (
+      {showCommission && (
         <td
-          className={`px-1.5 py-[2px] border-r border-zinc-800 text-center tabular-nums ${Number(commission) < 0 ? 'text-[#f87171]' : 'text-zinc-100'}`}
+          className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums ${Number(commission) < 0 ? 'text-[#f87171]' : 'text-zinc-100'}`}
           title={tr('Commission: {{value0}}', { value0: commissionLabel })}
         >
           {commissionLabel}
@@ -320,130 +457,272 @@ const TradeTableRow = memo(function TradeTableRow({
       )}
 
       {/* swap */}
-      {isColumnVisible('swap') && (
-        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 tabular-nums" title={tr('Swap: {{value0}}', { value0: swapLabel })}>{swapLabel}</td>
+      {showSwap && (
+        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums`} title={tr('Swap: {{value0}}', { value0: swapLabel })}>{swapLabel}</td>
       )}
 
       {/* account_login */}
       {isColumnVisible('accountLogin') && (
-        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 whitespace-nowrap tabular-nums" title={tr('Account login: {{value0}}', { value0: accountLoginLabel })}>
+        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 whitespace-nowrap tabular-nums`} title={tr('Account login: {{value0}}', { value0: accountLoginLabel })}>
           {accountLoginLabel}
         </td>
       )}
     </Fragment>
-  ), [accountLoginLabel, commission, commissionLabel, isColumnVisible, swapLabel, tr]);
+  ), [accountLoginLabel, cellDividerClass, commission, commissionLabel, isColumnVisible, showCommission, showSwap, swapLabel, tr]);
 
   const updatedTimeCell = useMemo(() => (
-    <Fragment>
-      {/* time_update */}
-      {isColumnVisible('timeUpdate') && (
-        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 whitespace-nowrap tabular-nums" title={tr('Last update: {{value0}}', { value0: timeUpdateLabel })}>
-          {timeUpdateLabel}
-        </td>
-      )}
-    </Fragment>
-  ), [isColumnVisible, timeUpdateLabel, tr]);
+    showTimeUpdate ? (
+      <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 whitespace-nowrap tabular-nums`} title={tr('Last update: {{value0}}', { value0: timeUpdateLabel })}>
+        {timeUpdateLabel}
+      </td>
+    ) : null
+  ), [cellDividerClass, showTimeUpdate, timeUpdateLabel, tr]);
+
+  const magicNumberCell = useMemo(() => (
+    showMagicNumber ? (
+      <td
+        className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 font-normal tabular-nums`}
+        title={magicNumberTitle}
+      >
+        {magicNumberLabel}
+      </td>
+    ) : null
+  ), [cellDividerClass, magicNumberLabel, magicNumberTitle, showMagicNumber]);
 
   const commentCell = useMemo(() => (
     <Fragment>
       {/* comment */}
       {isColumnVisible('comment') && (
-        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 truncate" title={tr('Comment: {{value0}}', { value0: commentLabel })}>
+        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 truncate`} title={tr('Comment: {{value0}}', { value0: commentLabel })}>
           {commentLabel}
         </td>
       )}
     </Fragment>
-  ), [commentLabel, isColumnVisible, tr]);
+  ), [cellDividerClass, commentLabel, isColumnVisible, tr]);
+
+  const slCell = useMemo(() => {
+    if (!showSl) return null;
+    return (
+      <td
+        className={`rtx-trade-sl-cell px-0 py-[2px] ${cellDividerClass} text-center tabular-nums`}
+        title={stopLossTitle}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (isActionDisabled) return;
+          setSelectedPositionKey(positionKey);
+          openModifyPosition(latestPositionRef.current);
+        }}
+        onDoubleClick={(event) => {
+          event.stopPropagation();
+          if (isActionDisabled) return;
+          setSelectedPositionKey(positionKey);
+          openModifyPosition(latestPositionRef.current);
+        }}
+      >
+        <button
+          type="button"
+          className={`rtx-trade-sl-value w-full cursor-pointer bg-transparent px-1 text-center font-normal ${Number(rawStopLoss) > 0 ? 'text-[#ff7676]' : 'text-zinc-100'}`}
+          disabled={isActionDisabled}
+          aria-label={stopLossActionLabel}
+        >
+          {stopLossLabel}
+        </button>
+      </td>
+    );
+  }, [cellDividerClass, isActionDisabled, openModifyPosition, positionKey, rawStopLoss, setSelectedPositionKey, showSl, stopLossActionLabel, stopLossLabel, stopLossTitle]);
+
+  const tpCell = useMemo(() => {
+    if (!showTp) return null;
+    return (
+      <td
+        className={`rtx-trade-tp-cell px-0 py-[2px] ${cellDividerClass} text-center tabular-nums`}
+        title={takeProfitTitle}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (isActionDisabled) return;
+          setSelectedPositionKey(positionKey);
+          openModifyPosition(latestPositionRef.current);
+        }}
+        onDoubleClick={(event) => {
+          event.stopPropagation();
+          if (isActionDisabled) return;
+          setSelectedPositionKey(positionKey);
+          openModifyPosition(latestPositionRef.current);
+        }}
+      >
+        <button
+          type="button"
+          className={`rtx-trade-tp-value w-full cursor-pointer bg-transparent px-1 text-center font-normal ${Number(rawTakeProfit) > 0 ? 'text-profit' : 'text-zinc-100'}`}
+          disabled={isActionDisabled}
+          aria-label={takeProfitActionLabel}
+        >
+          {takeProfitLabel}
+        </button>
+      </td>
+    );
+  }, [cellDividerClass, isActionDisabled, openModifyPosition, positionKey, rawTakeProfit, setSelectedPositionKey, showTp, takeProfitActionLabel, takeProfitLabel, takeProfitTitle]);
+
+  const positionVolume = position.volume;
+  const actionsCell = useMemo(() => (
+    <td
+      className="pl-2.5 pr-4 py-[2px] text-center whitespace-nowrap"
+      onDoubleClick={(event) => {
+        event.stopPropagation();
+      }}
+    >
+      <div className="rtx-trade-row-actions flex items-center justify-center gap-[7px]">
+        <button
+          type="button"
+          aria-label={shareActionLabel}
+          title={shareTitle}
+          disabled={isPendingPlacement}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (isPendingPlacement) return;
+            const numericTicket = Number(ticket ?? positionId);
+            const parsedTime = typeof openTime === 'number'
+              ? (openTime > 1_000_000_000_000 ? Math.floor(openTime / 1000) : Math.floor(openTime))
+              : typeof openTime === 'string' && openTime.trim()
+                ? Math.floor(new Date(openTime).getTime() / 1000)
+                : 0;
+            const shareUrl = buildTradeShareUrl({
+              version: 1,
+              ticket: Number.isFinite(numericTicket) && numericTicket > 0 ? Math.floor(numericTicket) : 0,
+              symbol: symbolLabel,
+              timeframe: String(useAppStore.getState().timeframe || 'M1'),
+              side: normalizedSide,
+              volume: Number(positionVolume) || 0,
+              entryPrice: Number.isFinite(rawOpenPrice) && rawOpenPrice > 0 ? rawOpenPrice : 0,
+              entryTime: Number.isFinite(parsedTime) && parsedTime > 0 ? parsedTime : 0,
+              sl: Number(rawStopLoss) || 0,
+              tp: Number(rawTakeProfit) || 0,
+            });
+            void copyTextToClipboard(shareUrl);
+          }}
+          className="rtx-trade-action-button rtx-trade-share-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-zinc-100 transition-colors hover:border-zinc-500/70 hover:bg-[#4b5262] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 disabled:cursor-default disabled:opacity-45"
+        >
+          {SHARE_ICON_SVG}
+        </button>
+
+        <button
+          type="button"
+          aria-label={reverseActionLabel}
+          title={reverseTitle}
+          disabled={isActionDisabled}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (isActionDisabled) return;
+            const targetTicket = Number(positionId ?? ticket);
+            if (!Number.isFinite(targetTicket) || targetTicket <= 0) return;
+            dispatchChartPositionAction({
+              action: 'reverse',
+              ticket: targetTicket,
+              symbol: symbolLabel,
+            });
+          }}
+          className="rtx-trade-action-button rtx-trade-reverse-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-zinc-100 transition-colors hover:border-zinc-500/70 hover:bg-[#4b5262] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 disabled:cursor-default disabled:opacity-45"
+        >
+          {REVERSE_ICON_SVG}
+        </button>
+
+        <button
+          type="button"
+          aria-label={doubleActionLabel}
+          title={doubleTitle}
+          disabled={isActionDisabled}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (isActionDisabled) return;
+            const targetTicket = Number(positionId ?? ticket);
+            if (!Number.isFinite(targetTicket) || targetTicket <= 0) return;
+            dispatchChartPositionAction({
+              action: 'double',
+              ticket: targetTicket,
+              symbol: symbolLabel,
+            });
+          }}
+          className="rtx-trade-action-button rtx-trade-double-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-zinc-100 transition-colors hover:border-zinc-500/70 hover:bg-[#4b5262] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 disabled:cursor-default disabled:opacity-45"
+        >
+          {DOUBLE_ICON_SVG}
+        </button>
+
+        <button
+          type="button"
+          aria-label={closeActionLabel}
+          title={closeTitle}
+          disabled={isActionDisabled}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (isActionDisabled) return;
+            const currentPos = latestPositionRef.current;
+            if (onOpenCloseDialog && oneClickTrading !== true) {
+              onOpenCloseDialog(currentPos);
+              return;
+            }
+            onClosePosition(currentPos.id);
+          }}
+          className="rtx-trade-action-button rtx-trade-close-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-[13px] font-normal leading-none text-zinc-100 transition-colors hover:border-red-500/70 hover:bg-[#dc2626] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400 disabled:cursor-default disabled:opacity-45"
+        >
+          {isPendingPlacement ? (
+            isTerminalPlacementFailure ? '!' : '…'
+          ) : CLOSE_ICON_SVG}
+        </button>
+      </div>
+    </td>
+  ), [
+    closeActionLabel, closeTitle, doubleActionLabel, doubleTitle, isActionDisabled, isPendingPlacement,
+    isTerminalPlacementFailure, normalizedSide, onClosePosition, onOpenCloseDialog, oneClickTrading, openTime,
+    positionId, positionVolume, rawOpenPrice, rawStopLoss, rawTakeProfit, reverseActionLabel, reverseTitle,
+    shareActionLabel, shareTitle, symbolLabel, ticket,
+  ]);
+
+  const handleRowClick = useCallback(() => {
+    if (!isPendingPlacement) setSelectedPositionKey(positionKey);
+  }, [isPendingPlacement, positionKey, setSelectedPositionKey]);
+
+  const handleRowDoubleClick = useCallback(() => {
+    if (isActionDisabled) return;
+    setSelectedPositionKey(positionKey);
+    openModifyPosition(latestPositionRef.current);
+  }, [isActionDisabled, openModifyPosition, positionKey, setSelectedPositionKey]);
+
+  const handleRowContextMenu = useCallback((event: ReactMouseEvent<HTMLElement>) => {
+    event.stopPropagation();
+    if (isPendingPlacement) {
+      event.preventDefault();
+      return;
+    }
+    handleTradeContextMenu(event, latestPositionRef.current);
+  }, [handleTradeContextMenu, isPendingPlacement]);
 
   return (
-    <Fragment>
     <tr
       title={rowComment}
       data-placement-state={isPendingPlacement ? placementState : undefined}
       data-row-parity={rowParity}
       aria-selected={isSelected}
       className={`rtx-trade-row h-[30px] ${isSelected ? 'rtx-trade-row--selected' : ''} transition-colors group cursor-default`}
-      onClick={() => {
-        if (!isPendingPlacement) setSelectedPositionKey(positionKey);
-      }}
-      onDoubleClick={() => {
-        if (isPendingPlacement) return;
-        setSelectedPositionKey(positionKey);
-        openModifyPosition(position);
-      }}
-      onContextMenu={(event) => {
-        event.stopPropagation();
-        if (isPendingPlacement) {
-          event.preventDefault();
-          return;
-        }
-        handleTradeContextMenu(event, position);
-      }}
+      onClick={handleRowClick}
+      onDoubleClick={handleRowDoubleClick}
+      onContextMenu={handleRowContextMenu}
     >
       {leadingCells}
 
-      {/* price_sl */}
-      {isColumnVisible('sl') && (
-        <td
-          className="rtx-trade-sl-cell px-0 py-[2px] border-r border-zinc-800 text-center tabular-nums"
-          title={stopLossTitle}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (isPendingPlacement) return;
-            setSelectedPositionKey(positionKey);
-            openModifyPosition(position);
-          }}
-          onDoubleClick={(event) => {
-            event.stopPropagation();
-            if (isPendingPlacement) return;
-            setSelectedPositionKey(positionKey);
-            openModifyPosition(position);
-          }}
-        >
-          <button
-            type="button"
-            className={`rtx-trade-sl-value w-full cursor-pointer bg-transparent px-1 text-center font-normal ${(position.price_sl ?? position.sl) > 0 ? 'text-[#ff7676]' : 'text-zinc-100'}`}
-            disabled={isPendingPlacement}
-            aria-label={stopLossActionLabel}
-          >
-            {stopLossLabel}
-          </button>
-        </td>
-      )}
+      {slCell}
 
-      {/* price_tp */}
-      {isColumnVisible('tp') && (
-        <td
-          className="rtx-trade-tp-cell px-0 py-[2px] border-r border-zinc-800 text-center tabular-nums"
-          title={takeProfitTitle}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (isPendingPlacement) return;
-            setSelectedPositionKey(positionKey);
-            openModifyPosition(position);
-          }}
-          onDoubleClick={(event) => {
-            event.stopPropagation();
-            if (isPendingPlacement) return;
-            setSelectedPositionKey(positionKey);
-            openModifyPosition(position);
-          }}
-        >
-          <button
-            type="button"
-            className={`rtx-trade-tp-value w-full cursor-pointer bg-transparent px-1 text-center font-normal ${(position.price_tp ?? position.tp) > 0 ? 'text-profit' : 'text-zinc-100'}`}
-            disabled={isPendingPlacement}
-            aria-label={takeProfitActionLabel}
-          >
-            {takeProfitLabel}
-          </button>
-        </td>
-      )}
+      {tpCell}
 
       {/* price_current */}
-      {isColumnVisible('priceCurrent') && (
-        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 font-normal tabular-nums" title={tr('Current price: {{value0}}', { value0: currentPriceLabel })}>
+      {showPriceCurrent && (
+        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 font-normal tabular-nums`} title={tr('Current price: {{value0}}', { value0: currentPriceLabel })}>
           {currentPriceLabel}
+        </td>
+      )}
+
+      {/* market_value */}
+      {showMarketValue && (
+        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 font-normal tabular-nums`} title={tr('Market Value: {{value0}}', { value0: marketValueLabel })}>
+          {marketValueLabel}
         </td>
       )}
 
@@ -451,144 +730,46 @@ const TradeTableRow = memo(function TradeTableRow({
 
       {updatedTimeCell}
 
+      {/* change_percent */}
+      {showChangePercent && (
+        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal tabular-nums ${changePercentColorClass}`} title={tr('Change %: {{value0}}', { value0: changePercentLabel })}>
+          {changePercentLabel}
+        </td>
+      )}
+
+      {magicNumberCell}
+
       {commentCell}
 
       {/* profit */}
-      {isColumnVisible('profit') && (
-        <td className={`px-1.5 py-[2px] text-center font-normal tabular-nums ${!profitIsAvailable ? 'text-zinc-500' : profitIsPositive ? 'rtx-trade-profit-value--positive text-profit' : 'rtx-trade-profit-value--negative text-loss'}`} title={`${profitTitleLabel}: ${profitLabel}`}>
+      {showProfit && (
+        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal tabular-nums ${!profitIsAvailable ? 'text-zinc-500' : profitIsPositive ? 'rtx-trade-profit-value--positive text-profit' : 'rtx-trade-profit-value--negative text-loss'}`} title={`${profitTitleLabel}: ${profitLabel}`}>
           {profitLabel}
         </td>
       )}
 
-      {/* cTrader-style Position Actions: Share, Reverse, Double, Close */}
-      <td
-        className="pl-2.5 pr-4 py-[2px] text-center whitespace-nowrap"
-        onDoubleClick={(event) => {
-          event.stopPropagation();
-        }}
-      >
-        <div className="rtx-trade-row-actions flex items-center justify-center gap-[7px]">
-          <button
-            type="button"
-            aria-label={shareActionLabel}
-            title={shareTitle}
-            disabled={isPendingPlacement}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (isPendingPlacement) return;
-              const numericTicket = Number(ticket ?? positionId);
-              const parsedTime = typeof openTime === 'number'
-                ? (openTime > 1_000_000_000_000 ? Math.floor(openTime / 1000) : Math.floor(openTime))
-                : typeof openTime === 'string' && openTime.trim()
-                  ? Math.floor(new Date(openTime).getTime() / 1000)
-                  : 0;
-              const shareUrl = buildTradeShareUrl({
-                version: 1,
-                ticket: Number.isFinite(numericTicket) && numericTicket > 0 ? Math.floor(numericTicket) : 0,
-                symbol: symbolLabel,
-                timeframe: String(useAppStore.getState().timeframe || 'M1'),
-                side: normalizedSide,
-                volume: Number(position.volume) || 0,
-                entryPrice: Number.isFinite(rawOpenPrice) && rawOpenPrice > 0 ? rawOpenPrice : 0,
-                entryTime: Number.isFinite(parsedTime) && parsedTime > 0 ? parsedTime : 0,
-                sl: Number(rawStopLoss) || 0,
-                tp: Number(rawTakeProfit) || 0,
-              });
-              void copyTextToClipboard(shareUrl);
-            }}
-            className="rtx-trade-action-button rtx-trade-share-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-zinc-100 transition-colors hover:border-zinc-500/70 hover:bg-[#4b5262] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 disabled:cursor-default disabled:opacity-45"
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" shapeRendering="geometricPrecision" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="11.5" cy="3.5" r="1.75" />
-              <circle cx="4" cy="8" r="1.75" />
-              <circle cx="11.5" cy="12.5" r="1.75" />
-              <path d="M5.5 7.1 10 4.4M5.5 8.9 10 11.6" />
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            aria-label={reverseActionLabel}
-            title={reverseTitle}
-            disabled={isPendingPlacement}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (isPendingPlacement) return;
-              const targetTicket = Number(positionId ?? ticket);
-              if (!Number.isFinite(targetTicket) || targetTicket <= 0) return;
-              dispatchChartPositionAction({
-                action: 'reverse',
-                ticket: targetTicket,
-                symbol: symbolLabel,
-              });
-            }}
-            className="rtx-trade-action-button rtx-trade-reverse-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-zinc-100 transition-colors hover:border-zinc-500/70 hover:bg-[#4b5262] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 disabled:cursor-default disabled:opacity-45"
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" shapeRendering="geometricPrecision" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M4.5 12.5V7a3.5 3.5 0 0 1 7 0v4.5" />
-              <path d="M9.25 9.5 11.5 11.75 13.75 9.5" />
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            aria-label={doubleActionLabel}
-            title={doubleTitle}
-            disabled={isPendingPlacement}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (isPendingPlacement) return;
-              const targetTicket = Number(positionId ?? ticket);
-              if (!Number.isFinite(targetTicket) || targetTicket <= 0) return;
-              dispatchChartPositionAction({
-                action: 'double',
-                ticket: targetTicket,
-                symbol: symbolLabel,
-              });
-            }}
-            className="rtx-trade-action-button rtx-trade-double-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-zinc-100 transition-colors hover:border-zinc-500/70 hover:bg-[#4b5262] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 disabled:cursor-default disabled:opacity-45"
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" shapeRendering="geometricPrecision" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M5.5 12.5V3.5" />
-              <path d="M3.5 5.5 5.5 3.5 7.5 5.5" />
-              <path d="M11.5 12.5V3.5" />
-              <path d="M9.5 5.5 11.5 3.5 13.5 5.5" />
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            aria-label={closeActionLabel}
-            title={closeTitle}
-            disabled={isPendingPlacement}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (isPendingPlacement) return;
-              if (onOpenCloseDialog && oneClickTrading !== true) {
-                onOpenCloseDialog(position);
-                return;
-              }
-              onClosePosition(position.id);
-            }}
-            className="rtx-trade-action-button rtx-trade-close-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-[13px] font-normal leading-none text-zinc-100 transition-colors hover:border-red-500/70 hover:bg-[#dc2626] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400 disabled:cursor-default disabled:opacity-45"
-          >
-            {isPendingPlacement ? (
-              isTerminalPlacementFailure ? '!' : '…'
-            ) : (
-              <svg width="16" height="16" viewBox="0 0 16 16" shapeRendering="geometricPrecision" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round">
-                <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
-              </svg>
-            )}
-          </button>
-        </div>
-      </td>
+      {actionsCell}
     </tr>
-    </Fragment>
   );
 });
 
+const filterVisibleTradePositions = (positions: ToolboxTradePosition[]): ToolboxTradePosition[] => {
+  for (let i = 0; i < positions.length; i += 1) {
+    const state = positions[i].placementState;
+    if (state === 'rejected' || state === 'expired' || state === 'failed') {
+      return positions.filter((position) => (
+        position.placementState !== 'rejected'
+        && position.placementState !== 'expired'
+        && position.placementState !== 'failed'
+      ));
+    }
+  }
+  return positions;
+};
+
 export function TradeTable({
   account,
+  autoArrange = true,
   columnWidths,
   displayedLivePositions,
   metricsPositions,
@@ -609,6 +790,7 @@ export function TradeTable({
   formatTradeTime,
   formatTradeVolume,
   getPositionKey,
+  getTradeContractSize = getExposureContractSize,
   getTradePointsValue,
   handleTradeContextMenu,
   isColumnVisible,
@@ -618,10 +800,12 @@ export function TradeTable({
   oneClickTrading,
   openModifyPosition,
   profitMode,
+  readOnly = false,
   resizingColumn,
   selectedPositionKey,
   setColumnWidths,
   setSelectedPositionKey,
+  showGrid = true,
   sortState,
   startColumnResize,
   toggleFooterMetricMenu,
@@ -630,14 +814,11 @@ export function TradeTable({
   visibleOptionalColumnCount,
   visibleTradeColumns,
   visibleTradeTableWidth,
+  volumeMode = 'lots',
 }: TradeTableProps) {
   const tr = useUiTranslation();
   const visibleLivePositions = useMemo(
-    () => displayedLivePositions.filter((position) => (
-      position.placementState !== 'rejected'
-      && position.placementState !== 'expired'
-      && position.placementState !== 'failed'
-    )),
+    () => filterVisibleTradePositions(displayedLivePositions),
     [displayedLivePositions],
   );
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -739,71 +920,125 @@ export function TradeTable({
     // removed row, which already fires this ResizeObserver, so the observer is not torn down per trade.
   }, [visibleTradeTableWidth]);
 
+  let columnVisibilityMask = 0;
+  for (let i = 0; i < TRADE_COLUMN_DEFS.length; i += 1) {
+    if (isColumnVisible(TRADE_COLUMN_DEFS[i].key)) {
+      columnVisibilityMask |= (1 << i);
+    }
+  }
+  const stableIsColumnVisible = useCallback(
+    (key: TradeColumnKey) => (columnVisibilityMask & (1 << TRADE_COLUMN_INDEX_BY_KEY[key])) !== 0,
+    [columnVisibilityMask],
+  );
+
   const closeColumnWidth = Math.max(columnWidths.close || 0, TRADE_FIXED_COLUMN_DEFS.close.minWidth);
-  const toColumnWidthStyle = (width: number) => (
-    visibleTradeTableWidth > 0 ? `${(width / visibleTradeTableWidth) * 100}%` : width
-  );
+  const headerDividerClass = showGrid ? 'border-r border-zinc-700/70' : '';
 
-  const renderColumnResizeHandle = (key: TradeColumnWidthKey) => (
-    <button
-      type="button"
-      aria-label={tr('Resize {{value0}} column', { value0: tr(getTradeColumnDef(key).label) })}
-      title={tr('Resize {{value0}} column', { value0: tr(getTradeColumnDef(key).label) })}
-      tabIndex={-1}
-      className={`absolute right-0 top-0 z-20 h-full w-[5px] translate-x-1/2 cursor-default border-0 bg-transparent p-0 ${resizingColumn === key ? 'bg-sky-400/70' : 'hover:bg-sky-400/50'}`}
-      onMouseDown={(event) => startColumnResize(event, key)}
-      onDoubleClick={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        setColumnWidths(previous => ({
-          ...previous,
-          [key]: getTradeColumnDef(key).defaultWidth,
-        }));
-      }}
-    />
-  );
-
-  const renderSortableHeader = (
-    key: TradeColumnWidthKey,
-    label: string,
-    sortColumn: TradeSortColumn,
-  ) => {
-    const isSymbolColumn = key === 'symbol';
-    return (
-      <th
-        key={key}
-        className={`relative py-[3px] whitespace-nowrap border-r border-zinc-700/70 ${isSymbolColumn ? 'pl-4 pr-1.5 text-left' : 'px-1.5 text-center'}`}
-        style={{ width: toColumnWidthStyle(columnWidths[key]) }}
-        title={tr(TRADE_COLUMN_HOVER_COMMENTS[key])}
-        aria-sort={sortState?.column === sortColumn ? (sortState.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
-      >
-        <button
-          type="button"
-          title={tr('Sort by {{value0}}', { value0: tr(label) })}
-          onClick={() => toggleSort(sortColumn)}
-          className={`relative flex w-full cursor-default items-center whitespace-nowrap hover:text-white ${isSymbolColumn ? 'justify-start pl-0 pr-2 text-left' : 'justify-center px-2 text-center'}`}
-        >
-          <span className="whitespace-nowrap">{tr(label)}</span>
-          <span className="absolute right-0 inline-block w-[8px] text-center text-zinc-500">
-            {sortState?.column === sortColumn ? (sortState.direction === 'asc' ? '^' : 'v') : ''}
-          </span>
-        </button>
-        {renderColumnResizeHandle(key)}
-      </th>
+  const { tableColgroup, tableHead } = useMemo(() => {
+    const toColumnWidthStyle = (width: number) => (
+      visibleTradeTableWidth > 0 ? `${(width / visibleTradeTableWidth) * 100}%` : width
     );
-  };
 
-  const renderHeader = (column: TradeColumnDef) => (
-    <th
-      key={column.key}
-      className="relative px-1.5 py-[3px] text-center whitespace-nowrap border-r border-zinc-700/70"
-      style={{ width: toColumnWidthStyle(columnWidths[column.key]) }}
-      title={tr(TRADE_COLUMN_HOVER_COMMENTS[column.key])}
-    >
-      <span className="block px-2 whitespace-nowrap">{tr(column.label)}</span>
-      {renderColumnResizeHandle(column.key)}
-    </th>
-  );
+    const renderColumnResizeHandle = (key: TradeColumnWidthKey) => (
+      <button
+        type="button"
+        aria-label={tr('Resize {{value0}} column', { value0: tr(getTradeColumnDef(key).label) })}
+        title={tr('Resize {{value0}} column', { value0: tr(getTradeColumnDef(key).label) })}
+        tabIndex={-1}
+        className={`absolute right-0 top-0 z-20 h-full w-[5px] translate-x-1/2 cursor-default border-0 bg-transparent p-0 ${resizingColumn === key ? 'bg-sky-400/70' : 'hover:bg-sky-400/50'}`}
+        onMouseDown={(event) => startColumnResize(event, key)}
+        onDoubleClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setColumnWidths(previous => ({
+            ...previous,
+            [key]: getTradeColumnDef(key).defaultWidth,
+          }));
+        }}
+      />
+    );
+
+    const renderSortableHeader = (
+      key: TradeColumnWidthKey,
+      label: string,
+      sortColumn: TradeSortColumn,
+    ) => {
+      const isSymbolColumn = key === 'symbol';
+      return (
+        <th
+          key={key}
+          className={`relative py-[3px] whitespace-nowrap ${headerDividerClass} ${isSymbolColumn ? 'pl-4 pr-1.5 text-left' : 'px-1.5 text-center'}`}
+          style={{ width: toColumnWidthStyle(columnWidths[key]) }}
+          title={tr(TRADE_COLUMN_HOVER_COMMENTS[key])}
+          aria-sort={sortState?.column === sortColumn ? (sortState.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
+        >
+          <button
+            type="button"
+            title={tr('Sort by {{value0}}', { value0: tr(label) })}
+            onClick={() => toggleSort(sortColumn)}
+            className={`relative flex w-full cursor-default items-center whitespace-nowrap hover:text-white ${isSymbolColumn ? 'justify-start pl-0 pr-2 text-left' : 'justify-center px-2 text-center'}`}
+          >
+            <span className="whitespace-nowrap">{tr(label)}</span>
+            <span className="absolute right-0 inline-block w-[8px] text-center text-zinc-500">
+              {sortState?.column === sortColumn ? (sortState.direction === 'asc' ? '^' : 'v') : ''}
+            </span>
+          </button>
+          {renderColumnResizeHandle(key)}
+        </th>
+      );
+    };
+
+    const renderHeader = (column: TradeColumnDef) => {
+      const displayLabel = column.key === 'volume' && volumeMode === 'amounts' ? 'Amount' : column.label;
+      return (
+        <th
+          key={column.key}
+          className={`relative px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}
+          style={{ width: toColumnWidthStyle(columnWidths[column.key]) }}
+          title={tr(TRADE_COLUMN_HOVER_COMMENTS[column.key])}
+        >
+          <span className="block px-2 whitespace-nowrap">{tr(displayLabel)}</span>
+          {renderColumnResizeHandle(column.key)}
+        </th>
+      );
+    };
+
+    return {
+      tableColgroup: (
+        <colgroup>
+          <col style={{ width: toColumnWidthStyle(columnWidths.symbol) }} />
+          {visibleTradeColumns.map(column => (
+            <col key={column.key} style={{ width: toColumnWidthStyle(columnWidths[column.key]) }} />
+          ))}
+          <col style={{ width: toColumnWidthStyle(closeColumnWidth) }} />
+        </colgroup>
+      ),
+      tableHead: (
+        <thead className="rtx-trade-table__head sticky top-0 bg-[#17181c] text-[#c9cfdb] z-10 font-normal text-[12px] leading-[18px] uppercase border-y border-zinc-700/70 select-none shadow-[0_1px_0_0_rgba(255,255,255,0.04)]">
+          <tr className="h-[30px]">
+            {renderSortableHeader('symbol', 'Symbol', 'symbol')}
+            {visibleTradeColumns.map(column => {
+              if (column.key === 'ticket') return renderSortableHeader('ticket', column.label, 'ticket');
+              if (column.key === 'time') return renderSortableHeader('time', column.label, 'time_create');
+              if (column.key === 'profit') return renderSortableHeader('profit', column.label, 'profit');
+              return renderHeader(column);
+            })}
+            <th
+              className="pl-2.5 pr-4 py-[3px] text-center whitespace-nowrap"
+              style={{ width: toColumnWidthStyle(closeColumnWidth) }}
+              aria-label={tr('Close position')}
+              title={tr(TRADE_COLUMN_HOVER_COMMENTS.close)}
+            >
+              <span className="block px-2 whitespace-nowrap">{tr('Actions')}</span>
+            </th>
+          </tr>
+        </thead>
+      ),
+    };
+  }, [
+    closeColumnWidth, columnWidths, headerDividerClass, resizingColumn, setColumnWidths, sortState,
+    startColumnResize, toggleSort, tr, visibleTradeColumns, visibleTradeTableWidth, volumeMode,
+  ]);
 
   // Clamp the window during render so closing rows while scrolled never renders an empty window.
   const maxFirst = Math.max(0, totalRows - win.rows);
@@ -828,68 +1063,65 @@ export function TradeTable({
       formatTradeTime={formatTradeTime}
       formatTradeVolume={formatTradeVolume}
       getPositionKey={getPositionKey}
+      getTradeContractSize={getTradeContractSize}
       getTradePointsValue={getTradePointsValue}
       handleTradeContextMenu={handleTradeContextMenu}
-      isColumnVisible={isColumnVisible}
+      isColumnVisible={stableIsColumnVisible}
       loading={loading}
       onClosePosition={onClosePosition}
       onOpenCloseDialog={onOpenCloseDialog}
       oneClickTrading={oneClickTrading}
       openModifyPosition={openModifyPosition}
       profitMode={profitMode}
+      readOnly={readOnly}
       selectedPositionKey={selectedPositionKey}
       setSelectedPositionKey={setSelectedPositionKey}
+      showGrid={showGrid}
       tr={tr}
       visibleOptionalColumnCount={visibleOptionalColumnCount}
+      volumeMode={volumeMode}
     />
   );
+
+  const handleContainerContextMenu = useCallback((event: ReactMouseEvent<HTMLElement>) => {
+    handleTradeContextMenu(event);
+  }, [handleTradeContextMenu]);
+
+  const tableStyle = useMemo(() => ({
+    minWidth: visibleTradeTableWidth,
+    fontFamily: '"Segoe UI", Tahoma, Arial, sans-serif',
+    fontVariantNumeric: 'tabular-nums' as const,
+    tableLayout: (autoArrange ? 'auto' : 'fixed') as 'auto' | 'fixed',
+  }), [autoArrange, visibleTradeTableWidth]);
+
+  const emptyStateStyle = useMemo(() => ({
+    minWidth: `max(100%, ${visibleTradeTableWidth}px)`,
+  }), [visibleTradeTableWidth]);
 
   return (
     <div className="rtx-trade-table-panel flex flex-1 min-h-0 flex-col overflow-hidden">
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        onContextMenu={(event) => handleTradeContextMenu(event)}
+        onContextMenu={handleContainerContextMenu}
         className={`rtx-trade-scroll flex flex-1 min-h-0 flex-col ${visibleLivePositions.length === 0 ? 'overflow-x-auto overflow-y-hidden' : 'overflow-auto'} scrollbar-thin scrollbar-thumb-zinc-700`}
       >
         <table
-          className="rtx-trade-table w-full shrink-0 text-center border-collapse table-fixed"
+          className="rtx-trade-table w-full shrink-0 text-center border-collapse"
           ref={tableRef}
-          style={{ minWidth: visibleTradeTableWidth, fontFamily: '"Segoe UI", Tahoma, Arial, sans-serif', fontVariantNumeric: 'tabular-nums' }}
+          data-auto-arrange={autoArrange ? 'true' : 'false'}
+          data-grid={showGrid ? 'true' : 'false'}
+          style={tableStyle}
         >
-          <colgroup>
-            <col style={{ width: toColumnWidthStyle(columnWidths.symbol) }} />
-            {visibleTradeColumns.map(column => (
-              <col key={column.key} style={{ width: toColumnWidthStyle(columnWidths[column.key]) }} />
-            ))}
-            <col style={{ width: toColumnWidthStyle(closeColumnWidth) }} />
-          </colgroup>
-          <thead className="rtx-trade-table__head sticky top-0 bg-[#17181c] text-[#c9cfdb] z-10 font-normal text-[12px] leading-[18px] uppercase border-y border-zinc-700/70 select-none shadow-[0_1px_0_0_rgba(255,255,255,0.04)]">
-            <tr className="h-[30px]">
-              {renderSortableHeader('symbol', 'Symbol', 'symbol')}
-              {visibleTradeColumns.map(column => {
-                if (column.key === 'ticket') return renderSortableHeader('ticket', column.label, 'ticket');
-                if (column.key === 'time') return renderSortableHeader('time', column.label, 'time_create');
-                if (column.key === 'profit') return renderSortableHeader('profit', column.label, 'profit');
-                return renderHeader(column);
-              })}
-              <th
-                className="pl-2.5 pr-4 py-[3px] text-center whitespace-nowrap"
-                style={{ width: toColumnWidthStyle(closeColumnWidth) }}
-                aria-label={tr('Close position')}
-                title={tr(TRADE_COLUMN_HOVER_COMMENTS.close)}
-              >
-                <span className="block px-2 whitespace-nowrap">{tr('Actions')}</span>
-              </th>
-            </tr>
-          </thead>
+          {tableColgroup}
+          {tableHead}
           {tableBody}
         </table>
 
         {visibleLivePositions.length === 0 && !loading && !error && (
           <div
             className="rtx-trade-empty-state flex flex-1 min-h-0 w-max min-w-full items-center justify-center text-center text-xs italic text-zinc-400"
-            style={{ minWidth: `max(100%, ${visibleTradeTableWidth}px)` }}
+            style={emptyStateStyle}
           >
             {tr('No open positions')}
           </div>
@@ -910,9 +1142,10 @@ export function TradeTable({
         footerMetricMenuOpen={footerMetricMenuOpen}
         footerProfitColumnWidth={footerProfitColumnWidth}
         footerCloseColumnWidth={footerCloseColumnWidth}
-        isColumnVisible={isColumnVisible}
+        isColumnVisible={stableIsColumnVisible}
         formatMoney={formatMoney}
         formatMarginLevel={formatMarginLevel}
+        showGrid={showGrid}
         toggleFooterMetricMenu={toggleFooterMetricMenu}
         tr={tr}
       />
@@ -940,6 +1173,7 @@ type TradeTableBodyProps = Pick<TradeTableProps,
   | 'oneClickTrading'
   | 'openModifyPosition'
   | 'profitMode'
+  | 'readOnly'
   | 'selectedPositionKey'
   | 'setSelectedPositionKey'
   | 'visibleOptionalColumnCount'
@@ -948,6 +1182,9 @@ type TradeTableBodyProps = Pick<TradeTableProps,
   winFrom: number;
   winTo: number;
   rowHeight: number;
+  showGrid: boolean;
+  volumeMode: TradeVolumeMode;
+  getTradeContractSize: (position: ToolboxTradePosition) => number | null;
   tr: ReturnType<typeof useUiTranslation>;
 };
 
@@ -968,6 +1205,7 @@ const TradeTableBody = memo(function TradeTableBody({
   formatTradeTime,
   formatTradeVolume,
   getPositionKey,
+  getTradeContractSize,
   getTradePointsValue,
   handleTradeContextMenu,
   isColumnVisible,
@@ -977,10 +1215,13 @@ const TradeTableBody = memo(function TradeTableBody({
   oneClickTrading,
   openModifyPosition,
   profitMode,
+  readOnly = false,
   selectedPositionKey,
   setSelectedPositionKey,
+  showGrid,
   tr,
   visibleOptionalColumnCount,
+  volumeMode,
 }: TradeTableBodyProps) {
   const totalRows = displayedLivePositions.length;
   const quotesActive = totalRows > 0;
@@ -990,15 +1231,30 @@ const TradeTableBody = memo(function TradeTableBody({
     zeroSnapshot,
   );
   const liveRowCache = useMemo(() => new WeakMap<object, LiveRowCacheEntry>(), []);
+  const modifyPositionLabel = useMemo(() => tr('Modify Position'), [tr]);
+  const contextMenuLabel = useMemo(() => tr('Context menu'), [tr]);
+
+  const { sliceFrom, slice, sliceKeys } = useMemo(() => {
+    const from = windowed ? winFrom : 0;
+    const to = windowed ? winTo : totalRows;
+    const nextSlice = windowed ? displayedLivePositions.slice(from, to) : displayedLivePositions;
+    const seenKeys = new Map<string, number>();
+    const keys = nextSlice.map((rawPosition) => {
+      const baseKey = getPositionKey(rawPosition);
+      let dupIndex = seenKeys.get(baseKey) ?? 0;
+      let rowKey = dupIndex === 0 ? baseKey : `${baseKey}#${dupIndex}`;
+      while (seenKeys.has(rowKey)) {
+        dupIndex += 1;
+        rowKey = `${baseKey}#${dupIndex}`;
+      }
+      seenKeys.set(baseKey, dupIndex + 1);
+      seenKeys.set(rowKey, 1);
+      return { baseKey, rowKey };
+    });
+    return { sliceFrom: from, slice: nextSlice, sliceKeys: keys };
+  }, [displayedLivePositions, getPositionKey, totalRows, winFrom, winTo, windowed]);
 
   return useMemo(() => {
-    const modifyPositionLabel = tr('Modify Position');
-    const contextMenuLabel = tr('Context menu');
-    const sliceFrom = windowed ? winFrom : 0;
-    const sliceTo = windowed ? winTo : totalRows;
-    const slice = windowed ? displayedLivePositions.slice(sliceFrom, sliceTo) : displayedLivePositions;
-    const seenKeys = new Map<string, number>();
-
     return (
       <tbody className="divide-y divide-zinc-800/90 text-[#d8dde8] text-[13px] leading-[19.5px] font-normal">
         {totalRows === 0 && (loading || error) && (
@@ -1016,20 +1272,17 @@ const TradeTableBody = memo(function TradeTableBody({
         {slice.map((rawPosition, sliceIndex) => {
           const absoluteIndex = sliceFrom + sliceIndex;
           const position = applyLiveQuoteToPosition(rawPosition, tradeOverrides?.[rawPosition?.id], liveRowCache);
-          const baseKey = getPositionKey(position);
-          let dupIndex = seenKeys.get(baseKey) ?? 0;
-          let rowKey = dupIndex === 0 ? baseKey : `${baseKey}#${dupIndex}`;
-          while (seenKeys.has(rowKey)) {
-            dupIndex += 1;
-            rowKey = `${baseKey}#${dupIndex}`;
-          }
-          seenKeys.set(baseKey, dupIndex + 1);
-          seenKeys.set(rowKey, 1);
+          const { baseKey, rowKey } = sliceKeys[sliceIndex];
           return (
             <TradeTableRow
               key={rowKey}
               position={position}
+              positionKey={baseKey}
+              isSelected={selectedPositionKey === baseKey}
               rowParity={absoluteIndex % 2 === 0 ? 'odd' : 'even'}
+              showGrid={showGrid}
+              volumeMode={volumeMode}
+              getTradeContractSize={getTradeContractSize}
               tr={tr}
               modifyPositionLabel={modifyPositionLabel}
               contextMenuLabel={contextMenuLabel}
@@ -1039,7 +1292,6 @@ const TradeTableBody = memo(function TradeTableBody({
               formatTradePrice={formatTradePrice}
               formatTradeTime={formatTradeTime}
               formatTradeVolume={formatTradeVolume}
-              getPositionKey={getPositionKey}
               getTradePointsValue={getTradePointsValue}
               handleTradeContextMenu={handleTradeContextMenu}
               isColumnVisible={isColumnVisible}
@@ -1048,9 +1300,8 @@ const TradeTableBody = memo(function TradeTableBody({
               oneClickTrading={oneClickTrading}
               openModifyPosition={openModifyPosition}
               profitMode={profitMode}
-              selectedPositionKey={selectedPositionKey}
+              readOnly={readOnly}
               setSelectedPositionKey={setSelectedPositionKey}
-              visibleOptionalColumnCount={visibleOptionalColumnCount}
             />
           );
         })}
@@ -1065,10 +1316,11 @@ const TradeTableBody = memo(function TradeTableBody({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     quotesVersion, tradeOverrides, totalRows, rowHeight, windowed, winFrom, winTo,
-    displayedLivePositions, error, formatMoney, formatTradeLevel, formatTradePoints,
-    formatTradePrice, formatTradeTime, formatTradeVolume, getPositionKey, getTradePointsValue,
-    handleTradeContextMenu, isColumnVisible, loading, onClosePosition, onOpenCloseDialog, oneClickTrading, openModifyPosition,
-    profitMode, selectedPositionKey, setSelectedPositionKey, tr, visibleOptionalColumnCount,
+    slice, sliceFrom, sliceKeys, error, formatMoney, formatTradeLevel, formatTradePoints,
+    formatTradePrice, formatTradeTime, formatTradeVolume, getTradeContractSize, getTradePointsValue,
+    handleTradeContextMenu, isColumnVisible, loading, modifyPositionLabel, contextMenuLabel,
+    onClosePosition, onOpenCloseDialog, oneClickTrading, openModifyPosition,
+    profitMode, readOnly, selectedPositionKey, setSelectedPositionKey, showGrid, tr, visibleOptionalColumnCount, volumeMode,
   ]);
 });
 
@@ -1088,6 +1340,7 @@ type TradeTableFooterProps = {
   isColumnVisible: (key: TradeColumnKey) => boolean;
   formatMoney: (value: number | null | undefined) => string;
   formatMarginLevel: (value: number | null) => string;
+  showGrid: boolean;
   toggleFooterMetricMenu: (trigger: HTMLButtonElement, position?: { x: number; y: number }) => void;
   tr: ReturnType<typeof useUiTranslation>;
 };
@@ -1110,6 +1363,7 @@ const TradeTableFooter = memo(function TradeTableFooter({
   isColumnVisible,
   formatMoney,
   formatMarginLevel,
+  showGrid,
   toggleFooterMetricMenu,
   tr,
 }: TradeTableFooterProps) {
@@ -1125,6 +1379,41 @@ const TradeTableFooter = memo(function TradeTableFooter({
     ? 'text-profit'
     : totalLivePnL !== null && totalLivePnL < 0 ? 'text-loss' : 'text-zinc-100';
   const floatingProfitLabel = totalLivePnL === null ? METRIC_UNAVAILABLE : formatMoney(totalLivePnL);
+  const accountCurrency = account?.currency || 'USD';
+
+  const footerLabels = useMemo(() => ({
+    selectMetrics: tr('Select footer metrics'),
+    footerMetrics: tr('Footer metrics'),
+    positions: tr('Positions'),
+    balance: tr('Balance'),
+    credit: tr('Credit'),
+    equity: tr('Equity'),
+    margin: tr('Margin'),
+    freeMargin: tr('Free margin'),
+    marginLevel: tr('Level'),
+    swap: tr('Swap'),
+    commission: tr('Commission'),
+    comments: {
+      positions: tr(TRADE_FOOTER_METRIC_COMMENTS.positions),
+      balance: tr(TRADE_FOOTER_METRIC_COMMENTS.balance),
+      credit: tr(TRADE_FOOTER_METRIC_COMMENTS.credit),
+      equity: tr(TRADE_FOOTER_METRIC_COMMENTS.equity),
+      margin: tr(TRADE_FOOTER_METRIC_COMMENTS.margin),
+      freeMargin: tr(TRADE_FOOTER_METRIC_COMMENTS.freeMargin),
+      marginLevel: tr(TRADE_FOOTER_METRIC_COMMENTS.marginLevel),
+      swap: tr(TRADE_FOOTER_METRIC_COMMENTS.swap),
+      commission: tr(TRADE_FOOTER_METRIC_COMMENTS.commission),
+    } satisfies Record<TradeFooterMetricKey, string>,
+  }), [tr]);
+
+  const staticFooterTitles = useMemo(() => ({
+    positions: `${footerLabels.comments.positions}: ${openCount}`,
+    balance: `${footerLabels.comments.balance}: ${accountBalance === null ? METRIC_UNAVAILABLE : `${formatMoney(accountBalance)} ${accountCurrency}`}`,
+    credit: `${footerLabels.comments.credit}: ${accountCredit === null ? METRIC_UNAVAILABLE : `${formatMoney(accountCredit)} ${accountCurrency}`}`,
+    margin: `${footerLabels.comments.margin}: ${margin === null ? METRIC_UNAVAILABLE : formatMoney(margin)}`,
+    swap: `${footerLabels.comments.swap}: ${formatMoney(totalSwap)}`,
+    commission: `${footerLabels.comments.commission}: ${formatMoney(totalCommission)}`,
+  }), [accountBalance, accountCredit, accountCurrency, footerLabels, formatMoney, margin, openCount, totalCommission, totalSwap]);
 
   const renderFooterMetricValue = (key: TradeFooterMetricKey) => {
     switch (key) {
@@ -1162,43 +1451,47 @@ const TradeTableFooter = memo(function TradeTableFooter({
   };
 
   const getFooterMetricComment = (key: TradeFooterMetricKey) => {
-    let value = '';
     switch (key) {
       case 'positions':
-        value = String(openCount);
-        break;
+        return staticFooterTitles.positions;
       case 'balance':
-        value = accountBalance === null ? METRIC_UNAVAILABLE : `${formatMoney(accountBalance)} ${account?.currency || 'USD'}`;
-        break;
+        return staticFooterTitles.balance;
       case 'credit':
-        value = accountCredit === null ? METRIC_UNAVAILABLE : `${formatMoney(accountCredit)} ${account?.currency || 'USD'}`;
-        break;
+        return staticFooterTitles.credit;
       case 'equity':
-        value = liveEquity === null ? METRIC_UNAVAILABLE : formatMoney(liveEquity);
-        break;
+        return `${footerLabels.comments.equity}: ${liveEquity === null ? METRIC_UNAVAILABLE : formatMoney(liveEquity)}`;
       case 'margin':
-        value = margin === null ? METRIC_UNAVAILABLE : formatMoney(margin);
-        break;
+        return staticFooterTitles.margin;
       case 'freeMargin':
-        value = liveFreeMargin === null ? METRIC_UNAVAILABLE : formatMoney(liveFreeMargin);
-        break;
+        return `${footerLabels.comments.freeMargin}: ${liveFreeMargin === null ? METRIC_UNAVAILABLE : formatMoney(liveFreeMargin)}`;
       case 'marginLevel':
-        value = formatMarginLevel(liveMarginLevel);
-        break;
+        return `${footerLabels.comments.marginLevel}: ${formatMarginLevel(liveMarginLevel)}`;
       case 'swap':
-        value = formatMoney(totalSwap);
-        break;
+        return staticFooterTitles.swap;
       case 'commission':
-        value = formatMoney(totalCommission);
-        break;
+        return staticFooterTitles.commission;
     }
-    return `${tr(TRADE_FOOTER_METRIC_COMMENTS[key])}: ${value}`;
   };
+
+  const profitColumnVisible = isColumnVisible('profit');
+  const footerInnerStyle = useMemo(
+    () => ({ minWidth: `max(100%, ${visibleTradeTableWidth}px)` }),
+    [visibleTradeTableWidth],
+  );
+  const footerProfitStyle = useMemo(
+    () => (profitColumnVisible ? { width: footerProfitColumnWidth, flex: `0 0 ${footerProfitColumnWidth}` } : undefined),
+    [footerProfitColumnWidth, profitColumnVisible],
+  );
+  const footerCloseStyle = useMemo(
+    () => ({ width: footerCloseColumnWidth, flex: `0 0 ${footerCloseColumnWidth}` }),
+    [footerCloseColumnWidth],
+  );
 
   return (
       <div
         ref={scrollRef}
         className="rtx-trade-footer z-10 shrink-0 overflow-hidden bg-[#191a1e] border-t border-zinc-700 w-full text-[13px] font-normal text-zinc-300 tabular-nums"
+        data-grid={showGrid ? 'true' : 'false'}
         data-metrics-publication-token={account?.publicationToken}
         data-metrics-calculation-version={account?.calculationVersion}
         data-metrics-margin-calculation-version={account?.marginCalculationVersion}
@@ -1211,13 +1504,13 @@ const TradeTableFooter = memo(function TradeTableFooter({
           if (trigger) toggleFooterMetricMenu(trigger, { x: event.clientX, y: event.clientY });
         }}
       >
-        <div className="rtx-trade-footer-inner flex w-max min-w-full items-center py-1" style={{ minWidth: `max(100%, ${visibleTradeTableWidth}px)` }}>
+        <div className="rtx-trade-footer-inner flex w-max min-w-full items-center py-1" style={footerInnerStyle}>
           <div className="rtx-trade-footer-metrics flex min-w-0 items-center gap-3 px-1.5">
             <button
               type="button"
               className="rtx-trade-footer-status inline-flex h-5 w-5 shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-700/70 bg-zinc-950/35 px-0 text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400"
-              title={tr('Select footer metrics')}
-              aria-label={tr('Footer metrics')}
+              title={footerLabels.selectMetrics}
+              aria-label={footerLabels.footerMetrics}
               aria-haspopup="menu"
               aria-expanded={footerMetricMenuOpen}
               onClick={(event) => {
@@ -1229,7 +1522,7 @@ const TradeTableFooter = memo(function TradeTableFooter({
             </button>
             {visibleFooterMetrics.map(metric => (
               <span key={metric.key} className="rtx-trade-footer-metric" title={getFooterMetricComment(metric.key)}>
-                <span className="rtx-trade-metric-label text-zinc-500">{tr(metric.label)}</span>
+                <span className="rtx-trade-metric-label text-zinc-500">{footerLabels[metric.key]}</span>
                 {renderFooterMetricValue(metric.key)}
               </span>
             ))}
@@ -1250,9 +1543,9 @@ const TradeTableFooter = memo(function TradeTableFooter({
           )}
           {account?.marketClosed && <span className="shrink-0 text-zinc-500">Market closed</span>}
           <span
-            className={`rtx-trade-footer-floating ${isColumnVisible('profit') ? 'rtx-trade-footer-floating--profit justify-center' : 'justify-end'} inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-center font-normal leading-none ${floatingProfitColor}`}
-            style={isColumnVisible('profit') ? { width: footerProfitColumnWidth, flex: `0 0 ${footerProfitColumnWidth}` } : undefined}
-            title={tr('Floating P/L: {{value0}} {{value1}}', { value0: floatingProfitLabel, value1: account?.currency || 'USD' })}
+            className={`rtx-trade-footer-floating ${profitColumnVisible ? `rtx-trade-footer-floating--profit justify-center ${showGrid ? 'border-r border-zinc-800/45' : ''}` : 'justify-end'} inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-center font-normal leading-none ${floatingProfitColor}`}
+            style={footerProfitStyle}
+            title={tr('Floating P/L: {{value0}} {{value1}}', { value0: floatingProfitLabel, value1: accountCurrency })}
           >
             {totalLivePnL === null
               ? <UnavailableTradeMetric />
@@ -1264,9 +1557,9 @@ const TradeTableFooter = memo(function TradeTableFooter({
                   flashDirection={false}
                 />
               )}
-            <span className="rtx-trade-footer-currency">{account?.currency || 'USD'}</span>
+            <span className="rtx-trade-footer-currency">{accountCurrency}</span>
           </span>
-          <span className="rtx-trade-footer-close-spacer shrink-0" style={{ width: footerCloseColumnWidth, flex: `0 0 ${footerCloseColumnWidth}` }} aria-hidden="true" />
+          <span className="rtx-trade-footer-close-spacer shrink-0" style={footerCloseStyle} aria-hidden="true" />
         </div>
       </div>
   );

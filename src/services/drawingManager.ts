@@ -25,15 +25,16 @@ import {
   buildDrawingContextKey,
   type DrawingContextIdentity,
 } from '../drawing-tools/contextKey';
-import type {
-  Drawing,
-  DrawingCollectionChangeDetail,
-  DrawingCollectionChangeReason,
-  DrawingHistoryEntry,
-  DrawingPoint,
-  DrawingSeriesDataPoint,
-  DrawingSeriesDataProvider,
-  DrawingType,
+import {
+  isDrawingVisibleInTimeframe,
+  type Drawing,
+  type DrawingCollectionChangeDetail,
+  type DrawingCollectionChangeReason,
+  type DrawingHistoryEntry,
+  type DrawingPoint,
+  type DrawingSeriesDataPoint,
+  type DrawingSeriesDataProvider,
+  type DrawingType,
 } from '../drawing-tools/model/drawing';
 import {
   DrawingContextRegistry,
@@ -1210,6 +1211,8 @@ export class DrawingManager {
         fillColor: drawing.fillColor,
         fillOpacity: drawing.fillOpacity,
         locked: drawing.locked,
+        visibleTimeframes: drawing.visibleTimeframes ? [...drawing.visibleTimeframes] : undefined,
+        contextTimeframe: identity?.timeframe,
         annotation: drawing.annotation,
         anchorClientX: (containerRect?.left ?? 0) + centerX,
         anchorClientY: (containerRect?.top ?? 0) + topY,
@@ -1405,6 +1408,31 @@ export class DrawingManager {
       void this.saveToBackend(drawing, identity);
       this.renderAll();
       this.dispatchDrawingSelection(drawing, identity);
+      this.dispatchDrawingsChanged(identity, 'updated');
+      return true;
+    }) ?? false;
+  }
+
+  reorderDrawing(
+    id: string,
+    direction: 'forward' | 'backward' | 'front' | 'back',
+    targetContextId?: string,
+  ): boolean {
+    return this.withTargetContext(targetContextId, identity => {
+      const drawings = this.getDrawingsFor(identity);
+      const index = drawings.findIndex(candidate => candidate.id === id);
+      if (index === -1) return false;
+      let nextIndex = index;
+      if (direction === 'forward') nextIndex = Math.min(drawings.length - 1, index + 1);
+      else if (direction === 'backward') nextIndex = Math.max(0, index - 1);
+      else if (direction === 'front') nextIndex = drawings.length - 1;
+      else if (direction === 'back') nextIndex = 0;
+      if (nextIndex === index) return false;
+      const [moved] = drawings.splice(index, 1);
+      drawings.splice(nextIndex, 0, moved);
+      this.persistLocalFor(identity, drawings);
+      this.renderAll();
+      this.dispatchDrawingSelection(moved, identity);
       this.dispatchDrawingsChanged(identity, 'updated');
       return true;
     }) ?? false;
@@ -1724,7 +1752,7 @@ export class DrawingManager {
     let needsLiveCandleData = false;
 
     for (const drawing of symbolDrawings) {
-      parts.push(`${drawing.id}:${drawing.type}:${drawing.subtype ?? ''}:${drawing.selected ? 1 : 0}:${drawing.locked ? 1 : 0}`);
+      parts.push(`${drawing.id}:${drawing.type}:${drawing.subtype ?? ''}:${drawing.selected ? 1 : 0}:${drawing.locked ? 1 : 0}:${drawing.visibleTimeframes?.join(',') ?? ''}`);
       if (
         drawing.subtype === 'regression_trend'
         || drawing.subtype === 'anchored_vwap'
@@ -1826,8 +1854,10 @@ export class DrawingManager {
       buildDrawingContextKey(this.identityForContext(context)),
     ) || [];
 
-    // Render drawings for this symbol
-    symbolDrawings.forEach(d => this.renderDrawing(svg, d, W, H, false));
+    // Render visible drawings for this symbol and timeframe in z-order.
+    symbolDrawings
+      .filter(d => isDrawingVisibleInTimeframe(d, context.timeframe))
+      .forEach(d => this.renderDrawing(svg, d, W, H, false));
 
     // Render cursor-following ghost BEFORE first click (vline, hline get a ghost from day 0)
     // Only draw the active/preview drawings on the active container if it matches this context!

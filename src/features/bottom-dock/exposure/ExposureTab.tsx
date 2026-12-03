@@ -12,6 +12,8 @@ import {
 
 const METRIC_UNAVAILABLE = '\u2014';
 
+const readMetricsClockMs = (): number => Date.now();
+
 const noopSubscribe = () => () => {};
 const zeroSnapshot = () => 0;
 
@@ -48,10 +50,18 @@ export function ExposureTab({ positions, formatMoney, account }: ExposureTabProp
   const [metricsNow, setMetricsNow] = useState(Date.now);
   const [selectedAsset, setSelectedAsset] = useState<string | null>(null);
 
+  const isLiveMetricsActive = account !== null || hasPositions;
+
   useEffect(() => {
+    if (!isLiveMetricsActive) return undefined;
     const timer = window.setInterval(() => setMetricsNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [isLiveMetricsActive]);
+
+  const effectiveMetricsNow = useMemo(
+    () => (account || isLiveMetricsActive ? Math.max(metricsNow, readMetricsClockMs()) : metricsNow),
+    [account, isLiveMetricsActive, metricsNow],
+  );
 
   const {
     balance: accountBalance,
@@ -59,7 +69,7 @@ export function ExposureTab({ positions, formatMoney, account }: ExposureTabProp
     margin: accountMargin,
     freeMargin: accountFreeMargin,
     marginLevel: accountMarginLevel,
-  } = useLiveAccountMetrics(account, positions, metricsNow);
+  } = useLiveAccountMetrics(account, positions, effectiveMetricsNow);
   const formatAccountMetric = (value: number | null) => (
     value === null ? METRIC_UNAVAILABLE : formatMoney(value)
   );

@@ -63,12 +63,14 @@ export const i18nReady = i18n
         }
     });
 
+const RTL_LANGUAGES = new Set(['ar', 'he', 'fa', 'ur']);
+
 const applyDocumentLanguage = (language: string) => {
     if (typeof document === 'undefined') return;
+    const normalized = String(language || 'en').trim().toLowerCase();
+    const baseLanguage = normalized.split('-')[0];
     document.documentElement.lang = language;
-    // Language changes translate text without reversing trading controls,
-    // dock geometry or table columns. Arabic text keeps its native bidi order.
-    document.documentElement.dir = 'ltr';
+    document.documentElement.dir = RTL_LANGUAGES.has(baseLanguage) ? 'rtl' : 'ltr';
 };
 i18n.on('languageChanged', applyDocumentLanguage);
 void i18nReady.then(() => applyDocumentLanguage(i18n.resolvedLanguage || i18n.language || 'en'));

@@ -32,6 +32,7 @@ export interface RegisteredSymbolVolumeSpec {
 }
 
 let activeScopeKey = '';
+let registeredSymbols: string[] = [];
 let modesBySymbol = new Map<string, DailyChangePriceMode>();
 let digitsBySymbol = new Map<string, number>();
 let tickSizeBySymbol = new Map<string, number>();
@@ -53,6 +54,7 @@ const isUsableScope = (scope: CommittedBrokerAccountSessionScope): boolean => (
 
 const resetForScope = (scope: CommittedBrokerAccountSessionScope): void => {
   activeScopeKey = isUsableScope(scope) ? scopeKey(scope) : '';
+  registeredSymbols = [];
   modesBySymbol = new Map();
   digitsBySymbol = new Map();
   tickSizeBySymbol = new Map();
@@ -197,6 +199,8 @@ export const registerDailyChangePriceModes = (
   const currentScopeKey = getCurrentDailyChangePriceModeScopeKey();
   if (!currentScopeKey || expectedScopeKey !== currentScopeKey) return false;
 
+  const nextSymbols: string[] = [];
+  const seenSymbols = new Set<string>();
   const next = new Map<string, DailyChangePriceMode>();
   const nextDigits = new Map<string, number>();
   const nextTickSizes = new Map<string, number>();
@@ -206,6 +210,10 @@ export const registerDailyChangePriceModes = (
   const nextVolumeSpecs = new Map<string, RegisteredSymbolVolumeSpec>();
   rows.forEach((row) => {
     const symbol = normalizeSymbol(row.symbol);
+    if (symbol && !seenSymbols.has(symbol)) {
+      seenSymbols.add(symbol);
+      nextSymbols.push(symbol);
+    }
     const mode = readCatalogMode(row);
     if (symbol && mode) next.set(symbol, mode);
     const specification = asRecord(row.brokerSpecification) ?? asRecord(row.specification) ?? asRecord(row);
@@ -228,6 +236,7 @@ export const registerDailyChangePriceModes = (
     if (symbol && volumeSpec !== null) nextVolumeSpecs.set(symbol, volumeSpec);
   });
   activeScopeKey = currentScopeKey;
+  registeredSymbols = nextSymbols;
   modesBySymbol = next;
   digitsBySymbol = nextDigits;
   tickSizeBySymbol = nextTickSizes;
@@ -335,6 +344,12 @@ export const resolveDailyChangePriceMode = (
     if (hasOwnChartMode(candidate)) return readDailyChangePriceMode(candidate);
   }
   return readRegisteredDailyChangePriceMode(symbol);
+};
+
+export const readRegisteredCatalogSymbols = (): readonly string[] => {
+  const currentScopeKey = getCurrentDailyChangePriceModeScopeKey();
+  if (!currentScopeKey || currentScopeKey !== activeScopeKey) return [];
+  return registeredSymbols;
 };
 
 /** Test-only reset without manufacturing a broker/session owner. */

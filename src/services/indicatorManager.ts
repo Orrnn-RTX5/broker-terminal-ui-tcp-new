@@ -61,11 +61,14 @@ const DEFAULT_MACD_SIGNAL_COLOR = '#EF5350';
 const DEFAULT_MACD_HISTOGRAM_UP_COLOR = '#26A69A';
 const DEFAULT_MACD_HISTOGRAM_DOWN_COLOR = '#EF5350';
 const RSI_LEVEL_LINE_COLOR = '#64748b';
-const COMPANION_KEY_SUFFIXES = ['_upper', '_lower', '_signal', '_histogram'] as const;
 const getIndicatorSeriesKeys = (id: string): string[] => [
   id,
-  ...COMPANION_KEY_SUFFIXES.map((suffix) => `${id}${suffix}`),
+  `${id}_upper`,
+  `${id}_lower`,
+  `${id}_signal`,
+  `${id}_histogram`,
 ];
+const WORKER_INDICATOR_TYPES = new Set(['ma', 'sma', 'ema', 'rsi', 'macd', 'bollinger', 'bb']);
 const SEPARATE_PANE_STRETCH_FACTOR = 0.28;
 const LEGACY_SEPARATE_SCALE_TYPES = new Set([
   'rsi',
@@ -171,27 +174,107 @@ export class IndicatorManager {
     });
   }
 
+  private pushFiniteSnapValue(values: number[], key: string, time: number): void {
+    const value = this.indicatorValues.get(key)?.get(time);
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      values.push(value);
+    }
+  }
+
   /** Price-scale indicator values at a chart time, for magnet snapping. */
   getSnapValuesAt(time: number): number[] {
     if (this.hidden) return [];
     const values: number[] = [];
     this.indicators.forEach((config, id) => {
       if (config.visible === false || this.needsSeparateScale(config)) return;
-      [id, `${id}_upper`, `${id}_lower`].forEach((key) => {
-        const value = this.indicatorValues.get(key)?.get(time);
-        if (typeof value === 'number' && Number.isFinite(value)) values.push(value);
-      });
+      this.pushFiniteSnapValue(values, id, time);
+      const normalizedType = config.type.trim().toLowerCase();
+      if (normalizedType === 'bollinger' || normalizedType === 'bb') {
+        this.pushFiniteSnapValue(values, `${id}_upper`, time);
+        this.pushFiniteSnapValue(values, `${id}_lower`, time);
+      }
     });
     return values;
   }
 
-  private cacheIndicatorValues(key: string, data: Array<{ time?: Time; value: number }>): void {
-    const values = new Map<number, number>();
-    data.forEach((point) => {
-      if (point.time === undefined) return;
-      values.set(Number(point.time), point.value);
-    });
-    this.indicatorValues.set(key, values);
+  private buildNumericSeriesData(
+    cacheKey: string,
+    values: readonly number[],
+    ohlc: readonly OHLCData[],
+    filterFiniteOnly = false,
+  ): Array<{ time: Time; value: number }> {
+    const len = Math.min(values.length, ohlc.length);
+    const points: Array<{ time: Time; value: number }> = [];
+    const valueMap = new Map<number, number>();
+
+    for (let i = 0; i < len; i++) {
+      const time = ohlc[i].time;
+      if (time === undefined) continue;
+      const value = values[i];
+      if (filterFiniteOnly ? !Number.isFinite(value) : Number.isNaN(value)) continue;
+      points.push({ time, value });
+      valueMap.set(Number(time), value);
+    }
+
+    this.indicatorValues.set(cacheKey, valueMap);
+    return points;
+  }
+
+  private buildHistogramSeriesData(
+    cacheKey: string,
+    values: readonly number[],
+    ohlc: readonly OHLCData[],
+  ): Array<{ time: Time; value: number; color: string }> {
+    const len = Math.min(values.length, ohlc.length);
+    const points: Array<{ time: Time; value: number; color: string }> = [];
+    const valueMap = new Map<number, number>();
+
+    for (let i = 0; i < len; i++) {
+      const time = ohlc[i].time;
+      if (time === undefined) continue;
+      const value = values[i];
+      if (!Number.isFinite(value)) continue;
+      points.push({
+        time,
+        value,
+        color: value >= 0 ? DEFAULT_MACD_HISTOGRAM_UP_COLOR : DEFAULT_MACD_HISTOGRAM_DOWN_COLOR,
+      });
+      valueMap.set(Number(time), value);
+    }
+
+    this.indicatorValues.set(cacheKey, valueMap);
+    return points;
+  }
+
+  private buildVolumeSeriesData(
+    cacheKey: string,
+    ohlc: readonly OHLCData[],
+  ): Array<{ time: Time; value: number }> {
+    const len = ohlc.length;
+    const points: Array<{ time: Time; value: number }> = [];
+    const valueMap = new Map<number, number>();
+
+    for (let i = 0; i < len; i++) {
+      const bar = ohlc[i];
+      if (bar.time === undefined) continue;
+      const value = typeof bar.volume === 'number' && Number.isFinite(bar.volume) ? bar.volume : 0;
+      points.push({ time: bar.time, value });
+      valueMap.set(Number(bar.time), value);
+    }
+
+    this.indicatorValues.set(cacheKey, valueMap);
+    return points;
+  }
+
+  private applyNumericSeriesData(
+    cacheKey: string,
+    series: ISeriesApi<SeriesType> | undefined,
+    values: readonly number[],
+    ohlc: readonly OHLCData[],
+    filterFiniteOnly = false,
+  ): void {
+    if (!series) return;
+    series.setData(this.buildNumericSeriesData(cacheKey, values, ohlc, filterFiniteOnly));
   }
 
   /**
@@ -205,10 +288,13 @@ export class IndicatorManager {
     this.chart = chart;
 
     if (chart && this.indicators.size > 0) {
-      const existing = Array.from(this.indicators.values(), (config) => this.cloneConfig(config));
+      const existing = Array.from(this.indicators.values());
       this.indicators.clear();
       this.indicatorValues.clear();
-      existing.forEach((config) => this.attachIndicator(config, false));
+      for (const config of existing) {
+        this.attachIndicator(config, false, false);
+      }
+      this.recalculateAll();
       this.notifyListeners();
     }
   }
@@ -217,7 +303,7 @@ export class IndicatorManager {
    * Update OHLC data for calculations
    */
   setOHLCData(data: OHLCData[]): void {
-    this.ohlcData = data;
+    this.ohlcData = [...data];
     this.recalculateAll();
   }
 
@@ -287,7 +373,7 @@ export class IndicatorManager {
     return normalized;
   }
 
-  private attachIndicator(config: IndicatorConfig, notify: boolean): void {
+  private attachIndicator(config: IndicatorConfig, notify: boolean, calculate = true): void {
     if (!this.chart) return;
 
     // Duplicate-ID cleanup before creating series/panes.
@@ -382,7 +468,9 @@ export class IndicatorManager {
       }
     }
 
-    this.calculateIndicator(normalized.id);
+    if (calculate) {
+      this.calculateIndicator(normalized.id);
+    }
     if (notify) {
       this.notifyListeners();
     }
@@ -782,10 +870,34 @@ export class IndicatorManager {
     return series;
   }
 
+  private extractCachedAppliedPrices(
+    config: IndicatorConfig,
+    ohlc: readonly OHLCData[],
+    appliedPriceCache?: Map<AppliedPrice, number[]>,
+  ): number[] {
+    const spec = getIndicatorSpec(config.type);
+    const appliedPrice = normalizeAppliedPrice(
+      config.appliedPrice,
+      spec?.appliedPrice ?? 'close',
+    );
+    if (appliedPriceCache) {
+      const cached = appliedPriceCache.get(appliedPrice);
+      if (cached) return cached;
+      const extracted = extractAppliedPriceSeries(ohlc, appliedPrice);
+      appliedPriceCache.set(appliedPrice, extracted);
+      return extracted;
+    }
+    return extractAppliedPriceSeries(ohlc, appliedPrice);
+  }
+
   /**
    * Calculate indicator values asynchronously via Web Workers with monotonic calcVersion guard
    */
-  private calculateIndicator(id: string): void {
+  private calculateIndicator(
+    id: string,
+    ohlcSnapshot?: readonly OHLCData[],
+    appliedPriceCache?: Map<AppliedPrice, number[]>,
+  ): void {
     const config = this.indicators.get(id);
     const series = this.indicatorSeries.get(id);
 
@@ -794,7 +906,9 @@ export class IndicatorManager {
     const calcVersion = ++this.calcSequence;
     this.calcVersions.set(id, calcVersion);
 
-    if (this.ohlcData.length === 0) {
+    const currentOHLC = ohlcSnapshot ?? (this.ohlcData.length === 0 ? this.ohlcData : [...this.ohlcData]);
+
+    if (currentOHLC.length === 0) {
       getIndicatorSeriesKeys(id).forEach((key) => {
         this.indicatorValues.delete(key);
         this.indicatorSeries.get(key)?.setData([]);
@@ -802,13 +916,19 @@ export class IndicatorManager {
       return;
     }
 
-    const currentOHLC = [...this.ohlcData];
-    const spec = getIndicatorSpec(config.type);
-    const appliedPrice = normalizeAppliedPrice(
-      config.appliedPrice,
-      spec?.appliedPrice ?? 'close',
-    );
-    const prices = extractAppliedPriceSeries(currentOHLC, appliedPrice);
+    const normalizedType = config.type.trim().toLowerCase();
+
+    if (normalizedType === 'volume') {
+      series.setData(this.buildVolumeSeriesData(id, currentOHLC));
+      return;
+    }
+
+    if (!WORKER_INDICATOR_TYPES.has(normalizedType)) {
+      console.warn(`Indicator type ${config.type} not implemented yet`);
+      return;
+    }
+
+    const prices = this.extractCachedAppliedPrices(config, currentOHLC, appliedPriceCache);
     const worker = getWorkerManager();
 
     const isStale = () => (
@@ -817,20 +937,13 @@ export class IndicatorManager {
       || this.indicatorSeries.get(id) !== series
     );
 
-    switch (config.type.trim().toLowerCase()) {
+    switch (normalizedType) {
       case 'ma':
       case 'sma': {
         const period = Number(config.parameters.period) || 20;
         worker.calculateSMA(prices, period, (smaValues) => {
           if (isStale()) return;
-          const data = smaValues
-            .map((value, index) => ({
-              time: currentOHLC[index]?.time,
-              value,
-            }))
-            .filter((d) => d.time !== undefined && !isNaN(d.value));
-          this.cacheIndicatorValues(id, data);
-          series.setData(data);
+          this.applyNumericSeriesData(id, series, smaValues, currentOHLC);
         });
         break;
       }
@@ -839,14 +952,7 @@ export class IndicatorManager {
         const period = Number(config.parameters.period) || 12;
         worker.calculateEMA(prices, period, (emaValues) => {
           if (isStale()) return;
-          const data = emaValues
-            .map((value, index) => ({
-              time: currentOHLC[index]?.time,
-              value,
-            }))
-            .filter((d) => d.time !== undefined && !isNaN(d.value));
-          this.cacheIndicatorValues(id, data);
-          series.setData(data);
+          this.applyNumericSeriesData(id, series, emaValues, currentOHLC);
         });
         break;
       }
@@ -855,14 +961,7 @@ export class IndicatorManager {
         const period = Number(config.parameters.period) || 14;
         worker.calculateRSI(prices, period, (rsiValues) => {
           if (isStale()) return;
-          const data = rsiValues
-            .map((value, index) => ({
-              time: currentOHLC[index]?.time,
-              value,
-            }))
-            .filter((d) => d.time !== undefined && !isNaN(d.value));
-          this.cacheIndicatorValues(id, data);
-          series.setData(data);
+          this.applyNumericSeriesData(id, series, rsiValues, currentOHLC);
         });
         break;
       }
@@ -878,38 +977,13 @@ export class IndicatorManager {
           const signalSeries = this.indicatorSeries.get(`${id}_signal`);
           const histogramSeries = this.indicatorSeries.get(`${id}_histogram`);
 
-          if (macdSeries) {
-            const macdData = res.macd
-              .map((value, index) => ({
-                time: currentOHLC[index]?.time,
-                value,
-              }))
-              .filter((d) => d.time !== undefined && Number.isFinite(d.value));
-            this.cacheIndicatorValues(id, macdData);
-            macdSeries.setData(macdData);
-          }
-
-          if (signalSeries) {
-            const signalData = res.signal
-              .map((value, index) => ({
-                time: currentOHLC[index]?.time,
-                value,
-              }))
-              .filter((d) => d.time !== undefined && Number.isFinite(d.value));
-            this.cacheIndicatorValues(`${id}_signal`, signalData);
-            signalSeries.setData(signalData);
-          }
+          this.applyNumericSeriesData(id, macdSeries, res.macd, currentOHLC, true);
+          this.applyNumericSeriesData(`${id}_signal`, signalSeries, res.signal, currentOHLC, true);
 
           if (histogramSeries) {
-            const histogramData = res.histogram
-              .map((value, index) => ({
-                time: currentOHLC[index]?.time,
-                value,
-                color: value >= 0 ? DEFAULT_MACD_HISTOGRAM_UP_COLOR : DEFAULT_MACD_HISTOGRAM_DOWN_COLOR,
-              }))
-              .filter((d) => d.time !== undefined && Number.isFinite(d.value));
-            this.cacheIndicatorValues(`${id}_histogram`, histogramData);
-            histogramSeries.setData(histogramData);
+            histogramSeries.setData(
+              this.buildHistogramSeriesData(`${id}_histogram`, res.histogram, currentOHLC),
+            );
           }
         });
         break;
@@ -926,64 +1000,24 @@ export class IndicatorManager {
           const upperSeries = this.indicatorSeries.get(`${id}_upper`);
           const lowerSeries = this.indicatorSeries.get(`${id}_lower`);
 
-          if (middleSeries) {
-            const middleData = res.middle
-              .map((value, index) => ({
-                time: currentOHLC[index]?.time,
-                value,
-              }))
-              .filter((d) => d.time !== undefined && !isNaN(d.value));
-            this.cacheIndicatorValues(id, middleData);
-            middleSeries.setData(middleData);
-          }
-          if (upperSeries) {
-            const upperData = res.upper
-              .map((value, index) => ({
-                time: currentOHLC[index]?.time,
-                value,
-              }))
-              .filter((d) => d.time !== undefined && !isNaN(d.value));
-            this.cacheIndicatorValues(`${id}_upper`, upperData);
-            upperSeries.setData(upperData);
-          }
-          if (lowerSeries) {
-            const lowerData = res.lower
-              .map((value, index) => ({
-                time: currentOHLC[index]?.time,
-                value,
-              }))
-              .filter((d) => d.time !== undefined && !isNaN(d.value));
-            this.cacheIndicatorValues(`${id}_lower`, lowerData);
-            lowerSeries.setData(lowerData);
-          }
+          this.applyNumericSeriesData(id, middleSeries, res.middle, currentOHLC);
+          this.applyNumericSeriesData(`${id}_upper`, upperSeries, res.upper, currentOHLC);
+          this.applyNumericSeriesData(`${id}_lower`, lowerSeries, res.lower, currentOHLC);
         });
         break;
       }
-
-      case 'volume': {
-        const volumeData = currentOHLC
-          .map((bar) => ({
-            time: bar.time,
-            value: typeof bar.volume === 'number' && Number.isFinite(bar.volume) ? bar.volume : 0,
-          }))
-          .filter((d) => d.time !== undefined);
-        this.cacheIndicatorValues(id, volumeData);
-        series.setData(volumeData);
-        break;
-      }
-
-      default:
-        console.warn(`Indicator type ${config.type} not implemented yet`);
-        return;
     }
   }
 
   /**
-   * Recalculate all indicators
+   * Recalculate all indicators using a shared OHLC snapshot and per-pass applied-price cache
    */
   private recalculateAll(): void {
+    if (this.indicators.size === 0) return;
+    const ohlcSnapshot = this.ohlcData;
+    const appliedPriceCache = new Map<AppliedPrice, number[]>();
     this.indicators.forEach((_, id) => {
-      this.calculateIndicator(id);
+      this.calculateIndicator(id, ohlcSnapshot, appliedPriceCache);
     });
   }
 

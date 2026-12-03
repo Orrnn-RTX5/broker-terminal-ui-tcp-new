@@ -721,4 +721,126 @@ describe('tradeGateway P14-A MT5 deal entry classification', () => {
       }),
     ]);
   });
+
+  it('preserves closed leg side, entry price, and closed volume on Netting ENTRY_INOUT reversal deals (NEW-BUG-H)', () => {
+    const standaloneReversal = normalizeDeal({
+      deal: 9910,
+      position_ticket: 7077908,
+      position_identifier: 7077902,
+      symbol: 'EURUSD',
+      action: 'sell',
+      entry: 'ENTRY_INOUT',
+      volume: 0.3,
+      volume_closed: 0.1,
+      price: 1.102,
+      price_position: 1.095,
+      profit: 70,
+      time: 1760000500,
+    });
+
+    expect(collapseDealHistory([standaloneReversal])).toEqual([
+      expect.objectContaining({
+        id: 7077902,
+        side: 'BUY',
+        volume: 0.1,
+        openPrice: 1.095,
+        closePrice: 1.102,
+        profit: 70,
+        status: 'closed',
+      }),
+    ]);
+
+    const openBuy = normalizeDeal({
+      deal: 9901,
+      position_ticket: 7077902,
+      position_id: 7077902,
+      symbol: 'EURUSD',
+      action: 'buy',
+      entry: 'ENTRY_IN',
+      volume: 0.1,
+      price: 1.095,
+      time: 1760000100,
+    });
+    const inOutFlip = normalizeDeal({
+      deal: 9902,
+      position_ticket: 7077908,
+      position_id: 7077902,
+      symbol: 'EURUSD',
+      action: 'sell',
+      entry: 'ENTRY_INOUT',
+      volume: 0.3,
+      volume_closed: 0.1,
+      price: 1.102,
+      price_position: 1.095,
+      profit: 70,
+      time: 1760000500,
+    });
+    const finalCloseSell = normalizeDeal({
+      deal: 9903,
+      position_ticket: 7077908,
+      position_id: 7077908,
+      symbol: 'EURUSD',
+      action: 'buy',
+      entry: 'ENTRY_OUT',
+      volume: 0.2,
+      price: 1.098,
+      profit: 80,
+      time: 1760000900,
+    });
+
+    const pairedRows = collapseDealHistory([openBuy, inOutFlip, finalCloseSell]);
+    expect(pairedRows).toHaveLength(2);
+    expect(pairedRows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 7077902, side: 'BUY', volume: 0.1, openPrice: 1.095, closePrice: 1.102 }),
+      expect.objectContaining({ id: 7077908, side: 'SELL', volume: 0.2, openPrice: 1.102, closePrice: 1.098 }),
+    ]));
+
+    // Live Netting trace where ENTRY_INOUT keeps prior position_ticket=7078020, position_identifier=null,
+    // order=7078024, and closing ENTRY_OUT carries position_ticket=7078024, position_identifier=7078020 (BUG-0133).
+    const open7078020 = normalizeDeal({
+      deal: 7078023,
+      order: 7078020,
+      position_ticket: 7078020,
+      symbol: 'EURUSD',
+      action: 'buy',
+      entry: 'entry_in',
+      volume: 0.02,
+      price: 1.08363,
+      time: 1796232400,
+    });
+    const inOut7078025 = normalizeDeal({
+      deal: 7078025,
+      order: 7078024,
+      position_ticket: 7078020,
+      symbol: 'EURUSD',
+      action: 'sell',
+      entry: 'entry_inout',
+      volume: 0.05,
+      volume_closed: 0.02,
+      price: 1.08366,
+      price_position: 1.08363,
+      profit: 0.06,
+      time: 1796232411,
+    });
+    const close7078027 = normalizeDeal({
+      deal: 7078027,
+      order: 7078026,
+      position_ticket: 7078024,
+      position_identifier: 7078020,
+      symbol: 'EURUSD',
+      action: 'buy',
+      entry: 'entry_out',
+      volume: 0.03,
+      price: 1.08371,
+      profit: -0.15,
+      time: 1796232419,
+    });
+
+    const netting7078024Rows = collapseDealHistory([open7078020, inOut7078025, close7078027]);
+    expect(netting7078024Rows).toHaveLength(2);
+    expect(netting7078024Rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 7078020, side: 'BUY', volume: 0.02, openPrice: 1.08363, closePrice: 1.08366, status: 'closed' }),
+      expect.objectContaining({ id: 7078024, side: 'SELL', volume: 0.03, openPrice: 1.08366, closePrice: 1.08371, profit: -0.15, status: 'closed' }),
+    ]));
+  });
 });

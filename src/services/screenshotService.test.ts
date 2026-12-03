@@ -330,4 +330,32 @@ describe('screenshotService performance path', () => {
     await expect(preloadScreenshotRenderer()).resolves.toBeUndefined();
     await expect(preloadScreenshotRenderer()).resolves.toBeUndefined();
   });
+
+  it('falls back to viewport canvas composite if full-DOM render stalls past timeout (T2829)', async () => {
+    vi.useFakeTimers();
+    try {
+      html2canvasMock.mockReturnValue(new Promise(() => undefined));
+      const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        fillStyle: '',
+        fillRect: vi.fn(),
+        scale: vi.fn(),
+        drawImage: vi.fn(),
+      } as unknown as CanvasRenderingContext2D);
+      const toBlobSpy = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((cb) => {
+        cb(new Blob(['fallback-png'], { type: 'image/png' }));
+      });
+
+      const capture = captureFullPage();
+      await vi.advanceTimersByTimeAsync(5_100);
+      await capture;
+
+      expect(preview.documentWrite).toHaveBeenCalledTimes(2);
+      expect(preview.documentWrite.mock.calls[1][0]).toContain('id="screenshotImage"');
+      expect(preview.documentWrite.mock.calls[1][0]).toContain('id="downloadBtn"');
+      getContextSpy.mockRestore();
+      toBlobSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

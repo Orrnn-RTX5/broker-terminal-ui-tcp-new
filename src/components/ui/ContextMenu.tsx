@@ -477,6 +477,7 @@ const MenuItem: React.FC<MenuItemProps> = ({
       </span>
       {item.shortcut && (
         <span
+          aria-hidden="true"
           className="rtx-context-menu__shortcut ml-auto whitespace-nowrap pl-6 pr-0.5 text-[11.5px] font-normal tabular-nums select-none leading-none transition-colors"
           style={{ color: shortcutColor }}
         >
@@ -928,6 +929,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   const handleContextMenu = (e: React.MouseEvent) => {
     if (children) {
       e.preventDefault();
+      e.stopPropagation();
       setInternalPosition({ x: e.clientX, y: e.clientY });
       setInternalVisible(true);
     }

@@ -82,6 +82,7 @@ export const shouldIgnoreShortcutEvent = (event: KeyboardEvent): boolean => (
 export const isShortcutInput = (event: KeyboardEvent): boolean => {
   const target = getShortcutEventTarget(event);
   if (!target) return false;
+  if ((event.ctrlKey || event.metaKey) && target.closest('.web-drawing-selection-toolbar')) return false;
   if (target.closest('input, textarea, select, [role="textbox"], [role="searchbox"], [role="combobox"], [role="spinbutton"]')) return true;
   const editable = target.closest('[contenteditable]');
   return (target instanceof HTMLElement && target.isContentEditable)

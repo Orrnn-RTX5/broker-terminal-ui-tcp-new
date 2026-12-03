@@ -156,4 +156,46 @@ describe('chart context menu click price (T10)', () => {
       expect.objectContaining({ visible: true, x: 200, y: 150, clickPrice: undefined }),
     );
   });
+
+  it('allows native context menu on editable chart targets without calling preventDefault or opening ctxMenu', () => {
+    const lotInput = document.createElement('input');
+    lotInput.className = 'rtx-oct-lot-input';
+    const textarea = document.createElement('textarea');
+    const editable = document.createElement('div');
+    editable.setAttribute('contenteditable', 'true');
+
+    for (const target of [lotInput, textarea, editable]) {
+      const { result, setCtxMenu } = makeController();
+      const event = {
+        preventDefault: vi.fn(),
+        clientX: 120,
+        clientY: 240,
+        target,
+      } as unknown as ReactMouseEvent;
+
+      act(() => result.current.handleContextMenu(event));
+
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(setCtxMenu).not.toHaveBeenCalled();
+    }
+  });
+
+  it('calls preventDefault and opens ctxMenu on non-editable canvas targets', () => {
+    const { result, setCtxMenu } = makeController();
+    const canvas = document.createElement('canvas');
+    const event = {
+      preventDefault: vi.fn(),
+      clientX: 120,
+      clientY: 240,
+      target: canvas,
+    } as unknown as ReactMouseEvent;
+
+    act(() => result.current.handleContextMenu(event));
+
+    expect(event.preventDefault).toHaveBeenCalledTimes(1);
+    expect(setCtxMenu).toHaveBeenCalledTimes(1);
+    expect(setCtxMenu).toHaveBeenCalledWith(
+      expect.objectContaining({ visible: true, x: 120, y: 240 }),
+    );
+  });
 });

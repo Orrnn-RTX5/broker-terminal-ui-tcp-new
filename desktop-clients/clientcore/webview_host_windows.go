@@ -23,7 +23,7 @@ import (
 // in go-webview2 waits without a deadline and its completion handlers call
 // log.Fatal. Use the same loader and profile with explicit completion handlers.
 type webViewCOM struct {
-	methods *[32]uintptr
+	methods *[64]uintptr
 }
 
 //go:uintptrescapes
@@ -46,13 +46,22 @@ const (
 	controllerClose                  = 24
 	controllerGetWebView             = 25
 	webViewNavigate                  = 5
+	webViewAddNavigationStarting     = 7
+	webViewRemoveNavigationStarting  = 8
 	webViewAddPermissionRequested    = 23
 	webViewRemovePermissionRequested = 24
+	webViewAddNewWindowRequested     = 44
+	webViewRemoveNewWindowRequested  = 45
+	navStartingGetURI                = 3
+	navStartingPutCancel             = 8
+	newWindowGetURI                  = 3
+	newWindowPutHandled              = 6
 	permissionGetURI                 = 3
 	permissionGetKind                = 4
 	permissionPutState               = 7
 	permissionClipboardRead          = 6
 	permissionAllow                  = 1
+	permissionDeny                   = 2
 
 	wmDestroy  = 0x0002
 	wmMove     = 0x0003
@@ -61,6 +70,8 @@ const (
 	wmClose    = 0x0010
 	wmQuit     = 0x0012
 	wmMoving   = 0x0216
+
+	wmAppSetTitle = 0x8001
 )
 
 type webViewInitError struct {
@@ -108,6 +119,7 @@ var (
 	wvCreateWindow     = wvUser32.NewProc("CreateWindowExW")
 	wvDestroyWindow    = wvUser32.NewProc("DestroyWindow")
 	wvPostMessage      = wvUser32.NewProc("PostMessageW")
+	wvSetWindowText    = wvUser32.NewProc("SetWindowTextW")
 	wvGetClientRect    = wvUser32.NewProc("GetClientRect")
 	wvPeekMessage      = wvUser32.NewProc("PeekMessageW")
 	wvTranslateMessage = wvUser32.NewProc("TranslateMessage")
@@ -117,12 +129,18 @@ var (
 	wvUninitCOM        = wvOle32.NewProc("CoUninitialize")
 	wvTaskMemFree      = wvOle32.NewProc("CoTaskMemFree")
 
-	wvIIDUnknown          = windows.GUID{Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
-	wvIIDEnvironment      = windows.GUID{Data1: 0x4e8a3389, Data2: 0xc9d8, Data3: 0x4bd2, Data4: [8]byte{0xb6, 0xb5, 0x12, 0x4f, 0xee, 0x6c, 0xc1, 0x4d}}
-	wvIIDController       = windows.GUID{Data1: 0x6c4819f3, Data2: 0xc9b7, Data3: 0x4260, Data4: [8]byte{0x81, 0x27, 0xc9, 0xf5, 0xbd, 0xe7, 0xf6, 0x8c}}
-	wvIIDPermission       = windows.GUID{Data1: 0x15e1c6a3, Data2: 0xc72a, Data3: 0x4df3, Data4: [8]byte{0x91, 0xd7, 0xd0, 0x97, 0xfb, 0xec, 0x6b, 0xfd}}
-	wvPermissionCallbacks = [4]uintptr{syscall.NewCallback(wvQueryInterface), syscall.NewCallback(wvAddRef),
+	wvIIDUnknown            = windows.GUID{Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
+	wvIIDEnvironment        = windows.GUID{Data1: 0x4e8a3389, Data2: 0xc9d8, Data3: 0x4bd2, Data4: [8]byte{0xb6, 0xb5, 0x12, 0x4f, 0xee, 0x6c, 0xc1, 0x4d}}
+	wvIIDController         = windows.GUID{Data1: 0x6c4819f3, Data2: 0xc9b7, Data3: 0x4260, Data4: [8]byte{0x81, 0x27, 0xc9, 0xf5, 0xbd, 0xe7, 0xf6, 0x8c}}
+	wvIIDPermission         = windows.GUID{Data1: 0x15e1c6a3, Data2: 0xc72a, Data3: 0x4df3, Data4: [8]byte{0x91, 0xd7, 0xd0, 0x97, 0xfb, 0xec, 0x6b, 0xfd}}
+	wvIIDNavigationStarting = windows.GUID{Data1: 0x9adbe429, Data2: 0xf36d, Data3: 0x432b, Data4: [8]byte{0x9d, 0xdc, 0xf8, 0x88, 0x1f, 0xbd, 0x76, 0xe3}}
+	wvIIDNewWindowRequested = windows.GUID{Data1: 0xd4c185fe, Data2: 0xc81c, Data3: 0x4989, Data4: [8]byte{0x97, 0xaf, 0x2d, 0x3f, 0xa7, 0xab, 0x56, 0x51}}
+	wvPermissionCallbacks   = [4]uintptr{syscall.NewCallback(wvQueryInterface), syscall.NewCallback(wvAddRef),
 		syscall.NewCallback(wvRelease), syscall.NewCallback(wvPermissionRequested)}
+	wvNavigationStartingCallbacks = [4]uintptr{syscall.NewCallback(wvQueryInterface), syscall.NewCallback(wvAddRef),
+		syscall.NewCallback(wvRelease), syscall.NewCallback(wvNavigationStarting)}
+	wvNewWindowRequestedCallbacks = [4]uintptr{syscall.NewCallback(wvQueryInterface), syscall.NewCallback(wvAddRef),
+		syscall.NewCallback(wvRelease), syscall.NewCallback(wvNewWindowRequested)}
 	wvEnvironmentCallbacks = [4]uintptr{syscall.NewCallback(wvQueryInterface), syscall.NewCallback(wvAddRef),
 		syscall.NewCallback(wvRelease), syscall.NewCallback(wvEnvironmentCompleted)}
 	wvControllerCallbacks = [4]uintptr{syscall.NewCallback(wvQueryInterface), syscall.NewCallback(wvAddRef),
@@ -135,6 +153,11 @@ var (
 	// Run owns a single native window on its locked OS thread.
 	activeWebViewHost *webViewHost
 	wvWindowProc      = syscall.NewCallback(webViewWndProc)
+
+	activeWindowHWND     atomic.Uintptr
+	windowMaximized      atomic.Bool
+	pendingWindowTitleMu sync.Mutex
+	pendingWindowTitle   string
 )
 
 func wvQueryInterface(callback *webViewCallback, iid *windows.GUID, out **webViewCallback) uintptr {
@@ -161,6 +184,9 @@ func wvAddRef(callback *webViewCallback) uintptr {
 }
 
 func wvRelease(callback *webViewCallback) uintptr {
+	if callback == nil {
+		return 0
+	}
 	remaining := callback.refs.Add(^uint32(0))
 	if remaining == 0 {
 		liveWebViewCallbacks.Delete(callback)
@@ -176,23 +202,48 @@ func trustedWebViewPermissionOrigin(trusted *url.URL, uri string) bool {
 }
 
 func wvPermissionRequested(callback *webViewCallback, _ *webViewCOM, args *webViewCOM) uintptr {
-	if callback.host.closed || args == nil {
+	if callback == nil || callback.host == nil || callback.host.closed || args == nil {
 		return 0
 	}
+	state := uintptr(permissionDeny)
 	var permission uint32
-	if err := failedWebViewCall("get clipboard permission", args.call(permissionGetKind, uintptr(unsafe.Pointer(&permission)))); err != nil ||
-		permission != permissionClipboardRead {
+	if err := failedWebViewCall("get permission kind", args.call(permissionGetKind, uintptr(unsafe.Pointer(&permission)))); err == nil &&
+		permission == permissionClipboardRead {
+		var uri *uint16
+		if uerr := failedWebViewCall("get clipboard origin", args.call(permissionGetURI, uintptr(unsafe.Pointer(&uri)))); uerr == nil && uri != nil {
+			if trustedWebViewPermissionOrigin(callback.host.trustedOrigin, windows.UTF16PtrToString(uri)) {
+				state = permissionAllow
+			}
+		}
+		if uri != nil {
+			wvTaskMemFree.Call(uintptr(unsafe.Pointer(uri)))
+		}
+	}
+	args.call(permissionPutState, state)
+	return 0
+}
+
+func wvNavigationStarting(callback *webViewCallback, _ *webViewCOM, args *webViewCOM) uintptr {
+	if callback == nil || callback.host == nil || callback.host.closed || args == nil {
 		return 0
 	}
 	var uri *uint16
-	if err := failedWebViewCall("get clipboard origin", args.call(permissionGetURI, uintptr(unsafe.Pointer(&uri)))); err == nil && uri != nil {
-		if trustedWebViewPermissionOrigin(callback.host.trustedOrigin, windows.UTF16PtrToString(uri)) {
-			args.call(permissionPutState, permissionAllow)
-		}
-	}
+	err := failedWebViewCall("get navigation URI", args.call(navStartingGetURI, uintptr(unsafe.Pointer(&uri))))
+	trusted := err == nil && uri != nil && trustedWebViewPermissionOrigin(callback.host.trustedOrigin, windows.UTF16PtrToString(uri))
 	if uri != nil {
 		wvTaskMemFree.Call(uintptr(unsafe.Pointer(uri)))
 	}
+	if !trusted {
+		args.call(navStartingPutCancel, 1)
+	}
+	return 0
+}
+
+func wvNewWindowRequested(callback *webViewCallback, _ *webViewCOM, args *webViewCOM) uintptr {
+	if callback == nil || callback.host == nil || callback.host.closed || args == nil {
+		return 0
+	}
+	args.call(newWindowPutHandled, 1)
 	return 0
 }
 
@@ -250,9 +301,20 @@ func webViewWndProc(hwnd, message, wParam, lParam uintptr) uintptr {
 		case wmDestroy:
 			host.closed = true
 		case wmSize:
+			windowMaximized.Store(wParam == 2)
 			if host.controller != nil {
 				host.resize()
 			}
+		case wmAppSetTitle:
+			pendingWindowTitleMu.Lock()
+			title := pendingWindowTitle
+			pendingWindowTitleMu.Unlock()
+			if title != "" {
+				if ptr, err := syscall.UTF16PtrFromString(title); err == nil {
+					_, _, _ = wvSetWindowText.Call(hwnd, uintptr(unsafe.Pointer(ptr)))
+				}
+			}
+			return 0
 		case wmMove, wmMoving:
 			if host.controller != nil {
 				host.controller.call(controllerParentMoved)
@@ -332,9 +394,9 @@ func (c *DesktopClient) openWebView2(urlStr, profile string, stopGUI <-chan stru
 
 	var host *webViewHost
 	var webView *webViewCOM
-	var environment, controller, permission *webViewCallback
-	var permissionToken int64
-	var permissionRegistered bool
+	var environment, controller, permission, navigation, newWindow *webViewCallback
+	var permissionToken, navigationToken, newWindowToken int64
+	var permissionRegistered, navigationRegistered, newWindowRegistered bool
 	var started bool
 	defer func() {
 		stopWatchdog := armWebViewShutdownWatchdog(started, webView2CloseTimeout, exitStalledWebView)
@@ -344,18 +406,29 @@ func (c *DesktopClient) openWebView2(urlStr, profile string, stopGUI <-chan stru
 			if permissionRegistered {
 				webView.call(webViewRemovePermissionRequested, uintptr(permissionToken))
 			}
+			if navigationRegistered {
+				webView.call(webViewRemoveNavigationStarting, uintptr(navigationToken))
+			}
+			if newWindowRegistered {
+				webView.call(webViewRemoveNewWindowRequested, uintptr(newWindowToken))
+			}
 			if webView != nil {
 				webView.call(comRelease)
 			}
-			if host.controller != nil {
-				host.controller.call(controllerClose)
-				host.controller.call(comRelease)
+			if ctrl := host.controller; ctrl != nil {
+				host.controller = nil
+				ctrl.call(controllerClose)
+				ctrl.call(comRelease)
 			}
+			activeWindowHWND.Store(0)
+			windowMaximized.Store(false)
 			_, _, _ = wvDestroyWindow.Call(host.hwnd)
 			activeWebViewHost = nil
 			wvRelease(environment)
 			wvRelease(controller)
 			wvRelease(permission)
+			wvRelease(navigation)
+			wvRelease(newWindow)
 		}
 		wvUninitCOM.Call()
 	}()
@@ -364,8 +437,11 @@ func (c *DesktopClient) openWebView2(urlStr, profile string, stopGUI <-chan stru
 	if err != nil {
 		return err
 	}
+	activeWindowHWND.Store(hwnd)
 	origin, err := url.Parse(urlStr)
 	if err != nil {
+		activeWindowHWND.Store(0)
+		windowMaximized.Store(false)
 		_, _, _ = wvDestroyWindow.Call(hwnd)
 		return err
 	}
@@ -374,6 +450,8 @@ func (c *DesktopClient) openWebView2(urlStr, profile string, stopGUI <-chan stru
 	environment = newWebViewCallback(host, &wvEnvironmentCallbacks, &wvIIDEnvironment)
 	controller = newWebViewCallback(host, &wvControllerCallbacks, &wvIIDController)
 	permission = newWebViewCallback(host, &wvPermissionCallbacks, &wvIIDPermission)
+	navigation = newWebViewCallback(host, &wvNavigationStartingCallbacks, &wvIIDNavigationStarting)
+	newWindow = newWebViewCallback(host, &wvNewWindowRequestedCallbacks, &wvIIDNewWindowRequested)
 	host.controllerCallback = controller
 
 	done := make(chan struct{})
@@ -416,6 +494,16 @@ func (c *DesktopClient) openWebView2(urlStr, profile string, stopGUI <-chan stru
 		return err
 	}
 	permissionRegistered = true
+	hr = webView.call(webViewAddNavigationStarting, uintptr(unsafe.Pointer(navigation)), uintptr(unsafe.Pointer(&navigationToken)))
+	if err := failedWebViewCall("WebView2 navigation guard", hr); err != nil {
+		return err
+	}
+	navigationRegistered = true
+	hr = webView.call(webViewAddNewWindowRequested, uintptr(unsafe.Pointer(newWindow)), uintptr(unsafe.Pointer(&newWindowToken)))
+	if err := failedWebViewCall("WebView2 popup guard", hr); err != nil {
+		return err
+	}
+	newWindowRegistered = true
 	urlPtr, err := syscall.UTF16PtrFromString(urlStr)
 	if err != nil {
 		return err

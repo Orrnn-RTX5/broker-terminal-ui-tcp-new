@@ -68,10 +68,10 @@ function toNormalizedQuoteTick(bt: DecodedBinaryTick): NormalizedQuoteTick {
     sourceTimestamp: bt.sourceTimestamp,
     lp: 'cserver',
     ...(specDigits !== null ? { digits: specDigits } : {}),
-    ...(bt.dailyChange !== undefined ? { dailyChange: bt.dailyChange } : {}),
-    ...(bt.high24h !== undefined ? { high24h: bt.high24h, high: bt.high24h } : {}),
-    ...(bt.low24h !== undefined ? { low24h: bt.low24h, low: bt.low24h } : {}),
-    ...(bt.dailyOpen !== undefined ? { open: bt.dailyOpen } : {}),
+    ...(bt.bidHigh !== undefined ? { bidHigh: bt.bidHigh } : {}),
+    ...(bt.bidLow !== undefined ? { bidLow: bt.bidLow } : {}),
+    ...(bt.askHigh !== undefined ? { askHigh: bt.askHigh } : {}),
+    ...(bt.askLow !== undefined ? { askLow: bt.askLow } : {}),
   } as NormalizedQuoteTick;
 }
 
@@ -155,10 +155,12 @@ class QuoteSocketManager {
       }
     });
 
-    if (typeof window !== 'undefined' && !isDesktopBackendTarget()) {
+    if (typeof window !== 'undefined') {
       window.addEventListener('online', this.handleOnline);
       window.addEventListener('offline', this.handleOffline);
-      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+      if (!isDesktopBackendTarget()) {
+        document.addEventListener('visibilitychange', this.handleVisibilityChange);
+      }
     }
   }
 
@@ -174,7 +176,9 @@ class QuoteSocketManager {
         this.binaryConnected = connected;
         try {
           useWebSocketStore.getState().setConnectionState(
-            connected ? 'connected' : 'reconnecting',
+            connected
+              ? 'connected'
+              : (typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'reconnecting'),
             'fix_socket',
           );
           useWebSocketStore.getState().setQuoteTransportState?.(
@@ -908,14 +912,26 @@ class QuoteSocketManager {
       this.unsubSessionChange();
       this.unsubSessionChange = null;
     }
-    if (typeof window !== 'undefined' && !isDesktopBackendTarget()) {
+    if (typeof window !== 'undefined') {
       window.removeEventListener('online', this.handleOnline);
       window.removeEventListener('offline', this.handleOffline);
-      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+      if (!isDesktopBackendTarget()) {
+        document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+      }
     }
   }
 
   private handleOnline = (): void => {
+    if (isDesktopBackendTarget()) {
+      try {
+        useWebSocketStore.getState().setConnectionState(
+          binaryTcpMarketStream.isConnected() ? 'connected' : 'reconnecting',
+          'fix_socket',
+        );
+      } catch { /* store not ready */ }
+      if (this.activeSymbols.size > 0) this.reconnect();
+      return;
+    }
     this.reconnect();
   };
 

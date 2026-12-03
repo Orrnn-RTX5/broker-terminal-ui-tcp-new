@@ -1,6 +1,7 @@
 import {
   retainSameQuoteDayDisplayFields,
   useAppStore,
+  type AppTickEntry,
   type Tick as AppTick,
 } from '../store/useAppStore';
 import { useMarketDataStore, type Tick as MarketTick } from '../store/useMarketDataStore';
@@ -247,7 +248,19 @@ const didDisplayFieldCandidateWin = (
   const tradingStatusWon = candidate.tradingStatus !== undefined
     && selected.tradingStatus === undefined
     && merged.tradingStatus === candidate.tradingStatus;
-  return dailyChangeWon || lastWon || tradingStatusWon;
+  const sessionAnchorWon = (
+    merged.open !== selected.open
+    || merged.close !== selected.close
+    || merged.high !== selected.high
+    || merged.low !== selected.low
+    || merged.high24h !== selected.high24h
+    || merged.low24h !== selected.low24h
+    || merged.bidHigh !== selected.bidHigh
+    || merged.bidLow !== selected.bidLow
+    || merged.askHigh !== selected.askHigh
+    || merged.askLow !== selected.askLow
+  );
+  return dailyChangeWon || lastWon || tradingStatusWon || sessionAnchorWon;
 };
 
 const upsertFreshestLiveTick = (
@@ -280,22 +293,23 @@ const mergeTickEntries = (
   target: Map<string, LiveTick>,
   entries: readonly (readonly [string, LiveTick])[],
 ) => {
-  entries.forEach(([symbol, tick]) => {
+  for (let i = 0; i < entries.length; i += 1) {
+    const [symbol, tick] = entries[i];
     try {
       upsertFreshestLiveTick(target, symbol, tick);
     } catch (error) {
       console.error(`[LiveTickDispatcher] Invalid tick for ${symbol}:`, error);
     }
-  });
+  }
 };
 
 const takeDeliveryBatch = (
   retry: TargetRetryState,
   liveEntries: readonly (readonly [string, LiveTick])[],
-): { ticks: Array<readonly [string, LiveTick]>; isRetry: boolean } => {
+): { ticks: readonly (readonly [string, LiveTick])[]; isRetry: boolean } => {
   if (retry.ticks.size === 0) {
     return {
-      ticks: liveEntries.filter(([symbol]) => !isLiveMarketDataFrozen(symbol)),
+      ticks: liveEntries,
       isRetry: false,
     };
   }
@@ -304,8 +318,15 @@ const takeDeliveryBatch = (
   mergeTickEntries(retry.ticks, liveEntries);
   if (!retry.due) return { ticks: [], isRetry: false };
 
-  const ticks = Array.from(retry.ticks.entries())
-    .filter(([symbol]) => !isLiveMarketDataFrozen(symbol));
+  let ticks: Array<readonly [string, LiveTick]>;
+  if (frozenMarketDataSources.size === 0) {
+    ticks = Array.from(retry.ticks.entries());
+  } else {
+    ticks = [];
+    for (const entry of retry.ticks.entries()) {
+      if (!isLiveMarketDataFrozen(entry[0])) ticks.push(entry);
+    }
+  }
   retry.ticks.clear();
   retry.due = false;
   return { ticks, isRetry: true };
@@ -343,7 +364,10 @@ const ingestLiveTick = (symbol: string, tick: LiveTick, feedActivity: boolean): 
   // FIX, guest refresh) enters here, so the account markup is applied exactly
   // once and every store consumer sees the same effective bid/ask. The widening
   // is recomputed from the raw sides, so a re-enqueued tick never compounds.
-  const fullTick = applyAccountSpreadMarkup(symbol, { ...tick, symbol });
+  const fullTick = applyAccountSpreadMarkup(
+    symbol,
+    tick.symbol === symbol ? tick : { ...tick, symbol },
+  );
   const hasQuoteSide = hasAnyQuoteSide(fullTick);
   const executableTick = hasQuoteSide ? undefined : getExactAppTick(symbol);
   if (executableTick && compareCanonicalTickFreshness(executableTick, fullTick) < 0
@@ -520,22 +544,33 @@ export const flushLiveTicks = (): void => {
   flushMarketWatchDisplayMetadata();
   if (pendingTicks.size === 0 && !hasRetryTicks()) return;
 
-  const ticks = Array.from(pendingTicks.entries()) as Array<readonly [string, LiveTick]>;
+  const hasFrozen = frozenMarketDataSources.size > 0;
+  const activeTicks: Array<readonly [string, LiveTick]> = [];
+  let marketTicks: Array<readonly [string, LiveTick]> | null = null;
+  for (const entry of pendingTicks.entries()) {
+    const [symbol, tick] = entry;
+    if (hasFrozen && isLiveMarketDataFrozen(symbol)) {
+      feedActivityOnCommit.delete(symbol);
+      continue;
+    }
+    const index = activeTicks.length;
+    activeTicks.push(entry);
+    if (hasAnyQuoteSide(tick)) {
+      if (marketTicks !== null) {
+        marketTicks.push(entry);
+      }
+    } else if (marketTicks === null) {
+      // Defensive filter: metadata-only events exit in enqueueLiveTick and can
+      // never enter Market/App delivery or either retry owner.
+      marketTicks = activeTicks.slice(0, index);
+    }
+  }
   pendingTicks.clear();
 
   const marketStore = useMarketDataStore.getState();
   const appStore = useAppStore.getState();
 
-  const activeTicks = ticks.filter(([symbol]) => !isLiveMarketDataFrozen(symbol));
-  ticks.forEach(([symbol]) => {
-    if (isLiveMarketDataFrozen(symbol)) feedActivityOnCommit.delete(symbol);
-  });
-  // Defensive filter: metadata-only events exit in enqueueLiveTick and can
-  // never enter Market/App delivery or either retry owner.
-  const marketBatch = takeDeliveryBatch(
-    marketRetry,
-    activeTicks.filter(([, tick]) => hasAnyQuoteSide(tick)),
-  );
+  const marketBatch = takeDeliveryBatch(marketRetry, marketTicks ?? activeTicks);
   const appBatch = takeDeliveryBatch(appRetry, activeTicks);
 
   if (marketBatch.ticks.length > 0) {
@@ -552,15 +587,14 @@ export const flushLiveTicks = (): void => {
 
   if (appBatch.ticks.length > 0) {
     try {
-      appStore.setTicksBatch(
-        appBatch.ticks.map(([symbol, tick]) => [symbol, tick as AppTick] as const),
-      );
+      appStore.setTicksBatch(appBatch.ticks as unknown as readonly AppTickEntry[]);
       // The store now holds these quotes under their exact `symbol` store keys: stamp the ones
       // a live feed message delivered using that exact written store key.
       const committedAt = Date.now();
-      appBatch.ticks.forEach(([symbol]) => {
+      for (let i = 0; i < appBatch.ticks.length; i += 1) {
+        const symbol = appBatch.ticks[i][0];
         if (feedActivityOnCommit.delete(symbol)) markQuoteFeedActivity(symbol, committedAt);
-      });
+      }
       if (appBatch.isRetry) resetRetry(appRetry);
     } catch (error) {
       console.error('[LiveTickDispatcher] App store batch failed; retaining it for retry:', error);

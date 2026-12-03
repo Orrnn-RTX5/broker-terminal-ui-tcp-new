@@ -1,6 +1,6 @@
 .web-drawing-selection-toolbar {
   position: fixed;
-  z-index: 10030;
+  z-index: 9500;
   display: flex;
   height: 40px;
   align-items: center;
@@ -84,6 +84,44 @@
 .web-drawing-selection-toolbar__delete:hover,
 .web-drawing-selection-toolbar__delete:focus-visible {
   color: var(--color-loss);
+}
+
+.web-drawing-selection-toolbar__tf-wrapper {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.web-drawing-selection-toolbar__tf-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 9600;
+  min-width: 148px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.web-drawing-selection-toolbar__tf-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.web-drawing-selection-toolbar__tf-option:hover {
+  background: var(--bg-quaternary);
 }
 
 .position-drawing-settings {

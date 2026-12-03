@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -50,7 +51,7 @@ interface MarketWatchSymbolExplorerProps {
 }
 
 /** Search bar and virtualized symbol/group explorer for Market Watch. */
-export const MarketWatchSymbolExplorer = ({
+export const MarketWatchSymbolExplorer = memo(({
   filteredSymbols,
   highlightIndex,
   inputRef,
@@ -644,4 +645,4 @@ export const MarketWatchSymbolExplorer = ({
       )}
     </div>
   );
-};
+});

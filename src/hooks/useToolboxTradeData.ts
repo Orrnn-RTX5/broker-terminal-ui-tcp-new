@@ -158,7 +158,7 @@ export const normalizeToolboxAccount = (raw: unknown, previous?: Account | null)
 
 const getPositionTicket = (position: unknown): number => {
   const record = position as RawPositionLike | null | undefined;
-  return toNumber(record?.position_ticket ?? record?.position_id ?? record?.ticket ?? record?.id, 0);
+  return toNumber(record?.position_ticket ?? record?.ticket ?? record?.id ?? record?.position_id, 0);
 };
 
 const pickPositiveToolboxPrice = (...values: unknown[]): number => {

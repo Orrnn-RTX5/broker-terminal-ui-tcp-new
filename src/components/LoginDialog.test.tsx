@@ -417,4 +417,33 @@ describe('LoginDialog', () => {
     expect(screen.queryByText('Broker temporarily unavailable')).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText(/search broker/i)).toHaveValue('Updated Broker Display Name');
   });
+
+  it('prompts for 2FA code on OTP challenge and sends otp_code/totp_code plus marks investor sessions (Wave UI-9)', async () => {
+    vi.mocked(authV2Api.login)
+      .mockResolvedValueOnce({ otp_required: true, broker_id: 'runtime-broker' } as never)
+      .mockResolvedValueOnce({
+        access_token: 'inv-token',
+        account_login: 9003,
+        broker_id: 'runtime-broker',
+        investor: true,
+        login_type: 'investor',
+      });
+
+    render(<LoginDialog isOpen onClose={vi.fn()} />);
+    fireEvent.change(screen.getByPlaceholderText('Account ID'), { target: { value: '9003' } });
+    fireEvent.change(screen.getByPlaceholderText('Password'), { target: { value: 'InvestorPass!' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Log in' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
+
+    const otpInput = await screen.findByLabelText('Authenticator Code (2FA)');
+    fireEvent.change(otpInput, { target: { value: '654321' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
+
+    await waitFor(() => expect(useAppStore.getState().authToken).toBe('inv-token'));
+    expect(authV2Api.login).toHaveBeenLastCalledWith(
+      expect.objectContaining({ otp_code: '654321', totp_code: '654321', code: '654321' }),
+      expect.anything(),
+    );
+    expect(useAppStore.getState().isInvestorSession).toBe(true);
+  });
 });

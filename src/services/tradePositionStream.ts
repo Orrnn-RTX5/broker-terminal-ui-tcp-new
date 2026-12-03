@@ -31,7 +31,7 @@ const firstOwn = (value: PositionRecord, keys: readonly string[]): string | unde
 );
 
 export const getPositionStreamTicket = (value: PositionRecord): number | null => {
-  const ticket = Number(value.position_ticket ?? value.position_id ?? value.ticket ?? value.closed_ticket ?? value.id);
+  const ticket = Number(value.position_ticket ?? value.ticket ?? value.id ?? value.closed_ticket ?? value.position_id);
   return Number.isSafeInteger(ticket) && ticket > 0 ? ticket : null;
 };
 

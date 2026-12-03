@@ -11,7 +11,7 @@ import { api } from '../../services/api';
 import { brokerApi } from '../../api/brokerApi';
 import { hasRecoverablePasswordRoute, isSessionChangedError, isTerminalTokenRefreshError } from '../../api/client';
 import { chartDataService } from '../../services/chartDataService';
-import { commitBrokerAccountSessionScope, getAccessToken, getRefreshToken, getCommittedBrokerAccountSessionScope, invalidateBrokerSessionHotCache } from '../../services/brokerSession';
+import { abortActiveSessionRequests, commitBrokerAccountSessionScope, getAccessToken, getRefreshToken, getCommittedBrokerAccountSessionScope, invalidateBrokerSessionHotCache } from '../../services/brokerSession';
 import { ensureConfiguredWebSession } from '../../startup/configuredWebSession';
 import { seedValidatedSessionAccountSummary } from '../../services/tradeStartupSnapshot';
 import { updateDynamicUrls } from '../../config/api';
@@ -158,6 +158,8 @@ export const useAppSessionLifecycle = ({
         window.clearTimeout(coldStartRetryTimerRef.current);
         coldStartRetryTimerRef.current = null;
       }
+      // Abort active authenticated REST calls & sockets before clearing storage tokens.
+      abortActiveSessionRequests(reason);
       clearLocalAccountState();
       setIsAuthenticated(false);
       setIsAutoAuthenticating(false);

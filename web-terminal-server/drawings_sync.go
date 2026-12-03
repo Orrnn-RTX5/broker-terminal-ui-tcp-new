@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 )
@@ -41,14 +42,18 @@ const (
 	drawingTokenCacheMaxTTL = 10 * time.Minute
 )
 
-var drawingSafeSegmentRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+var (
+	drawingSafeSegmentRe      = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+	drawingSyncWSWriteBufPool sync.Pool
 
-var drawingSyncWSUpgrader = websocket.Upgrader{
-	ReadBufferSize:    16 * 1024,
-	WriteBufferSize:   64 * 1024,
-	EnableCompression: false,
-	CheckOrigin:       isAllowedWebTerminalOrigin,
-}
+	drawingSyncWSUpgrader = websocket.Upgrader{
+		ReadBufferSize:    16 * 1024,
+		WriteBufferSize:   64 * 1024,
+		WriteBufferPool:   &drawingSyncWSWriteBufPool,
+		EnableCompression: false,
+		CheckOrigin:       isAllowedWebTerminalOrigin,
+	}
+)
 
 type SyncedDrawing struct {
 	ID         string          `json:"id"`
@@ -89,6 +94,7 @@ type drawingWSSub struct {
 	sendCh     chan []byte
 	done       chan struct{}
 	closeOnce  sync.Once
+	closed     atomic.Bool
 	// awaitingSnapshot gates delivery. serveDrawingSyncWS sets it before registering the subscriber and
 	// enqueueSnapshot clears it when the first snapshot is queued. Mutation frames are skipped until then,
 	// so a subscriber never receives a delta before the base it applies to.
@@ -106,54 +112,61 @@ func newDrawingWSSub(accountKey, clientID string) *drawingWSSub {
 
 func (s *drawingWSSub) close() {
 	s.closeOnce.Do(func() {
+		s.closed.Store(true)
 		close(s.done)
 	})
 }
 
 func (s *drawingWSSub) enqueue(payload []byte) {
-	select {
-	case <-s.done:
+	if s.closed.Load() {
 		return
-	default:
 	}
 	select {
-	case <-s.done:
 	case s.sendCh <- payload:
 	default:
 	}
 }
 
 func (s *drawingWSSub) enqueueDropOldest(payload []byte) {
+	if s.closed.Load() {
+		return
+	}
 	select {
-	case <-s.done:
+	case s.sendCh <- payload:
 		return
 	default:
 	}
+	// Slow consumer: drop oldest queued message so real-time state stays fresh
+	// without blocking the other 99+ subscribers on the same account.
 	select {
-	case <-s.done:
+	case <-s.sendCh:
+	default:
+	}
+	if s.closed.Load() {
 		return
+	}
+	select {
 	case s.sendCh <- payload:
 	default:
-		// Slow consumer: drop oldest queued message so real-time state stays fresh
-		// without blocking the other 99+ subscribers on the same account.
-		select {
-		case <-s.done:
-			return
-		case <-s.sendCh:
-		default:
-		}
-		select {
-		case <-s.done:
-		case s.sendCh <- payload:
-		default:
-		}
 	}
+}
+
+type verifiedTokenKey struct {
+	brokerID string
+	tokenSHA [sha256.Size]byte
 }
 
 type verifiedTokenEntry struct {
 	brokerID  string
 	claims    drawingTokenClaims
 	expiresAt time.Time
+}
+
+// tokenVerifyCall deduplicates concurrent upstream token verifications for the same (broker, token)
+// key on page load (e.g. parallel drawing HTTP GET + WebSocket handshake).
+type tokenVerifyCall struct {
+	done chan struct{}
+	err  error // set under drawingSyncHub.tokenMu before done closes
 }
 
 type drawingTokenVerifier func(ctx context.Context, link *brokerLink, token string, claims drawingTokenClaims) error
@@ -235,14 +248,15 @@ type drawingSyncHub struct {
 	// beforeMutationRecheck lets tests force a competing commit after optimistic preparation.
 	beforeMutationRecheck func()
 
-	persistMu        sync.Mutex
+	persistMu        sync.RWMutex
 	persistState     map[string]*accountPersistState
 	persistWriteHook func(AccountDrawingsDocument)
 	renameSnapshotFn func(string, string) error
 	wsWriteWait      time.Duration
 
 	tokenMu        sync.RWMutex
-	verifiedTokens map[string]verifiedTokenEntry
+	verifiedTokens map[verifiedTokenKey]verifiedTokenEntry
+	verifying      map[verifiedTokenKey]*tokenVerifyCall
 
 	verifyTokenFn drawingTokenVerifier
 
@@ -270,7 +284,8 @@ func newDrawingSyncHub(storageDir string) *drawingSyncHub {
 		loading:        make(map[string]*accountLoadCall),
 		subs:           make(map[string][]*drawingWSSub),
 		persistState:   make(map[string]*accountPersistState),
-		verifiedTokens: make(map[string]verifiedTokenEntry),
+		verifiedTokens: make(map[verifiedTokenKey]verifiedTokenEntry),
+		verifying:      make(map[verifiedTokenKey]*tokenVerifyCall),
 	}
 }
 
@@ -288,7 +303,39 @@ func (c *WebTerminalServer) ensureDrawingHub() *drawingSyncHub {
 }
 
 func normalizeDrawingAccountKey(brokerID string, accountLogin int64) string {
-	return safeStorageSegment(brokerID) + "::" + strconv.FormatInt(accountLogin, 10)
+	seg := safeStorageSegment(brokerID)
+	var numBuf [24]byte
+	num := strconv.AppendInt(numBuf[:0], accountLogin, 10)
+	var out [96]byte
+	if len(seg)+2+len(num) <= len(out) {
+		b := append(out[:0], seg...)
+		b = append(b, ':', ':')
+		b = append(b, num...)
+		return string(b)
+	}
+	return seg + "::" + string(num)
+}
+
+func drawingAccountKeyForAuth(auth drawingAuthContext) string {
+	seg := safeStorageSegment(auth.BrokerID)
+	var numBuf [24]byte
+	num := strconv.AppendInt(numBuf[:0], auth.AccountLogin, 10)
+	wantLen := len(seg) + 2 + len(num)
+	if len(auth.AccountKey) == wantLen &&
+		strings.HasPrefix(auth.AccountKey, seg) &&
+		auth.AccountKey[len(seg)] == ':' &&
+		auth.AccountKey[len(seg)+1] == ':' &&
+		auth.AccountKey[len(seg)+2:] == string(num) {
+		return auth.AccountKey
+	}
+	var out [96]byte
+	if wantLen <= len(out) {
+		b := append(out[:0], seg...)
+		b = append(b, ':', ':')
+		b = append(b, num...)
+		return string(b)
+	}
+	return seg + "::" + string(num)
 }
 
 func normalizeDrawingSymbol(symbol string) string {
@@ -312,12 +359,95 @@ func normalizeVisibilityKey(symbol, timeframe string) string {
 }
 
 func safeStorageSegment(raw string) string {
-	cleaned := drawingSafeSegmentRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(raw)), "_")
-	cleaned = strings.Trim(cleaned, "._-")
-	if cleaned == "" {
+	// Fast ASCII path matching drawingSafeSegmentRe (`[^a-zA-Z0-9._-]+`) + ToLower + TrimSpace + Trim("._-").
+	// Non-ASCII inputs fall back to the regex path so Unicode whitespace/case folding stay identical.
+	asciiOnly := true
+	for i := 0; i < len(raw); i++ {
+		if raw[i] >= 0x80 {
+			asciiOnly = false
+			break
+		}
+	}
+	if !asciiOnly {
+		cleaned := drawingSafeSegmentRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(raw)), "_")
+		cleaned = strings.Trim(cleaned, "._-")
+		if cleaned == "" {
+			return "default"
+		}
+		return cleaned
+	}
+
+	start, end := 0, len(raw)
+	for start < end {
+		c := raw[start]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r' {
+			start++
+			continue
+		}
+		break
+	}
+	for end > start {
+		c := raw[end-1]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r' {
+			end--
+			continue
+		}
+		break
+	}
+	trimmed := raw[start:end]
+	if len(trimmed) == 0 {
 		return "default"
 	}
-	return cleaned
+
+	alreadyClean := true
+	first, last := trimmed[0], trimmed[len(trimmed)-1]
+	if first == '.' || first == '_' || first == '-' || last == '.' || last == '_' || last == '-' {
+		alreadyClean = false
+	} else {
+		for i := 0; i < len(trimmed); i++ {
+			c := trimmed[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+				alreadyClean = false
+				break
+			}
+		}
+	}
+	if alreadyClean {
+		return trimmed
+	}
+
+	var stackBuf [64]byte
+	var buf []byte
+	if len(trimmed) <= len(stackBuf) {
+		buf = stackBuf[:0]
+	} else {
+		buf = make([]byte, 0, len(trimmed))
+	}
+	inBad := false
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			buf = append(buf, c)
+			inBad = false
+		} else if !inBad {
+			buf = append(buf, '_')
+			inBad = true
+		}
+	}
+	bStart, bEnd := 0, len(buf)
+	for bStart < bEnd && (buf[bStart] == '.' || buf[bStart] == '_' || buf[bStart] == '-') {
+		bStart++
+	}
+	for bEnd > bStart && (buf[bEnd-1] == '.' || buf[bEnd-1] == '_' || buf[bEnd-1] == '-') {
+		bEnd--
+	}
+	if bStart >= bEnd {
+		return "default"
+	}
+	return string(buf[bStart:bEnd])
 }
 
 func (h *drawingSyncHub) accountFilePath(brokerID string, accountLogin int64) string {
@@ -325,7 +455,7 @@ func (h *drawingSyncHub) accountFilePath(brokerID string, accountLogin int64) st
 		return ""
 	}
 	brokerSeg := safeStorageSegment(brokerID)
-	fileName := fmt.Sprintf("%d.json", accountLogin)
+	fileName := strconv.FormatInt(accountLogin, 10) + ".json"
 	base := filepath.Clean(h.storageDir)
 	full := filepath.Join(base, brokerSeg, fileName)
 	rel, err := filepath.Rel(base, full)
@@ -730,20 +860,54 @@ func cloneAccountDocument(doc *AccountDrawingsDocument) AccountDrawingsDocument 
 		BrokerID:       doc.BrokerID,
 		AccountLogin:   doc.AccountLogin,
 		Revision:       doc.Revision,
-		Drawings:       make(map[string]*SyncedDrawing, len(doc.Drawings)),
-		DrawingsHidden: make(map[string]bool, len(doc.DrawingsHidden)),
+		Drawings:       cloneDrawingsMap(doc.Drawings, 0),
+		DrawingsHidden: copyHiddenMap(doc.DrawingsHidden),
 		UpdatedAt:      doc.UpdatedAt,
 	}
-	for id, d := range doc.Drawings {
+	return copyDoc
+}
+
+func cloneDrawingsMap(src map[string]*SyncedDrawing, extraCap int) map[string]*SyncedDrawing {
+	dst := make(map[string]*SyncedDrawing, len(src)+extraCap)
+	for id, d := range src {
 		if d == nil {
 			continue
 		}
-		copyDoc.Drawings[id] = d
+		dst[id] = d
 	}
-	for k, v := range doc.DrawingsHidden {
-		copyDoc.DrawingsHidden[k] = v
+	return dst
+}
+
+// cloneAccountForDrawingWrite copies only the Drawings map and shares the immutable DrawingsHidden map.
+func cloneAccountForDrawingWrite(doc *AccountDrawingsDocument, extraCap int) AccountDrawingsDocument {
+	hidden := doc.DrawingsHidden
+	if hidden == nil {
+		hidden = make(map[string]bool)
 	}
-	return copyDoc
+	return AccountDrawingsDocument{
+		BrokerID:       doc.BrokerID,
+		AccountLogin:   doc.AccountLogin,
+		Revision:       doc.Revision,
+		Drawings:       cloneDrawingsMap(doc.Drawings, extraCap),
+		DrawingsHidden: hidden,
+		UpdatedAt:      doc.UpdatedAt,
+	}
+}
+
+// cloneAccountForVisibilityWrite copies only the DrawingsHidden map and shares the immutable Drawings map.
+func cloneAccountForVisibilityWrite(doc *AccountDrawingsDocument) AccountDrawingsDocument {
+	drawings := doc.Drawings
+	if drawings == nil {
+		drawings = make(map[string]*SyncedDrawing)
+	}
+	return AccountDrawingsDocument{
+		BrokerID:       doc.BrokerID,
+		AccountLogin:   doc.AccountLogin,
+		Revision:       doc.Revision,
+		Drawings:       drawings,
+		DrawingsHidden: copyHiddenMap(doc.DrawingsHidden),
+		UpdatedAt:      doc.UpdatedAt,
+	}
 }
 
 func (h *drawingSyncHub) setPersistHooks(writeHook func(AccountDrawingsDocument), renameFn func(string, string) error) {
@@ -754,19 +918,25 @@ func (h *drawingSyncHub) setPersistHooks(writeHook func(AccountDrawingsDocument)
 }
 
 func (h *drawingSyncHub) getPersistHooks() (func(AccountDrawingsDocument), func(string, string) error) {
-	h.persistMu.Lock()
+	h.persistMu.RLock()
 	writeHook := h.persistWriteHook
 	renameFn := h.renameSnapshotFn
-	h.persistMu.Unlock()
+	h.persistMu.RUnlock()
 	return writeHook, renameFn
 }
 
 func (h *drawingSyncHub) getOrCreatePersistState(key string) *accountPersistState {
+	h.persistMu.RLock()
+	st := h.persistState[key]
+	h.persistMu.RUnlock()
+	if st != nil {
+		return st
+	}
 	h.persistMu.Lock()
 	if h.persistState == nil {
 		h.persistState = make(map[string]*accountPersistState)
 	}
-	st := h.persistState[key]
+	st = h.persistState[key]
 	if st == nil {
 		st = &accountPersistState{}
 		h.persistState[key] = st
@@ -783,13 +953,11 @@ func (h *drawingSyncHub) enqueuePersist(doc AccountDrawingsDocument) error {
 }
 
 func (h *drawingSyncHub) enqueueAccountPersist(st *accountPersistState, doc AccountDrawingsDocument) error {
-	hasPath := h.accountFilePath(doc.BrokerID, doc.AccountLogin) != ""
-
-	st.mu.Lock()
-	if !hasPath {
-		st.mu.Unlock()
+	if h.storageDir == "" || h.accountFilePath(doc.BrokerID, doc.AccountLogin) == "" {
 		return nil
 	}
+
+	st.mu.Lock()
 	if st.hasSeen {
 		if doc.Revision < st.highestSeen {
 			st.mu.Unlock()
@@ -1123,7 +1291,16 @@ func copyHiddenMap(src map[string]bool) map[string]bool {
 }
 
 func (h *drawingSyncHub) snapshotFor(brokerID string, accountLogin int64, symbol, timeframe string) (int64, []*SyncedDrawing, bool, map[string]bool, error) {
-	docRef, err := h.lockAccountDoc(normalizeDrawingAccountKey(brokerID, accountLogin), brokerID, accountLogin)
+	key := normalizeDrawingAccountKey(brokerID, accountLogin)
+	h.mu.RLock()
+	if docRef := h.accounts[key]; docRef != nil {
+		doc := *docRef
+		h.mu.RUnlock()
+		return doc.Revision, sortedDrawingsSlice(doc.Drawings, symbol, timeframe),
+			resolveHiddenForScope(doc.DrawingsHidden, symbol, timeframe), copyHiddenMap(doc.DrawingsHidden), nil
+	}
+	h.mu.RUnlock()
+	docRef, err := h.lockAccountDoc(key, brokerID, accountLogin)
 	if err != nil {
 		return 0, nil, false, nil, err
 	}
@@ -1138,10 +1315,15 @@ func (h *drawingSyncHub) snapshotFor(brokerID string, accountLogin int64, symbol
 // cache miss never does disk I/O under it. A cached account stays cached, so the lockAccountDoc taken
 // later under broadcastMu is an O(1) map hit. A failed transient load returns errDrawingAccountUnavailable.
 func (h *drawingSyncHub) primeAccountDoc(key, brokerID string, accountLogin int64) (*accountPersistState, error) {
-	if _, err := h.lockAccountDoc(key, brokerID, accountLogin); err != nil {
-		return nil, err
+	h.mu.RLock()
+	cached := h.accounts[key] != nil
+	h.mu.RUnlock()
+	if !cached {
+		if _, err := h.lockAccountDoc(key, brokerID, accountLogin); err != nil {
+			return nil, err
+		}
+		h.mu.Unlock()
 	}
-	h.mu.Unlock()
 	return h.getOrCreatePersistState(key), nil
 }
 
@@ -1302,17 +1484,209 @@ type drawingMutationFrame struct {
 	Revision        int64           `json:"revision"`
 }
 
-func (frame drawingMutationFrame) encode(auth drawingAuthContext) ([]byte, error) {
-	frame.BrokerID = auth.BrokerID
-	frame.AccountLogin = auth.AccountLogin
-	frame.OriginClientID = auth.ClientID
-	// The longest int64 reserves enough capacity to finalize in place.
-	frame.Revision = -1 << 63
-	payload, err := json.Marshal(frame)
+const jsonHexDigits = "0123456789abcdef"
+
+func appendJSONString(dst []byte, s string) []byte {
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			if b >= 0x20 && b != '\\' && b != '"' && b != '<' && b != '>' && b != '&' {
+				i++
+				continue
+			}
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			switch b {
+			case '\\', '"':
+				dst = append(dst, '\\', b)
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\r':
+				dst = append(dst, '\\', 'r')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			default:
+				dst = append(dst, '\\', 'u', '0', '0', jsonHexDigits[b>>4], jsonHexDigits[b&0xF])
+			}
+			i++
+			start = i
+			continue
+		}
+		c, size := utf8.DecodeRuneInString(s[i:])
+		if c == utf8.RuneError && size == 1 {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, `\ufffd`...)
+			i += size
+			start = i
+			continue
+		}
+		if c == '\u2028' || c == '\u2029' {
+			if start < i {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = append(dst, '\\', 'u', '2', '0', '2', jsonHexDigits[c&0xF])
+			i += size
+			start = i
+			continue
+		}
+		i += size
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	return append(dst, '"')
+}
+
+func isCompactSafeRawJSON(b []byte) bool {
+	inString := false
+	escaped := false
+	for _, c := range b {
+		if c >= 0x80 || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+		if inString {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case ' ', '\t', '\n', '\r':
+			return false
+		}
+	}
+	return !inString
+}
+
+func appendJSONRawMessage(dst []byte, raw json.RawMessage) ([]byte, error) {
+	if len(raw) == 0 {
+		return append(dst, "null"...), nil
+	}
+	if isCompactSafeRawJSON(raw) && json.Valid(raw) {
+		return append(dst, raw...), nil
+	}
+	encoded, err := json.Marshal(raw)
 	if err != nil {
 		return nil, err
 	}
-	return payload[:len(payload)-len("-9223372036854775808}")], nil
+	return append(dst, encoded...), nil
+}
+
+func (frame drawingMutationFrame) encode(auth drawingAuthContext) ([]byte, error) {
+	capHint := 128 + len(frame.Type) + len(auth.BrokerID) + len(auth.ClientID)
+	if d := frame.Drawing; d != nil {
+		capHint += 160 + len(d.ID) + len(d.Type) + len(d.Symbol) + len(d.Timeframe) + len(d.UserID) + len(d.Properties) + len(d.CreatedAt) + len(d.UpdatedAt)
+	}
+	if frame.DrawingID != nil {
+		capHint += 20 + len(*frame.DrawingID)
+	}
+	if frame.ClientDrawingID != nil {
+		capHint += 24 + len(*frame.ClientDrawingID)
+	}
+	if frame.Symbol != nil {
+		capHint += 16 + len(*frame.Symbol)
+	}
+	if frame.Timeframe != nil {
+		capHint += 20 + len(*frame.Timeframe)
+	}
+	if len(frame.HiddenMap) > 0 {
+		capHint += 24 + len(frame.HiddenMap)*28
+	}
+
+	dst := make([]byte, 0, capHint)
+	dst = append(dst, `{"type":`...)
+	dst = appendJSONString(dst, frame.Type)
+	dst = append(dst, `,"brokerId":`...)
+	dst = appendJSONString(dst, auth.BrokerID)
+	dst = append(dst, `,"accountLogin":`...)
+	dst = strconv.AppendInt(dst, auth.AccountLogin, 10)
+	dst = append(dst, `,"originClientId":`...)
+	dst = appendJSONString(dst, auth.ClientID)
+
+	if d := frame.Drawing; d != nil {
+		dst = append(dst, `,"drawing":{"id":`...)
+		dst = appendJSONString(dst, d.ID)
+		dst = append(dst, `,"type":`...)
+		dst = appendJSONString(dst, d.Type)
+		dst = append(dst, `,"symbol":`...)
+		dst = appendJSONString(dst, d.Symbol)
+		if d.Timeframe != "" {
+			dst = append(dst, `,"timeframe":`...)
+			dst = appendJSONString(dst, d.Timeframe)
+		}
+		dst = append(dst, `,"userId":`...)
+		dst = appendJSONString(dst, d.UserID)
+		dst = append(dst, `,"properties":`...)
+		var err error
+		dst, err = appendJSONRawMessage(dst, d.Properties)
+		if err != nil {
+			return nil, err
+		}
+		dst = append(dst, `,"createdAt":`...)
+		dst = appendJSONString(dst, d.CreatedAt)
+		dst = append(dst, `,"updatedAt":`...)
+		dst = appendJSONString(dst, d.UpdatedAt)
+		dst = append(dst, '}')
+	}
+	if frame.DrawingID != nil {
+		dst = append(dst, `,"drawingId":`...)
+		dst = appendJSONString(dst, *frame.DrawingID)
+	}
+	if frame.ClientDrawingID != nil {
+		dst = append(dst, `,"clientDrawingId":`...)
+		dst = appendJSONString(dst, *frame.ClientDrawingID)
+	}
+	if frame.Symbol != nil {
+		dst = append(dst, `,"symbol":`...)
+		dst = appendJSONString(dst, *frame.Symbol)
+	}
+	if frame.Timeframe != nil {
+		dst = append(dst, `,"timeframe":`...)
+		dst = appendJSONString(dst, *frame.Timeframe)
+	}
+	if frame.AccountWide {
+		dst = append(dst, `,"accountWide":true`...)
+	}
+	if frame.DrawingsHidden != nil {
+		dst = append(dst, `,"drawingsHidden":`...)
+		dst = strconv.AppendBool(dst, *frame.DrawingsHidden)
+	}
+	if len(frame.HiddenMap) > 0 {
+		dst = append(dst, `,"hiddenMap":{`...)
+		keys := make([]string, 0, len(frame.HiddenMap))
+		for k := range frame.HiddenMap {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for i, k := range keys {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = appendJSONString(dst, k)
+			dst = append(dst, ':')
+			dst = strconv.AppendBool(dst, frame.HiddenMap[k])
+		}
+		dst = append(dst, '}')
+	}
+
+	dst = append(dst, `,"revision":`...)
+	// Reserve enough trailing capacity for the longest int64 plus '}' so commitDrawingMutation finalizes in place.
+	if cap(dst)-len(dst) < 24 {
+		grown := make([]byte, len(dst), len(dst)+24)
+		copy(grown, dst)
+		dst = grown
+	}
+	return dst, nil
 }
 
 // lockCurrentRevision locks mutationMu only if the immutable document used to
@@ -1341,7 +1715,7 @@ type prepareDrawingMutation func(prior AccountDrawingsDocument, revision int64) 
 // mutateDrawing tries preparation outside the account lock. If competing writers invalidate
 // all three attempts, it prepares once under mutationMu from the latest document.
 func (h *drawingSyncHub) mutateDrawing(auth drawingAuthContext, prepare prepareDrawingMutation) (int64, error) {
-	key := normalizeDrawingAccountKey(auth.BrokerID, auth.AccountLogin)
+	key := drawingAccountKeyForAuth(auth)
 	st, err := h.primeAccountDoc(key, auth.BrokerID, auth.AccountLogin)
 	if err != nil {
 		return 0, err
@@ -1420,12 +1794,15 @@ func (h *drawingSyncHub) upsertDrawing(
 	if len(properties) == 0 {
 		properties = json.RawMessage(`{}`)
 	}
+	userID := strconv.FormatInt(auth.AccountLogin, 10)
+	propsCopy := append(json.RawMessage(nil), properties...)
 
 	var saved *SyncedDrawing
 	revision, err := h.mutateDrawing(auth, func(prior AccountDrawingsDocument, revision int64) (AccountDrawingsDocument, []byte, error) {
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		createdAt, savedTimeframe := now, tf
-		if existing := prior.Drawings[id]; existing != nil && existing.CreatedAt != "" {
+		existing := prior.Drawings[id]
+		if existing != nil && existing.CreatedAt != "" {
 			createdAt = existing.CreatedAt
 			if savedTimeframe == "" {
 				savedTimeframe = existing.Timeframe
@@ -1436,8 +1813,8 @@ func (h *drawingSyncHub) upsertDrawing(
 			Type:       dtype,
 			Symbol:     sym,
 			Timeframe:  savedTimeframe,
-			UserID:     strconv.FormatInt(auth.AccountLogin, 10),
-			Properties: append(json.RawMessage(nil), properties...),
+			UserID:     userID,
+			Properties: propsCopy,
 			CreatedAt:  createdAt,
 			UpdatedAt:  now,
 		}
@@ -1445,7 +1822,11 @@ func (h *drawingSyncHub) upsertDrawing(
 		if err != nil {
 			return AccountDrawingsDocument{}, nil, err
 		}
-		snap := cloneAccountDocument(&prior)
+		extraCap := 0
+		if existing == nil {
+			extraCap = 1
+		}
+		snap := cloneAccountForDrawingWrite(&prior, extraCap)
 		snap.Drawings[id] = saved
 		snap.Revision = revision
 		snap.UpdatedAt = now
@@ -1495,7 +1876,7 @@ func (h *drawingSyncHub) deleteDrawing(auth drawingAuthContext, targetID string)
 		if err != nil {
 			return AccountDrawingsDocument{}, nil, err
 		}
-		snap := cloneAccountDocument(&prior)
+		snap := cloneAccountForDrawingWrite(&prior, 0)
 		delete(snap.Drawings, removedKey)
 		snap.Revision = revision
 		snap.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -1511,7 +1892,7 @@ func (h *drawingSyncHub) deleteDrawing(auth drawingAuthContext, targetID string)
 func (h *drawingSyncHub) clearDrawings(auth drawingAuthContext, symbol, timeframe string) (int, int64, error) {
 	sym := normalizeDrawingSymbol(symbol)
 	tf := normalizeDrawingTimeframe(timeframe)
-	key := normalizeDrawingAccountKey(auth.BrokerID, auth.AccountLogin)
+	key := drawingAccountKeyForAuth(auth)
 	st, err := h.primeAccountDoc(key, auth.BrokerID, auth.AccountLogin)
 	if err != nil {
 		return 0, 0, err
@@ -1527,7 +1908,7 @@ func (h *drawingSyncHub) clearDrawings(auth drawingAuthContext, symbol, timefram
 	if err != nil {
 		return 0, 0, err
 	}
-	snap := cloneAccountDocument(&prior)
+	snap := cloneAccountForDrawingWrite(&prior, 0)
 	deleted := 0
 	for id, candidate := range snap.Drawings {
 		if sym != "" && !strings.EqualFold(candidate.Symbol, sym) {
@@ -1553,7 +1934,7 @@ func (h *drawingSyncHub) setVisibility(auth drawingAuthContext, symbol, timefram
 	visKey := normalizeVisibilityKey(sym, tf)
 	var hiddenMap map[string]bool
 	revision, err := h.mutateDrawing(auth, func(prior AccountDrawingsDocument, revision int64) (AccountDrawingsDocument, []byte, error) {
-		snap := cloneAccountDocument(&prior)
+		snap := cloneAccountForVisibilityWrite(&prior)
 		snap.DrawingsHidden[visKey] = hidden
 		snap.DrawingsHidden["*"] = hidden
 		snap.Revision = revision
@@ -1696,9 +2077,14 @@ func (c *WebTerminalServer) verifyDrawingTokenUpstream(ctx context.Context, link
 }
 
 func (h *drawingSyncHub) verifyToken(ctx context.Context, link *brokerLink, linkBrokerID string, token string, claims drawingTokenClaims) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	normalizedBrokerID := strings.ToLower(strings.TrimSpace(linkBrokerID))
-	sum := sha256.Sum256([]byte(token))
-	cacheKey := normalizedBrokerID + "|" + hex.EncodeToString(sum[:])
+	cacheKey := verifiedTokenKey{
+		brokerID: normalizedBrokerID,
+		tokenSHA: sha256.Sum256([]byte(token)),
+	}
 	now := time.Now()
 	h.tokenMu.RLock()
 	if entry, ok := h.verifiedTokens[cacheKey]; ok && entry.brokerID == normalizedBrokerID && now.Before(entry.expiresAt) {
@@ -1707,33 +2093,90 @@ func (h *drawingSyncHub) verifyToken(ctx context.Context, link *brokerLink, link
 	}
 	h.tokenMu.RUnlock()
 
-	if h.verifyTokenFn != nil {
-		if err := h.verifyTokenFn(ctx, link, token, claims); err != nil {
-			return err
-		}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
-	ttl := now.Add(drawingTokenCacheMaxTTL)
-	if claims.ExpiresAt > 0 {
-		expTime := time.Unix(claims.ExpiresAt, 0)
-		if expTime.Before(ttl) {
-			ttl = expTime
+	h.tokenMu.Lock()
+	if entry, ok := h.verifiedTokens[cacheKey]; ok && entry.brokerID == normalizedBrokerID && now.Before(entry.expiresAt) {
+		h.tokenMu.Unlock()
+		return nil
+	}
+	if inFlight := h.verifying[cacheKey]; inFlight != nil {
+		h.tokenMu.Unlock()
+		select {
+		case <-inFlight.done:
+			return inFlight.err
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
-	h.tokenMu.Lock()
-	if h.verifiedTokens == nil {
-		h.verifiedTokens = make(map[string]verifiedTokenEntry)
+	if h.verifying == nil {
+		h.verifying = make(map[verifiedTokenKey]*tokenVerifyCall)
 	}
-	if len(h.verifiedTokens) > 4096 {
-		for k, v := range h.verifiedTokens {
-			if now.After(v.expiresAt) {
-				delete(h.verifiedTokens, k)
+	call := &tokenVerifyCall{done: make(chan struct{})}
+	h.verifying[cacheKey] = call
+	verifyFn := h.verifyTokenFn
+	h.tokenMu.Unlock()
+
+	return h.runTokenVerify(ctx, link, normalizedBrokerID, cacheKey, token, claims, verifyFn, call)
+}
+
+func (h *drawingSyncHub) runTokenVerify(
+	ctx context.Context,
+	link *brokerLink,
+	normalizedBrokerID string,
+	cacheKey verifiedTokenKey,
+	token string,
+	claims drawingTokenClaims,
+	verifyFn drawingTokenVerifier,
+	call *tokenVerifyCall,
+) error {
+	var verifyErr error
+	completed := false
+	defer func() {
+		if !completed && verifyErr == nil {
+			verifyErr = errors.New("token verification aborted")
+		}
+		verifiedAt := time.Now()
+		h.tokenMu.Lock()
+		call.err = verifyErr
+		if verifyErr == nil {
+			ttl := verifiedAt.Add(drawingTokenCacheMaxTTL)
+			if claims.ExpiresAt > 0 {
+				expTime := time.Unix(claims.ExpiresAt, 0)
+				if expTime.Before(ttl) {
+					ttl = expTime
+				}
+			}
+			if h.verifiedTokens == nil {
+				h.verifiedTokens = make(map[verifiedTokenKey]verifiedTokenEntry)
+			}
+			if len(h.verifiedTokens) > 4096 {
+				for k, v := range h.verifiedTokens {
+					if verifiedAt.After(v.expiresAt) {
+						delete(h.verifiedTokens, k)
+					}
+				}
+			}
+			h.verifiedTokens[cacheKey] = verifiedTokenEntry{
+				brokerID:  normalizedBrokerID,
+				claims:    claims,
+				expiresAt: ttl,
 			}
 		}
+		delete(h.verifying, cacheKey)
+		h.tokenMu.Unlock()
+		close(call.done)
+	}()
+
+	if verifyFn != nil {
+		// Detach cancellation from the leader request so cancelling one HTTP call cannot abort
+		// coalesced peer calls; verifyDrawingTokenUpstream enforces its own 5s timeout.
+		verifyErr = verifyFn(context.WithoutCancel(ctx), link, token, claims)
 	}
-	h.verifiedTokens[cacheKey] = verifiedTokenEntry{brokerID: normalizedBrokerID, claims: claims, expiresAt: ttl}
-	h.tokenMu.Unlock()
-	return nil
+	completed = true
+	return verifyErr
 }
 
 func extractBearerFromRequest(r *http.Request) string {

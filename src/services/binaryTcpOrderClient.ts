@@ -188,12 +188,15 @@ export const BINARY_ORDER_EXTRA_TAG_COMMENT = 0x01;
 export const BINARY_ORDER_EXTRA_TAG_MAGIC = 0x02;
 export const BINARY_ORDER_EXTRA_TAG_TRAILING_STOP = 0x03;
 export const BINARY_ORDER_EXTRA_TAG_TRAILING_STEP = 0x04;
+export const BINARY_ORDER_EXTRA_TAG_PRICE_DEVIATION = 0x13;
 export const BINARY_ORDER_EXTRA_TAG_FILLING = 0x18;
 export const BINARY_ORDER_EXTRA_TAG_EXPIRY_TYPE = 0x19;
 export const BINARY_ORDER_COMMENT_MAX_BYTES = 64;
 export const BINARY_ORDER_MAGIC_BYTE_LEN = 8;
 export const BINARY_ORDER_TRAILING_BYTE_LEN = 4;
 export const BINARY_ORDER_TRAILING_MAX_POINTS = 100_000;
+export const BINARY_ORDER_PRICE_DEVIATION_BYTE_LEN = 8;
+export const BINARY_ORDER_PRICE_DEVIATION_MAX_POINTS = 1_000_000;
 export const BINARY_ORDER_FILLING_BYTE_LEN = 1;
 export const BINARY_ORDER_FILLING_MAX = 4;
 export const BINARY_ORDER_FILLING_UNSPECIFIED = 0;
@@ -297,6 +300,10 @@ export interface BinaryTcpOrderParams {
   trailingStep?: number | null;
   /** Explicitly clears trailing stop on modify actions (sets CLEAR_TRAILING 0x0200 and TLV 0x03=0). */
   clearTrailing?: boolean;
+  /** Optional price deviation in points (0..1000000; encoded in TLV extras tag 0x13 as uint64 LE for actions 1, 2). */
+  priceDeviation?: number | null;
+  /** Alias for `priceDeviation`. */
+  deviation?: number | null;
   /** Optional MT5 order fill policy (1=FOK, 2=IOC, 3=RETURN, 4=BOC, 0=unspecified, or policy name; encoded in TLV extras tag 0x18 for actions 1, 4 when `VITE_BINARY_ORDER_FILLING_TLV_ENABLED` is enabled). */
   filling?: BinaryOrderFillPolicyInput | null;
   /** Optional MT5 pending order expiry type (0=GTC, 1=DAY, 2=SPECIFIED, 3=SPECIFIED_DAY; encoded in TLV extras tag 0x19 for action 4, and for action 5 when `HAS_EXPIRATION` is set, when `VITE_BINARY_ORDER_EXPIRY_TYPE_TLV_ENABLED` is enabled). */
@@ -623,10 +630,25 @@ const activeBinaryOrderStartTimes: number[] = [];
 let prewarmedOrderEndpoint: string | null = null;
 let fastOrderEndpointUnreachable = false;
 const binaryTcpOrdersIdleListeners = new Set<() => void>();
+const BINARY_TAB_ID: string = (() => {
+  const key = '__rtx5BinaryTabId';
+  const bag = globalThis as Record<string, unknown>;
+  const existing = bag[key];
+  if (typeof existing === 'string' && existing) {
+    return existing;
+  }
+  const next = typeof globalThis.crypto?.randomUUID === 'function'
+    ? globalThis.crypto.randomUUID()
+    : `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  bag[key] = next;
+  return next;
+})();
+
 const binaryOrderHeaders = Object.freeze({
   'Content-Type': 'application/octet-stream',
   Accept: 'application/octet-stream',
   'Cache-Control': 'no-cache',
+  'X-RTX5-Tab-Id': BINARY_TAB_ID,
 });
 let publishedOrderAccessToken: string | undefined;
 let publishedOrderEnabled = false;
@@ -677,6 +699,7 @@ const DIALOG_EXPIRY_TYPE_BY_MODE = new Map<string, number>([
 ]);
 
 const MODIFY_EXPIRY_TYPE_BY_TIF = new Map<string, number>([
+  ['GTC', BINARY_ORDER_EXPIRY_TYPE_GTC],
   ['DAY', BINARY_ORDER_EXPIRY_TYPE_DAY],
   ['GTD', BINARY_ORDER_EXPIRY_TYPE_SPECIFIED],
 ]);
@@ -1480,7 +1503,22 @@ function validateBinaryOrderReq(params: BinaryTcpOrderParams): ValidatedBinaryOr
   } else {
     flags &= ~BINARY_ORDER_ORDER_CLEAR_STOP_LIMIT_MASK;
   }
-  if (expiration > 0) {
+  const hasExplicitClearExpInput =
+    params.expiration === 0
+    || params.expiration === null
+    || params.expiry === 0
+    || params.expiry === null
+    || (flags & BINARY_ORDER_FLAG_HAS_EXPIRATION) !== 0;
+  const isModifyClearToGtc =
+    action === BINARY_ORDER_ACTION_MODIFY_PENDING
+    && expiration === 0
+    && hasExplicitClearExpInput
+    && (
+      params.expiryType === undefined
+      || params.expiryType === null
+      || params.expiryType === BINARY_ORDER_EXPIRY_TYPE_GTC
+    );
+  if (expiration > 0 || isModifyClearToGtc) {
     flags |= BINARY_ORDER_FLAG_HAS_EXPIRATION;
   } else {
     flags &= ~BINARY_ORDER_FLAG_HAS_EXPIRATION;
@@ -1522,6 +1560,15 @@ function validateBinaryOrderReq(params: BinaryTcpOrderParams): ValidatedBinaryOr
         throw new BinaryTcpOrderError('Volume must be greater than zero', {
           status: 400,
           code: 'INVALID_VOLUME',
+          retryable: false,
+          clientOrderId,
+          action,
+        });
+      }
+      if (price < 0) {
+        throw new BinaryTcpOrderError('Market order price must be non-negative', {
+          status: 400,
+          code: 'INVALID_PRICE',
           retryable: false,
           clientOrderId,
           action,
@@ -1712,6 +1759,12 @@ function validateBinaryOrderReq(params: BinaryTcpOrderParams): ValidatedBinaryOr
     );
   const hasExpiryTypeInput =
     canCarryExpiryType && params.expiryType !== undefined && params.expiryType !== null;
+  const rawPriceDeviation =
+    params.priceDeviation !== undefined ? params.priceDeviation : params.deviation;
+  const canCarryPriceDeviation =
+    action === BINARY_ORDER_ACTION_PLACE_MARKET || action === BINARY_ORDER_ACTION_CLOSE_POSITION;
+  const hasPriceDeviationInput =
+    canCarryPriceDeviation && rawPriceDeviation !== undefined && rawPriceDeviation !== null;
   let extrasBytes = EMPTY_BYTES;
   if (
     (flags & (BINARY_ORDER_FLAG_HAS_EXTRAS | BINARY_ORDER_FLAG_HAS_TRAILING | BINARY_ORDER_FLAG_CLEAR_TRAILING)) !== 0
@@ -1722,6 +1775,7 @@ function validateBinaryOrderReq(params: BinaryTcpOrderParams): ValidatedBinaryOr
     || params.clearTrailing === true
     || hasFillingInput
     || hasExpiryTypeInput
+    || hasPriceDeviationInput
   ) {
     if ((flags & (BINARY_ORDER_FLAG_HAS_TRAILING | BINARY_ORDER_FLAG_CLEAR_TRAILING)) === (BINARY_ORDER_FLAG_HAS_TRAILING | BINARY_ORDER_FLAG_CLEAR_TRAILING)) {
       throw new BinaryTcpOrderError('HAS_TRAILING and CLEAR_TRAILING cannot both be set', {
@@ -1816,6 +1870,7 @@ function validateBinaryOrderReq(params: BinaryTcpOrderParams): ValidatedBinaryOr
       hasFillingInput ? params.filling : undefined,
       hasExpiryTypeInput ? params.expiryType : undefined,
       true,
+      hasPriceDeviationInput ? rawPriceDeviation : undefined,
     );
     if (hasExpiryTypeInput) {
       validatePendingExpiryTypeConsistency(action, Number(params.expiryType), expiration, clientOrderId);
@@ -1936,6 +1991,7 @@ function encodeBinaryOrderExtrasTlvInternal(
   rawFilling?: BinaryOrderFillPolicyInput | null,
   rawExpiryType?: number | null,
   allowSharedPreencoded = false,
+  rawPriceDeviation?: number | null,
 ): Uint8Array<ArrayBuffer> {
   let commentBytes: Uint8Array = EMPTY_BYTES;
   if (rawComment !== undefined && rawComment !== null) {
@@ -2080,17 +2136,40 @@ function encodeBinaryOrderExtrasTlvInternal(
     clientOrderId,
     action,
   );
+  let priceDeviationVal: number | null = null;
+  if (rawPriceDeviation !== undefined && rawPriceDeviation !== null) {
+    if (
+      typeof rawPriceDeviation !== 'number'
+      || !Number.isFinite(rawPriceDeviation)
+      || !Number.isInteger(rawPriceDeviation)
+      || rawPriceDeviation < 0
+      || rawPriceDeviation > BINARY_ORDER_PRICE_DEVIATION_MAX_POINTS
+    ) {
+      throw new BinaryTcpOrderError(
+        `price_deviation must be an integer in 0..${BINARY_ORDER_PRICE_DEVIATION_MAX_POINTS}`,
+        {
+          status: 400,
+          code: 'INVALID_PRICE_DEVIATION',
+          retryable: false,
+          clientOrderId,
+          action,
+        },
+      );
+    }
+    priceDeviationVal = rawPriceDeviation;
+  }
 
   const hasComment = commentBytes.byteLength > 0;
   const hasMagic = magicBig !== null;
   const hasTrailingStop = trailingStopVal !== null;
   const hasTrailingStep = trailingStepVal !== null;
+  const hasPriceDeviation = priceDeviationVal !== null;
   const hasFilling = fillingVal !== null;
   const hasExpiryType = expiryTypeVal !== null;
-  if (!hasComment && !hasMagic && !hasTrailingStop && !hasTrailingStep && !hasFilling && !hasExpiryType) {
+  if (!hasComment && !hasMagic && !hasTrailingStop && !hasTrailingStep && !hasPriceDeviation && !hasFilling && !hasExpiryType) {
     return EMPTY_BYTES;
   }
-  if (!hasComment && !hasMagic && !hasTrailingStop && !hasTrailingStep) {
+  if (!hasComment && !hasMagic && !hasTrailingStop && !hasTrailingStep && !hasPriceDeviation) {
     if (hasFilling && fillingVal !== null && !hasExpiryType) {
       return allowSharedPreencoded
         ? PREENCODED_FILLING_TLVS[fillingVal]
@@ -2108,6 +2187,7 @@ function encodeBinaryOrderExtrasTlvInternal(
     + (hasMagic ? 2 + BINARY_ORDER_MAGIC_BYTE_LEN : 0)
     + (hasTrailingStop ? 2 + BINARY_ORDER_TRAILING_BYTE_LEN : 0)
     + (hasTrailingStep ? 2 + BINARY_ORDER_TRAILING_BYTE_LEN : 0)
+    + (hasPriceDeviation ? 2 + BINARY_ORDER_PRICE_DEVIATION_BYTE_LEN : 0)
     + (hasFilling ? 2 + BINARY_ORDER_FILLING_BYTE_LEN : 0)
     + (hasExpiryType ? 2 + BINARY_ORDER_EXPIRY_TYPE_BYTE_LEN : 0);
   if (extrasLen > BINARY_ORDER_EXTRAS_MAX_BYTES) {
@@ -2147,6 +2227,12 @@ function encodeBinaryOrderExtrasTlvInternal(
     view.setUint32(offset + 2, trailingStepVal >>> 0, true);
     offset += 2 + BINARY_ORDER_TRAILING_BYTE_LEN;
   }
+  if (hasPriceDeviation && priceDeviationVal !== null) {
+    tlv[offset] = BINARY_ORDER_EXTRA_TAG_PRICE_DEVIATION;
+    tlv[offset + 1] = BINARY_ORDER_PRICE_DEVIATION_BYTE_LEN;
+    view.setBigUint64(offset + 2, BigInt(priceDeviationVal), true);
+    offset += 2 + BINARY_ORDER_PRICE_DEVIATION_BYTE_LEN;
+  }
   if (hasFilling && fillingVal !== null) {
     tlv[offset] = BINARY_ORDER_EXTRA_TAG_FILLING;
     tlv[offset + 1] = BINARY_ORDER_FILLING_BYTE_LEN;
@@ -2165,7 +2251,8 @@ function encodeBinaryOrderExtrasTlvInternal(
 /**
  * Validates and encodes optional `comment` (`0x01`, UTF-8 1..64 bytes, no NUL),
  * `magic` (`0x02`, non-zero int64 LE, 8 bytes), `trailingStop` (`0x03`, uint32 LE),
- * `trailingStep` (`0x04`, uint32 LE), and `filling` (`0x18`, uint8 0..4: 1=FOK, 2=IOC, 3=RETURN, 4=BOC, 0=unspecified) into TLV bytes
+ * `trailingStep` (`0x04`, uint32 LE), `filling` (`0x18`, uint8 0..4: 1=FOK, 2=IOC, 3=RETURN, 4=BOC, 0=unspecified),
+ * and `priceDeviation` (`0x13`, uint64 LE) into TLV bytes
  * (without the outer `u16_le` length prefix).
  * Returns `EMPTY_BYTES` (0-alloc singleton) when no entry is present, and a fresh
  * `Uint8Array` otherwise. Callers must treat the returned bytes as read-only.
@@ -2178,6 +2265,7 @@ export function encodeBinaryOrderExtrasTlv(
   rawTrailingStop?: number | null,
   rawTrailingStep?: number | null,
   rawFilling?: BinaryOrderFillPolicyInput | null,
+  rawPriceDeviation?: number | null,
 ): Uint8Array<ArrayBuffer> {
   return encodeBinaryOrderExtrasTlvInternal(
     rawComment,
@@ -2189,6 +2277,7 @@ export function encodeBinaryOrderExtrasTlv(
     rawFilling,
     undefined,
     false,
+    rawPriceDeviation,
   );
 }
 
@@ -2975,6 +3064,7 @@ export async function bindBinaryTcpAccountSub(
       'Content-Type': 'application/octet-stream',
       Accept: 'application/octet-stream',
       'Cache-Control': 'no-cache',
+      'X-RTX5-Tab-Id': BINARY_TAB_ID,
       ...(generation && { 'X-RTX5-Route-Generation': generation }),
     },
     body: toExactArrayBuffer(packet),

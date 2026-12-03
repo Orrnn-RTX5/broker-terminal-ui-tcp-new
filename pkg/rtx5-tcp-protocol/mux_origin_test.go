@@ -300,7 +300,7 @@ func TestMuxSession_HandleInboundWSOpenHeaderHandling(t *testing.T) {
 		sid := sess.allocStreamID()
 		wsStream := &wsTunnelStream{
 			id:     sid,
-			ackCh:  make(chan WSOpenAckMeta, 1),
+			ackCh:  make(chan []byte, 1),
 			msgCh:  make(chan wsFrameMsg, 8),
 			doneCh: make(chan struct{}),
 		}
@@ -319,7 +319,11 @@ func TestMuxSession_HandleInboundWSOpenHeaderHandling(t *testing.T) {
 			t.Fatalf("WriteMuxFrame(FrameWSOpen): %v", err)
 		}
 		select {
-		case ack := <-wsStream.ackCh:
+		case ackRaw := <-wsStream.ackCh:
+			var ack WSOpenAckMeta
+			if err := json.Unmarshal(ackRaw, &ack); err != nil {
+				t.Fatalf("unmarshal FrameWSOpenAck: %v", err)
+			}
 			return ack
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for FrameWSOpenAck")

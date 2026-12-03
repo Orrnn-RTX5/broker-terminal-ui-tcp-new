@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	brokerLogoFreshTTL     = 5 * time.Second
+	brokerLogoFreshTTL     = 60 * time.Second
 	brokerLogoFetchTimeout = 4 * time.Second
 	brokerLogoDirWaitCap   = 750 * time.Millisecond
 	brokerLogoMaxBytes     = 8 * 1024 * 1024 // 8 MiB safety cap
@@ -30,6 +30,12 @@ type cachedBrokerLogo struct {
 	source      string
 	fetchedAt   time.Time
 	found       bool
+}
+
+type logoFlight struct {
+	done  chan struct{}
+	entry *cachedBrokerLogo
+	ok    bool
 }
 
 var pngMagicBytes = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
@@ -132,7 +138,8 @@ func normalizeBrokerLogoPayload(rawCT string, rawBody []byte) (string, []byte, b
 		return "", nil, false
 	}
 	ct := strings.TrimSpace(rawCT)
-	baseCT := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+	baseCTPart, _, _ := strings.Cut(ct, ";")
+	baseCT := strings.ToLower(strings.TrimSpace(baseCTPart))
 
 	if baseCT == "image/vnd.microsoft.icon" || baseCT == "image/x-icon" ||
 		(len(rawBody) >= 4 && rawBody[0] == 0 && rawBody[1] == 0 && rawBody[2] == 1 && rawBody[3] == 0) {
@@ -185,11 +192,20 @@ func requestHasMatchingETag(ifNoneMatch, version string) bool {
 		return false
 	}
 	want := `"` + version + `"`
-	for _, part := range strings.Split(ifNoneMatch, ",") {
+	if ifNoneMatch == want || ifNoneMatch == "*" {
+		return true
+	}
+	rem := ifNoneMatch
+	for {
+		part, after, found := strings.Cut(rem, ",")
 		p := strings.TrimSpace(part)
 		if p == "*" || p == want || p == "W/"+want || strings.Trim(strings.TrimPrefix(p, "W/"), `"`) == version {
 			return true
 		}
+		if !found {
+			break
+		}
+		rem = after
 	}
 	return false
 }
@@ -271,6 +287,9 @@ func (c *WebTerminalServer) fetchDynamicBrokerLogo(ctx context.Context, link *br
 	if bid == "" {
 		return nil, false
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	cached := c.getCachedBrokerLogoEntry(bid)
 	if !forceRefresh && cached != nil && time.Since(cached.fetchedAt) < brokerLogoFreshTTL {
@@ -280,6 +299,53 @@ func (c *WebTerminalServer) fetchDynamicBrokerLogo(ctx context.Context, link *br
 		return nil, false
 	}
 
+	// Local per-broker singleflight: coalesce concurrent cache misses / refreshes so
+	// upstream SuperAdmin / Gateway tunnels are dialed & queried only once per broker.
+	key := strings.ToLower(bid)
+	c.logoFlightMu.Lock()
+	if c.logoFlights == nil {
+		c.logoFlights = make(map[string]*logoFlight)
+	}
+	fl, inFlight := c.logoFlights[key]
+	if !inFlight {
+		if !forceRefresh {
+			if recheck := c.getCachedBrokerLogoEntry(bid); recheck != nil && time.Since(recheck.fetchedAt) < brokerLogoFreshTTL {
+				c.logoFlightMu.Unlock()
+				if recheck.found && len(recheck.data) > 0 {
+					return recheck, true
+				}
+				return nil, false
+			}
+		}
+		fl = &logoFlight{done: make(chan struct{})}
+		c.logoFlights[key] = fl
+		cachedSnap := cached
+		go func() {
+			defer func() {
+				c.logoFlightMu.Lock()
+				delete(c.logoFlights, key)
+				c.logoFlightMu.Unlock()
+				close(fl.done)
+			}()
+			fetchCtx, cancel := context.WithTimeout(context.Background(), brokerLogoFetchTimeout)
+			defer cancel()
+			fl.entry, fl.ok = c.fetchDynamicBrokerLogoOnce(fetchCtx, link, bid, cachedSnap)
+		}()
+	}
+	c.logoFlightMu.Unlock()
+
+	select {
+	case <-fl.done:
+		return fl.entry, fl.ok
+	case <-ctx.Done():
+		if cached != nil && cached.found && len(cached.data) > 0 {
+			return cached, true
+		}
+		return nil, false
+	}
+}
+
+func (c *WebTerminalServer) fetchDynamicBrokerLogoOnce(ctx context.Context, link *brokerLink, bid string, cached *cachedBrokerLogo) (*cachedBrokerLogo, bool) {
 	logoPath := "/api/v1/brokers/" + url.PathEscape(bid) + "/logo"
 	targetLink := c.resolveLinkForBrokerID(link, bid)
 
@@ -455,6 +521,64 @@ func (c *WebTerminalServer) getOrRefreshBrokerLogoVersion(ctx context.Context, l
 	return normalizeDirectoryLogoVersion(dirVersion, dirUpdatedAt)
 }
 
+// cachedBrokerLogoVersion returns the currently cached (or directory-provided) logo version
+// without blocking on network RPCs, and reports whether a background refresh should be scheduled.
+func (c *WebTerminalServer) cachedBrokerLogoVersion(brokerID, dirVersion, dirUpdatedAt string) (version string, needsRefresh bool) {
+	bid := strings.TrimSpace(brokerID)
+	if bid == "" {
+		return "", false
+	}
+	cached := c.getCachedBrokerLogoEntry(bid)
+	if cached != nil {
+		fresh := time.Since(cached.fetchedAt) < brokerLogoFreshTTL
+		if cached.found && cached.version != "" {
+			return cached.version, !fresh
+		}
+		return normalizeDirectoryLogoVersion(dirVersion, dirUpdatedAt), !fresh
+	}
+	return normalizeDirectoryLogoVersion(dirVersion, dirUpdatedAt), true
+}
+
+func (c *WebTerminalServer) refreshBrokerLogosAsync(link *brokerLink, brokerIDs []string) {
+	if len(brokerIDs) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(brokerIDs))
+	unique := make([]string, 0, min(len(brokerIDs), 16))
+	for _, raw := range brokerIDs {
+		bid := strings.TrimSpace(raw)
+		if bid == "" {
+			continue
+		}
+		k := strings.ToLower(bid)
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		unique = append(unique, bid)
+		if len(unique) >= 16 {
+			break
+		}
+	}
+	if len(unique) == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for _, bid := range unique {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(id string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			ctx, cancel := context.WithTimeout(context.Background(), brokerLogoFetchTimeout)
+			defer cancel()
+			_, _ = c.fetchDynamicBrokerLogo(ctx, link, id, false)
+		}(bid)
+	}
+	wg.Wait()
+}
+
 func (c *WebTerminalServer) warmBrokerDirectoryLogos(list []DiscoveredBroker) {
 	if len(list) == 0 {
 		return
@@ -484,11 +608,17 @@ func (c *WebTerminalServer) warmBrokerDirectoryLogos(list []DiscoveredBroker) {
 }
 
 func (c *WebTerminalServer) serveDynamicBrokerLogo(w http.ResponseWriter, r *http.Request, link *brokerLink, brokerID string) {
-	q := r.URL.Query()
-	requestedVersion := strings.TrimSpace(q.Get("v"))
-	forceRefresh := strings.Contains(strings.ToLower(r.Header.Get("Cache-Control")), "no-cache") ||
-		strings.Contains(strings.ToLower(r.Header.Get("Pragma")), "no-cache") ||
-		q.Get("refresh") == "1"
+	var requestedVersion string
+	var queryRefresh bool
+	if r.URL != nil && r.URL.RawQuery != "" &&
+		(strings.Contains(r.URL.RawQuery, "v=") || strings.Contains(r.URL.RawQuery, "refresh=")) {
+		q := r.URL.Query()
+		requestedVersion = strings.TrimSpace(q.Get("v"))
+		queryRefresh = q.Get("refresh") == "1"
+	}
+	forceRefresh := queryRefresh ||
+		strings.Contains(strings.ToLower(r.Header.Get("Cache-Control")), "no-cache") ||
+		strings.Contains(strings.ToLower(r.Header.Get("Pragma")), "no-cache")
 
 	if !forceRefresh && requestedVersion != "" {
 		if cached := c.getCachedBrokerLogoEntry(brokerID); cached == nil || !cached.found || cached.version != requestedVersion {

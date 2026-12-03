@@ -9,6 +9,8 @@ import {
 
 describe('SymbolSpecificationDialog', () => {
   afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     act(() => useAppStore.getState().setTicks({}));
   });
 
@@ -365,6 +367,8 @@ describe('SymbolSpecificationDialog', () => {
     expect(screen.getByText('XCCY')).toBeInTheDocument();
     expect(screen.getByText('Precious Metals')).toBeInTheDocument();
     expect(screen.getByText('CFD Leverage')).toBeInTheDocument();
+    expect(screen.getByText('Tick value profit').closest('div')).toHaveTextContent('0.11');
+    expect(screen.getByText('Tick value loss').closest('div')).toHaveTextContent('0.09');
     expect(screen.getByText('Initial margin')).toBeInTheDocument();
     expect(screen.getByText('Maintenance margin')).toBeInTheDocument();
     expect(screen.getByText('Volume limit')).toBeInTheDocument();
@@ -378,7 +382,7 @@ describe('SymbolSpecificationDialog', () => {
       screen.getByTestId('symbol-specification-dialog').querySelectorAll('dt'),
       (node) => node.lastElementChild?.textContent,
     );
-    expect(propertyLabels.slice(0, 29)).toEqual([
+    expect(propertyLabels.slice(0, 32)).toEqual([
       'Exchange',
       'Sector',
       'Industry',
@@ -386,11 +390,14 @@ describe('SymbolSpecificationDialog', () => {
       'Contract size',
       'Spread',
       'Stops level',
+      'Freeze level',
       'Margin currency',
       'Profit currency',
       'Calculation',
       'Tick size',
       'Tick value',
+      'Tick value profit',
+      'Tick value loss',
       'Initial margin',
       'Maintenance margin',
       'Hedged margin',
@@ -714,5 +721,331 @@ describe('SymbolSpecificationDialog', () => {
 
     fireEvent.click(swapTypeRow);
     expect(swapTypeRow).toHaveAttribute('data-selected', 'true');
+  });
+
+  it('maps gateway freeze_level_points, fill_flags, and quote_from/trade_from session rows (T1420/T1421)', () => {
+    render(
+      <SymbolSpecificationDialog
+        isOpen
+        symbol="EURUSD"
+        instrument={{
+          symbol: 'EURUSD',
+          digits: 5,
+          stops_level_points: 10,
+          freeze_level_points: 5,
+          fill_flags: 3,
+          sessions: [
+            {
+              day_of_week: 1,
+              quote_from: '00:05',
+              quote_to: '23:55',
+              trade_from: '00:05',
+              trade_to: '23:55',
+            },
+          ],
+        }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const freezeRow = screen.getByText('Freeze level').closest('.rtx-spec-row') as HTMLElement;
+    expect(freezeRow).toHaveTextContent('5');
+
+    const fillingRow = screen.getByText('Filling').closest('.rtx-spec-row') as HTMLElement;
+    expect(fillingRow).toHaveTextContent('Fill or Kill, Immediate or Cancel');
+
+    const sessionsRegion = screen.getByRole('region', { name: 'Sessions' });
+    const mondayRow = within(sessionsRegion).getByText('Monday').closest('.rtx-spec-row') as HTMLElement;
+    expect(mondayRow).toHaveTextContent('00:05-23:55');
+  });
+
+  it('disables Copy while loading and keeps Close interactive', () => {
+    const onClose = vi.fn();
+    const rendered = render(
+      <SymbolSpecificationDialog
+        isOpen
+        symbol="EURUSD"
+        instrument={{ digits: 5 }}
+        requestStatus="loading"
+        onClose={onClose}
+      />,
+    );
+
+    const copyButton = screen.getByRole('button', { name: 'Copy' });
+    const closeButton = screen.getByRole('button', { name: 'Close' });
+    expect(copyButton).toBeDisabled();
+    expect(closeButton).toBeEnabled();
+
+    fireEvent.click(closeButton);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    rendered.rerender(
+      <SymbolSpecificationDialog
+        isOpen
+        symbol="EURUSD"
+        instrument={{ digits: 5 }}
+        requestStatus="ready"
+        onClose={onClose}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeEnabled();
+  });
+
+  it('copies formatted specification text, shows Copied for 1500ms, and cleans up timers on symbol change or unmount', async () => {
+    vi.useFakeTimers();
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+
+    try {
+      const rendered = render(
+        <SymbolSpecificationDialog
+          isOpen
+          symbol="XAUUSD"
+          instrument={{
+            description: 'Gold vs US Dollar',
+            exchange: 'XCCY',
+            digits: 2,
+            is_spread_floating: true,
+            swap_long: -12.6,
+            swap_short: -4.6,
+            swap_rates: {
+              monday: 1,
+              wednesday: 3,
+            },
+            commission_schedules: [{
+              title: 'Commission',
+              charge_mode: 'instant',
+              basis: 'volume',
+              tiers: [{ range_label: '0 - 10', value_display: '1.2 USD per deal' }],
+            }],
+            sessions: {
+              monday: { quotes: ['00:00-23:00'], trade: ['00:00-23:00'] },
+            },
+            margin_spreads: [{
+              name: 'Calendar spread',
+              leg_a: ['XAU-DEC (1)'],
+              leg_b: ['XAU-MAR (1)'],
+              margin_type: 'value',
+              initial_margin: 2000,
+              maintenance_margin: 1800,
+              currency: 'USD',
+            }],
+            margin_rates: {
+              mode: 'floating',
+              basis: 'notional_value_per_symbol',
+              currency: 'USD',
+              market_buy: {
+                initial: 1,
+                maintenance: 1,
+                initial_per_lot: 300.4,
+                maintenance_per_lot: 300.4,
+              },
+            },
+          }}
+          onClose={vi.fn()}
+        />,
+      );
+
+      setTimeoutSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+        await Promise.resolve();
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copiedText = String(writeText.mock.calls[0]?.[0]);
+      expect(copiedText).toContain('XAUUSD, Gold vs US Dollar');
+      expect(copiedText).toContain('Exchange\tXCCY');
+      expect(copiedText).toContain('Digits\t2');
+      expect(copiedText).toContain('Spread\tfloating');
+      expect(copiedText).toContain('Swap rates\nMonday\t1');
+      expect(copiedText).toContain('Wednesday\t3');
+      expect(copiedText).toContain('Commission | instant, volume\n0 - 10\t1.2 USD per deal');
+      expect(copiedText).toContain('Sessions\tQuotes\tTrade');
+      expect(copiedText).toContain('Monday\t00:00-23:00\t00:00-23:00');
+      expect(copiedText).toContain('Spreads\tLeg A\tLeg B\tMargin\nCalendar spread\tXAU-DEC (1)\tXAU-MAR (1)\tValue: 2000 / 1800 / USD');
+      expect(copiedText).toContain('Margin rates: floating, notional value per symbol, USD\tInitial\tusd / lot\tMaintenance\tusd / lot');
+      expect(copiedText).toContain('Market Buy\t1.0000000\t300.40\t1.0000000\t300.40');
+
+      expect(screen.getByRole('button', { name: 'Copied' })).toBeInTheDocument();
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 1500);
+
+      act(() => {
+        vi.advanceTimersByTime(1499);
+      });
+      expect(screen.getByRole('button', { name: 'Copied' })).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+
+      setTimeoutSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+        await Promise.resolve();
+      });
+      expect(screen.getByRole('button', { name: 'Copied' })).toBeInTheDocument();
+      const symbolChangeTimerId = setTimeoutSpy.mock.results.at(-1)?.value as number;
+
+      clearTimeoutSpy.mockClear();
+      rendered.rerender(
+        <SymbolSpecificationDialog
+          isOpen
+          symbol="EURUSD"
+          instrument={{ digits: 5 }}
+          onClose={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(symbolChangeTimerId);
+
+      setTimeoutSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+        await Promise.resolve();
+      });
+      expect(screen.getByRole('button', { name: 'Copied' })).toBeInTheDocument();
+      const closeTimerId = setTimeoutSpy.mock.results.at(-1)?.value as number;
+
+      clearTimeoutSpy.mockClear();
+      rendered.rerender(
+        <SymbolSpecificationDialog
+          isOpen={false}
+          symbol="EURUSD"
+          instrument={{ digits: 5 }}
+          onClose={vi.fn()}
+        />,
+      );
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(closeTimerId);
+
+      rendered.rerender(
+        <SymbolSpecificationDialog
+          isOpen
+          symbol="EURUSD"
+          instrument={{ digits: 5 }}
+          onClose={vi.fn()}
+        />,
+      );
+      setTimeoutSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+        await Promise.resolve();
+      });
+      expect(screen.getByRole('button', { name: 'Copied' })).toBeInTheDocument();
+      const unmountTimerId = setTimeoutSpy.mock.results.at(-1)?.value as number;
+
+      clearTimeoutSpy.mockClear();
+      rendered.unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(unmountTimerId);
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  it('renders and copies tick value profit/loss and optional broker specification fields without duplicating commission', async () => {
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      const rendered = render(
+        <SymbolSpecificationDialog
+          isOpen
+          symbol="EURUSD"
+          instrument={{
+            digits: 5,
+            currency_base: 'EUR',
+            currency_margin: 'EUR',
+            currency_profit: 'USD',
+            currency_deposit: 'USD',
+            trade_tick_size: 0.00001,
+            trade_tick_value: 1,
+            trade_tick_value_profit: 1.25,
+            trade_tick_value_loss: 0.95,
+            margin_rate: 0.02,
+            trading_enabled: true,
+            swap_rollover_day: 'wednesday',
+            commission_per_lot: 3.5,
+          }}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const dialog = screen.getByTestId('symbol-specification-dialog');
+      const labels = Array.from(dialog.querySelectorAll('dt'), (node) => node.lastElementChild?.textContent);
+      const tickValueIndex = labels.indexOf('Tick value');
+      expect(tickValueIndex).toBeGreaterThan(-1);
+      expect(labels.slice(tickValueIndex, tickValueIndex + 4)).toEqual([
+        'Tick value',
+        'Tick value profit',
+        'Tick value loss',
+        'Margin rate',
+      ]);
+
+      expect(screen.getByText('Base currency').closest('div')).toHaveTextContent('EUR');
+      expect(screen.getByText('Deposit currency').closest('div')).toHaveTextContent('USD');
+      expect(screen.getByText('Tick value profit').closest('div')).toHaveTextContent('1.25');
+      expect(screen.getByText('Tick value loss').closest('div')).toHaveTextContent('0.95');
+      expect(screen.getByText('Margin rate').closest('div')).toHaveTextContent('0.02');
+      expect(screen.getByText('Trading enabled').closest('div')).toHaveTextContent('Enabled');
+      expect(screen.getByText('Swap rollover day').closest('div')).toHaveTextContent('Wednesday');
+
+      const commissionRegion = screen.getByRole('region', { name: 'Commission' });
+      expect(within(commissionRegion).getByText('3.5')).toBeInTheDocument();
+      expect(dialog.querySelectorAll('dt')).toHaveLength(labels.length);
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+        await Promise.resolve();
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copiedText = String(writeText.mock.calls[0]?.[0]);
+      expect(copiedText).toContain('Base currency\tEUR');
+      expect(copiedText).toContain('Deposit currency\tUSD');
+      expect(copiedText).toContain('Tick value profit\t1.25');
+      expect(copiedText).toContain('Tick value loss\t0.95');
+      expect(copiedText).toContain('Margin rate\t0.02');
+      expect(copiedText).toContain('Trading enabled\tEnabled');
+      expect(copiedText).toContain('Swap rollover day\tWednesday');
+      expect(copiedText).toContain('Commission\nCommission\t3.5');
+
+      rendered.rerender(
+        <SymbolSpecificationDialog
+          isOpen
+          symbol="EURUSD"
+          instrument={{
+            digits: 5,
+            trade_tick_value: 1,
+            trade_tick_value_profit: null,
+            trade_tick_value_loss: null,
+          }}
+          onClose={vi.fn()}
+        />,
+      );
+
+      expect(screen.queryByText('Tick value profit')).not.toBeInTheDocument();
+      expect(screen.queryByText('Tick value loss')).not.toBeInTheDocument();
+      expect(screen.queryByText('Base currency')).not.toBeInTheDocument();
+      expect(screen.queryByText('Deposit currency')).not.toBeInTheDocument();
+      expect(screen.queryByText('Margin rate')).not.toBeInTheDocument();
+      expect(screen.queryByText('Trading enabled')).not.toBeInTheDocument();
+      expect(screen.queryByText('Swap rollover day')).not.toBeInTheDocument();
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
   });
 });

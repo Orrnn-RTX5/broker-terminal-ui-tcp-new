@@ -610,8 +610,8 @@ export const authApi = {
       signal: options?.signal,
     }),
 
-  logout: () =>
-    apiClient.post<void>('/auth/logout', {}, { baseUrl: API_V2_BASE_URL }),
+  // Gateway v2 authenticates statelessly via JWT + refresh tokens (no /auth/logout route).
+  logout: (): Promise<void> => Promise.resolve(),
 
   refresh: (refresh_token: string) => {
     if (!isDesktopBackendTarget() && (!refresh_token || refresh_token !== getRefreshToken())) {

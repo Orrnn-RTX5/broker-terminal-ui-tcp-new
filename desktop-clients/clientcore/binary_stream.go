@@ -337,10 +337,19 @@ const (
 	localStreamMaxMarketBurst       = 32
 )
 
-func (c *DesktopClient) handleServerControlFrame(_ *rtx5tcp.MuxSession, frameType uint8, _ uint32, _ uint8, payload []byte) {
-	if c.binHub != nil {
-		c.binHub.handleControlFrame(frameType, payload)
+func (c *DesktopClient) handleServerControlFrame(sess *rtx5tcp.MuxSession, frameType uint8, _ uint32, _ uint8, payload []byte) {
+	if c == nil || c.binHub == nil {
+		return
 	}
+	if sess != nil {
+		c.mu.RLock()
+		current := c.activeMux == sess
+		c.mu.RUnlock()
+		if !current {
+			return
+		}
+	}
+	c.binHub.handleControlFrame(frameType, payload)
 }
 
 // serveLocalBinaryMarketStream streams raw fixed-width 48-byte BinaryTicks (0x21) and 64-byte BinaryCandles (0x22)

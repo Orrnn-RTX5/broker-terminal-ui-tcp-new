@@ -331,7 +331,10 @@ describe('TradingChart interaction-priority contract', () => {
     expect(badgeMarkup).toContain("textAlign: 'center'");
     expect(badgeMarkup).toContain("transform: 'translateY(-50%)'");
 
-    expect(paint).toContain('livePriceValueRef.current.textContent = formatChartAxisPrice(livePrice, digits)');
+    expect(paint).toContain('const priceText = prev && prev.livePrice === livePrice && prev.digits === digits');
+    expect(paint).toContain('formatChartAxisPrice(livePrice, digits)');
+    expect(paint).toContain('if (livePriceValueRef.current && (!prev || prev.priceText !== priceText)) {');
+    expect(paint).toContain('livePriceValueRef.current.textContent = priceText;');
     expect(paint).not.toContain('badge.textContent =');
     expect(hide).not.toContain('livePriceBadgeRef.current.textContent =');
     expect(hide).toContain("livePriceCountdownRef.current.style.display = 'none'");
@@ -618,7 +621,11 @@ describe('TradingChart interaction-priority contract', () => {
     expect(geometrySync).not.toContain('livePriceScaleWidthRef.current ?? measuredWidth');
     expect(paintStart).toBeGreaterThan(-1);
     expect(paintEnd).toBeGreaterThan(paintStart);
-    expect(paint).toContain('line.style.top = `${y}px`;');
+    expect(paint).toContain('const prev = lastPaintedDomRef.current;');
+    expect(paint).toContain('const top = prev && prev.y === y ? prev.top : `${y}px`;');
+    expect(paint).toContain('if (!prev || prev.top !== top) {');
+    expect(paint).toContain('line.style.top = top;');
+    expect(paint).toContain('badge.style.top = top;');
     expect(paint).toContain('applyLivePriceHorizontalGeometry(priceScaleWidth);');
     expect(paint).not.toMatch(/line\.style\.(?:left|right|width)\s*=/);
     expect(geometryStart).toBeGreaterThan(-1);

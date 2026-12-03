@@ -9,6 +9,7 @@ export type HistorySymbolFilter =
 
 export type HistoryColumnKey =
   | 'ticket'
+  | 'direction'
   | 'status'
   | 'marketValue'
   | 'commission'
@@ -95,6 +96,18 @@ export function getHistoryStatusBadgeClass(status: CanonicalHistoryOrderStatus):
   }
 }
 
+export type CanonicalHistoryDealDirection = 'in' | 'out' | 'inout' | 'out by' | '—';
+
+export function resolveHistoryDealDirection(trade: Trade): CanonicalHistoryDealDirection {
+  const raw = String((trade as { direction?: unknown }).direction ?? trade.entry ?? '').trim().toLowerCase();
+  if (!raw) return '—';
+  if (raw === '0' || raw === 'in' || raw === 'entry_in' || raw.endsWith('_in')) return 'in';
+  if (raw === '2' || raw === 'inout' || raw === 'entry_inout' || raw === 'in_out' || raw.endsWith('_inout')) return 'inout';
+  if (raw === '3' || raw === 'out_by' || raw === 'out by' || raw === 'entry_out_by') return 'out by';
+  if (raw === '1' || raw === 'out' || raw === 'entry_out' || raw.endsWith('_out')) return 'out';
+  return '—';
+}
+
 export type HistoryColumnVisibility = Record<HistoryColumnKey, boolean>;
 export type HistoryContextMenuState = { x: number; y: number; trade?: Trade };
 
@@ -110,6 +123,7 @@ export const HISTORY_SHOW_ON_CHARTS_AUTO_UPDATE_STORAGE_KEY = 'rtx5_history_show
 
 export const HISTORY_COLUMN_DEFS: Array<{ key: HistoryColumnKey; label: string }> = [
   { key: 'ticket', label: 'Ticket' },
+  { key: 'direction', label: 'Direction' },
   { key: 'status', label: 'Status' },
   { key: 'marketValue', label: 'Market Value' },
   { key: 'commission', label: 'Commission' },
@@ -122,6 +136,7 @@ export const HISTORY_COLUMN_DEFS: Array<{ key: HistoryColumnKey; label: string }
 
 export const DEFAULT_HISTORY_COLUMNS: HistoryColumnVisibility = {
   ticket: true,
+  direction: true,
   status: false,
   marketValue: false,
   commission: false,

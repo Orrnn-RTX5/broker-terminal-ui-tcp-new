@@ -4,6 +4,10 @@ export interface BrokerAuthLoginInput {
   email?: string;
   password: string;
   broker_id?: string;
+  login_type?: 'master' | 'investor';
+  otp_code?: string;
+  totp_code?: string;
+  code?: string;
 }
 
 export interface BrokerAuthLoginPayload {
@@ -11,6 +15,10 @@ export interface BrokerAuthLoginPayload {
   login?: number;
   password: string;
   broker_id?: string;
+  login_type?: 'master' | 'investor';
+  otp_code?: string;
+  totp_code?: string;
+  code?: string;
 }
 
 const parseAccountLogin = (value: unknown): number | undefined => {
@@ -30,6 +38,7 @@ export const normalizeBrokerAuthLoginPayload = (
 ): BrokerAuthLoginPayload => {
   const identity = credentials.login ?? credentials.username ?? credentials.email;
   const accountLogin = parseAccountLogin(identity);
+  const otp = String(credentials.otp_code ?? credentials.totp_code ?? credentials.code ?? '').trim();
 
   return {
     ...(accountLogin !== undefined
@@ -39,5 +48,7 @@ export const normalizeBrokerAuthLoginPayload = (
         : {}),
     password: credentials.password,
     ...(credentials.broker_id ? { broker_id: credentials.broker_id } : {}),
+    ...(credentials.login_type ? { login_type: credentials.login_type } : {}),
+    ...(otp ? { otp_code: otp, totp_code: otp, code: otp } : {}),
   };
 };

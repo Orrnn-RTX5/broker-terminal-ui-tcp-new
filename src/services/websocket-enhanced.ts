@@ -44,6 +44,10 @@ import {
   isExactAccountStreamChannel,
   type WebSocketMessage,
 } from './enhancedWebSocketMessage';
+import {
+  normalizeBinaryTradeEventChannel,
+  normalizeTradeChannelName,
+} from './tradeStreamMessage';
 import { readFirstFiniteNumber, readFirstNonEmptyString } from '../utils/recordFields';
 import { readQuoteSessionRange } from '../utils/quoteSessionRange';
 import {
@@ -99,19 +103,11 @@ export const ConnectionState = {
 
 export type ConnectionState = (typeof ConnectionState)[keyof typeof ConnectionState];
 
-const PRIVATE_ACCOUNT_CHANNEL_RE = /^(?:account|accounts|positions|orders|pending_orders|metrics|deals|state|trades)\.([1-9]\d*)$/i;
-
-const BINARY_EVENT_KIND_PREFIX: Readonly<Record<number, string>> = {
-  1: 'positions',
-  2: 'orders',
-  3: 'account',
-  4: 'metrics',
-  5: 'deals',
-  6: 'state',
-};
+const PRIVATE_ACCOUNT_CHANNEL_RE = /^(?:account|positions|orders|metrics|deals|state)\.([1-9]\d*)$/i;
 
 const extractAccountLoginFromChannel = (channel: string): number => {
-  const match = PRIVATE_ACCOUNT_CHANNEL_RE.exec(channel.trim());
+  const normalized = normalizeTradeChannelName(channel);
+  const match = PRIVATE_ACCOUNT_CHANNEL_RE.exec(normalized);
   if (!match) return 0;
   const parsed = Number.parseInt(match[1], 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
@@ -201,14 +197,20 @@ const isAuthControlMessage = (message: WebSocketMessage): boolean => {
 };
 
 const resolveBinaryTradeEventChannel = (ev: DecodedBinaryTradeEvent): string => {
-  const explicit = typeof ev.channel === 'string' ? ev.channel.trim() : '';
-  if (explicit) return explicit;
-  const prefix = BINARY_EVENT_KIND_PREFIX[ev.eventKind];
-  if (!prefix) return '';
-  const login = typeof ev.accountLogin === 'number' && Number.isFinite(ev.accountLogin) && ev.accountLogin > 0
-    ? Math.trunc(ev.accountLogin)
-    : 0;
-  return login > 0 ? `${prefix}.${login}` : prefix;
+  const payloadRecord = asUnknownRecord(ev.payload);
+  const prewrappedChannel = (
+    payloadRecord
+    && payloadRecord.type === 'channel_message'
+    && typeof payloadRecord.channel === 'string'
+    && 'data' in payloadRecord
+  )
+    ? payloadRecord.channel
+    : undefined;
+  return normalizeBinaryTradeEventChannel({
+    channel: (typeof ev.channel === 'string' && ev.channel.trim()) ? ev.channel : prewrappedChannel,
+    accountLogin: ev.accountLogin,
+    eventKind: ev.eventKind,
+  });
 };
 
 const resolveTickSourceTimestampMs = (...values: unknown[]): number | undefined => {
@@ -463,10 +465,11 @@ export class EnhancedWebSocketService {
         this.syncDesktopAccountSubscription(undefined, forceDesktopAccountSync || !wasConnected);
       }
 
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
       const now = Date.now();
       this.lastDataTime = now;
       this.metrics.lastConnectedAt = now;
-      this.updateState(ConnectionState.CONNECTED);
+      this.updateState(isOffline ? ConnectionState.OFFLINE : ConnectionState.CONNECTED);
       this.notifyMetricsListeners();
       return;
     }
@@ -731,7 +734,11 @@ export class EnhancedWebSocketService {
         }
         if (this.sawBinaryStreamConnected && this.connectionState === ConnectionState.CONNECTED) {
           this.metrics.lastDisconnectedAt = Date.now();
-          this.updateState(ConnectionState.RECONNECTING);
+          this.updateState(
+            typeof navigator !== 'undefined' && navigator.onLine === false
+              ? ConnectionState.OFFLINE
+              : ConnectionState.RECONNECTING,
+          );
           this.notifyMetricsListeners();
         }
       });
@@ -1715,7 +1722,8 @@ export class EnhancedWebSocketService {
 
   private handleOnline = (): void => {
     if (isDesktopBackendTarget()) {
-      if (!this.disposed && this.connectionState === ConnectionState.CONNECTED) {
+      if (!this.disposed && (this.connectionState === ConnectionState.OFFLINE || this.connectionState === ConnectionState.CONNECTED)) {
+        this.updateState(binaryTcpMarketStream.isConnected() ? ConnectionState.CONNECTED : ConnectionState.RECONNECTING);
         binaryTcpMarketStream.start();
         if (!this.isMarketFeedOnlyEndpoint()) {
           this.syncDesktopAccountSubscription(undefined, true);
@@ -1736,7 +1744,10 @@ export class EnhancedWebSocketService {
   };
 
   private handleOffline = (): void => {
-    if (isDesktopBackendTarget()) return;
+    if (isDesktopBackendTarget()) {
+      this.updateState('offline');
+      return;
+    }
 
     this.stopPingInterval();
     this.clearOpenTimeout();

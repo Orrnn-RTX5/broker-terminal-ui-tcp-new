@@ -268,6 +268,10 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(.
   border-right: 1px solid color-mix(in srgb, var(--border-primary) 35%, transparent) !important;
 }
 
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(.rtx-trade-table[data-grid='false']:not(.rtx-grid-off-none), .rtx-history-table[data-grid='false']:not(.rtx-grid-off-none)) :is(thead th, tbody td:not(.rtx-journal-spacer-cell), tfoot td):is(:not(:last-child), :last-child) {
+  border-right: none !important;
+}
+
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(.rtx-trade-table, .rtx-history-table, .rtx-exposure-tab table, .rtx-pending-orders-table, .rtx-journal-table) tr.rtx-trade-row--selected td {
   border-bottom-color: rgba(255, 255, 255, 0.1) !important;
 }
@@ -1350,7 +1354,7 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
   .rtx-journal-tab .rtx-journal-table,
   .rtx-journal-table
 ) tbody tr > td:last-child,
-html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock .rtx-history-table[data-grid='false'] :is(thead th, tbody td) {
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-bottom-dock :is(.rtx-trade-table, .rtx-history-table)[data-grid='false'] :is(thead tr > th, thead th, tbody tr > td, tbody td, tfoot tr > td, tfoot td) {
   border-right: none !important;
 }
 

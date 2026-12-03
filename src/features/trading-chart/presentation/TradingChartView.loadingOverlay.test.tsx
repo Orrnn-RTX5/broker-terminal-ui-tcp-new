@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { createRef, useState } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultChartProperties } from '../../../store/useChartSettingsStore';
 import {
   createDockedLevelChip,
@@ -9,6 +9,7 @@ import {
   createTradeLevelControlBar,
 } from '../../../utils/chartTradeControls';
 import { TradingChartView } from './TradingChartView';
+import { useTradingChartLoadingPresentation } from './useTradingChartLoadingPresentation';
 import type { TradingViewChartTheme } from '../../../types/chart';
 import type { SymbolMarketStatusState } from '../../../hooks/useSymbolMarketStatus';
 
@@ -65,7 +66,7 @@ const makeMarketStatus = (): SymbolMarketStatusState => ({
   refreshedAt: null,
 });
 
-const buildViewProps = (loadingPhase: 'connecting' | 'receiving' | 'ready' | 'hidden', activeChartSourceId = 'chart-1') => ({
+const buildViewProps = (loadingPhase: 'connecting' | 'receiving' | 'no-data' | 'ready' | 'hidden', activeChartSourceId = 'chart-1') => ({
   activeChartSourceId,
   activeTimeframe: 'M1' as const,
   addLocalIndicator: () => true,
@@ -242,6 +243,51 @@ describe('TradingChartView loading overlay stacking order', () => {
 
     rerender(<TradingChartView {...buildViewProps('hidden')} />);
     expect(container.querySelector('[data-rtx-chart-loading]')).toBeNull();
+  });
+
+  it('shows static "No chart data" without a spinner when loadingPhase is no-data and transitions to ready when candles arrive', () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useTradingChartLoadingPresentation({
+      activeTimeframe: 'M1',
+      intervalEnabled: true,
+      isActive: true,
+      symbol: '1.XHKG',
+    }));
+
+    act(() => {
+      result.current.setLoadingPhase('no-data');
+    });
+    expect(result.current.loadingPhase).toBe('no-data');
+    expect(result.current.loadingMessages).toEqual(['No chart data']);
+
+    const { container } = render(
+      <TradingChartView
+        {...buildViewProps('no-data')}
+        symbol="1.XHKG"
+        loadingMessages={result.current.loadingMessages}
+        loadingMessageIdx={result.current.loadingMessageIdx}
+      />,
+    );
+    const noDataOverlay = container.querySelector<HTMLElement>('[data-rtx-chart-loading="no-data"]');
+    expect(noDataOverlay).not.toBeNull();
+    expect(noDataOverlay?.className).toContain('pointer-events-none');
+    expect(noDataOverlay?.className).toContain('opacity-100');
+    expect(noDataOverlay?.textContent).toContain('No chart data');
+    expect(noDataOverlay?.querySelector('.animate-spin')).toBeNull();
+
+    act(() => {
+      result.current.markCandlesReady();
+    });
+    expect(result.current.loadingPhase).toBe('ready');
+
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(result.current.loadingPhase).toBe('hidden');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it.each([

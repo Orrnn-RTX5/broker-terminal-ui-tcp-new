@@ -21,6 +21,43 @@ type TradingStatusTimedTick = {
   tradingStatus?: QuoteTradingStatus;
 };
 
+type SessionRangeAndAnchorsTick = {
+  timestamp: number;
+  sourceTimestamp?: number;
+  open?: number;
+  close?: number;
+  high?: number;
+  low?: number;
+  high24h?: number;
+  low24h?: number;
+  bidHigh?: number;
+  bidLow?: number;
+  askHigh?: number;
+  askLow?: number;
+};
+
+const readPositiveSessionNumber = (value: unknown): number | undefined => (
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+);
+
+const maxPositive = (...values: unknown[]): number | undefined => {
+  let best: number | undefined;
+  for (const raw of values) {
+    const value = readPositiveSessionNumber(raw);
+    if (value !== undefined && (best === undefined || value > best)) best = value;
+  }
+  return best;
+};
+
+const minPositive = (...values: unknown[]): number | undefined => {
+  let best: number | undefined;
+  for (const raw of values) {
+    const value = readPositiveSessionNumber(raw);
+    if (value !== undefined && (best === undefined || value < best)) best = value;
+  }
+  return best;
+};
+
 const UTC_QUOTE_DAY_MS = 24 * 60 * 60 * 1_000;
 
 /** Returns the broker event that owns the tick's Daily Change value. */
@@ -155,12 +192,71 @@ export const retainSameQuoteDayTradingStatus = <T extends TradingStatusTimedTick
   };
 };
 
-export const retainSameQuoteDayDisplayFields = <
-  T extends DailyChangeTimedTick & LastTimedTick & TradingStatusTimedTick,
->(
-  candidate: (DailyChangeTimedTick & LastTimedTick & TradingStatusTimedTick) | undefined,
+export const retainSameQuoteDaySessionRangeAndAnchors = <T extends SessionRangeAndAnchorsTick>(
+  candidate: SessionRangeAndAnchorsTick | undefined,
   selected: T,
-): T => retainSameQuoteDayTradingStatus(
+): T => {
+  if (!candidate) return selected;
+  if (candidate.sourceTimestamp !== undefined && !belongsToSelectedQuoteDay(candidate.sourceTimestamp, selected)) {
+    return selected;
+  }
+  const candidateTimestamp = getCanonicalTickTimestamp(candidate);
+  if (candidateTimestamp !== null && !belongsToSelectedQuoteDay(candidateTimestamp, selected)) {
+    return selected;
+  }
+
+  const nextOpen = readPositiveSessionNumber(selected.open) ?? readPositiveSessionNumber(candidate.open);
+  const nextClose = readPositiveSessionNumber(selected.close) ?? readPositiveSessionNumber(candidate.close);
+  const nextHigh = maxPositive(selected.high, candidate.high);
+  const nextLow = minPositive(selected.low, candidate.low);
+  const nextHigh24h = maxPositive(selected.high24h, candidate.high24h);
+  const nextLow24h = minPositive(selected.low24h, candidate.low24h);
+  const hasBidHigh = readPositiveSessionNumber(selected.bidHigh) !== undefined || readPositiveSessionNumber(candidate.bidHigh) !== undefined;
+  const hasBidLow = readPositiveSessionNumber(selected.bidLow) !== undefined || readPositiveSessionNumber(candidate.bidLow) !== undefined;
+  const nextBidHigh = hasBidHigh ? maxPositive(selected.bidHigh, candidate.bidHigh, candidate.high, selected.high) : undefined;
+  const nextBidLow = hasBidLow ? minPositive(selected.bidLow, candidate.bidLow, candidate.low, selected.low) : undefined;
+  const nextAskHigh = maxPositive(selected.askHigh, candidate.askHigh);
+  const nextAskLow = minPositive(selected.askLow, candidate.askLow);
+
+  if (
+    nextOpen === selected.open
+    && nextClose === selected.close
+    && nextHigh === selected.high
+    && nextLow === selected.low
+    && nextHigh24h === selected.high24h
+    && nextLow24h === selected.low24h
+    && nextBidHigh === selected.bidHigh
+    && nextBidLow === selected.bidLow
+    && nextAskHigh === selected.askHigh
+    && nextAskLow === selected.askLow
+  ) {
+    return selected;
+  }
+
+  return {
+    ...selected,
+    ...(nextOpen !== undefined ? { open: nextOpen } : {}),
+    ...(nextClose !== undefined ? { close: nextClose } : {}),
+    ...(nextHigh !== undefined ? { high: nextHigh } : {}),
+    ...(nextLow !== undefined ? { low: nextLow } : {}),
+    ...(nextHigh24h !== undefined ? { high24h: nextHigh24h } : {}),
+    ...(nextLow24h !== undefined ? { low24h: nextLow24h } : {}),
+    ...(nextBidHigh !== undefined ? { bidHigh: nextBidHigh } : {}),
+    ...(nextBidLow !== undefined ? { bidLow: nextBidLow } : {}),
+    ...(nextAskHigh !== undefined ? { askHigh: nextAskHigh } : {}),
+    ...(nextAskLow !== undefined ? { askLow: nextAskLow } : {}),
+  };
+};
+
+export const retainSameQuoteDayDisplayFields = <
+  T extends DailyChangeTimedTick & LastTimedTick & TradingStatusTimedTick & SessionRangeAndAnchorsTick,
+>(
+  candidate: (DailyChangeTimedTick & LastTimedTick & TradingStatusTimedTick & SessionRangeAndAnchorsTick) | undefined,
+  selected: T,
+): T => retainSameQuoteDaySessionRangeAndAnchors(
   candidate,
-  retainSameQuoteDayLast(candidate, retainSameQuoteDayDailyChange(candidate, selected)),
+  retainSameQuoteDayTradingStatus(
+    candidate,
+    retainSameQuoteDayLast(candidate, retainSameQuoteDayDailyChange(candidate, selected)),
+  ),
 );

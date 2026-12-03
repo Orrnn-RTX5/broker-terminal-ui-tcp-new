@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -138,19 +140,34 @@ func TestDynamicBrokerLogoServedAndUpdatedFromSuperAdmin(t *testing.T) {
 		cachedBrokersAt: time.Now(),
 	}
 
-	// 1. Directory payload returns dynamic /api/v1/brokers/orrnn/logo?v=<hash> (NOT hardcoded /brand/terminal-icon.png)
-	dirReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18403/api/v2/broker/servers", nil)
-	dirRec := httptest.NewRecorder()
-	srv.serveHTTP(dirRec, dirReq)
-	if dirRec.Code != http.StatusOK {
-		t.Fatalf("directory status = %d", dirRec.Code)
+	fetchDirectoryLogoURL := func() string {
+		t.Helper()
+		dirReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18403/api/v2/broker/servers", nil)
+		dirRec := httptest.NewRecorder()
+		srv.serveHTTP(dirRec, dirReq)
+		if dirRec.Code != http.StatusOK {
+			t.Fatalf("directory status = %d", dirRec.Code)
+		}
+		var servers []map[string]any
+		if err := json.Unmarshal(dirRec.Body.Bytes(), &servers); err != nil || len(servers) != 1 {
+			t.Fatalf("unexpected directory body: %s (%v)", dirRec.Body.String(), err)
+		}
+		u, _ := servers[0]["logo_url"].(string)
+		return u
 	}
-	var servers []map[string]any
-	if err := json.Unmarshal(dirRec.Body.Bytes(), &servers); err != nil || len(servers) != 1 {
-		t.Fatalf("unexpected directory body: %s (%v)", dirRec.Body.String(), err)
-	}
-	logoURL1, _ := servers[0]["logo_url"].(string)
+
+	// 1. Directory payload returns dynamic /api/v1/brokers/orrnn/logo non-blockingly and
+	// populates ?v=<hash> via async background refresh (NOT hardcoded /brand/terminal-icon.png).
 	wantV1 := computeBrokerLogoVersion(logoPNGv1)
+	logoURL1 := fetchDirectoryLogoURL()
+	if !strings.Contains(logoURL1, "/api/v1/brokers/orrnn/logo") {
+		t.Fatalf("expected dynamic broker logo URL, got %q", logoURL1)
+	}
+	deadline1 := time.Now().Add(2 * time.Second)
+	for !strings.Contains(logoURL1, "/api/v1/brokers/orrnn/logo?v="+wantV1) && time.Now().Before(deadline1) {
+		time.Sleep(10 * time.Millisecond)
+		logoURL1 = fetchDirectoryLogoURL()
+	}
 	if !strings.Contains(logoURL1, "/api/v1/brokers/orrnn/logo?v="+wantV1) {
 		t.Fatalf("expected versioned superadmin logo URL with v=%s, got %q", wantV1, logoURL1)
 	}
@@ -181,7 +198,7 @@ func TestDynamicBrokerLogoServedAndUpdatedFromSuperAdmin(t *testing.T) {
 		t.Fatalf("logo v1 body mismatch")
 	}
 
-	// 3. SuperAdmin uploads a new logo -> cache expires -> directory & logo endpoint serve v2 immediately!
+	// 3. SuperAdmin uploads a new logo -> cache expires -> directory triggers async refresh & logo endpoint serves v2!
 	logoMu.Lock()
 	logoVersionNum++
 	currentBody = logoPNGv2
@@ -190,18 +207,16 @@ func TestDynamicBrokerLogoServedAndUpdatedFromSuperAdmin(t *testing.T) {
 	logoMu.Unlock()
 
 	srv.logoMu.Lock()
-	srv.logoCache["orrnn"].fetchedAt = time.Now().Add(-10 * time.Second)
+	srv.logoCache["orrnn"].fetchedAt = time.Now().Add(-(brokerLogoFreshTTL + time.Second))
 	srv.logoMu.Unlock()
 
-	dirReq2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18403/api/v2/broker/servers", nil)
-	dirRec2 := httptest.NewRecorder()
-	srv.serveHTTP(dirRec2, dirReq2)
-	var servers2 []map[string]any
-	if err := json.Unmarshal(dirRec2.Body.Bytes(), &servers2); err != nil || len(servers2) != 1 {
-		t.Fatalf("unexpected directory body v2: %s", dirRec2.Body.String())
-	}
-	logoURL2, _ := servers2[0]["logo_url"].(string)
 	wantV2 := computeBrokerLogoVersion(logoPNGv2)
+	logoURL2 := fetchDirectoryLogoURL()
+	deadline2 := time.Now().Add(2 * time.Second)
+	for !strings.Contains(logoURL2, "/api/v1/brokers/orrnn/logo?v="+wantV2) && time.Now().Before(deadline2) {
+		time.Sleep(10 * time.Millisecond)
+		logoURL2 = fetchDirectoryLogoURL()
+	}
 	if wantV2 == wantV1 || !strings.Contains(logoURL2, "/api/v1/brokers/orrnn/logo?v="+wantV2) {
 		t.Fatalf("expected updated v2 logo URL (%s), got %q (v1=%s, rev=%d)", wantV2, logoURL2, wantV1, logoVersionNum)
 	}
@@ -546,4 +561,108 @@ func TestConcurrentSuperAdminTCPAndBrokerLogoLookupNoRace(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+func TestFetchDynamicBrokerLogo_SingleflightAndNonBlockingDirectory(t *testing.T) {
+	var upstreamHits atomic.Int32
+	logoPNG := append(append([]byte(nil), pngMagicBytes...), []byte("singleflight-logo-v1")...)
+
+	cpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/logo") {
+			upstreamHits.Add(1)
+			time.Sleep(60 * time.Millisecond)
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("ETag", `"sf-1"`)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(logoPNG)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer cpSrv.Close()
+
+	hubLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock superadmin hub: %v", err)
+	}
+	defer hubLn.Close()
+
+	go func() {
+		for {
+			raw, aerr := hubLn.Accept()
+			if aerr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				tc, terr := rtx5tcp.AcceptTunnel(conn, 2*time.Second)
+				if terr != nil {
+					return
+				}
+				sess := rtx5tcp.NewMuxSession(tc, true, func(svc, _ string) (string, string, error) {
+					if svc == "control-plane" {
+						return cpSrv.URL, cpSrv.URL, nil
+					}
+					return "", "", http.ErrNotSupported
+				}, nil)
+				_ = sess.ServeLoop()
+			}(raw)
+		}
+	}()
+
+	brokers := make([]DiscoveredBroker, 0, 8)
+	for i := 0; i < 8; i++ {
+		brokers = append(brokers, DiscoveredBroker{
+			BrokerID:    fmt.Sprintf("broker-%d", i),
+			BrokerName:  fmt.Sprintf("Broker %d", i),
+			TCPAddr:     fmt.Sprintf("198.51.100.%d:4443", i+1),
+			Online:      true,
+			LogoVersion: fmt.Sprintf("dir-v%d", i),
+		})
+	}
+	srv := &WebTerminalServer{
+		defaultPort:     18403,
+		exeDir:          t.TempDir(),
+		localUIOnly:     true,
+		superAdminTCP:   hubLn.Addr().String(),
+		cachedBrokers:   brokers,
+		cachedBrokersAt: time.Now(),
+	}
+
+	// 1. 16 concurrent fetches for the same cold broker coalesce into 1 upstream RPC.
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			entry, ok := srv.fetchDynamicBrokerLogo(context.Background(), nil, "coalesce-broker", false)
+			if !ok || entry == nil || !bytes.Equal(entry.data, logoPNG) {
+				t.Errorf("unexpected logo result ok=%v entry=%v", ok, entry)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if got := upstreamHits.Load(); got != 1 {
+		t.Fatalf("singleflight upstream hits = %d, want 1", got)
+	}
+
+	// 2. serveBrokerDirectoryPayload with 8 cold brokers must return immediately (< 100ms)
+	// without sequential blocking, serving directory/cached logo versions immediately.
+	t0 := time.Now()
+	dirReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18403/api/v2/broker/servers", nil)
+	dirRec := httptest.NewRecorder()
+	srv.serveHTTP(dirRec, dirReq)
+	elapsed := time.Since(t0)
+	if dirRec.Code != http.StatusOK {
+		t.Fatalf("directory status = %d, want 200", dirRec.Code)
+	}
+	if elapsed > 150*time.Millisecond {
+		t.Fatalf("directory payload blocked for %v (want non-blocking < 150ms)", elapsed)
+	}
+	if !strings.Contains(dirRec.Body.String(), "dir-v0") {
+		t.Fatalf("expected immediate directory logo version fallback, body=%s", dirRec.Body.String())
+	}
 }

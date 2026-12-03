@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -3579,6 +3580,374 @@ func TestDrawingAuthTokenCacheScopedPerBroker(t *testing.T) {
 	defer mu.Unlock()
 	if len(verifyCalls) != 2 || verifyCalls[0] != "broker-a" || verifyCalls[1] != "broker-b" {
 		t.Fatalf("unexpected verifyTokenFn call sequence: %v (want [broker-a broker-b])", verifyCalls)
+	}
+}
+
+func TestDrawingSyncVerifyTokenSingleflight(t *testing.T) {
+	t.Run("parallel_http_and_ws_coalesce_into_single_rpc", func(t *testing.T) {
+		srv, _ := newTestDrawingServer(t, "test-broker")
+		hub := srv.ensureDrawingHub()
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var enteredOnce sync.Once
+		var calls atomic.Int32
+		hub.verifyTokenFn = func(ctx context.Context, _ *brokerLink, _ string, _ drawingTokenClaims) error {
+			calls.Add(1)
+			enteredOnce.Do(func() { close(entered) })
+			<-release
+			return nil
+		}
+
+		ts := httptest.NewServer(http.HandlerFunc(srv.serveHTTP))
+		defer ts.Close()
+
+		tok := makeTestDrawingJWT("test-broker", 200010, time.Hour)
+		const httpCallers = 6
+		const wsCallers = 4
+		const totalCallers = httpCallers + wsCallers
+
+		errCh := make(chan error, totalCallers)
+		var wg sync.WaitGroup
+		for i := 0; i < httpCallers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				path := "/api/fix/drawings?symbol=EURUSD&timeframe=M1"
+				if idx%2 == 1 {
+					path = "/api/fix/drawings/visibility?symbol=EURUSD&timeframe=M1"
+				}
+				req, err := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				req.Header.Set("Authorization", "Bearer "+tok)
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					errCh <- fmt.Errorf("http caller %d status=%d, want 200", idx, resp.StatusCode)
+				}
+			}(i)
+		}
+		wsBase := "ws" + strings.TrimPrefix(ts.URL, "http") + "/__rtx5_drawing_ws"
+		for i := 0; i < wsCallers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				conn, _, err := websocket.DefaultDialer.Dial(fmt.Sprintf("%s?token=%s&clientId=sf-%d", wsBase, tok, idx), nil)
+				if err != nil {
+					errCh <- fmt.Errorf("ws caller %d dial: %w", idx, err)
+					return
+				}
+				defer conn.Close()
+				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+				var snap map[string]any
+				if err := conn.ReadJSON(&snap); err != nil || snap["type"] != "drawing_snapshot" {
+					errCh <- fmt.Errorf("ws caller %d snapshot err=%v frame=%v", idx, err, snap)
+				}
+			}(i)
+		}
+
+		waitDrawingTestChan(t, entered, 5*time.Second, "verifyTokenFn never entered")
+		// Give parallel callers a moment to park on the in-flight singleflight call before releasing.
+		time.Sleep(40 * time.Millisecond)
+		close(release)
+
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			t.Fatal(err)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("parallel page-load HTTP+WS verifyToken calls = %d, want 1", got)
+		}
+
+		// Subsequent call hits the verified token cache with 0 additional RPCs.
+		status, _ := doDrawingTestRequest(t, http.MethodGet, ts.URL+"/api/fix/drawings?symbol=EURUSD", tok, "")
+		if status != http.StatusOK {
+			t.Fatalf("post-singleflight cached GET status=%d, want 200", status)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("cached follow-up triggered extra verifyToken call: got %d, want 1", got)
+		}
+	})
+
+	t.Run("error_propagates_to_waiters_without_caching", func(t *testing.T) {
+		hub := newDrawingSyncHub("")
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var enteredOnce sync.Once
+		var calls atomic.Int32
+		wantErr := errors.New("token rejected by broker gateway")
+		hub.verifyTokenFn = func(context.Context, *brokerLink, string, drawingTokenClaims) error {
+			n := calls.Add(1)
+			if n == 1 {
+				enteredOnce.Do(func() { close(entered) })
+				<-release
+			}
+			return wantErr
+		}
+
+		claims := drawingTokenClaims{BrokerID: "test-broker", AccountLogin: 200010, ExpiresAt: time.Now().Add(time.Hour).Unix()}
+		const callers = 8
+		errs := make(chan error, callers)
+		for i := 0; i < callers; i++ {
+			go func() {
+				errs <- hub.verifyToken(context.Background(), nil, "test-broker", "bad-jwt-token", claims)
+			}()
+		}
+		waitDrawingTestChan(t, entered, 5*time.Second, "verifyTokenFn never entered")
+		time.Sleep(25 * time.Millisecond)
+		close(release)
+
+		for i := 0; i < callers; i++ {
+			if err := <-errs; !errors.Is(err, wantErr) {
+				t.Fatalf("caller %d err = %v, want %v", i, err, wantErr)
+			}
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("coalesced failed verification calls = %d, want 1", got)
+		}
+
+		// Next call must retry upstream rather than serving cached error.
+		if err := hub.verifyToken(context.Background(), nil, "test-broker", "bad-jwt-token", claims); !errors.Is(err, wantErr) {
+			t.Fatalf("retry err = %v, want %v", err, wantErr)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("retry after failure calls = %d, want 2", got)
+		}
+	})
+
+	t.Run("waiter_and_leader_cancellation_isolation", func(t *testing.T) {
+		hub := newDrawingSyncHub("")
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var leaderSawCanceled atomic.Bool
+		var calls atomic.Int32
+		hub.verifyTokenFn = func(ctx context.Context, _ *brokerLink, _ string, _ drawingTokenClaims) error {
+			calls.Add(1)
+			close(entered)
+			<-release
+			if ctx.Err() != nil {
+				leaderSawCanceled.Store(true)
+			}
+			return nil
+		}
+
+		claims := drawingTokenClaims{BrokerID: "test-broker", AccountLogin: 200010, ExpiresAt: time.Now().Add(time.Hour).Unix()}
+		leaderCtx, cancelLeader := context.WithCancel(context.Background())
+		waiter1Ctx, cancelWaiter1 := context.WithCancel(context.Background())
+		defer cancelLeader()
+		defer cancelWaiter1()
+
+		leaderErr := make(chan error, 1)
+		go func() {
+			leaderErr <- hub.verifyToken(leaderCtx, nil, "test-broker", "cancel-iso-tok", claims)
+		}()
+		waitDrawingTestChan(t, entered, 5*time.Second, "leader never entered verifyTokenFn")
+
+		waiter1Err := make(chan error, 1)
+		waiter2Err := make(chan error, 1)
+		go func() {
+			waiter1Err <- hub.verifyToken(waiter1Ctx, nil, "test-broker", "cancel-iso-tok", claims)
+		}()
+		go func() {
+			waiter2Err <- hub.verifyToken(context.Background(), nil, "test-broker", "cancel-iso-tok", claims)
+		}()
+		time.Sleep(25 * time.Millisecond)
+
+		// Cancelling waiter1 wakes only waiter1 with context.Canceled.
+		cancelWaiter1()
+		select {
+		case err := <-waiter1Err:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled waiter1 err = %v, want context.Canceled", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("cancelled waiter1 did not unblock")
+		}
+
+		// Cancelling leaderCtx must not cancel the detached upstream RPC or break waiter2.
+		cancelLeader()
+		close(release)
+
+		if err := <-leaderErr; err != nil {
+			t.Fatalf("leader err = %v, want nil", err)
+		}
+		if err := <-waiter2Err; err != nil {
+			t.Fatalf("waiter2 err = %v, want nil", err)
+		}
+		if leaderSawCanceled.Load() {
+			t.Fatal("detached upstream RPC observed leader context cancellation")
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("leader_panic_does_not_wedge_or_authenticate_waiters", func(t *testing.T) {
+		hub := newDrawingSyncHub("")
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var calls atomic.Int32
+		hub.verifyTokenFn = func(context.Context, *brokerLink, string, drawingTokenClaims) error {
+			if calls.Add(1) == 1 {
+				close(entered)
+				<-release
+				panic("simulated upstream verify panic")
+			}
+			return nil
+		}
+
+		claims := drawingTokenClaims{BrokerID: "test-broker", AccountLogin: 200010, ExpiresAt: time.Now().Add(time.Hour).Unix()}
+		recovered := make(chan any, 1)
+		go func() {
+			defer func() { recovered <- recover() }()
+			_ = hub.verifyToken(context.Background(), nil, "test-broker", "panic-tok", claims)
+		}()
+		waitDrawingTestChan(t, entered, 5*time.Second, "leader never entered")
+
+		waiterErr := make(chan error, 1)
+		go func() {
+			waiterErr <- hub.verifyToken(context.Background(), nil, "test-broker", "panic-tok", claims)
+		}()
+		time.Sleep(25 * time.Millisecond)
+		close(release)
+
+		select {
+		case r := <-recovered:
+			if r == nil {
+				t.Fatal("leader panic must propagate")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("leader did not finish after panic")
+		}
+		select {
+		case err := <-waiterErr:
+			if err == nil {
+				t.Fatal("waiter must receive an error when leader panics, never nil authentication")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("waiter wedged after leader panic")
+		}
+		if err := hub.verifyToken(context.Background(), nil, "test-broker", "panic-tok", claims); err != nil {
+			t.Fatalf("subsequent verification after panic must succeed, got %v", err)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("calls = %d, want 2", got)
+		}
+	})
+}
+
+func TestDrawingSyncSafeSegmentAndMutationFrameEncodingParity(t *testing.T) {
+	// Verify zero-alloc ASCII safeStorageSegment matches drawingSafeSegmentRe byte-for-byte.
+	inputs := []string{
+		"", "   ", "test-broker", "Alpha/Beta", "///foo///", "._a--b_.",
+		"UPPER_123", "broker\tname\n", "a.b_c-d", "---", "...", "café/日本語",
+		strings.Repeat("Broker/Name-123 ", 8),
+	}
+	for _, in := range inputs {
+		want := strings.Trim(drawingSafeSegmentRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(in)), "_"), "._-")
+		if want == "" {
+			want = "default"
+		}
+		if got := safeStorageSegment(in); got != want {
+			t.Fatalf("safeStorageSegment(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	auth := drawingTestAuth(`broker"<\n>&`, 200010, "client\u2028\u2029\"1")
+	sym := "EURUSD"
+	tf := "M1"
+	drwID := "drw-1"
+	clientDrwID := "client-drw-1"
+	hidden := true
+	frames := []drawingMutationFrame{
+		{
+			Type: "drawing_upsert",
+			Drawing: &SyncedDrawing{
+				ID:         "d1",
+				Type:       "text",
+				Symbol:     "EURUSD",
+				Timeframe:  "M1",
+				UserID:     "200010",
+				Properties: json.RawMessage(`{"id":"d1","label":"a < b & c > d","spaces": "yes"}`),
+				CreatedAt:  "2026-12-01T00:00:00Z",
+				UpdatedAt:  "2026-12-01T00:00:01Z",
+			},
+		},
+		{
+			Type: "drawing_upsert",
+			Drawing: &SyncedDrawing{
+				ID:         "d2",
+				Type:       "hline",
+				Symbol:     "EURUSD",
+				UserID:     "200010",
+				Properties: json.RawMessage(`{"id":"d2","price":1.095,"text":"quote \"revision\":99"}`),
+				CreatedAt:  "2026-12-01T00:00:00Z",
+				UpdatedAt:  "2026-12-01T00:00:01Z",
+			},
+		},
+		{
+			Type:            "drawing_delete",
+			DrawingID:       &drwID,
+			ClientDrawingID: &clientDrwID,
+			Symbol:          &sym,
+			Timeframe:       &tf,
+		},
+		{
+			Type:      "drawings_clear",
+			Symbol:    &sym,
+			Timeframe: &tf,
+		},
+		{
+			Type:           "drawing_visibility",
+			Symbol:         &sym,
+			Timeframe:      &tf,
+			AccountWide:    true,
+			DrawingsHidden: &hidden,
+			HiddenMap:      map[string]bool{"*": true, "EURUSD::M1": true, "GBPUSD::H1": false},
+		},
+	}
+
+	for i, f := range frames {
+		prefix, err := f.encode(auth)
+		if err != nil {
+			t.Fatalf("frame %d encode: %v", i, err)
+		}
+		got := append(strconv.AppendInt(prefix, 42, 10), '}')
+		ref := f
+		ref.BrokerID = auth.BrokerID
+		ref.AccountLogin = auth.AccountLogin
+		ref.OriginClientID = auth.ClientID
+		ref.Revision = 42
+		want, err := json.Marshal(ref)
+		if err != nil {
+			t.Fatalf("frame %d json.Marshal: %v", i, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("frame %d parity mismatch:\ngot:  %s\nwant: %s", i, got, want)
+		}
+	}
+
+	// Invalid Properties JSON must still return an error.
+	badFrame := drawingMutationFrame{
+		Type: "drawing_upsert",
+		Drawing: &SyncedDrawing{
+			ID:         "bad",
+			Type:       "hline",
+			Symbol:     "EURUSD",
+			UserID:     "200010",
+			Properties: json.RawMessage(`{invalid`),
+		},
+	}
+	if _, err := badFrame.encode(auth); err == nil {
+		t.Fatal("expected error encoding invalid json.RawMessage properties")
 	}
 }
 

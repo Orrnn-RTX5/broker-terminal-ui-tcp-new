@@ -771,6 +771,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                         setOpenDeletedOpen(false);
                         if (!profilesOpen) hoverOpenedProfilesRef.current = true;
                         setProfilesOpen(true);
+                        void saveWorkspaceFeature.preload();
                     }}
                 >
                     <button
@@ -859,6 +860,9 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                 setDeleteSubmenuOpen(false);
                             }}
                             onClick={() => {
+                                onInteractPin?.();
+                                onDialogOpenChange?.(true);
+                                void saveWorkspaceFeature.preload();
                                 setProfilesOpen(false);
                                 setShowSaveDialog(true);
                             }}

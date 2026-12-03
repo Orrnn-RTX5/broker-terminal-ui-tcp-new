@@ -125,6 +125,101 @@
   background: rgba(255, 255, 255, 0.035) !important;
 }
 
+.rtx-dom-level--has-position {
+  background: rgba(69, 151, 255, 0.065);
+  box-shadow: inset 2px 0 0 rgba(69, 151, 255, 0.85);
+}
+.rtx-dom-level--has-position.rtx-dom-level--pos-sell {
+  background: rgba(255, 88, 88, 0.065);
+  box-shadow: inset 2px 0 0 rgba(255, 88, 88, 0.85);
+}
+.rtx-dom-level--has-order {
+  background: rgba(245, 158, 11, 0.055);
+  box-shadow: inset -2px 0 0 rgba(245, 158, 11, 0.8);
+}
+.rtx-dom-level--has-order.rtx-dom-level--order-buy {
+  background: rgba(69, 151, 255, 0.05);
+  box-shadow: inset -2px 0 0 rgba(69, 151, 255, 0.72);
+}
+.rtx-dom-level--has-order.rtx-dom-level--order-sell {
+  background: rgba(255, 88, 88, 0.05);
+  box-shadow: inset -2px 0 0 rgba(255, 88, 88, 0.72);
+}
+.rtx-dom-level--has-position.rtx-dom-level--has-order {
+  box-shadow: inset 2px 0 0 rgba(69, 151, 255, 0.85), inset -2px 0 0 rgba(245, 158, 11, 0.8);
+}
+.rtx-dom-level--has-position.rtx-dom-level--pos-sell.rtx-dom-level--has-order {
+  box-shadow: inset 2px 0 0 rgba(255, 88, 88, 0.85), inset -2px 0 0 rgba(245, 158, 11, 0.8);
+}
+
+.rtx-dom-own-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  border: 1px solid transparent;
+  pointer-events: auto;
+}
+.rtx-dom-own-badge--pos.rtx-dom-own-badge--buy {
+  color: #7cb8ff;
+  background: rgba(69, 151, 255, 0.16);
+  border-color: rgba(69, 151, 255, 0.42);
+}
+.rtx-dom-own-badge--pos.rtx-dom-own-badge--sell {
+  color: #ff8282;
+  background: rgba(255, 88, 88, 0.16);
+  border-color: rgba(255, 88, 88, 0.42);
+}
+.rtx-dom-own-badge--pos.rtx-dom-own-badge--mixed {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(245, 158, 11, 0.42);
+}
+.rtx-dom-own-badge--order {
+  border-style: dashed;
+}
+.rtx-dom-own-badge--order.rtx-dom-own-badge--buy {
+  color: #6db0ff;
+  background: rgba(69, 151, 255, 0.1);
+  border-color: rgba(69, 151, 255, 0.48);
+}
+.rtx-dom-own-badge--order.rtx-dom-own-badge--sell {
+  color: #ff7a7a;
+  background: rgba(255, 88, 88, 0.1);
+  border-color: rgba(255, 88, 88, 0.48);
+}
+.rtx-dom-own-badge--order.rtx-dom-own-badge--mixed {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.48);
+}
+
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-own-badge--pos.rtx-dom-own-badge--buy,
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-own-badge--order.rtx-dom-own-badge--buy {
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.11);
+  border-color: rgba(37, 99, 235, 0.36);
+}
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-own-badge--pos.rtx-dom-own-badge--sell,
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-own-badge--order.rtx-dom-own-badge--sell {
+  color: #b91c1c;
+  background: rgba(220, 38, 38, 0.11);
+  border-color: rgba(220, 38, 38, 0.36);
+}
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-depth-of-market .rtx-dom-own-badge--mixed {
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.12);
+  border-color: rgba(217, 119, 6, 0.38);
+}
+
 .rtx-dom-vol-placeholder {
   color: var(--text-tertiary, #5c5c64);
   opacity: 0.55;
@@ -400,17 +495,22 @@
   }
 
   .rtx-depth-of-market__columns {
-    grid-template-columns: minmax(68px, 1.02fr) minmax(82px, 1.16fr) 48px !important;
+    grid-template-columns: minmax(60px, 0.92fr) minmax(78px, 1.12fr) minmax(72px, 0.96fr) !important;
     height: 23px !important;
     min-height: 23px !important;
     font-size: 10px !important;
   }
 
   .rtx-depth-of-market__row.rtx-dom-level {
-    grid-template-columns: minmax(68px, 1.02fr) minmax(82px, 1.16fr) 48px !important;
+    grid-template-columns: minmax(60px, 0.92fr) minmax(78px, 1.12fr) minmax(72px, 0.96fr) !important;
     height: 20px !important;
     min-height: 20px !important;
     max-height: 20px !important;
+  }
+
+  .rtx-dom-own-badge {
+    font-size: 9px;
+    padding: 0 3px;
   }
 
   .rtx-depth-of-market__row.rtx-dom-spread {
@@ -544,17 +644,22 @@
   }
 
   .rtx-depth-of-market__columns {
-    grid-template-columns: minmax(64px, 1.02fr) minmax(78px, 1.16fr) 46px !important;
+    grid-template-columns: minmax(56px, 0.92fr) minmax(74px, 1.12fr) minmax(68px, 0.96fr) !important;
     height: 22px !important;
     min-height: 22px !important;
     font-size: 9.5px !important;
   }
 
   .rtx-depth-of-market__row.rtx-dom-level {
-    grid-template-columns: minmax(64px, 1.02fr) minmax(78px, 1.16fr) 46px !important;
+    grid-template-columns: minmax(56px, 0.92fr) minmax(74px, 1.12fr) minmax(68px, 0.96fr) !important;
     height: 18px !important;
     min-height: 18px !important;
     max-height: 18px !important;
+  }
+
+  .rtx-dom-own-badge {
+    font-size: 8.5px;
+    padding: 0 3px;
   }
 
   .rtx-depth-of-market__row.rtx-dom-spread {

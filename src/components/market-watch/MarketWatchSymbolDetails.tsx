@@ -1,5 +1,5 @@
 import { resolveDailyChangeDisplayDigits } from '../../services/dailyChangePriceModeRegistry';
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import type { MarketWatchLastPrice } from '../../hooks/useLastMarketWatchQuotes';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { useTick } from '../../store/useAppStore';
@@ -72,18 +72,31 @@ const useLastChangeDirection = (
   initial: Direction = 'none',
 ): Direction => {
   const [state, setState] = useState(() => ({ identity, value, direction: initial }));
-  if (state.identity !== identity) {
-    setState({ identity, value, direction: initial });
-    return initial;
-  }
-  if (value !== state.value) {
-    const direction: Direction = value !== null && state.value !== null
-      ? value > state.value ? 'up' : 'down'
-      : state.direction;
-    setState({ identity, value, direction });
-    return direction;
-  }
-  return state.direction;
+  const prevRef = useRef<{ identity: string; value: number | null; direction: Direction }>({
+    identity,
+    value,
+    direction: initial,
+  });
+
+  useLayoutEffect(() => {
+    const prev = prevRef.current;
+    if (prev.identity !== identity) {
+      const next = { identity, value, direction: initial };
+      prevRef.current = next;
+      setState(next);
+      return;
+    }
+    if (value !== prev.value) {
+      const direction: Direction = value !== null && prev.value !== null
+        ? value > prev.value ? 'up' : 'down'
+        : prev.direction;
+      const next = { identity, value, direction };
+      prevRef.current = next;
+      setState(next);
+    }
+  }, [identity, initial, value]);
+
+  return state.identity === identity ? state.direction : initial;
 };
 
 /**

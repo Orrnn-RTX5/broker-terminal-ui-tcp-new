@@ -32,7 +32,7 @@ interface PriceDisplayProps {
  */
 // Symbol prop retained for call-site compatibility; precision comes only
 // from the explicit digits override (never the symbol name).
-export const PriceDisplay: React.FC<PriceDisplayProps> = ({
+export const PriceDisplay: React.FC<PriceDisplayProps> = React.memo(({
     price,
     digits: explicitDigits,
     className = '',
@@ -76,7 +76,7 @@ export const PriceDisplay: React.FC<PriceDisplayProps> = ({
             <span className="price-big">{bigPart}</span>
         </span>
     );
-};
+});
 
 /**
  * Plain string formatter that returns "small|big" for non-React contexts.

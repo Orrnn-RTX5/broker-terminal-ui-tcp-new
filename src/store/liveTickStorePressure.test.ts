@@ -583,4 +583,40 @@ describe('live tick store pressure guards', () => {
     unsubscribeMarket();
     unsubscribeApp();
   });
+
+  it('preserves server open/close and widens Bid/Ask session extremes monotonically across ticks (BUG-0151)', () => {
+    const dayTs = Date.UTC(2026, 8, 28, 10, 0, 0);
+    useAppStore.getState().setTicksBatch([['EURUSD', appTick(dayTs, {
+      symbol: 'EURUSD',
+      sourceTimestamp: dayTs,
+      bid: 1.085,
+      ask: 1.0852,
+      open: 1.082,
+      close: 1.0815,
+      bidHigh: 1.087,
+      bidLow: 1.080,
+      askHigh: 1.0872,
+      askLow: 1.0802,
+    })]]);
+
+    useAppStore.getState().setTicksBatch([['EURUSD', appTick(dayTs + 1_000, {
+      symbol: 'EURUSD',
+      sourceTimestamp: dayTs + 1_000,
+      bid: 1.088,
+      ask: 1.0884,
+      bidHigh: 1.088,
+      bidLow: 1.084,
+      askHigh: 1.0884,
+      askLow: 1.0842,
+    })]]);
+
+    expect(useAppStore.getState().ticks.EURUSD).toMatchObject({
+      open: 1.082,
+      close: 1.0815,
+      bidHigh: 1.088,
+      bidLow: 1.080,
+      askHigh: 1.0884,
+      askLow: 1.0802,
+    });
+  });
 });

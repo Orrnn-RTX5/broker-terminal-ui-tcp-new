@@ -78,6 +78,9 @@ describe('ChangePasswordDialog keyboard access', () => {
             expect(currentInput).toHaveClass('rtx-secret-input');
             expect(newInput).toHaveClass('rtx-secret-input');
             expect(confirmInput).toHaveClass('rtx-secret-input');
+            expect(currentInput).toHaveAttribute('type', 'password');
+            expect(newInput).toHaveAttribute('type', 'password');
+            expect(confirmInput).toHaveAttribute('type', 'password');
 
             const copyCurrentBtn = screen.getByRole('button', { name: 'Copy: Current Password' });
             const copyNewBtn = screen.getByRole('button', { name: 'Copy: New Password' });
@@ -97,7 +100,9 @@ describe('ChangePasswordDialog keyboard access', () => {
 
             fireEvent.click(screen.getByRole('button', { name: 'Show password: New Password' }));
             expect(newInput).not.toHaveClass('rtx-secret-input');
+            expect(newInput).toHaveAttribute('type', 'text');
             expect(currentInput).toHaveClass('rtx-secret-input');
+            expect(currentInput).toHaveAttribute('type', 'password');
 
             fireEvent.click(copyNewBtn);
             await waitFor(() => expect(writeText).toHaveBeenCalledWith('NewPass2!'));

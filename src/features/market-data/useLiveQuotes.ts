@@ -18,8 +18,9 @@ import {
 } from './marketDataSession';
 import {
   dispatchStaleMarketSymbols,
-  getSourceTickTimestamp,
   getStaleQuoteFailure,
+  hasSessionSnapshotFields,
+  mergeTimestampLessSessionMetadata,
   normalizeSymbol,
   normalizeTick,
   uniqueSymbols,
@@ -151,7 +152,7 @@ export function useLiveQuotes(symbols: string[]) {
           const tick = normalizeTick(quote);
           if (tick) {
             recoveredSymbols.add(tick.symbol);
-            const sourceTimestamp = getSourceTickTimestamp(quote);
+            const sourceTimestamp = tick.sourceTimestamp;
             if (sourceTimestamp !== undefined) {
               recoveryTimestamps.set(tick.symbol, sourceTimestamp);
             }
@@ -160,9 +161,16 @@ export function useLiveQuotes(symbols: string[]) {
             const appState = useAppStore.getState();
             const existingTick = marketTick
               ?? resolveTickFromLookup(appState.ticks, appState.tickLookup, tick.symbol);
-            // FIX: Timestamp-less REST/catalog data may seed an empty symbol,
-            // but can never supersede an authoritative WebSocket observation.
-            if (sourceTimestamp === undefined && existingTick?.sourceTimestamp !== undefined) return;
+            const hasSessionMetadata = hasSessionSnapshotFields(tick);
+            // FIX: Timestamp-less REST/catalog data may seed an empty symbol
+            // or supply same-day session metadata (open/close/session extremes)
+            // without superseding authoritative WebSocket price/timestamp.
+            if (sourceTimestamp === undefined && existingTick?.sourceTimestamp !== undefined) {
+              if (!hasSessionMetadata) return;
+              const merged = mergeTimestampLessSessionMetadata(existingTick, tick);
+              if (merged) upsertTick(merged);
+              return;
+            }
 
             // A timestamp-less REST row may still update prices, but it cannot
             // masquerade as a fresh websocket tick after a stale-symbol error.

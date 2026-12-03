@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { drawingApi } from './drawingApi';
-vi.mock('../api/brokerRequestGuard', () => ({ assertBrokerRequestAllowed: () => undefined }));
+vi.mock('../api/brokerRequestGuard', () => ({
+  assertBrokerRequestAllowed: () => undefined,
+  brokerBearerHeaders: (_url: string, token: string) => ({ Authorization: `Bearer ${token}` }),
+}));
+vi.mock('./brokerSession', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./brokerSession')>()),
+  getAccessToken: () => 'test-drawing-token',
+  getCommittedBrokerAccountSessionScope: () => ({ authenticated: true, brokerId: '' }),
+}));
 afterEach(() => vi.restoreAllMocks());
 it('preserves annotation text, typography, table content and image sizing in save and update payloads', async () => {
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ success: true, drawingId: 'saved' }), { status: 200 }));

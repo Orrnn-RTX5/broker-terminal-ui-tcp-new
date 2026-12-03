@@ -155,12 +155,12 @@ describe('Trade backend financial rendering', () => {
     expect(container.querySelectorAll('.rtx-trade-footer-metrics [title="Not reported by the trading server"]')).toHaveLength(2);
   });
 
-  it('displays backend zero floating profit and margin level verbatim for an empty account', () => {
+  it('displays backend zero floating profit and unavailable margin level when no positions are open', () => {
     trade.positions = [];
     trade.account = { ...trade.account, margin: 0, freeMargin: 1000, unrealizedPL: 0, marginLevel: 0 };
     const { container } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
     expect(container.querySelector('.rtx-trade-footer-floating')).toHaveTextContent('0.00');
-    expect(container.querySelector('.rtx-trade-footer-metrics')).toHaveTextContent('0.00%');
+    expect(container.querySelector('.rtx-trade-footer-metrics')).toHaveTextContent('Level—');
     expect(container.querySelector('.rtx-trade-footer-metrics')).not.toHaveTextContent('∞');
   });
 

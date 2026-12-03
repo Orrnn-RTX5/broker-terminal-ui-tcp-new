@@ -1,5 +1,6 @@
 import { useUiTranslation } from '../hooks/useUiTranslation';
 import React, { useMemo, useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useCurrentTick } from '../store/useMarketDataStore';
 import { useAppStore } from '../store/useAppStore';
 import { useChartSettingsStore } from '../store/useChartSettingsStore';
@@ -20,10 +21,15 @@ import {
 import { isOneClickTradingAccepted } from '../store/useOneClickDisclaimerStore';
 import { resolveMarketWatchPriceDigits } from './market-watch/marketWatchPanelModel';
 import {
+  buildDepthDialogDraft,
   buildDepthOrderRequest,
+  buildDepthOwnLevelMap,
   depthExecutionForLevel,
   readDepthTypography,
   splitLadderPrice,
+  toDepthLevelPriceKey,
+  type DepthDialogDraft,
+  type DepthOwnSide,
 } from './depthOfMarketModel';
 import type { DepthOrderRequest } from './depthOfMarketModel';
 import './DepthOfMarket.css';
@@ -52,9 +58,12 @@ function useDepthTypography() {
   useEffect(() => {
     const update = () => setTypography(current => {
       const next = readDepthTypography();
-      return Object.keys(next).every(key => (
-        current[key as keyof DepthTypography] === next[key as keyof DepthTypography]
-      )) ? current : next;
+      for (const key in next) {
+        if (current[key as keyof DepthTypography] !== next[key as keyof DepthTypography]) {
+          return next;
+        }
+      }
+      return current;
     });
     update();
     const observer = new MutationObserver(update);
@@ -94,6 +103,7 @@ const C = {
 interface TickChartProps {
   symbol: string;
   sessionScopeKey: string;
+  currentTick: ReturnType<typeof useCurrentTick>;
   width: number;
   height: number;
   chartMode: ChartMode;
@@ -102,6 +112,9 @@ interface TickChartProps {
   typography: DepthTypography;
   digits: number | null;
 }
+
+const TICK_CANVAS_DEFAULT_STYLE: React.CSSProperties = { width: '100%', height: '100%', display: 'block', cursor: 'default' };
+const TICK_CANVAS_CROSSHAIR_STYLE: React.CSSProperties = { width: '100%', height: '100%', display: 'block', cursor: 'crosshair' };
 
 interface TickData {
   bid: number;
@@ -120,23 +133,35 @@ interface OHLCBar {
   time: number;
 }
 
-function aggregateToOHLC(ticks: TickData[], barCount: number): OHLCBar[] {
-  if (ticks.length < 2) return [];
+function aggregateToOHLC(ticks: TickData[], barCount: number, startIndex = 0): OHLCBar[] {
+  const length = ticks.length - startIndex;
+  if (length < 2) return [];
   const bars: OHLCBar[] = [];
-  const perBar = Math.max(1, Math.floor(ticks.length / barCount));
+  const perBar = Math.max(1, Math.floor(length / barCount));
 
-  for (let i = 0; i < ticks.length; i += perBar) {
-    const slice = ticks.slice(i, i + perBar);
-    if (slice.length === 0) continue;
-    const mid = (p: TickData) => (p.bid + p.ask) / 2;
-    const prices = slice.map(mid);
+  for (let i = startIndex; i < ticks.length; i += perBar) {
+    const end = Math.min(i + perBar, ticks.length);
+    const first = ticks[i];
+    const open = (first.bid + first.ask) / 2;
+    let high = open;
+    let low = open;
+    let close = open;
+    let volume = first.volume || 1;
+    for (let j = i + 1; j < end; j++) {
+      const t = ticks[j];
+      const mid = (t.bid + t.ask) / 2;
+      if (mid > high) high = mid;
+      if (mid < low) low = mid;
+      close = mid;
+      volume += t.volume || 1;
+    }
     bars.push({
-      open: prices[0],
-      high: Math.max(...prices),
-      low: Math.min(...prices),
-      close: prices[prices.length - 1],
-      volume: slice.reduce((s, t) => s + (t.volume || 1), 0),
-      time: slice[0].time,
+      open,
+      high,
+      low,
+      close,
+      volume,
+      time: first.time,
     });
   }
   return bars;
@@ -192,7 +217,7 @@ function readTickChartTheme(canvas: HTMLCanvasElement | null): TickChartTheme {
   };
 }
 
-function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, chartMode, crosshair, zoomLevel, typography, digits }: TickChartProps) {
+const TickChart = React.memo(function TickChart({ symbol, sessionScopeKey, currentTick, width: fallbackWidth, height, chartMode, crosshair, zoomLevel, typography, digits }: TickChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const tickHistoryRef = useRef<TickData[]>([]);
   const currentTickRef = useRef<ReturnType<typeof useCurrentTick>>(null);
@@ -202,7 +227,6 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
   const renderFrameRef = useRef<() => void>(() => {});
   const MAX_TICKS = 500;
 
-  const currentTick = useCurrentTick(symbol);
   const showVolumes = useChartSettingsStore((state) => {
     const props = state.symbolProperties[symbol] || state.globalProperties;
     return Boolean(props.showTickVolumes || props.showRealVolumes);
@@ -321,7 +345,8 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
       const labelHeight = isLaptopCanvas ? Math.round(effectiveFontSize * 1.45) + 3 : typography.lineHeight + 4;
 
       const visibleCount = Math.max(20, Math.floor(MAX_TICKS / zoomLevel));
-      const history = allHistory.slice(-visibleCount);
+      const historyStart = allHistory.length <= visibleCount ? 0 : allHistory.length - visibleCount;
+      const historyLen = allHistory.length - historyStart;
 
       const dpr = window.devicePixelRatio || 1;
       const targetWidth = Math.max(1, Math.round(width * dpr));
@@ -367,13 +392,17 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
       const volTop = chartH + 4;
       let minP = Infinity, maxP = -Infinity;
       let minVol = Infinity, maxVol = 1;
-      for (const t of history) {
-        minP = Math.min(minP, t.bid, t.ask);
-        maxP = Math.max(maxP, t.bid, t.ask);
-        minVol = Math.min(minVol, t.volume);
-        maxVol = Math.max(maxVol, t.volume);
+      for (let i = historyStart; i < allHistory.length; i++) {
+        const t = allHistory[i];
+        if (t.bid < minP) minP = t.bid;
+        if (t.ask < minP) minP = t.ask;
+        if (t.bid > maxP) maxP = t.bid;
+        if (t.ask > maxP) maxP = t.ask;
+        if (t.volume < minVol) minVol = t.volume;
+        if (t.volume > maxVol) maxVol = t.volume;
       }
-      const spreadSpan = Math.max(maxP - minP, (history[history.length - 1]?.ask - history[history.length - 1]?.bid) || 1);
+      const lastAllTick = allHistory[allHistory.length - 1];
+      const spreadSpan = Math.max(maxP - minP, (lastAllTick?.ask - lastAllTick?.bid) || 1);
       const padding = spreadSpan * 0.22;
       minP -= padding;
       maxP += padding;
@@ -410,8 +439,8 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
       ctx.beginPath(); ctx.moveTo(plotWidth + 0.5, 0); ctx.lineTo(plotWidth + 0.5, measuredHeight); ctx.stroke();
 
       // Price scale on right (even vertical rhythm + collision guard around live badge)
-      const lastLabelCenterY = history.length > 0
-        ? Math.max(labelHeight / 2, Math.min(chartH - labelHeight / 2, chartH - ((history[history.length - 1].bid - minP) / totalRange) * chartH))
+      const lastLabelCenterY = historyLen > 0
+        ? Math.max(labelHeight / 2, Math.min(chartH - labelHeight / 2, chartH - ((lastAllTick.bid - minP) / totalRange) * chartH))
         : null;
       ctx.fillStyle = axisTextColor;
       ctx.font = bodyFont;
@@ -427,19 +456,19 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
         ctx.fillText(formatPrice(price, scaleDigits), width - 7, y);
       }
 
-      const pointCount = Math.max(history.length - 1, 1);
+      const pointCount = Math.max(historyLen - 1, 1);
       const xForIndex = (index: number) => plotLeft + (index / pointCount) * plotInnerW;
 
       // === CHART MODE RENDERING ===
       if (chartMode === 'tick' || chartMode === 'line') {
         if (chartMode === 'line') {
           ctx.beginPath();
-          for (let i = 0; i < history.length; i++) {
+          for (let i = 0; i < historyLen; i++) {
             const x = xForIndex(i);
-            const y = chartH - ((history[i].bid - minP) / totalRange) * chartH;
+            const y = chartH - ((allHistory[historyStart + i].bid - minP) / totalRange) * chartH;
             if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
           }
-          ctx.lineTo(xForIndex(history.length - 1), chartH);
+          ctx.lineTo(xForIndex(historyLen - 1), chartH);
           ctx.lineTo(xForIndex(0), chartH);
           ctx.closePath();
           if (typeof ctx.createLinearGradient === 'function') {
@@ -461,9 +490,9 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
         ctx.lineWidth = 1;
         ctx.setLineDash([2, 2]);
         ctx.beginPath();
-        for (let i = 0; i < history.length; i++) {
+        for (let i = 0; i < historyLen; i++) {
           const x = xForIndex(i);
-          const y = chartH - ((history[i].ask - minP) / totalRange) * chartH;
+          const y = chartH - ((allHistory[historyStart + i].ask - minP) / totalRange) * chartH;
           if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
         ctx.stroke();
@@ -473,25 +502,26 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
         ctx.strokeStyle = downColor;
         ctx.lineWidth = 1.4;
         ctx.beginPath();
-        for (let i = 0; i < history.length; i++) {
+        for (let i = 0; i < historyLen; i++) {
           const x = xForIndex(i);
-          const y = chartH - ((history[i].bid - minP) / totalRange) * chartH;
+          const y = chartH - ((allHistory[historyStart + i].bid - minP) / totalRange) * chartH;
           if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
         ctx.stroke();
         ctx.restore?.();
       } else {
         // Bar / Candlestick mode
-        const barCount = Math.max(6, Math.min(36, Math.floor(history.length / 2) || 6));
-        const bars = aggregateToOHLC(history, barCount);
+        const barCount = Math.max(6, Math.min(36, Math.floor(historyLen / 2) || 6));
+        const bars = aggregateToOHLC(allHistory, barCount, historyStart);
         if (bars.length > 0) {
           const slotW = plotInnerW / Math.max(bars.length, 1);
           const bw = Math.max(3, Math.min(12, slotW * 0.65));
 
           let bMinP = Infinity, bMaxP = -Infinity;
-          for (const b of bars) {
-            bMinP = Math.min(bMinP, b.low);
-            bMaxP = Math.max(bMaxP, b.high);
+          for (let i = 0; i < bars.length; i++) {
+            const b = bars[i];
+            if (b.low < bMinP) bMinP = b.low;
+            if (b.high > bMaxP) bMaxP = b.high;
           }
           const bPad = (bMaxP - bMinP || 1) * 0.12;
           bMinP -= bPad;
@@ -528,9 +558,10 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
           if (showVolumes && volH > 4) {
             let bMaxVol = 1;
             let bMinVol = Infinity;
-            for (const b of bars) {
-              bMaxVol = Math.max(bMaxVol, b.volume);
-              bMinVol = Math.min(bMinVol, b.volume);
+            for (let i = 0; i < bars.length; i++) {
+              const v = bars[i].volume;
+              if (v > bMaxVol) bMaxVol = v;
+              if (v < bMinVol) bMinVol = v;
             }
             const uniformBarVol = bMaxVol <= bMinVol;
 
@@ -551,12 +582,13 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
       // Draw volume bars for tick/line modes (spread cleanly across plot area)
       if (showVolumes && (chartMode === 'tick' || chartMode === 'line') && volH > 4) {
         const uniformVol = maxVol <= minVol;
-        const slotW = plotInnerW / Math.max(history.length, 1);
+        const slotW = plotInnerW / Math.max(historyLen, 1);
         const barWidth = Math.max(1.5, Math.min(6, slotW * 0.65));
-        for (let i = 0; i < history.length; i++) {
+        for (let i = 0; i < historyLen; i++) {
+          const t = allHistory[historyStart + i];
           const x = xForIndex(i) - barWidth / 2;
-          const bh = uniformVol ? volH * 0.28 : (history[i].volume / maxVol) * (volH * 0.68);
-          const isUp = i === 0 || history[i].bid >= history[i - 1].bid;
+          const bh = uniformVol ? volH * 0.28 : (t.volume / maxVol) * (volH * 0.68);
+          const isUp = i === 0 || t.bid >= allHistory[historyStart + i - 1].bid;
           ctx.fillStyle = isUp
             ? (isLight ? 'rgba(37, 99, 235, 0.24)' : 'rgba(69, 151, 255, 0.26)')
             : (isLight ? 'rgba(220, 38, 38, 0.24)' : 'rgba(255, 88, 88, 0.26)');
@@ -596,9 +628,9 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
           ctx.fillText(labelText, width - 7, labelY + labelHeight / 2);
         }
 
-        const idx = Math.min(history.length - 1, Math.max(0, Math.floor((clampedMx / plotWidth) * history.length)));
-        if (idx >= 0 && idx < history.length) {
-          const tick = history[idx];
+        const idx = Math.min(historyLen - 1, Math.max(0, Math.floor((clampedMx / plotWidth) * historyLen)));
+        if (idx >= 0 && idx < historyLen) {
+          const tick = allHistory[historyStart + idx];
           const d = new Date(tick.time);
           const timeStr = `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}:${d.getSeconds().toString().padStart(2, '0')}`;
           ctx.font = bodyFont;
@@ -612,7 +644,7 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
         }
 
         if (my <= chartH) {
-          const t = history[idx];
+          const t = allHistory[historyStart + idx];
           if (t) {
             const tooltipLines = [
               `Bid: ${formatPrice(t.bid, digits ?? undefined)}`,
@@ -621,7 +653,12 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
             ];
             ctx.font = bodyFont;
             const tooltipX = clampedMx + 10;
-            const tw = Math.max(...tooltipLines.map(line => ctx.measureText(line).width)) + 14;
+            let maxLineW = 0;
+            for (let li = 0; li < tooltipLines.length; li++) {
+              const lineW = ctx.measureText(tooltipLines[li]).width;
+              if (lineW > maxLineW) maxLineW = lineW;
+            }
+            const tw = maxLineW + 14;
             const th = tooltipLines.length * typography.lineHeight + 8;
             const tooltipY = Math.max(4, Math.min(my, chartH - th - 4));
             ctx.fillStyle = tooltipBg;
@@ -642,8 +679,8 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
       }
 
       // Current price line & badge in the right axis strip
-      if (history.length > 0) {
-        const lastTick = history[history.length - 1];
+      if (historyLen > 0) {
+        const lastTick = lastAllTick;
         const lastY = chartH - ((lastTick.bid - minP) / totalRange) * chartH;
         ctx.font = controlFont;
         const priceText = formatPrice(lastTick.bid, scaleDigits);
@@ -681,12 +718,12 @@ function TickChart({ symbol, sessionScopeKey, width: fallbackWidth, height, char
   return (
     <canvas
       ref={canvasRef}
-      style={{ width: '100%', height: '100%', display: 'block', cursor: crosshair ? 'crosshair' : 'default' }}
+      style={crosshair ? TICK_CANVAS_CROSSHAIR_STYLE : TICK_CANVAS_DEFAULT_STYLE}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
     />
   );
-}
+});
 
 /* ─────────────────────────────────────────────────────────────────────── */
 /*  Toolbar (Fully Functional)                                            */
@@ -707,6 +744,68 @@ const CHART_MODE_LABELS: Record<ChartMode, string> = {
   tick: 'Tick Stream',
 };
 
+const TOOLBAR_BAR_STYLE: React.CSSProperties = { borderColor: 'var(--border-primary)', background: 'var(--bg-tertiary)' };
+const TOOLBAR_SEPARATOR_STYLE: React.CSSProperties = { background: 'var(--border-primary, #38383c)' };
+const TOOLBAR_CANDLESTICK_SVG = (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M3.5 3V13" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    <rect x="2.2" y="5.4" width="2.6" height="5.2" rx="0.45" fill="currentColor" />
+    <path d="M8 2V4.3M8 10.6V14" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    <rect x="6.7" y="4.3" width="2.6" height="6.3" rx="0.45" stroke="currentColor" strokeWidth="1.2" fill="none" />
+    <path d="M12.5 3.2V12.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    <rect x="11.2" y="5.8" width="2.6" height="4.6" rx="0.45" fill="currentColor" />
+  </svg>
+);
+const TOOLBAR_BAR_SVG = (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M3.5 3.5V12.5M1.75 6.25H3.5M3.5 9.75H5.25" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    <path d="M8 2.25V13.75M6.25 8.5H8M8 5.25H9.75" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    <path d="M12.5 4V12M10.75 6H12.5M12.5 9.25H14.25" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+  </svg>
+);
+const TOOLBAR_LINE_SVG = (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <polyline
+      points="1.75,11.25 5.25,6.75 8.75,9.25 14.25,3.75"
+      stroke="currentColor"
+      fill="none"
+      strokeWidth="1.45"
+      strokeLinejoin="round"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+const TOOLBAR_TICK_SVG = (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <polyline
+      points="1.5,10 4,5.25 6.6,10.5 9.3,3.8 11.9,11.2 14.5,4"
+      stroke="currentColor"
+      fill="none"
+      strokeWidth="1.4"
+      strokeLinejoin="round"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+const TOOLBAR_CROSSHAIR_SVG = (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M8 1.75V5M8 11V14.25M1.75 8H5M11 8H14.25" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    <circle cx="8" cy="8" r="2.1" stroke="currentColor" fill="none" strokeWidth="1.25" />
+  </svg>
+);
+const TOOLBAR_ZOOM_IN_SVG = (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <circle cx="7" cy="7" r="4.3" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M5 7H9M7 5V9M10.3 10.3L14 14" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+  </svg>
+);
+const TOOLBAR_ZOOM_OUT_SVG = (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <circle cx="7" cy="7" r="4.3" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M5 7H9M10.3 10.3L14 14" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+  </svg>
+);
+
 const DOMToolbar = React.memo(function DOMToolbar({ chartMode, crosshair, onChartModeChange, onToggleCrosshair, onZoomIn, onZoomOut }: DOMToolbarProps) {
     const tr = useUiTranslation();
   const iconBtn = (active: boolean) => `rtx-dom-toolbar-btn ${active ? 'is-active' : ''}`;
@@ -714,7 +813,7 @@ const DOMToolbar = React.memo(function DOMToolbar({ chartMode, crosshair, onChar
   return (
     <div
       className="rtx-dom-toolbar flex items-center justify-between gap-2 px-3 py-1 border-b select-none shrink-0"
-      style={{ borderColor: 'var(--border-primary)', background: 'var(--bg-tertiary)' }}
+      style={TOOLBAR_BAR_STYLE}
     >
       <div className="flex items-center gap-1.5">
         <div className="rtx-dom-toolbar-group" role="group" aria-label={tr("Chart mode")}>
@@ -726,14 +825,7 @@ const DOMToolbar = React.memo(function DOMToolbar({ chartMode, crosshair, onChar
             title={tr("Candlestick Chart")}
             aria-label={tr("Candlestick Chart")}
           >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M3.5 3V13" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-              <rect x="2.2" y="5.4" width="2.6" height="5.2" rx="0.45" fill="currentColor" />
-              <path d="M8 2V4.3M8 10.6V14" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-              <rect x="6.7" y="4.3" width="2.6" height="6.3" rx="0.45" stroke="currentColor" strokeWidth="1.2" fill="none" />
-              <path d="M12.5 3.2V12.8" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-              <rect x="11.2" y="5.8" width="2.6" height="4.6" rx="0.45" fill="currentColor" />
-            </svg>
+            {TOOLBAR_CANDLESTICK_SVG}
           </button>
 
           {/* Bar Chart (OHLC) */}
@@ -744,11 +836,7 @@ const DOMToolbar = React.memo(function DOMToolbar({ chartMode, crosshair, onChar
             title={tr("Bar Chart (OHLC)")}
             aria-label={tr("Bar Chart (OHLC)")}
           >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M3.5 3.5V12.5M1.75 6.25H3.5M3.5 9.75H5.25" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-              <path d="M8 2.25V13.75M6.25 8.5H8M8 5.25H9.75" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-              <path d="M12.5 4V12M10.75 6H12.5M12.5 9.25H14.25" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-            </svg>
+            {TOOLBAR_BAR_SVG}
           </button>
 
           {/* Line Chart */}
@@ -759,16 +847,7 @@ const DOMToolbar = React.memo(function DOMToolbar({ chartMode, crosshair, onChar
             title={tr("Line Chart")}
             aria-label={tr("Line Chart")}
           >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <polyline
-                points="1.75,11.25 5.25,6.75 8.75,9.25 14.25,3.75"
-                stroke="currentColor"
-                fill="none"
-                strokeWidth="1.45"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-              />
-            </svg>
+            {TOOLBAR_LINE_SVG}
           </button>
 
           {/* Tick Stream */}
@@ -779,21 +858,12 @@ const DOMToolbar = React.memo(function DOMToolbar({ chartMode, crosshair, onChar
             title={tr("Tick Chart")}
             aria-label={tr("Tick Chart")}
           >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <polyline
-                points="1.5,10 4,5.25 6.6,10.5 9.3,3.8 11.9,11.2 14.5,4"
-                stroke="currentColor"
-                fill="none"
-                strokeWidth="1.4"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-              />
-            </svg>
+            {TOOLBAR_TICK_SVG}
           </button>
         </div>
 
         {/* Separator */}
-        <div className="w-px h-4 mx-0.5" style={{ background: 'var(--border-primary, #38383c)' }} />
+        <div className="w-px h-4 mx-0.5" style={TOOLBAR_SEPARATOR_STYLE} />
 
         {/* Crosshair */}
         <button
@@ -804,14 +874,11 @@ const DOMToolbar = React.memo(function DOMToolbar({ chartMode, crosshair, onChar
           aria-label={tr("Crosshair")}
           aria-pressed={crosshair}
         >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M8 1.75V5M8 11V14.25M1.75 8H5M11 8H14.25" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-            <circle cx="8" cy="8" r="2.1" stroke="currentColor" fill="none" strokeWidth="1.25" />
-          </svg>
+          {TOOLBAR_CROSSHAIR_SVG}
         </button>
 
         {/* Separator */}
-        <div className="w-px h-4 mx-0.5" style={{ background: 'var(--border-primary, #38383c)' }} />
+        <div className="w-px h-4 mx-0.5" style={TOOLBAR_SEPARATOR_STYLE} />
 
         {/* Zoom Controls */}
         <div className="flex items-center gap-0.5">
@@ -822,10 +889,7 @@ const DOMToolbar = React.memo(function DOMToolbar({ chartMode, crosshair, onChar
             title={tr("Zoom In")}
             aria-label={tr("Zoom In")}
           >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <circle cx="7" cy="7" r="4.3" stroke="currentColor" strokeWidth="1.3" />
-              <path d="M5 7H9M7 5V9M10.3 10.3L14 14" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-            </svg>
+            {TOOLBAR_ZOOM_IN_SVG}
           </button>
 
           <button
@@ -835,10 +899,7 @@ const DOMToolbar = React.memo(function DOMToolbar({ chartMode, crosshair, onChar
             title={tr("Zoom Out")}
             aria-label={tr("Zoom Out")}
           >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <circle cx="7" cy="7" r="4.3" stroke="currentColor" strokeWidth="1.3" />
-              <path d="M5 7H9M10.3 10.3L14 14" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
-            </svg>
+            {TOOLBAR_ZOOM_OUT_SVG}
           </button>
         </div>
       </div>
@@ -850,8 +911,67 @@ const DOMToolbar = React.memo(function DOMToolbar({ chartMode, crosshair, onChar
   );
 });
 
-const LADDER_COLUMNS = 'minmax(72px, 1.02fr) minmax(88px, 1.16fr) 50px';
+const LADDER_COLUMNS = 'minmax(64px, 0.92fr) minmax(84px, 1.12fr) minmax(78px, 0.96fr)';
 const LADDER_CELL_BORDER = 'color-mix(in srgb, var(--border-primary, #38383c) 58%, transparent)';
+const LADDER_CELL_BORDER_STYLE: React.CSSProperties = { borderColor: LADDER_CELL_BORDER };
+const MONO_FONT_STYLE: React.CSSProperties = { fontFamily: MONO };
+const PIPS_FONT_WEIGHT_STYLE: React.CSSProperties = { fontWeight: 600 };
+const VOLUME_STYLE_ASK_NEAR: React.CSSProperties = { fontFamily: MONO, color: C.loss, fontWeight: 600, opacity: 1 };
+const VOLUME_STYLE_ASK_FAR: React.CSSProperties = { fontFamily: MONO, color: C.loss, fontWeight: 400, opacity: 0.78 };
+const VOLUME_STYLE_BID_NEAR: React.CSSProperties = { fontFamily: MONO, color: C.profit, fontWeight: 600, opacity: 1 };
+const VOLUME_STYLE_BID_FAR: React.CSSProperties = { fontFamily: MONO, color: C.profit, fontWeight: 400, opacity: 0.78 };
+const ASK_ARROW_SVG = (
+  <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+    <path d="M2 3.25L5 6.75L8 3.25Z" fill="currentColor" />
+  </svg>
+);
+const BID_ARROW_SVG = (
+  <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+    <path d="M2 6.75L5 3.25L8 6.75Z" fill="currentColor" />
+  </svg>
+);
+
+const TITLEBAR_STYLE: React.CSSProperties = {
+  background: 'var(--bg-tertiary)',
+  borderColor: 'var(--border-primary)',
+  color: 'var(--text-primary, #e2e2e8)',
+  borderRadius: '6px 6px 0 0',
+};
+const TITLEBAR_DESC_STYLE: React.CSSProperties = { color: 'var(--text-secondary, #909098)', letterSpacing: 'normal' };
+const PARAMS_BAR_STYLE: React.CSSProperties = { borderColor: 'var(--border-primary)', background: 'var(--bg-secondary)' };
+const LEFT_CHART_PANEL_STYLE: React.CSSProperties = { borderColor: 'var(--border-primary)' };
+const LADDER_SCROLL_STYLE: React.CSSProperties = { background: 'var(--bg-secondary)' };
+const LADDER_HEADER_ROW_STYLE: React.CSSProperties = {
+  gridTemplateColumns: LADDER_COLUMNS,
+  minHeight: 28,
+  fontSize: 10.5,
+  fontWeight: 600,
+  borderColor: 'var(--border-primary)',
+  background: 'var(--bg-tertiary)',
+};
+const LADDER_HEADER_COL_STYLE: React.CSSProperties = {
+  borderColor: 'var(--border-primary)',
+  color: 'var(--text-secondary, #909098)',
+  letterSpacing: '0.03em',
+};
+const LADDER_HEADER_LAST_COL_STYLE: React.CSSProperties = {
+  color: 'var(--text-secondary, #909098)',
+  letterSpacing: '0.03em',
+};
+const SPREAD_LABEL_STYLE: React.CSSProperties = {
+  color: 'var(--text-secondary, #909098)',
+  fontSize: 10.5,
+  fontWeight: 500,
+  letterSpacing: '0.06em',
+};
+const EXEC_FOOTER_STYLE: React.CSSProperties = { borderTop: '1px solid var(--border-primary)' };
+const CLOSE_X_SVG = (
+  <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+    <line x1="2.5" y1="2.5" x2="9.5" y2="9.5" />
+    <line x1="9.5" y1="2.5" x2="2.5" y2="9.5" />
+  </svg>
+);
+const stopEventPropagation = (e: React.MouseEvent) => e.stopPropagation();
 
 interface DepthLadderRowProps {
   side: 'SELL' | 'BUY';
@@ -862,6 +982,12 @@ interface DepthLadderRowProps {
   rowHeight: number;
   fontSize: number;
   ladderColumns: string;
+  ownPosSide: DepthOwnSide | null;
+  ownPosLabel: string;
+  ownPosTooltip: string;
+  ownOrderSide: DepthOwnSide | null;
+  ownOrderLabel: string;
+  ownOrderTooltip: string;
   onOrder: (side: 'SELL' | 'BUY', level: { price: number }) => void;
 }
 
@@ -874,6 +1000,12 @@ const DepthLadderRow = React.memo(function DepthLadderRow({
   rowHeight,
   fontSize,
   ladderColumns,
+  ownPosSide,
+  ownPosLabel,
+  ownPosTooltip,
+  ownOrderSide,
+  ownOrderLabel,
+  ownOrderTooltip,
   onOrder,
 }: DepthLadderRowProps) {
   const tr = useUiTranslation();
@@ -884,6 +1016,14 @@ const DepthLadderRow = React.memo(function DepthLadderRow({
   const actionLabel = isAsk
     ? tr('Sell @ {{value0}}', { value0: formattedPrice })
     : tr('Buy @ {{value0}}', { value0: formattedPrice });
+  const hasOwnPosition = ownPosLabel.length > 0;
+  const hasOwnOrder = ownOrderLabel.length > 0;
+  const ownPosTitle = hasOwnPosition
+    ? tr('Own position: {{value0}}', { value0: ownPosTooltip })
+    : undefined;
+  const ownOrderTitle = hasOwnOrder
+    ? tr('Pending order: {{value0}}', { value0: ownOrderTooltip })
+    : undefined;
 
   const handleRowClick = useCallback(() => {
     onOrder(side, { price });
@@ -894,66 +1034,159 @@ const DepthLadderRow = React.memo(function DepthLadderRow({
     onOrder(side, { price });
   }, [onOrder, side, price]);
 
-  const stopMouseDown = useCallback((e: React.MouseEvent) => {
-    e.stopPropagation();
-  }, []);
+  const rowStyle = useMemo<React.CSSProperties>(() => ({
+    gridTemplateColumns: ladderColumns,
+    height: rowHeight,
+    borderBottom: `1px solid ${LADDER_CELL_BORDER}`,
+  }), [ladderColumns, rowHeight]);
+
+  const priceTextStyle = useMemo<React.CSSProperties>(() => ({
+    fontFamily: MONO,
+    fontSize,
+    fontWeight: isNearSpread ? 600 : 400,
+    color: sideColor,
+  }), [fontSize, isNearSpread, sideColor]);
+
+  const volumeStyle = isAsk
+    ? (isNearSpread ? VOLUME_STYLE_ASK_NEAR : VOLUME_STYLE_ASK_FAR)
+    : (isNearSpread ? VOLUME_STYLE_BID_NEAR : VOLUME_STYLE_BID_FAR);
+
+  const rowClassName =
+    `rtx-depth-of-market__row rtx-dom-level ${isAsk ? 'rtx-dom-level--ask' : 'rtx-dom-level--bid'}${
+      isNearSpread ? (isAsk ? ' rtx-dom-level--best-ask' : ' rtx-dom-level--best-bid') : ''
+    }${hasOwnPosition ? ' rtx-dom-level--has-position' : ''}${
+      hasOwnPosition && ownPosSide === 'BUY' ? ' rtx-dom-level--pos-buy' : ''
+    }${hasOwnPosition && ownPosSide === 'SELL' ? ' rtx-dom-level--pos-sell' : ''
+    }${hasOwnOrder ? ' rtx-dom-level--has-order' : ''}${
+      hasOwnOrder && ownOrderSide === 'BUY' ? ' rtx-dom-level--order-buy' : ''
+    }${hasOwnOrder && ownOrderSide === 'SELL' ? ' rtx-dom-level--order-sell' : ''} grid`;
 
   return (
     <div
-      className={`rtx-depth-of-market__row rtx-dom-level ${isAsk ? 'rtx-dom-level--ask' : 'rtx-dom-level--bid'} ${isNearSpread ? (isAsk ? 'rtx-dom-level--best-ask' : 'rtx-dom-level--best-bid') : ''} grid`}
-      style={{
-        gridTemplateColumns: ladderColumns,
-        height: rowHeight,
-        borderBottom: `1px solid ${LADDER_CELL_BORDER}`,
-      }}
+      className={rowClassName}
+      style={rowStyle}
       onClick={handleRowClick}
-      onMouseDown={stopMouseDown}
+      onMouseDown={stopEventPropagation}
     >
-      <div className="flex items-center justify-end px-2 border-r" style={{ borderColor: LADDER_CELL_BORDER }}>
+      <div className="flex items-center justify-end px-2 border-r" style={LADDER_CELL_BORDER_STYLE}>
         {volume > 0 ? (
-          <span
-            className="text-[12px]"
-            style={{
-              fontFamily: MONO,
-              color: sideColor,
-              fontWeight: isNearSpread ? 600 : 400,
-              opacity: isNearSpread ? 1 : 0.78,
-            }}
-          >
+          <span className="text-[12px]" style={volumeStyle}>
             {volume.toFixed(2)}
           </span>
         ) : (
-          <span className="rtx-dom-vol-placeholder text-[11px]" style={{ fontFamily: MONO }}>—</span>
+          <span className="rtx-dom-vol-placeholder text-[11px]" style={MONO_FONT_STYLE}>—</span>
         )}
       </div>
-      <div className="flex items-center justify-end px-2 border-r" style={{ borderColor: LADDER_CELL_BORDER }}>
+      <div className="flex items-center justify-end px-2 border-r" style={LADDER_CELL_BORDER_STYLE}>
         <span
           className={`rtx-dom-price ${isAsk ? 'rtx-dom-price--ask' : 'rtx-dom-price--bid'}`}
-          style={{
-            fontFamily: MONO,
-            fontSize,
-            fontWeight: isNearSpread ? 600 : 400,
-            color: sideColor,
-          }}
+          style={priceTextStyle}
         >
-          {priceBase}<span className="rtx-dom-price__pips" style={{ fontWeight: 600 }}>{pricePips}</span>
+          {priceBase}<span className="rtx-dom-price__pips" style={PIPS_FONT_WEIGHT_STYLE}>{pricePips}</span>
         </span>
       </div>
-      <div className="flex items-center justify-center">
+      <div className="rtx-dom-trade-cell flex items-center justify-end gap-1 px-1.5 min-w-0">
+        {(hasOwnPosition || hasOwnOrder) && (
+          <div className="rtx-dom-own-badges flex items-center justify-end gap-1 min-w-0">
+            {hasOwnPosition && (
+              <span
+                className={`rtx-dom-own-badge rtx-dom-own-badge--pos ${
+                  ownPosSide === 'SELL'
+                    ? 'rtx-dom-own-badge--sell'
+                    : ownPosSide === 'BUY'
+                      ? 'rtx-dom-own-badge--buy'
+                      : 'rtx-dom-own-badge--mixed'
+                }`}
+                style={MONO_FONT_STYLE}
+                title={ownPosTitle}
+                aria-label={ownPosTitle}
+              >
+                {ownPosLabel}
+              </span>
+            )}
+            {hasOwnOrder && (
+              <span
+                className={`rtx-dom-own-badge rtx-dom-own-badge--order ${
+                  ownOrderSide === 'SELL'
+                    ? 'rtx-dom-own-badge--sell'
+                    : ownOrderSide === 'BUY'
+                      ? 'rtx-dom-own-badge--buy'
+                      : 'rtx-dom-own-badge--mixed'
+                }`}
+                style={MONO_FONT_STYLE}
+                title={ownOrderTitle}
+                aria-label={ownOrderTitle}
+              >
+                {ownOrderLabel}
+              </span>
+            )}
+          </div>
+        )}
         <button
           type="button"
           onClick={handleButtonClick}
-          onMouseDown={stopMouseDown}
-          className={`rtx-dom-trade-btn ${isAsk ? 'rtx-dom-trade-btn--sell' : 'rtx-dom-trade-btn--buy'}`}
+          onMouseDown={stopEventPropagation}
+          className={`rtx-dom-trade-btn shrink-0 ${isAsk ? 'rtx-dom-trade-btn--sell' : 'rtx-dom-trade-btn--buy'}`}
           title={actionLabel}
           aria-label={actionLabel}
         >
-          <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-            <path d={isAsk ? 'M2 3.25L5 6.75L8 3.25Z' : 'M2 6.75L5 3.25L8 6.75Z'} fill="currentColor" />
-          </svg>
+          {isAsk ? ASK_ARROW_SVG : BID_ARROW_SVG}
         </button>
       </div>
     </div>
+  );
+});
+
+interface DepthLadderSideProps {
+  side: 'SELL' | 'BUY';
+  levels: readonly { price: number; volume: number }[];
+  digits: number | null;
+  rowHeight: number;
+  fontSize: number;
+  ownLevelMap: ReturnType<typeof buildDepthOwnLevelMap>;
+  onOrder: (side: 'SELL' | 'BUY', level: { price: number }) => void;
+}
+
+const DepthLadderSide = React.memo(function DepthLadderSide({
+  side,
+  levels,
+  digits,
+  rowHeight,
+  fontSize,
+  ownLevelMap,
+  onOrder,
+}: DepthLadderSideProps) {
+  const isAsk = side === 'SELL';
+  const keyPrefix = isAsk ? 'ask-' : 'bid-';
+  const nearSpreadIndex = isAsk ? levels.length - 1 : 0;
+  const hasOwnLevels = ownLevelMap.size > 0;
+
+  return (
+    <>
+      {levels.map((level, i) => {
+        const own = hasOwnLevels ? ownLevelMap.get(toDepthLevelPriceKey(level.price, digits)) : undefined;
+        return (
+          <DepthLadderRow
+            key={`${keyPrefix}${level.price}`}
+            side={side}
+            price={level.price}
+            volume={level.volume}
+            isNearSpread={i === nearSpreadIndex}
+            digits={digits}
+            rowHeight={rowHeight}
+            fontSize={fontSize}
+            ladderColumns={LADDER_COLUMNS}
+            ownPosSide={own?.netPositionSide ?? null}
+            ownPosLabel={own?.positionLabel ?? ''}
+            ownPosTooltip={own?.positionTooltip ?? ''}
+            ownOrderSide={own?.orderSide ?? null}
+            ownOrderLabel={own?.orderLabel ?? ''}
+            ownOrderTooltip={own?.orderTooltip ?? ''}
+            onOrder={onOrder}
+          />
+        );
+      })}
+    </>
   );
 });
 
@@ -974,6 +1207,12 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
   const typography = useDepthTypography();
   const accountId = useAppStore((state) => state.accountId);
   const isAuthenticated = useAppStore((state) => state.isAuthenticated);
+  const { positions, orders } = useAppStore(
+    useShallow((state) => ({
+      positions: state.positions,
+      orders: state.orders,
+    })),
+  );
   const committedSessionScope = useBrokerAccountSessionScope();
   const sessionScopeKey = `${committedSessionScope}|${accountId ?? ''}|${isAuthenticated ? '1' : '0'}`;
   const currentTick = useCurrentTick(symbol);
@@ -1043,7 +1282,7 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
 
   const submitDomOrder = useCallback((
     dispatchDirect: () => void,
-    dialogFallback: { side: 'BUY' | 'SELL'; orderType?: string; price?: number },
+    dialogFallback: DepthDialogDraft,
     crossedQuote = false,
   ) => {
     if (!useAppStore.getState().isAuthenticated) {
@@ -1166,6 +1405,11 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
     bestAsk,
   );
 
+  const ownLevelMap = useMemo(
+    () => buildDepthOwnLevelMap(symbol, positions, orders, digits),
+    [symbol, positions, orders, digits],
+  );
+
   const rawTickBidVolume = (currentTick as { bidVolume?: unknown } | null | undefined)?.bidVolume;
   const rawTickAskVolume = (currentTick as { askVolume?: unknown } | null | undefined)?.askVolume;
   const bestBidTickVolume = typeof rawTickBidVolume === 'number' && Number.isFinite(rawTickBidVolume) && rawTickBidVolume > 0
@@ -1176,33 +1420,40 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
     : 0;
 
   type DepthLevel = { price: number; volume: number };
+  const hasOrderBookLevels = Boolean(orderBook && (orderBook.asks.length > 0 || orderBook.bids.length > 0));
+  const fallbackBookAsk = hasOrderBookLevels && orderBook!.asks.length === 0 ? bestAsk : 0;
+  const fallbackBookBid = hasOrderBookLevels && orderBook!.bids.length === 0 ? bestBid : 0;
+  const syntheticBestBid = hasOrderBookLevels ? 0 : bestBid;
+  const syntheticBestAsk = hasOrderBookLevels ? 0 : bestAsk;
+  const syntheticBidTickVol = hasOrderBookLevels ? 0 : bestBidTickVolume;
+  const syntheticAskTickVol = hasOrderBookLevels ? 0 : bestAskTickVolume;
+
   const depthLevels = useMemo(() => {
-    if (orderBook && (orderBook.asks.length > 0 || orderBook.bids.length > 0)) {
-      const rawAsks = orderBook.asks.slice(0, dynamicLevels);
-      const rawBids = orderBook.bids.slice(0, dynamicLevels);
-      if (digits !== null && (rawAsks.length < dynamicLevels || rawBids.length < dynamicLevels)) {
+    if (hasOrderBookLevels && orderBook) {
+      const asks: DepthLevel[] = orderBook.asks.slice(0, dynamicLevels);
+      const bids: DepthLevel[] = orderBook.bids.slice(0, dynamicLevels);
+      if (digits !== null && (asks.length < dynamicLevels || bids.length < dynamicLevels)) {
         const point = 10 ** -digits;
         const roundPrice = (value: number) => Number(value.toFixed(digits));
-        const paddedAsks: DepthLevel[] = [...rawAsks];
-        let lastAsk = paddedAsks.length > 0 ? paddedAsks[paddedAsks.length - 1].price : bestAsk;
-        while (paddedAsks.length < dynamicLevels && lastAsk > 0) {
+        let lastAsk = asks.length > 0 ? asks[asks.length - 1].price : fallbackBookAsk;
+        while (asks.length < dynamicLevels && lastAsk > 0) {
           lastAsk = roundPrice(lastAsk + point);
-          paddedAsks.push({ price: lastAsk, volume: 0 });
+          asks.push({ price: lastAsk, volume: 0 });
         }
-        const paddedBids: DepthLevel[] = [...rawBids];
-        let lastBid = paddedBids.length > 0 ? paddedBids[paddedBids.length - 1].price : bestBid;
-        while (paddedBids.length < dynamicLevels && lastBid > 0) {
+        let lastBid = bids.length > 0 ? bids[bids.length - 1].price : fallbackBookBid;
+        while (bids.length < dynamicLevels && lastBid > 0) {
           lastBid = roundPrice(lastBid - point);
-          paddedBids.push({ price: lastBid, volume: 0 });
+          bids.push({ price: lastBid, volume: 0 });
         }
-        const asks = paddedAsks.reverse();
-        const bids = paddedBids;
-        const maxVolume = Math.max(...[...asks, ...bids].map((level) => level.volume), 0);
-        return { asks, bids, maxVolume, synthetic: false };
       }
-      const asks = rawAsks.reverse();
-      const bids = rawBids;
-      const maxVolume = Math.max(...[...asks, ...bids].map((level) => level.volume), 0);
+      asks.reverse();
+      let maxVolume = 0;
+      for (let i = 0; i < asks.length; i++) {
+        if (asks[i].volume > maxVolume) maxVolume = asks[i].volume;
+      }
+      for (let i = 0; i < bids.length; i++) {
+        if (bids[i].volume > maxVolume) maxVolume = bids[i].volume;
+      }
       return { asks, bids, maxVolume, synthetic: false };
     }
 
@@ -1210,37 +1461,50 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
     // live tick so limit-order entry keeps working. Prices are real (derived
     // from the current bid/ask); no liquidity volumes are invented (only real
     // top-of-book tick volumes are shown when published by the broker).
-    if (bestBid > 0 && bestAsk > 0) {
-      const topMaxVolume = Math.max(bestAskTickVolume, bestBidTickVolume, 0);
+    if (syntheticBestBid > 0 && syntheticBestAsk > 0) {
+      const topMaxVolume = Math.max(syntheticAskTickVol, syntheticBidTickVol, 0);
       const isPurelySynthetic = topMaxVolume === 0;
       if (digits === null) {
         // Unknown precision: expose the live quote raw — no point-step
         // expansion and no rounding.
         return {
-          asks: [{ price: bestAsk, volume: bestAskTickVolume }],
-          bids: [{ price: bestBid, volume: bestBidTickVolume }],
+          asks: [{ price: syntheticBestAsk, volume: syntheticAskTickVol }],
+          bids: [{ price: syntheticBestBid, volume: syntheticBidTickVol }],
           maxVolume: topMaxVolume,
           synthetic: isPurelySynthetic,
         };
       }
       const point = 10 ** -digits;
       const roundPrice = (value: number) => Number(value.toFixed(digits));
-      const asks: DepthLevel[] = Array.from({ length: dynamicLevels }, (_, index) => {
+      const asks: DepthLevel[] = new Array<DepthLevel>(dynamicLevels);
+      const bids: DepthLevel[] = new Array<DepthLevel>(dynamicLevels);
+      for (let index = 0; index < dynamicLevels; index += 1) {
         const offsetFromBest = dynamicLevels - 1 - index;
-        return {
-          price: roundPrice(bestAsk + offsetFromBest * point),
-          volume: offsetFromBest === 0 ? bestAskTickVolume : 0,
+        asks[index] = {
+          price: roundPrice(syntheticBestAsk + offsetFromBest * point),
+          volume: offsetFromBest === 0 ? syntheticAskTickVol : 0,
         };
-      });
-      const bids: DepthLevel[] = Array.from({ length: dynamicLevels }, (_, index) => ({
-        price: roundPrice(bestBid - index * point),
-        volume: index === 0 ? bestBidTickVolume : 0,
-      }));
+        bids[index] = {
+          price: roundPrice(syntheticBestBid - index * point),
+          volume: index === 0 ? syntheticBidTickVol : 0,
+        };
+      }
       return { asks, bids, maxVolume: topMaxVolume, synthetic: isPurelySynthetic };
     }
 
     return { asks: [] as DepthLevel[], bids: [] as DepthLevel[], maxVolume: 0, synthetic: false };
-  }, [orderBook, dynamicLevels, bestBid, bestAsk, bestBidTickVolume, bestAskTickVolume, digits]);
+  }, [
+    hasOrderBookLevels,
+    orderBook,
+    dynamicLevels,
+    fallbackBookAsk,
+    fallbackBookBid,
+    syntheticBestBid,
+    syntheticBestAsk,
+    syntheticBidTickVol,
+    syntheticAskTickVol,
+    digits,
+  ]);
 
   const orderContextRef = useRef({
     bestBid,
@@ -1285,25 +1549,59 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
     const volume = liveVolume;
 
     if (side === 'SELL') {
+      const request = buildDepthOrderRequest('SELL', level.price, volume, depthExecutionForLevel('SELL', level.price, bestBid, bestAsk), liveDigits, liveSl, liveTp);
+      const orderType = request.execution === 'stop' ? 'Sell Stop' : 'Sell Limit';
       submitOrder(
-        () => placeOrder?.(buildDepthOrderRequest('SELL', level.price, volume, depthExecutionForLevel('SELL', level.price, bestBid, bestAsk), liveDigits, liveSl, liveTp)),
-        {
-          side: 'SELL',
-          orderType: depthExecutionForLevel('SELL', level.price, bestBid, bestAsk) === 'stop' ? 'Sell Stop' : 'Sell Limit',
-          price: level.price,
-        },
+        () => placeOrder?.(request),
+        buildDepthDialogDraft(request, liveSl, liveTp, orderType),
         liveCrossedQuote,
       );
       return;
     }
 
+    const request = buildDepthOrderRequest('BUY', level.price, volume, depthExecutionForLevel('BUY', level.price, bestBid, bestAsk), liveDigits, liveSl, liveTp);
+    const orderType = request.execution === 'stop' ? 'Buy Stop' : 'Buy Limit';
     submitOrder(
-      () => placeOrder?.(buildDepthOrderRequest('BUY', level.price, volume, depthExecutionForLevel('BUY', level.price, bestBid, bestAsk), liveDigits, liveSl, liveTp)),
-      {
-        side: 'BUY',
-        orderType: depthExecutionForLevel('BUY', level.price, bestBid, bestAsk) === 'stop' ? 'Buy Stop' : 'Buy Limit',
-        price: level.price,
-      },
+      () => placeOrder?.(request),
+      buildDepthDialogDraft(request, liveSl, liveTp, orderType),
+      liveCrossedQuote,
+    );
+  }, []);
+
+  const handleMarketSell = useCallback(() => {
+    const {
+      bestBid,
+      isCrossedQuote: liveCrossedQuote,
+      volume,
+      sl: liveSl,
+      tp: liveTp,
+      digits: liveDigits,
+      onPlaceOrder: placeOrder,
+      submitDomOrder: submitOrder,
+    } = orderContextRef.current;
+    const request = buildDepthOrderRequest('SELL', bestBid, volume, 'market', liveDigits, liveSl, liveTp);
+    submitOrder(
+      () => placeOrder?.(request),
+      buildDepthDialogDraft(request, liveSl, liveTp),
+      liveCrossedQuote,
+    );
+  }, []);
+
+  const handleMarketBuy = useCallback(() => {
+    const {
+      bestAsk,
+      isCrossedQuote: liveCrossedQuote,
+      volume,
+      sl: liveSl,
+      tp: liveTp,
+      digits: liveDigits,
+      onPlaceOrder: placeOrder,
+      submitDomOrder: submitOrder,
+    } = orderContextRef.current;
+    const request = buildDepthOrderRequest('BUY', bestAsk, volume, 'market', liveDigits, liveSl, liveTp);
+    submitOrder(
+      () => placeOrder?.(request),
+      buildDepthDialogDraft(request, liveSl, liveTp),
       liveCrossedQuote,
     );
   }, []);
@@ -1316,11 +1614,37 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
     onCloseBulk?.('ALL', symbol);
   }, [onCloseBulk, symbol, setDomError, tr]);
 
+  const rootStyle = useMemo<React.CSSProperties>(() => ({
+    background: 'var(--bg-secondary)',
+    fontFamily: FONT,
+    fontSize: typography.fontSize,
+    fontWeight: typography.bodyWeight,
+    lineHeight: 1.5,
+    borderRadius: 6,
+  }), [typography.bodyWeight, typography.fontSize]);
+
+  const emptyRootStyle = useMemo<React.CSSProperties>(() => ({
+    ...rootStyle,
+    color: C.textSecondary,
+  }), [rootStyle]);
+
+  const headingStyle = useMemo<React.CSSProperties>(() => ({
+    color: 'var(--text-primary, #e2e2e8)',
+    fontSize: typography.fontSize,
+    fontWeight: 600,
+  }), [typography.fontSize]);
+
+  const spreadRowStyle = useMemo<React.CSSProperties>(() => ({
+    height: ROW_H,
+    background: 'var(--bg-tertiary)',
+    borderBottom: '1px solid var(--border-primary)',
+  }), [ROW_H]);
+
   if (!currentTick && !orderBook) {
     return (
       <div
         className="rtx-depth-of-market flex flex-col items-center justify-center h-full select-none"
-        style={{ background: 'var(--bg-secondary)', fontFamily: FONT, fontSize: typography.fontSize, fontWeight: typography.bodyWeight, lineHeight: 1.5, color: C.textSecondary, borderRadius: 6 }}
+        style={emptyRootStyle}
       >
         <div className="text-center">
           {depthLoading && (
@@ -1338,25 +1662,20 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
   return (
     <div
       className="rtx-depth-of-market flex flex-col w-full h-full select-none overflow-hidden"
-      style={{ background: 'var(--bg-secondary)', fontFamily: FONT, fontSize: typography.fontSize, fontWeight: typography.bodyWeight, lineHeight: 1.5, borderRadius: 6 }}
+      style={rootStyle}
     >
       {/* ── Title Bar ── */}
       <div
         className="rtx-dom-titlebar flex min-h-[32px] items-center justify-between gap-2 px-3 py-1 border-b shrink-0 cursor-move"
-        style={{
-          background: 'var(--bg-tertiary)',
-          borderColor: 'var(--border-primary)',
-          color: 'var(--text-primary, #e2e2e8)',
-          borderRadius: '6px 6px 0 0',
-        }}
+        style={TITLEBAR_STYLE}
         onMouseDown={onDragHandleMouseDown}
       >
         <div className="flex items-baseline gap-2 min-w-0">
-          <span className="rtx-depth-of-market__heading uppercase tracking-normal shrink-0" style={{ color: 'var(--text-primary, #e2e2e8)', fontSize: typography.fontSize, fontWeight: 600 }}>
+          <span className="rtx-depth-of-market__heading uppercase tracking-normal shrink-0" style={headingStyle}>
             {symbol}
           </span>
           {symbolDescription && (
-            <span className="rtx-dom-description text-[12px] leading-[18px] font-normal truncate" style={{ color: 'var(--text-secondary, #909098)', letterSpacing: 'normal' }}>
+            <span className="rtx-dom-description text-[12px] leading-[18px] font-normal truncate" style={TITLEBAR_DESC_STYLE}>
               {tr(symbolDescription)}
             </span>
           )}
@@ -1366,14 +1685,11 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
             type="button"
             onClick={onClose}
             className="rtx-dom-icon-btn rtx-dom-icon-btn--danger"
-            onMouseDown={e => e.stopPropagation()}
+            onMouseDown={stopEventPropagation}
             title={tr("Close")}
             aria-label={tr("Close")}
           >
-            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <line x1="2.5" y1="2.5" x2="9.5" y2="9.5" />
-              <line x1="9.5" y1="2.5" x2="2.5" y2="9.5" />
-            </svg>
+            {CLOSE_X_SVG}
           </button>
         </div>
       </div>
@@ -1381,8 +1697,8 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
       {/* ── Top Trade Controls: SL | Volume | TP ── */}
       <div
         className="rtx-dom-params-bar flex items-center justify-between gap-3 px-3 py-1.5 border-b shrink-0"
-        style={{ borderColor: 'var(--border-primary)', background: 'var(--bg-secondary)' }}
-        onMouseDown={e => e.stopPropagation()}
+        style={PARAMS_BAR_STYLE}
+        onMouseDown={stopEventPropagation}
       >
         <div className="rtx-dom-param-group flex items-center gap-2">
           <span className="rtx-dom-stepper__label">{tr("SL")}</span>
@@ -1396,7 +1712,7 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
               onChange={e => setSlInput(e.target.value)}
               onBlur={() => setSlInput(String(sl))}
               className="rtx-dom-stepper__input"
-              style={{ fontFamily: MONO }}
+              style={MONO_FONT_STYLE}
               aria-label={tr("Stop Loss points")}
             />
             <button type="button" className="rtx-dom-stepper__btn" onClick={() => setSlInput(String(sl + 1))} aria-label={tr("Increase Stop Loss")}>+</button>
@@ -1423,7 +1739,7 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
                 }
               }}
               className="rtx-dom-stepper__input rtx-dom-stepper__input--volume"
-              style={{ fontFamily: MONO }}
+              style={MONO_FONT_STYLE}
               aria-label={tr("Order volume in lots")}
             />
             <button type="button" className="rtx-dom-stepper__btn" onClick={() => adjustDomVolume(1)} aria-label={tr("Increase volume")}>+</button>
@@ -1442,7 +1758,7 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
               onChange={e => setTpInput(e.target.value)}
               onBlur={() => setTpInput(String(tp))}
               className="rtx-dom-stepper__input"
-              style={{ fontFamily: MONO }}
+              style={MONO_FONT_STYLE}
               aria-label={tr("Take Profit points")}
             />
             <button type="button" className="rtx-dom-stepper__btn" onClick={() => setTpInput(String(tp + 1))} aria-label={tr("Increase Take Profit")}>+</button>
@@ -1464,10 +1780,11 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
       <div ref={mainContentRef} className="flex flex-1 min-h-0 overflow-hidden">
 
         {/* ── Left: Tick Chart ── */}
-        <div className="flex-[51] h-full border-r min-w-0 relative" style={{ borderColor: 'var(--border-primary)' }}>
+        <div className="flex-[51] h-full border-r min-w-0 relative" style={LEFT_CHART_PANEL_STYLE}>
           <TickChart
             symbol={symbol}
             sessionScopeKey={sessionScopeKey}
+            currentTick={currentTick}
             width={250}
             height={mainContentHeight}
             chartMode={chartMode}
@@ -1481,28 +1798,21 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
         {/* ── Right: DOM Table ── */}
         <div className="flex-[49] flex flex-col min-w-[232px] overflow-hidden">
           {/* Scrollable Price Levels (sticky column headers inside so vertical rules align 1:1 with scrollbar) */}
-          <div className="rtx-dom-ladder-scroll flex-1 overflow-y-auto overflow-x-hidden" style={{ background: 'var(--bg-secondary)' }}>
+          <div className="rtx-dom-ladder-scroll flex-1 overflow-y-auto overflow-x-hidden" style={LADDER_SCROLL_STYLE}>
             {/* Column Headers */}
             <div
               className="rtx-depth-of-market__columns grid sticky top-0 z-[2] border-b"
-              style={{
-                gridTemplateColumns: LADDER_COLUMNS,
-                minHeight: COLUMN_HEADER_HEIGHT,
-                fontSize: 10.5,
-                fontWeight: 600,
-                borderColor: 'var(--border-primary)',
-                background: 'var(--bg-tertiary)',
-              }}
+              style={LADDER_HEADER_ROW_STYLE}
             >
               <div
                 className="flex items-center justify-end px-2 border-r uppercase whitespace-nowrap"
-                style={{ borderColor: 'var(--border-primary)', color: 'var(--text-secondary, #909098)', letterSpacing: '0.03em' }}
+                style={LADDER_HEADER_COL_STYLE}
                 title={depthLevels.synthetic ? tr("No depth feed for this symbol — showing a price ladder around the live quote") : undefined}
               >
                 {tr("Volume")}</div>
-              <div className="flex items-center justify-end px-2 border-r uppercase whitespace-nowrap" style={{ borderColor: 'var(--border-primary)', color: 'var(--text-secondary, #909098)', letterSpacing: '0.03em' }}>
+              <div className="flex items-center justify-end px-2 border-r uppercase whitespace-nowrap" style={LADDER_HEADER_COL_STYLE}>
                 {tr("Price")}</div>
-              <div className="flex items-center justify-center px-1 uppercase whitespace-nowrap" style={{ color: 'var(--text-secondary, #909098)', letterSpacing: '0.03em' }}>
+              <div className="flex items-center justify-end px-2 uppercase whitespace-nowrap" style={LADDER_HEADER_LAST_COL_STYLE}>
                 {tr("Trade")}</div>
             </div>
             {depthLevels.asks.length === 0 && depthLevels.bids.length === 0 && (
@@ -1514,34 +1824,25 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
               </div>
             )}
             {/* ── ASK (Sell) rows ── */}
-            {depthLevels.asks.map((level, i) => (
-              <DepthLadderRow
-                key={`ask-${level.price}`}
-                side="SELL"
-                price={level.price}
-                volume={level.volume}
-                isNearSpread={i === depthLevels.asks.length - 1}
-                digits={digits}
-                rowHeight={ROW_H}
-                fontSize={typography.fontSize}
-                ladderColumns={LADDER_COLUMNS}
-                onOrder={handleLadderRowOrder}
-              />
-            ))}
+            <DepthLadderSide
+              side="SELL"
+              levels={depthLevels.asks}
+              digits={digits}
+              rowHeight={ROW_H}
+              fontSize={typography.fontSize}
+              ownLevelMap={ownLevelMap}
+              onOrder={handleLadderRowOrder}
+            />
 
             {/* ── Spread row ── */}
             {(bestBid > 0 || bestAsk > 0) && (
               <div
                 className="rtx-depth-of-market__row rtx-dom-spread flex items-center justify-center gap-1.5"
-                style={{
-                  height: ROW_H,
-                  background: 'var(--bg-tertiary)',
-                  borderBottom: '1px solid var(--border-primary)',
-                }}
+                style={spreadRowStyle}
               >
-                <span className="rtx-dom-spread__label uppercase" style={{ color: 'var(--text-secondary, #909098)', fontSize: 10.5, fontWeight: 500, letterSpacing: '0.06em' }}>
+                <span className="rtx-dom-spread__label uppercase" style={SPREAD_LABEL_STYLE}>
                   {tr("Spread")}</span>
-                <span className="rtx-dom-spread__badge uppercase" style={{ fontFamily: MONO }}>
+                <span className="rtx-dom-spread__badge uppercase" style={MONO_FONT_STYLE}>
                   {isCrossedQuote
                     ? tr("Crossed")
                     : digits === null
@@ -1552,20 +1853,15 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
             )}
 
             {/* ── BID (Buy) rows ── */}
-            {depthLevels.bids.map((level, i) => (
-              <DepthLadderRow
-                key={`bid-${level.price}`}
-                side="BUY"
-                price={level.price}
-                volume={level.volume}
-                isNearSpread={i === 0}
-                digits={digits}
-                rowHeight={ROW_H}
-                fontSize={typography.fontSize}
-                ladderColumns={LADDER_COLUMNS}
-                onOrder={handleLadderRowOrder}
-              />
-            ))}
+            <DepthLadderSide
+              side="BUY"
+              levels={depthLevels.bids}
+              digits={digits}
+              rowHeight={ROW_H}
+              fontSize={typography.fontSize}
+              ownLevelMap={ownLevelMap}
+              onOrder={handleLadderRowOrder}
+            />
           </div>
         </div>
       </div>
@@ -1580,15 +1876,11 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
       )}
 
       {/* ── Sell / Close / Buy Buttons ── */}
-      <div className="rtx-dom-exec-footer flex items-center shrink-0" style={{ borderTop: '1px solid var(--border-primary)' }}>
+      <div className="rtx-dom-exec-footer flex items-center shrink-0" style={EXEC_FOOTER_STYLE}>
         <button
           type="button"
-          onClick={() => submitDomOrder(
-            () => onPlaceOrder?.(buildDepthOrderRequest('SELL', bestBid, volume, 'market', digits, sl, tp)),
-            { side: 'SELL' },
-            isCrossedQuote,
-          )}
-          onMouseDown={e => e.stopPropagation()}
+          onClick={handleMarketSell}
+          onMouseDown={stopEventPropagation}
           className="rtx-dom-exec-btn rtx-dom-exec-btn--sell"
           title={tr("Sell {{value0}} at market", { value0: (isVolumeValid ? volume : 0).toFixed(volumeConstraints.precision) })}
         >
@@ -1598,7 +1890,7 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
         <button
           type="button"
           onClick={handleCloseAll}
-          onMouseDown={e => e.stopPropagation()}
+          onMouseDown={stopEventPropagation}
           className="rtx-dom-exec-btn rtx-dom-exec-btn--flat"
           title={tr("Close all {{value0}} positions", { value0: symbol })}
         >
@@ -1607,12 +1899,8 @@ export const DepthOfMarket: React.FC<DepthOfMarketProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => submitDomOrder(
-            () => onPlaceOrder?.(buildDepthOrderRequest('BUY', bestAsk, volume, 'market', digits, sl, tp)),
-            { side: 'BUY' },
-            isCrossedQuote,
-          )}
-          onMouseDown={e => e.stopPropagation()}
+          onClick={handleMarketBuy}
+          onMouseDown={stopEventPropagation}
           className="rtx-dom-exec-btn rtx-dom-exec-btn--buy"
           title={tr("Buy {{value0}} at market", { value0: (isVolumeValid ? volume : 0).toFixed(volumeConstraints.precision) })}
         >

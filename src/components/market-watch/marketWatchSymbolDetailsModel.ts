@@ -145,9 +145,17 @@ export const buildMarketWatchSymbolDetails = ({
   const liveAsk = hasLiveQuote ? ask : null;
   const bidOffset = hasLiveQuote ? getQuoteBidMarkupOffset(tick) : 0;
   const askOffset = hasLiveQuote ? getQuoteAskMarkupOffset(tick) : 0;
-  // MT5 High/Low are Bid-based, so an explicit feed High stands in for Bid High.
-  const rawBidHigh = positiveNumber(tick?.bidHigh) ?? positiveNumber(tick?.high);
-  const rawBidLow = positiveNumber(tick?.bidLow) ?? positiveNumber(tick?.low);
+  // MT5 High/Low are Bid-based, so an explicit feed High/Low widens Bid High/Low.
+  const bidHighCandidate = positiveNumber(tick?.bidHigh);
+  const feedHighCandidate = positiveNumber(tick?.high);
+  const rawBidHigh = bidHighCandidate !== null && feedHighCandidate !== null
+    ? Math.max(bidHighCandidate, feedHighCandidate)
+    : bidHighCandidate ?? feedHighCandidate;
+  const bidLowCandidate = positiveNumber(tick?.bidLow);
+  const feedLowCandidate = positiveNumber(tick?.low);
+  const rawBidLow = bidLowCandidate !== null && feedLowCandidate !== null
+    ? Math.min(bidLowCandidate, feedLowCandidate)
+    : bidLowCandidate ?? feedLowCandidate;
 
   return {
     // Only the symbol specification carries broker digits. A tick's `digits`

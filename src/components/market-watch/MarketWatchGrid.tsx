@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -6,10 +7,16 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react';
 import type { MarketWatchLastPrice } from '../../hooks/useLastMarketWatchQuotes';
+import {
+  isShortcutInput,
+  isShortcutLocalScope,
+  isShortcutOverlay,
+} from '../../services/keyboardShortcutManager';
 import { ContextMenu, type ContextMenuItemConfig } from '../ui/ContextMenu';
 import {
   MARKET_WATCH_COLUMN_HEADERS,
@@ -25,6 +32,85 @@ type Translate = (source: string, values?: Record<string, unknown>) => string;
 export const MARKET_WATCH_ROW_HEIGHT = 20;
 export const MARKET_WATCH_ROW_OVERSCAN = 10;
 export const MARKET_WATCH_FALLBACK_VIEWPORT_HEIGHT = 360;
+
+const CONTAINER_VISIBLE_STYLE: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  minHeight: 0,
+  display: 'flex',
+  flexDirection: 'column',
+  overflow: 'hidden',
+};
+const CONTAINER_HIDDEN_STYLE: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  minHeight: 0,
+  display: 'none',
+  flexDirection: 'column',
+  overflow: 'hidden',
+};
+const VIEWPORT_VISIBLE_STYLE: CSSProperties = {
+  flex: '0 1 auto',
+  overflowY: 'auto',
+  overflowX: 'auto',
+  minWidth: 0,
+  minHeight: 0,
+};
+const VIEWPORT_HIDDEN_STYLE: CSSProperties = {
+  flex: '0 1 auto',
+  display: 'none',
+  overflowY: 'auto',
+  overflowX: 'auto',
+  minWidth: 0,
+  minHeight: 0,
+};
+const SPACER_TD_STYLE: CSSProperties = { padding: 0, border: 'none' };
+const THEAD_ROW_STYLE: CSSProperties = { borderBottom: 'none' };
+const TH_BASE_STYLE: CSSProperties = {
+  padding: '0 5px',
+  fontSize: 12,
+  fontWeight: 400,
+  lineHeight: '23px',
+  color: 'var(--text-primary)',
+  letterSpacing: 'normal',
+  background: 'var(--bg-secondary)',
+  position: 'sticky',
+  top: 0,
+  zIndex: 10,
+  textTransform: 'none',
+  whiteSpace: 'nowrap',
+};
+const TH_LEFT_DEFAULT_STYLE: CSSProperties = { ...TH_BASE_STYLE, textAlign: 'left', cursor: 'default' };
+const TH_LEFT_POINTER_STYLE: CSSProperties = { ...TH_BASE_STYLE, textAlign: 'left', cursor: 'pointer' };
+const TH_RIGHT_DEFAULT_STYLE: CSSProperties = { ...TH_BASE_STYLE, textAlign: 'right', cursor: 'default' };
+const TH_RIGHT_POINTER_STYLE: CSSProperties = { ...TH_BASE_STYLE, textAlign: 'right', cursor: 'pointer' };
+const EMPTY_WRAPPER_STYLE: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  justifyContent: 'center',
+  minHeight: 72,
+  gap: 8,
+  color: '#222226',
+};
+const EMPTY_TEXT_STYLE: CSSProperties = { fontSize: 11, color: '#50505a' };
+const SHOW_ALL_BTN_STYLE: CSSProperties = {
+  border: '1px solid rgba(255,255,255,0.12)',
+  borderRadius: 3,
+  background: 'rgba(255,255,255,0.04)',
+  color: 'var(--rtx-light-text-muted, #808088)',
+  cursor: 'pointer',
+  fontFamily: 'inherit',
+  fontSize: 10,
+  padding: '4px 8px',
+};
+const EMPTY_ICON_SVG = (
+  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.4 }}>
+    <line x1="18" y1="20" x2="18" y2="10" />
+    <line x1="12" y1="20" x2="12" y2="4" />
+    <line x1="6" y1="20" x2="6" y2="14" />
+  </svg>
+);
 
 const computeRowWindow = (scrollTop: number, viewportHeight: number, totalRows: number) => {
   if (totalRows <= 0) {
@@ -80,7 +166,7 @@ interface MarketWatchGridProps {
 }
 
 /** Responsive Market Watch grid, including row visibility binding and theme state. */
-export const MarketWatchGrid = ({
+export const MarketWatchGrid = memo(({
   actionableSymbolSet,
   chartOpenableSymbolSet,
   catalogPriceDigits,
@@ -111,6 +197,8 @@ export const MarketWatchGrid = ({
   const rowsHidden = hidden ?? !showRows;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const tbodyRef = useRef<HTMLTableSectionElement | null>(null);
+  const pendingFocusSymbolRef = useRef<string | null>(null);
   const totalRowsRef = useRef(rows.length);
   const lastScrollTopRef = useRef(0);
   const [panelWidth, setPanelWidth] = useState(0);
@@ -176,6 +264,54 @@ export const MarketWatchGrid = ({
   const handleViewportScroll = useCallback(() => {
     syncViewportWindow(viewportRef.current);
   }, [syncViewportWindow]);
+
+  const handleGridKeyDown = useCallback((event: ReactKeyboardEvent<HTMLTableSectionElement>) => {
+    if (rowsHidden || panelHidden || contextMenuState || rows.length === 0) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+    if (isShortcutInput(event.nativeEvent) || isShortcutLocalScope(event.nativeEvent) || isShortcutOverlay(event.nativeEvent)) return;
+
+    const targetRow = event.target instanceof Element
+      ? event.target.closest<HTMLTableRowElement>('tr.rtx-market-watch__row')
+      : null;
+    if (!targetRow) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    const anchorSymbol = targetRow.dataset.symbol ?? marketWatchSelectionSymbol;
+    const currentIndex = rows.indexOf(anchorSymbol);
+    let targetIndex: number;
+    if (event.key === 'ArrowDown') {
+      targetIndex = currentIndex >= 0 ? Math.min(currentIndex + 1, rows.length - 1) : 0;
+    } else if (event.key === 'ArrowUp') {
+      targetIndex = currentIndex >= 0 ? Math.max(currentIndex - 1, 0) : rows.length - 1;
+    } else if (event.key === 'Home') {
+      targetIndex = 0;
+    } else {
+      targetIndex = rows.length - 1;
+    }
+
+    const nextSymbol = rows[targetIndex];
+    if (!nextSymbol || nextSymbol === anchorSymbol) return;
+
+    const viewport = viewportRef.current;
+    if (viewport && viewport.clientHeight > 0) {
+      const rowTop = targetIndex * MARKET_WATCH_ROW_HEIGHT;
+      const rowBottom = rowTop + MARKET_WATCH_ROW_HEIGHT;
+      if (rowTop < viewport.scrollTop) {
+        viewport.scrollTop = rowTop;
+        syncViewportWindow(viewport);
+      } else if (rowBottom > viewport.scrollTop + viewport.clientHeight) {
+        viewport.scrollTop = rowBottom - viewport.clientHeight;
+        syncViewportWindow(viewport);
+      }
+    }
+
+    pendingFocusSymbolRef.current = nextSymbol;
+    latestRef.current.onSymbolSelect(nextSymbol);
+  }, [contextMenuState, marketWatchSelectionSymbol, panelHidden, rows, rowsHidden, syncViewportWindow]);
 
   useLayoutEffect(() => {
     if (rowsHidden || panelHidden) return undefined;
@@ -327,43 +463,124 @@ export const MarketWatchGrid = ({
     [rowWindow.endIndex, rowWindow.startIndex, rows],
   );
 
+  useLayoutEffect(() => {
+    const symbolToFocus = pendingFocusSymbolRef.current;
+    if (!symbolToFocus || rowsHidden || panelHidden) return;
+    const rowList = tbodyRef.current?.rows;
+    if (!rowList) return;
+    for (let i = 0; i < rowList.length; i += 1) {
+      const row = rowList[i];
+      if (row.dataset.symbol === symbolToFocus) {
+        pendingFocusSymbolRef.current = null;
+        row.focus({ preventScroll: true });
+        break;
+      }
+    }
+  }, [marketWatchSelectionSymbol, panelHidden, rowsHidden, windowedRows]);
+
+  const tableStyle = useMemo<CSSProperties>(() => ({
+    width: '100%',
+    minWidth: effectiveTableMinWidth,
+    borderCollapse: 'collapse',
+    tableLayout: 'fixed',
+  }), [effectiveTableMinWidth]);
+
+  const tableColgroup = useMemo(() => (
+    <colgroup>
+      {columns.map((column) => {
+        const baseWidth = isHorizontalOverflow
+          ? (compactColumnWidths[column] ?? 68)
+          : (columnWidths[column] ?? 82);
+        const totalWidth = isHorizontalOverflow
+          ? autoArrangeMinimumWidth
+          : totalBaseColumnWidth;
+        const style = marketWatchOptions.autoArrange
+          ? { width: `${((baseWidth / totalWidth) * 100).toFixed(2)}%` }
+          : column === 'symbol'
+            ? undefined
+            : {
+              width: panelWidth > tableMinimumWidth
+                ? Math.round((columnWidths[column] ?? 82) * (panelWidth / tableMinimumWidth))
+                : (columnWidths[column] ?? 82),
+            };
+        return <col key={column} style={style} />;
+      })}
+    </colgroup>
+  ), [
+    autoArrangeMinimumWidth,
+    columnWidths,
+    columns,
+    compactColumnWidths,
+    isHorizontalOverflow,
+    marketWatchOptions.autoArrange,
+    panelWidth,
+    tableMinimumWidth,
+    totalBaseColumnWidth,
+  ]);
+
+  const tableHead = useMemo(() => (
+    <thead>
+      <tr style={THEAD_ROW_STYLE}>
+        {columns.map((column) => {
+          const sortableMode: MarketWatchSortMode = column === 'symbol'
+            ? 'symbol'
+            : column === 'dailyChange'
+              ? (sortMode === 'gainers' ? 'losers' : 'gainers')
+              : column === 'dailyChangePrice' ? (sortMode === 'change-desc' ? 'change-asc' : 'change-desc')
+              : column === 'volume' ? 'volume' : null;
+          const isSortable = column === 'symbol' || column === 'dailyChange' || column === 'dailyChangePrice' || column === 'volume';
+          const isSorted = (column === 'symbol' && sortMode === 'symbol')
+            || (column === 'volume' && sortMode === 'volume')
+            || (column === 'dailyChange' && (sortMode === 'gainers' || sortMode === 'losers'));
+          const amountSorted = column === 'dailyChangePrice' && (sortMode === 'change-asc' || sortMode === 'change-desc');
+          const isLeftAligned = column === 'symbol' || column === 'source';
+          const thStyle = isLeftAligned
+            ? (isSortable ? TH_LEFT_POINTER_STYLE : TH_LEFT_DEFAULT_STYLE)
+            : (isSortable ? TH_RIGHT_POINTER_STYLE : TH_RIGHT_DEFAULT_STYLE);
+          return (
+            <th
+              key={column}
+              className={`rtx-market-watch__column-heading${column === 'symbol' || column === 'bid' || column === 'ask' ? ` rtx-market-watch__column-heading--${column}` : ''}`}
+              onClick={isSortable ? () => setSortMode(sortableMode) : undefined}
+              onKeyDown={isSortable ? (event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return;
+                event.preventDefault();
+                setSortMode(sortableMode);
+              } : undefined}
+              tabIndex={isSortable ? 0 : undefined}
+              title={isSortable ? translate('Sort by {{value0}}', { value0: columnHeaders[column] }) : undefined}
+              aria-sort={isSorted || amountSorted
+                ? (sortMode === 'gainers' || sortMode === 'change-desc' || sortMode === 'volume' ? 'descending' : 'ascending')
+                : 'none'}
+              style={thStyle}
+            >
+              {translate(columnHeaders[column])}
+              {(isSorted || amountSorted) && (
+                <span
+                  className="rtx-market-watch__sort-arrow"
+                  aria-hidden="true"
+                  data-descending={sortMode === 'gainers' || sortMode === 'change-desc' || sortMode === 'volume'}
+                />
+              )}
+            </th>
+          );
+        })}
+      </tr>
+    </thead>
+  ), [columnHeaders, columns, setSortMode, sortMode, translate]);
+
   return (
     <div
       ref={containerRef}
       hidden={panelHidden}
-      style={{
-        flex: 1,
-        minWidth: 0,
-        minHeight: 0,
-        display: panelHidden ? 'none' : 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
-      }}
+      style={panelHidden ? CONTAINER_HIDDEN_STYLE : CONTAINER_VISIBLE_STYLE}
       className="rtx-market-watch__table"
     >
-      <style>{`
-        html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid tbody tr[data-rtx-spacer],
-        html:root .rtx-market-watch.rtx-market-watch--desktop .rtx-market-watch__grid tbody tr[data-rtx-spacer] td {
-          height: var(--rtx-spacer-height, 0px) !important;
-          min-height: 0 !important;
-          padding: 0 !important;
-          border: 0 !important;
-          line-height: 0 !important;
-          background: transparent !important;
-        }
-      `}</style>
       <div
         ref={bindViewport}
         hidden={rowsHidden}
         onScroll={handleViewportScroll}
-        style={{
-          flex: '0 1 auto',
-          display: rowsHidden ? 'none' : undefined,
-          overflowY: 'auto',
-          overflowX: 'auto',
-          minWidth: 0,
-          minHeight: 0,
-        }}
+        style={rowsHidden ? VIEWPORT_HIDDEN_STYLE : VIEWPORT_VISIBLE_STYLE}
         className="rtx-market-watch__table-scroll mw-scrollbar"
       >
           {rows.length === 0 ? (
@@ -449,37 +666,16 @@ export const MarketWatchGrid = ({
             </div>
           </div>
         ) : (
-          <div style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            minHeight: 72,
-            gap: 8,
-            color: '#222226',
-          }}>
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.4 }}>
-              <line x1="18" y1="20" x2="18" y2="10" />
-              <line x1="12" y1="20" x2="12" y2="4" />
-              <line x1="6" y1="20" x2="6" y2="14" />
-            </svg>
-            <span className="rtx-market-watch__empty-text" style={{ fontSize: 11, color: '#50505a' }}>
+          <div style={EMPTY_WRAPPER_STYLE}>
+            {EMPTY_ICON_SVG}
+            <span className="rtx-market-watch__empty-text" style={EMPTY_TEXT_STYLE}>
               {translate('No live symbols')}
             </span>
             {quoteEligibleSymbols.length > 0 && (
               <button
                 type="button"
                 onClick={onShowAll}
-                style={{
-                  border: '1px solid rgba(255,255,255,0.12)',
-                  borderRadius: 3,
-                  background: 'rgba(255,255,255,0.04)',
-                  color: 'var(--rtx-light-text-muted, #808088)',
-                  cursor: 'pointer',
-                  fontFamily: 'inherit',
-                  fontSize: 10,
-                  padding: '4px 8px',
-                }}
+                style={SHOW_ALL_BTN_STYLE}
               >
                 {translate('Show all symbols')}
               </button>
@@ -492,95 +688,11 @@ export const MarketWatchGrid = ({
           data-wide={panelWidth >= 320 ? 'true' : undefined}
           data-compact={panelWidth > 0 && panelWidth <= 265 ? 'true' : undefined}
           data-horizontal-scroll={isHorizontalOverflow ? 'true' : undefined}
-          style={{
-            width: '100%',
-            minWidth: effectiveTableMinWidth,
-            borderCollapse: 'collapse',
-            tableLayout: 'fixed',
-          }}
+          style={tableStyle}
         >
-          <colgroup>
-            {columns.map((column) => {
-              const baseWidth = isHorizontalOverflow
-                ? (compactColumnWidths[column] ?? 68)
-                : (columnWidths[column] ?? 82);
-              const totalWidth = isHorizontalOverflow
-                ? autoArrangeMinimumWidth
-                : totalBaseColumnWidth;
-              const style = marketWatchOptions.autoArrange
-                ? { width: `${((baseWidth / totalWidth) * 100).toFixed(2)}%` }
-                : column === 'symbol'
-                  ? undefined
-                  : {
-                    width: panelWidth > tableMinimumWidth
-                      ? Math.round((columnWidths[column] ?? 82) * (panelWidth / tableMinimumWidth))
-                      : (columnWidths[column] ?? 82),
-                  };
-              return <col key={column} style={style} />;
-            })}
-          </colgroup>
-          <thead>
-            <tr style={{ borderBottom: 'none' }}>
-              {columns.map((column) => {
-                const sortableMode: MarketWatchSortMode = column === 'symbol'
-                  ? 'symbol'
-                  : column === 'dailyChange'
-                    ? (sortMode === 'gainers' ? 'losers' : 'gainers')
-                    : column === 'dailyChangePrice' ? (sortMode === 'change-desc' ? 'change-asc' : 'change-desc')
-                    : column === 'volume' ? 'volume' : null;
-                const isSortable = column === 'symbol' || column === 'dailyChange' || column === 'dailyChangePrice' || column === 'volume';
-                const isSorted = (column === 'symbol' && sortMode === 'symbol')
-                  || (column === 'volume' && sortMode === 'volume')
-                  || (column === 'dailyChange' && (sortMode === 'gainers' || sortMode === 'losers'));
-                const amountSorted = column === 'dailyChangePrice' && (sortMode === 'change-asc' || sortMode === 'change-desc');
-                return (
-                  <th
-                    key={column}
-                    className={`rtx-market-watch__column-heading${column === 'symbol' || column === 'bid' || column === 'ask' ? ` rtx-market-watch__column-heading--${column}` : ''}`}
-                    onClick={isSortable ? () => setSortMode(sortableMode) : undefined}
-                    onKeyDown={isSortable ? (event) => {
-                      if (event.key !== 'Enter' && event.key !== ' ') return;
-                      event.preventDefault();
-                      setSortMode(sortableMode);
-                    } : undefined}
-                    tabIndex={isSortable ? 0 : undefined}
-                    title={isSortable ? translate('Sort by {{value0}}', { value0: columnHeaders[column] }) : undefined}
-                    aria-sort={isSorted || amountSorted
-                      ? (sortMode === 'gainers' || sortMode === 'change-desc' || sortMode === 'volume' ? 'descending' : 'ascending')
-                      : 'none'}
-                    style={{
-                      textAlign: column === 'symbol' || column === 'source'
-                        ? 'left'
-                        : 'right',
-                      padding: '0 5px',
-                      fontSize: 12,
-                      fontWeight: 400,
-                      lineHeight: '23px',
-                      color: 'var(--text-primary)',
-                      letterSpacing: 'normal',
-                      background: 'var(--bg-secondary)',
-                      position: 'sticky',
-                      top: 0,
-                      zIndex: 10,
-                      textTransform: 'none',
-                      whiteSpace: 'nowrap',
-                      cursor: isSortable ? 'pointer' : 'default',
-                    }}
-                  >
-                    {translate(columnHeaders[column])}
-                    {(isSorted || amountSorted) && (
-                      <span
-                        className="rtx-market-watch__sort-arrow"
-                        aria-hidden="true"
-                        data-descending={sortMode === 'gainers' || sortMode === 'change-desc' || sortMode === 'volume'}
-                      />
-                    )}
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
-          <tbody>
+          {tableColgroup}
+          {tableHead}
+          <tbody ref={tbodyRef} onKeyDown={handleGridKeyDown}>
             {rowWindow.topSpacerHeight > 0 && (
               <tr
                 aria-hidden="true"
@@ -590,7 +702,7 @@ export const MarketWatchGrid = ({
                   '--rtx-spacer-height': `${rowWindow.topSpacerHeight}px`,
                 } as CSSProperties}
               >
-                <td colSpan={Math.max(1, columns.length)} style={{ padding: 0, border: 'none' }} />
+                <td colSpan={Math.max(1, columns.length)} style={SPACER_TD_STYLE} />
               </tr>
             )}
             {windowedRows.map((symbol, sliceIndex) => {
@@ -616,6 +728,7 @@ export const MarketWatchGrid = ({
                   catalogPriceDigits={catalogPriceDigits?.get(normalizeSymbol(symbol)) ?? null}
                   symbolUniverse={quoteEligibleSymbols}
                   rowRef={marketWatchRowRefCallbacks.get(symbol)}
+                  paused={panelHidden}
                 />
               );
             })}
@@ -628,7 +741,7 @@ export const MarketWatchGrid = ({
                   '--rtx-spacer-height': `${rowWindow.bottomSpacerHeight}px`,
                 } as CSSProperties}
               >
-                <td colSpan={Math.max(1, columns.length)} style={{ padding: 0, border: 'none' }} />
+                <td colSpan={Math.max(1, columns.length)} style={SPACER_TD_STYLE} />
               </tr>
             )}
           </tbody>
@@ -647,4 +760,4 @@ export const MarketWatchGrid = ({
       )}
     </div>
   );
-};
+});

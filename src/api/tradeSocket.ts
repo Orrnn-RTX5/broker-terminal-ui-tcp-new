@@ -55,6 +55,10 @@ import {
   tradeOrderNow,
   type TradeOrderLatencyPhase,
 } from '../services/orderLatencyTelemetry';
+import {
+  normalizeBinaryTradeEventChannel,
+  normalizeTradeChannelName,
+} from '../services/tradeStreamMessage';
 import type { PendingOrderType, Timeframe, TradeSocketChannel, TradeSocketMessage } from '../types/api';
 import { getAuthToken, isStoredTokenExpired } from './client';
 
@@ -372,15 +376,6 @@ const PENDING_ORDER_SUBTYPE_BY_NAME: Record<PendingOrderType, BinaryOrderSubType
   sell_stop_limit: BINARY_ORDER_SUBTYPE_SELL_STOP_LIMIT,
 };
 
-const BINARY_TRADE_EVENT_KIND_PREFIX: Record<number, string> = {
-  1: 'positions',
-  2: 'orders',
-  3: 'account',
-  4: 'metrics',
-  5: 'deals',
-  6: 'state',
-};
-
 const ACCOUNT_SCOPED_CHANNEL_PREFIXES = new Set([
   'positions',
   'orders',
@@ -463,56 +458,14 @@ const toPositiveSafeInteger = (value: unknown): number | undefined => {
 };
 
 const extractAccountLoginFromChannel = (channel: string): number | undefined => {
-  const trimmed = channel.trim();
-  const dotIndex = trimmed.indexOf('.');
+  const normalized = normalizeTradeChannelName(channel);
+  const dotIndex = normalized.indexOf('.');
   if (dotIndex <= 0) return undefined;
-  const prefix = trimmed.slice(0, dotIndex).toLowerCase();
+  const prefix = normalized.slice(0, dotIndex).toLowerCase();
   if (!ACCOUNT_SCOPED_CHANNEL_PREFIXES.has(prefix)) return undefined;
-  const suffix = trimmed.slice(dotIndex + 1).trim();
+  const suffix = normalized.slice(dotIndex + 1).trim();
   const lastSegment = suffix.includes('.') ? suffix.slice(suffix.lastIndexOf('.') + 1).trim() : suffix;
   return toPositiveSafeInteger(lastSegment);
-};
-
-const normalizeBinaryTradeEventChannel = (ev: DecodedBinaryTradeEvent): string => {
-  const rawChannel = typeof ev.channel === 'string' ? ev.channel.trim() : '';
-  const loginSuffix = Number.isSafeInteger(ev.accountLogin) && ev.accountLogin > 0
-    ? String(ev.accountLogin)
-    : '';
-
-  if (rawChannel) {
-    const cleaned = rawChannel.startsWith('rtx5.') ? rawChannel.slice('rtx5.'.length) : rawChannel;
-    const dotIndex = cleaned.indexOf('.');
-    const prefix = (dotIndex >= 0 ? cleaned.slice(0, dotIndex) : cleaned).toLowerCase();
-    const rest = dotIndex >= 0 ? cleaned.slice(dotIndex + 1).trim() : '';
-    const lastSegment = rest.includes('.') ? rest.slice(rest.lastIndexOf('.') + 1).trim() : rest;
-    const resolvedLogin = lastSegment || loginSuffix;
-
-    if (prefix === 'positions' || prefix === 'position') {
-      return resolvedLogin ? `positions.${resolvedLogin}` : 'positions';
-    }
-    if (prefix === 'orders' || prefix === 'order' || prefix === 'pending_orders' || prefix === 'pending_order') {
-      return resolvedLogin ? `orders.${resolvedLogin}` : 'orders';
-    }
-    if (prefix === 'account' || prefix === 'accounts') {
-      return resolvedLogin ? `account.${resolvedLogin}` : 'account';
-    }
-    if (prefix === 'metrics' || prefix === 'metric') {
-      return resolvedLogin ? `metrics.${resolvedLogin}` : 'metrics';
-    }
-    if (prefix === 'deals' || prefix === 'deal') {
-      return resolvedLogin ? `deals.${resolvedLogin}` : 'deals';
-    }
-    if (prefix === 'state' || prefix === 'trades' || prefix === 'trade') {
-      return resolvedLogin ? `state.${resolvedLogin}` : 'state';
-    }
-    return cleaned;
-  }
-
-  const kindPrefix = BINARY_TRADE_EVENT_KIND_PREFIX[ev.eventKind];
-  if (kindPrefix) {
-    return loginSuffix ? `${kindPrefix}.${loginSuffix}` : kindPrefix;
-  }
-  return '';
 };
 
 const toBinaryTradeSocketMessage = (ev: DecodedBinaryTradeEvent): TradeSocketMessage | null => {
@@ -535,7 +488,7 @@ const toBinaryTradeSocketMessage = (ev: DecodedBinaryTradeEvent): TradeSocketMes
     && payloadRecord.channel.trim().length > 0
     && Object.prototype.hasOwnProperty.call(payloadRecord, 'data')
   ) {
-    const normalizedChannel = channel || payloadRecord.channel.trim();
+    const normalizedChannel = channel || normalizeTradeChannelName(payloadRecord.channel, ev.accountLogin);
     return {
       ...(payloadRecord as TradeSocketMessage),
       channel: normalizedChannel,
@@ -2223,8 +2176,16 @@ export class TradeWebSocketClient {
             bid: tick.bid,
             ask: tick.ask,
             spread: tick.spread,
-            ...(tick.dailyOpen !== undefined ? { daily_open: tick.dailyOpen } : {}),
-            ...(tick.dailyChange !== undefined ? { daily_change: tick.dailyChange, daily_change_pct: tick.dailyChange } : {}),
+            ...(tick.bidHigh !== undefined || tick.bidLow !== undefined || tick.askHigh !== undefined || tick.askLow !== undefined
+              ? {
+                session: {
+                  ...(tick.bidHigh !== undefined ? { high_bid: tick.bidHigh } : {}),
+                  ...(tick.bidLow !== undefined ? { low_bid: tick.bidLow } : {}),
+                  ...(tick.askHigh !== undefined ? { high_ask: tick.askHigh } : {}),
+                  ...(tick.askLow !== undefined ? { low_ask: tick.askLow } : {}),
+                },
+              }
+              : {}),
             time: tick.timestamp,
           },
         });
@@ -2248,8 +2209,16 @@ export class TradeWebSocketClient {
             bid: tick.bid,
             ask: tick.ask,
             spread: tick.spread,
-            ...(tick.dailyOpen !== undefined ? { daily_open: tick.dailyOpen } : {}),
-            ...(tick.dailyChange !== undefined ? { daily_change: tick.dailyChange, daily_change_pct: tick.dailyChange } : {}),
+            ...(tick.bidHigh !== undefined || tick.bidLow !== undefined || tick.askHigh !== undefined || tick.askLow !== undefined
+              ? {
+                session: {
+                  ...(tick.bidHigh !== undefined ? { high_bid: tick.bidHigh } : {}),
+                  ...(tick.bidLow !== undefined ? { low_bid: tick.bidLow } : {}),
+                  ...(tick.askHigh !== undefined ? { high_ask: tick.askHigh } : {}),
+                  ...(tick.askLow !== undefined ? { low_ask: tick.askLow } : {}),
+                },
+              }
+              : {}),
             time: tick.timestamp,
           },
         });

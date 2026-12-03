@@ -49,6 +49,9 @@ import type {
   ProfitCalcResponse,
   SetInvestorPasswordRequest,
   Tick,
+  TwoFactorDisableResponse,
+  TwoFactorEnrollResponse,
+  TwoFactorVerifyResponse,
   WatchlistItem,
   WatchlistReplaceItem,
 } from '../types/api';
@@ -353,6 +356,33 @@ export const authV2Api = {
     await apiClient.post('/auth/change-password', request, v2Options(options));
     return { message: 'Password changed successfully' };
   },
+
+  enrollTwoFactor: async (
+    request?: { issuer?: string; account_name?: string; broker_id?: string },
+    options?: ApiRequestOptions,
+  ): Promise<TwoFactorEnrollResponse> => apiClient.post<TwoFactorEnrollResponse>(
+    '/auth/2fa/enroll',
+    request ?? {},
+    v2Options(options),
+  ),
+
+  verifyTwoFactor: async (
+    code: string,
+    options?: ApiRequestOptions,
+  ): Promise<TwoFactorVerifyResponse> => apiClient.post<TwoFactorVerifyResponse>(
+    '/auth/2fa/verify',
+    { code: code.trim() },
+    v2Options(options),
+  ),
+
+  disableTwoFactor: async (
+    code?: string,
+    options?: ApiRequestOptions,
+  ): Promise<TwoFactorDisableResponse> => apiClient.post<TwoFactorDisableResponse>(
+    '/auth/2fa/disable',
+    code?.trim() ? { code: code.trim() } : {},
+    v2Options(options),
+  ),
 
   logoutLocal: () => {
     removeToken();
@@ -1173,6 +1203,9 @@ export type {
   ProfitCalcResponse,
   SetInvestorPasswordRequest,
   Tick,
+  TwoFactorDisableResponse,
+  TwoFactorEnrollResponse,
+  TwoFactorVerifyResponse,
   WatchlistItem,
   WatchlistReplaceItem,
 } from '../types/api';

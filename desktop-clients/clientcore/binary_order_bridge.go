@@ -975,28 +975,54 @@ func (c *DesktopClient) serveLocalBinaryAccountSub(w http.ResponseWriter, r *htt
 	cp := make([]byte, canonicalLen)
 	copy(cp, rawBody[:canonicalLen])
 
+	trimmedTok := strings.TrimSpace(sub.AuthToken)
+	isUnbind := sub.AccountLogin < 0 || trimmedTok == ""
+
 	c.mu.RLock()
 	if route.generation != c.brokerRouteGeneration {
 		c.mu.RUnlock()
 		rejectBrokerRoute(w)
 		return
 	}
-	if sub.AccountLogin < 0 || (sub.AccountLogin == 0 && len(strings.TrimSpace(sub.AuthToken)) == 0) {
+	if isUnbind {
 		c.setCachedOrderAuthToken("")
 		clientBinaryAccountSubs.Delete(c)
-	} else {
-		if len(sub.AuthToken) > 0 {
-			c.setCachedOrderAuthToken(sub.AuthToken)
-			go func() {
-				_, _ = c.getOrDialOrderSession()
-			}()
+		sess := c.activeMux
+		c.mu.RUnlock()
+
+		if sess != nil {
+			select {
+			case <-sess.Done():
+			default:
+				if c.ownsBrokerMux(route.generation, sess, false) {
+					_ = sess.SendControl(rtx5tcp.FrameBinaryAccountSub, rtx5tcp.FlagFIN, cp)
+				}
+			}
 		}
-		clientBinaryAccountSubs.Store(c, cp)
+
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
+
+	c.setCachedOrderAuthToken(sub.AuthToken)
+	go func() {
+		_, _ = c.getOrDialOrderSession()
+	}()
+	clientBinaryAccountSubs.Store(c, cp)
 	c.mu.RUnlock()
 
-	if sess, err := c.getOrDialSession(); err == nil && c.ownsBrokerMux(route.generation, sess, false) {
-		_ = sess.SendControl(rtx5tcp.FrameBinaryAccountSub, rtx5tcp.FlagFIN, cp)
+	sess, err := c.getOrDialSession()
+	if err != nil || sess == nil || !c.ownsBrokerMux(route.generation, sess, false) {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "encrypted binary TCP uplink disconnected", http.StatusServiceUnavailable)
+		return
+	}
+	if err := sess.SendControl(rtx5tcp.FrameBinaryAccountSub, rtx5tcp.FlagFIN, cp); err != nil {
+		_ = sess.Close()
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "failed sending binary account subscription", http.StatusServiceUnavailable)
+		return
 	}
 
 	w.Header().Set("Cache-Control", "no-store")

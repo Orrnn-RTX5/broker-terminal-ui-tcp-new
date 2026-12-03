@@ -16,6 +16,7 @@ import { applyPartialCloseToPosition, isOlderPositionVersion, mergePositionRecor
 import { readPositionStateVersion } from '../services/positionStateVersion';
 import { answerOrder } from '../services/accountMetrics';
 import {
+  abortActiveSessionRequests,
   commitBrokerAccountSessionScope,
   createCommittedBrokerAccountSessionScope,
   emitSessionChange,
@@ -45,6 +46,7 @@ import {
   retainSameQuoteDayDailyChange,
   retainSameQuoteDayDisplayFields,
   retainSameQuoteDayLast,
+  retainSameQuoteDaySessionRangeAndAnchors,
   retainSameQuoteDayTradingStatus,
 } from './appTickSessionFields';
 
@@ -335,6 +337,7 @@ export interface Account {
   currency: string;
   currencyDigits?: number;
   leverage: number;
+  status?: string;
 }
 
 export interface Trade {
@@ -395,6 +398,7 @@ export interface TradeApiStatus {
 interface AppState {
   // Authentication
   isAuthenticated: boolean;
+  isInvestorSession: boolean;
   accountId: string | null;
   authToken: string | null;
   refreshToken: string | null;
@@ -452,6 +456,7 @@ interface AppState {
   ) => void;
   setAuthTokens: (authToken: string, refreshToken?: string, expiresAt?: number) => void;
   setIsRefreshing: (isRefreshing: boolean) => void;
+  setInvestorSession: (isInvestor: boolean) => void;
   setAuthToken: (token: string | null) => void;
   clearAuth: () => void;
   logout: () => void;
@@ -483,10 +488,27 @@ interface AppState {
   reset: () => void;
 }
 
+export const isInvestorJwtToken = (token?: string | null): boolean => {
+  if (!token) return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const decoded = typeof atob === 'function' ? atob(padded) : '';
+    if (!decoded) return false;
+    const payload = JSON.parse(decoded) as { investor?: unknown; login_type?: unknown };
+    return payload.investor === true || payload.login_type === 'investor';
+  } catch {
+    return false;
+  }
+};
+
 const INITIAL_TICKS: Record<string, Tick> = {};
 
 const initialState = {
   isAuthenticated: false,
+  isInvestorSession: false,
   accountId: null,
   authToken: null,
   refreshToken: null,
@@ -709,6 +731,7 @@ const coalesceAppTickEntries = (
   const latestDailyChangeTicks = new Map<string, Tick>();
   const latestLastTicks = new Map<string, Tick>();
   const latestTradingStatusTicks = new Map<string, Tick>();
+  const latestSessionTicks = new Map<string, Tick>();
 
   // The generic freshness coalescer correctly chooses the newest price, but a
   // later sparse frame can otherwise erase optional metadata before merge with
@@ -716,6 +739,11 @@ const coalesceAppTickEntries = (
   entries.forEach(([symbol, tick]) => {
     try {
       const normalized = retainSameQuoteDayDisplayFields(undefined, tick);
+      const existingSession = latestSessionTicks.get(symbol);
+      latestSessionTicks.set(
+        symbol,
+        existingSession ? retainSameQuoteDaySessionRangeAndAnchors(normalized, existingSession) : normalized,
+      );
       const incomingAuthority = getDailyChangeAuthorityTimestamp(normalized);
       const existing = latestDailyChangeTicks.get(symbol);
       const existingAuthority = existing ? getDailyChangeAuthorityTimestamp(existing) : null;
@@ -749,9 +777,11 @@ const coalesceAppTickEntries = (
     const dailyChangeTick = latestDailyChangeTicks.get(symbol);
     const lastTick = latestLastTicks.get(symbol);
     const tradingStatusTick = latestTradingStatusTicks.get(symbol);
+    const sessionTick = latestSessionTicks.get(symbol);
     const withDailyChange = retainSameQuoteDayDailyChange(dailyChangeTick, tick);
     const withLast = retainSameQuoteDayLast(lastTick, withDailyChange);
-    return [symbol, retainSameQuoteDayTradingStatus(tradingStatusTick, withLast)] as const;
+    const withStatus = retainSameQuoteDayTradingStatus(tradingStatusTick, withLast);
+    return [symbol, retainSameQuoteDaySessionRangeAndAnchors(sessionTick, withStatus)] as const;
   });
 };
 
@@ -788,18 +818,6 @@ const applyAppTickBatch = (
     // inferred quote day. Never carry it over a day boundary: that would show
     // yesterday's session-relative value until another full quote arrived.
     const candidate: Tick = retainSameQuoteDayDisplayFields(prevTick, normalizedIncoming);
-    if (candidate.high24h === undefined && prevTick?.high24h !== undefined) {
-      candidate.high24h = prevTick.high24h;
-    }
-    if (candidate.low24h === undefined && prevTick?.low24h !== undefined) {
-      candidate.low24h = prevTick.low24h;
-    }
-    if (candidate.high === undefined && prevTick?.high !== undefined) {
-      candidate.high = prevTick.high;
-    }
-    if (candidate.low === undefined && prevTick?.low !== undefined) {
-      candidate.low = prevTick.low;
-    }
     QUOTE_SESSION_RANGE_FIELDS.forEach((field) => {
       if (candidate[field] === undefined && prevTick?.[field] !== undefined) {
         candidate[field] = prevTick[field];
@@ -810,12 +828,6 @@ const applyAppTickBatch = (
     }
     if (candidate.volume === undefined && prevTick?.volume !== undefined) {
       candidate.volume = prevTick.volume;
-    }
-    if (candidate.open === undefined && prevTick?.open !== undefined) {
-      candidate.open = prevTick.open;
-    }
-    if (candidate.close === undefined && prevTick?.close !== undefined) {
-      candidate.close = prevTick.close;
     }
     if (candidate.digits === undefined && prevTick?.digits !== undefined) {
       candidate.digits = prevTick.digits;
@@ -1070,6 +1082,7 @@ export const useAppStore: AppStore = create<AppState>()(
 
             return {
               isAuthenticated: isAuth,
+              isInvestorSession: isAuth ? isInvestorJwtToken(authToken) : false,
               accountId: nextAccountId,
               authToken: authToken || null,
               refreshToken: refreshToken || null,
@@ -1139,6 +1152,10 @@ export const useAppStore: AppStore = create<AppState>()(
 
         setIsRefreshing: (isRefreshing) => set({ isRefreshing }),
 
+        setInvestorSession: (isInvestorSession) => set((state) => ({
+          isInvestorSession: state.isAuthenticated && Boolean(isInvestorSession),
+        })),
+
         setAuthToken: (token) => {
           const previousToken = useAppStore.getState().authToken;
           if (typeof window !== 'undefined') {
@@ -1156,6 +1173,7 @@ export const useAppStore: AppStore = create<AppState>()(
         },
 
         clearAuth: () => {
+          abortActiveSessionRequests('logout');
           resetPositionTrackingState();
           clearCachedAccountSessions();
           if (typeof window !== 'undefined') {
@@ -1170,7 +1188,7 @@ export const useAppStore: AppStore = create<AppState>()(
             sessionStorage.removeItem('account_login');
           }
           clearLiveQuotes();
-          set({ isAuthenticated: false, accountId: null, authToken: null, refreshToken: null, tokenExpiresAt: null });
+          set({ isAuthenticated: false, isInvestorSession: false, accountId: null, authToken: null, refreshToken: null, tokenExpiresAt: null });
           commitBrokerAccountSessionScope({ authenticated: false, accountId: null });
           dispatchAuthTokenUpdated();
           // FIX: ClearAuth is a full session boundary and must invalidate all
@@ -1179,6 +1197,7 @@ export const useAppStore: AppStore = create<AppState>()(
         },
 
         logout: () => {
+          abortActiveSessionRequests('logout');
           resetPositionTrackingState();
           clearCachedAccountSessions();
           // Clear local storage items related to auth session only
@@ -1206,6 +1225,7 @@ export const useAppStore: AppStore = create<AppState>()(
           clearLiveQuotes();
           set({
             isAuthenticated: false,
+            isInvestorSession: false,
             accountId: null,
             authToken: null,
             refreshToken: null,
@@ -1616,9 +1636,9 @@ export const useAppStore: AppStore = create<AppState>()(
           set((state) => ({ savedAccounts: upsertSavedAccount(state.savedAccounts, account) })),
 
         removeSavedAccount: async (login, server, identity) => {
-          const matches = (account: SavedAccount) => account.login === login
+          const matches = (account: SavedAccount) => String(account.login) === String(login)
             && (server === undefined || account.server === server)
-            && (identity === undefined || (account.brokerId === identity.brokerId && account.serverUrl === identity.serverUrl));
+            && (identity === undefined || ((account.brokerId ?? '') === (identity.brokerId ?? '') && (account.serverUrl ?? '') === (identity.serverUrl ?? '')));
           const accounts = useAppStore.getState().savedAccounts.filter(matches);
           if (accounts.length === 0) return;
           if (accounts.length !== 1) throw new Error('Select one saved account to remove.');
@@ -1764,13 +1784,36 @@ onCommittedBrokerAccountSessionScopeChange(resetPositionTrackingState);
 export const commitPartialPositionClose = (ticketId: number, remainingVol: number): void => {
   const id = Number(ticketId);
   if (!Number.isSafeInteger(id) || id <= 0 || !(remainingVol > 0)) return;
-  const current = useAppStore.getState().positions;
-  useAppStore.getState().setPositions(
-    current.map((position) => (
-      Number(position.id) === id ? applyPartialCloseToPosition(position, remainingVol) : position
-    )),
-    { touchedTickets: [id], partialReducedTickets: [id] },
-  );
+  const state = useAppStore.getState();
+  const current = state.positions;
+  let marginDelta = 0;
+  const nextPositions = current.map((position) => {
+    if (Number(position.id) !== id) return position;
+    const prevMargin = Number(position.margin ?? position.used_margin);
+    const updated = applyPartialCloseToPosition(position, remainingVol);
+    const nextMargin = Number(updated.margin ?? updated.used_margin);
+    if (Number.isFinite(prevMargin) && Number.isFinite(nextMargin) && prevMargin > nextMargin) {
+      marginDelta += prevMargin - nextMargin;
+    }
+    return updated;
+  });
+  state.setPositions(nextPositions, { touchedTickets: [id], partialReducedTickets: [id] });
+  if (marginDelta > 0 && state.account && Number.isFinite(state.account.margin)) {
+    const nextAccountMargin = Math.max(0, Math.round((state.account.margin - marginDelta) * 1e8) / 1e8);
+    const nextFreeMargin = Number.isFinite(state.account.equity)
+      ? Math.round((state.account.equity - nextAccountMargin) * 1e8) / 1e8
+      : state.account.freeMargin;
+    useAppStore.setState({
+      account: {
+        ...state.account,
+        margin: nextAccountMargin,
+        freeMargin: nextFreeMargin,
+        marginLevel: nextAccountMargin > 0 && Number.isFinite(state.account.equity)
+          ? (state.account.equity / nextAccountMargin) * 100
+          : 0,
+      },
+    });
+  }
 };
 
 // Selector for a single tick

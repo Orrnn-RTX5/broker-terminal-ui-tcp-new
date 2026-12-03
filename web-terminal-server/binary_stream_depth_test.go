@@ -72,3 +72,27 @@ func TestWebTerminalServerCachesAndServesBinaryDepthSnapshot(t *testing.T) {
 		t.Fatalf("expected spread 0.0002, got %v", resp.Spread)
 	}
 }
+
+func TestDecimalSpreadStringExactness(t *testing.T) {
+	cases := []struct {
+		bid, ask string
+		want     string
+		ok       bool
+	}{
+		{"1.085", "1.0852", "0.0002", true},
+		{"1.0850", "1.0850", "0", true},
+		{"99.9", "100.1", "0.2", true},
+		{"1.5", "2.5", "1", true},
+		{"100", "100.05", "0.05", true},
+		{"100", "250", "150", true},
+		{"0.00000125", "0.000002", "0.00000075", true},
+		{"1.2", "1.1", "", false},
+		{"bad", "1.2", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := decimalSpreadString(tc.bid, tc.ask)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("decimalSpreadString(%q, %q) = (%q, %v), want (%q, %v)", tc.bid, tc.ask, got, ok, tc.want, tc.ok)
+		}
+	}
+}

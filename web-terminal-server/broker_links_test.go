@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -713,4 +714,93 @@ func TestLinkForRequestPortalRestartRecovery(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestEnsureLink_RLockFastPathAndConcurrentReads(t *testing.T) {
+	srv := newPerSessionTestServer(t)
+	want := srv.ensureLink("tradex", "Tradex", testRemoteTarget)
+	if want == nil {
+		t.Fatal("expected tradex link")
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				name := "Tradex"
+				if (i+id)%2 == 0 {
+					name = ""
+				}
+				got := srv.ensureLink("tradex", name, testRemoteTarget)
+				if got != want {
+					t.Errorf("ensureLink returned %p, want %p", got, want)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	// Updating display name still applies cleanly when changed.
+	updated := srv.ensureLink("tradex", "Tradex Pro", testRemoteTarget)
+	if updated != want || updated.displayName() != "Tradex Pro" {
+		t.Fatalf("updated displayName = %q (samePtr=%v), want Tradex Pro", updated.displayName(), updated == want)
+	}
+}
+
+func TestSetSessionOrderToken_RLockFastPathAndPruneIdle(t *testing.T) {
+	srv := newPerSessionTestServer(t)
+	srv.setSessionOrderToken("sess-1", "jwt-abc")
+	srv.setSessionOrderToken("sess-2", "jwt-def")
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				srv.setSessionOrderToken("sess-1", "jwt-abc")
+				if got := srv.getSessionOrderToken("sess-1"); got != "jwt-abc" {
+					t.Errorf("getSessionOrderToken = %q, want jwt-abc", got)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Clearing a non-existent session token hits RLock fast-path without error.
+	srv.setSessionOrderToken("non-existent", "")
+	srv.setSessionOrderToken("sess-2", "")
+	if got := srv.getSessionOrderToken("sess-2"); got != "" {
+		t.Fatalf("expected sess-2 cleared, got %q", got)
+	}
+
+	// Still kept before sessionBindingTTL.
+	srv.pruneIdle(time.Now().Add(linkIdleTimeout + time.Minute))
+	if got := srv.getSessionOrderToken("sess-1"); got != "jwt-abc" {
+		t.Fatalf("sess-1 token pruned prematurely: got %q", got)
+	}
+
+	// Pruned after sessionBindingTTL.
+	srv.pruneIdle(time.Now().Add(sessionBindingTTL + time.Hour))
+	if got := srv.getSessionOrderToken("sess-1"); got != "" {
+		t.Fatalf("expired sess-1 token not pruned: got %q", got)
+	}
+}
+
+func TestWithSessionKey_ReusesRequestWhenAlreadyPresent(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8443/api/tcp-client/status", nil)
+	pinned := withSessionKey(req, "sid-123")
+	if pinned == req {
+		t.Fatal("expected initial withSessionKey to attach context")
+	}
+	if again := withSessionKey(pinned, "sid-123"); again != pinned {
+		t.Fatal("expected withSessionKey to return same *http.Request when session key is already pinned")
+	}
+	if changed := withSessionKey(pinned, "sid-456"); changed == pinned || requestSessionKey(changed) != "sid-456" {
+		t.Fatalf("expected updated session key sid-456, got %q", requestSessionKey(changed))
+	}
 }

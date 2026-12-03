@@ -419,4 +419,22 @@ describe('logout during broker token refresh', () => {
       }
     }
   });
+
+  it('aborts in-flight authenticated trade polling requests immediately on logout (T2746)', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    vi.stubGlobal('fetch', vi.fn((_url: string | URL | Request, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      capturedSignal = init?.signal;
+      init?.signal?.addEventListener('abort', () => {
+        reject(init.signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+      }, { once: true });
+    })));
+
+    const pendingOrderPoll = apiClient.get('/api/v2/orders/pending/200001');
+    await Promise.resolve();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    useAppStore.getState().logout();
+    expect(capturedSignal?.aborted).toBe(true);
+    await expect(pendingOrderPoll).rejects.toMatchObject({ data: { code: 'REQUEST_ABORTED' } });
+  });
 });

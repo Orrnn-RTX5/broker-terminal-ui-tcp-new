@@ -17,7 +17,12 @@ const storageShim = vi.hoisted(() => {
   Object.defineProperty(globalThis, 'localStorage', { value: memoryStorage, configurable: true, writable: true });
   if (typeof (globalThis as { window?: unknown }).window === 'undefined') {
     Object.defineProperty(globalThis, 'window', {
-      value: { localStorage: memoryStorage, location: { protocol: 'https:', origin: 'https://terminal.example' } },
+      value: {
+        localStorage: memoryStorage,
+        location: { protocol: 'https:', origin: 'https://terminal.example' },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
       configurable: true,
       writable: true,
     });
@@ -347,8 +352,10 @@ describe('broker watermark, logo toggle persistence, blur removal, draggable she
     const historyTabSource = readSource('src/features/bottom-dock/history/HistoryTab.tsx');
 
     expect(tradeTabSource).toContain('position?: ToolboxTradePosition');
-    expect(tradeTabSource).toContain('onContextMenu={(event) => handleTradeContextMenu(event)}');
-    expect(tradeTableSource).toContain('onContextMenu={(event) => handleTradeContextMenu(event)}');
+    expect(tradeTabSource).toContain('onContextMenu={handleContainerContextMenu}');
+    expect(tradeTabSource).toContain('handleTradeContextMenu(event)');
+    expect(tradeTableSource).toContain('onContextMenu={handleContainerContextMenu}');
+    expect(tradeTableSource).toContain('handleTradeContextMenu(event)');
     expect(pendingPanelSource).toContain('onContextMenu={onEmptyContextMenu}');
     expect(historyTabSource).toContain('onContextMenu={(event) => handleHistoryContextMenu(event)}');
   });

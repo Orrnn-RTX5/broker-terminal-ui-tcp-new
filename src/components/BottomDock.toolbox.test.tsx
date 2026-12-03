@@ -27,8 +27,8 @@ vi.mock('../hooks/useToolboxTradeData', () => ({
 }));
 
 // openBottomDockTab only routes the Terminal-level tabs (History/Toolbox/Historical Data).
-// Locked tabs like Mailbox stay unselectable even when targeted via window events.
-const requestDockSurfaceTab = (tab: 'Trade' | 'Exposure' | 'Mailbox') => {
+// Locked tabs like Calendar stay unselectable even when targeted via window events.
+const requestDockSurfaceTab = (tab: 'Trade' | 'Exposure' | 'Mailbox' | 'Calendar') => {
   window.dispatchEvent(new CustomEvent('rtx:open-bottom-dock-tab', { detail: { tab } }));
 };
 
@@ -70,10 +70,11 @@ describe('Toolbox utility commands', () => {
     expect(container.querySelector('.rtx-trade-tab')).toBeVisible();
   });
 
-  it('mounts optional Toolbox and Exposure content on first activation, retains their surfaces, and keeps Mailbox locked', () => {
+  it('mounts optional Toolbox, Exposure, and Mailbox content on first activation, retains their surfaces, and keeps Calendar locked', async () => {
     const { container } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
     expect(screen.queryByTitle('Cascade')).not.toBeInTheDocument();
     expect(container.querySelector('.rtx-exposure-tab')).toBeNull();
+    expect(screen.queryByTestId('mailbox-tab')).toBeNull();
     expect(container.querySelector('.rtx-trade-tab')).toBeInTheDocument();
 
     act(() => openBottomDockTab('Toolbox'));
@@ -88,16 +89,28 @@ describe('Toolbox utility commands', () => {
     expect(container.querySelector('.rtx-exposure-tab')).toBeVisible();
     expect(toolboxCommand).not.toBeVisible();
 
-    const mailboxTab = screen.getByRole('button', { name: 'Mailbox' });
-    expect(mailboxTab).toBeDisabled();
-    expect(mailboxTab).toHaveClass('rtx-dock-tab--locked');
-    fireEvent.click(mailboxTab);
-    act(() => requestDockSurfaceTab('Mailbox'));
-    expect(container.querySelector('.rtx-exposure-tab')).toBeVisible();
+    const mailboxTab = screen.getByRole('button', { name: 'Mailbox — Broker mailbox messages' });
+    expect(mailboxTab).toBeEnabled();
+    expect(mailboxTab).not.toHaveClass('rtx-dock-tab--locked');
+    await act(async () => { fireEvent.click(mailboxTab); });
+    const mailboxSurface = await screen.findByTestId('mailbox-tab', undefined, { timeout: 4000 });
+    expect(mailboxSurface).toBeVisible();
+    expect(container.querySelector('.rtx-exposure-tab')).not.toBeVisible();
+
+    const calendarTab = screen.getByRole('button', { name: 'Calendar' });
+    expect(calendarTab).toBeDisabled();
+    expect(calendarTab).toHaveClass('rtx-dock-tab--locked');
+    fireEvent.click(calendarTab);
+    act(() => requestDockSurfaceTab('Calendar'));
+    expect(mailboxSurface).toBeVisible();
 
     act(() => requestDockSurfaceTab('Trade'));
     expect(toolboxCommand).toBeInTheDocument();
     expect(toolboxCommand).not.toBeVisible();
+    expect(mailboxSurface).toBeInTheDocument();
+    expect(mailboxSurface).not.toBeVisible();
+    act(() => requestDockSurfaceTab('Mailbox'));
+    expect(mailboxSurface).toBeVisible();
     act(() => openBottomDockTab('Toolbox'));
     expect(screen.getByTitle('Cascade')).toBe(toolboxCommand);
   });

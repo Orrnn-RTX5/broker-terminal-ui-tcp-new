@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { api } from '../../services/api';
 import { getActiveBinaryTcpOrderCount } from '../../services/binaryTcpOrderClient';
-import { getCommittedBrokerAccountSessionScope, getCommittedBrokerAccountSessionScopeKey } from '../../services/brokerSession';
+import { getCommittedBrokerAccountSessionScope, getCommittedBrokerAccountSessionScopeKey, onSessionChange } from '../../services/brokerSession';
 import { applyPositionStreamUpdate, decodePositionStreamMessage } from '../../services/tradePositionStream';
 import { TRADE_HISTORY_REFRESH_COMPLETED_EVENT } from '../../contracts/terminalEvents';
 import {
@@ -180,6 +180,7 @@ export const useTradeRefreshController = ({
   // eslint-disable-next-line react-hooks/preserve-manual-memoization -- reads MutableRefObject params inside async closure; dependency list intentionally matches existing callback memoization
   const refreshAccountMetrics = useCallback(async (login?: number): Promise<void> => {
     if (typeof api.account?.getAccountMetrics !== 'function') return;
+    if (!isAuthenticatedRef.current) return;
     const requestedLogin = login || getLiveTradingLogin();
     if (!requestedLogin) return;
     if (refreshMetricsInFlightRef.current && refreshMetricsInFlightLoginRef.current === requestedLogin) {
@@ -212,14 +213,18 @@ export const useTradeRefreshController = ({
         );
         useAppStore.getState().setAccount(normalizedAccount);
       } catch (error) {
-        console.warn('[App] refreshAccountMetrics failed:', getErrorMessage(error, 'Account metrics refresh failed'));
+        if (isAuthenticatedRef.current) {
+          console.warn('[App] refreshAccountMetrics failed:', getErrorMessage(error, 'Account metrics refresh failed'));
+        }
       } finally {
         if (refreshMetricsInFlightRef.current === request) {
           refreshMetricsInFlightRef.current = null;
           refreshMetricsInFlightLoginRef.current = null;
           const pendingLogin = refreshMetricsPendingLoginRef.current;
           refreshMetricsPendingLoginRef.current = null;
-          if (pendingLogin) void refreshAccountMetrics(pendingLogin);
+          if (pendingLogin && isAuthenticatedRef.current) {
+            void refreshAccountMetrics(pendingLogin);
+          }
         }
       }
     })();
@@ -235,6 +240,7 @@ export const useTradeRefreshController = ({
     login?: number,
     options: RefreshPositionsOptions = {},
   ): Promise<void> => {
+    if (!isAuthenticatedRef.current) return;
     const requestedLogin = login || getLiveTradingLogin();
     if (!requestedLogin) return;
     void refreshAccountMetrics(requestedLogin);
@@ -269,7 +275,9 @@ export const useTradeRefreshController = ({
           complete: decoded === null || decoded.kind === 'snapshot',
         });
       } catch (error) {
-        console.warn('[App] refreshPositions failed:', getErrorMessage(error, 'Position refresh failed'));
+        if (isAuthenticatedRef.current) {
+          console.warn('[App] refreshPositions failed:', getErrorMessage(error, 'Position refresh failed'));
+        }
       } finally {
         markPositionsReadSettled();
         if (refreshPositionsInFlightRef.current === request) {
@@ -277,7 +285,9 @@ export const useTradeRefreshController = ({
           refreshPositionsInFlightLoginRef.current = null;
           const pendingRefresh = refreshPositionsPendingRef.current;
           refreshPositionsPendingRef.current = null;
-          if (pendingRefresh) void refreshPositions(pendingRefresh.login, pendingRefresh.options);
+          if (pendingRefresh && isAuthenticatedRef.current) {
+            void refreshPositions(pendingRefresh.login, pendingRefresh.options);
+          }
         }
       }
     })();
@@ -318,6 +328,7 @@ export const useTradeRefreshController = ({
     else activeGate.timer = window.setTimeout(dispatchRefresh, wait);
   }, []);
   const refreshOrdersAndHistory = useCallback(async (login?: number, options?: RefreshOrdersOptions): Promise<void> => {
+    if (!isAuthenticatedRef.current) return;
     const skipHistory = options?.skipHistory === true;
     const full = options?.full === true;
     const historyLimit = full ? undefined : options?.historyLimit;
@@ -432,7 +443,7 @@ export const useTradeRefreshController = ({
           const pendingFull = refreshHistoryPendingFullRef.current;
           refreshHistoryPendingNeedsHistoryRef.current = false;
           refreshHistoryPendingFullRef.current = false;
-          if (pendingLogin) {
+          if (pendingLogin && isAuthenticatedRef.current) {
             const followUp = refreshOrdersAndHistory(pendingLogin, {
               skipHistory: !pendingNeedsHistory,
               quiet: true,
@@ -611,13 +622,22 @@ export const useTradeRefreshController = ({
     refreshOrdersAndHistory: refreshOrdersAndHistoryAfterTrade,
   }), [refreshOrdersAndHistoryAfterTrade, refreshPositionsAfterTrade]);
 
-  // Unmount runs pending bursts now instead of dropping their final refresh.
+  // Cancel pending timers/queues immediately on logout; unmount runs pending bursts only when still authenticated.
   useEffect(() => {
+    const isAuthRef = isAuthenticatedRef;
     const bursts = postTradeBurstsRef.current;
     const historyGates = historyGatesRef.current;
     const tabRefreshGates = tabRefreshGateRef.current;
-    return () => {
-      Array.from(bursts.values()).forEach((burst) => runPostTradeBurst(burst));
+    const clearPendingQueues = () => {
+      refreshMetricsPendingLoginRef.current = null;
+      refreshPositionsPendingRef.current = null;
+      refreshHistoryPendingLoginRef.current = null;
+      bursts.forEach((burst) => {
+        if (burst.timer !== null) window.clearTimeout(burst.timer);
+        burst.timer = null;
+        burst.resolve();
+      });
+      bursts.clear();
       historyGates.forEach((gate) => {
         if (gate.timer !== null) window.clearTimeout(gate.timer);
         gate.timer = null;
@@ -631,7 +651,17 @@ export const useTradeRefreshController = ({
       });
       tabRefreshGates.clear();
     };
-  }, [runPostTradeBurst]);
+    const unsubscribeSession = onSessionChange((reason) => {
+      if (reason !== 'token_rotation') clearPendingQueues();
+    });
+    return () => {
+      unsubscribeSession();
+      if (isAuthRef.current) {
+        Array.from(bursts.values()).forEach((burst) => runPostTradeBurst(burst));
+      }
+      clearPendingQueues();
+    };
+  }, [isAuthenticatedRef, runPostTradeBurst]);
 
   useEffect(() => {
     let refreshTimer: number | null = null;
@@ -639,6 +669,11 @@ export const useTradeRefreshController = ({
     const schedulePositionSync = (delayMs: number) => {
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(() => {
+        if (!isAuthenticatedRef.current) {
+          refreshTimer = null;
+          pendingLogin = null;
+          return;
+        }
         if (getActiveBinaryTcpOrderCount() > 0) {
           schedulePositionSync(400);
           return;
@@ -650,18 +685,29 @@ export const useTradeRefreshController = ({
       }, delayMs);
     };
     const handleSync = (event: Event) => {
+      if (!isAuthenticatedRef.current) return;
       const eventLogin = parsePositiveLogin(String((event as CustomEvent)?.detail?.login ?? ''));
       const requestedLogin = eventLogin || getLiveTradingLogin();
       if (!requestedLogin) return;
       pendingLogin = requestedLogin;
       schedulePositionSync(100);
     };
+    const unsubscribeSession = onSessionChange((reason) => {
+      if (reason !== 'token_rotation') {
+        if (refreshTimer !== null) {
+          window.clearTimeout(refreshTimer);
+          refreshTimer = null;
+        }
+        pendingLogin = null;
+      }
+    });
     window.addEventListener('rtx:force-refresh-positions', handleSync);
     return () => {
+      unsubscribeSession();
       window.removeEventListener('rtx:force-refresh-positions', handleSync);
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
     };
-  }, [getLiveTradingLogin, refreshPositionsAfterTrade]);
+  }, [getLiveTradingLogin, isAuthenticatedRef, refreshPositionsAfterTrade]);
 
   useEffect(() => {
     const handleHistoryRefreshRequest = (event: Event) => {

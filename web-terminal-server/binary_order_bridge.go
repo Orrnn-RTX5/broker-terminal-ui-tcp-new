@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -17,25 +18,77 @@ import (
 )
 
 const (
-	wsOrderReqIDSize   = 4
-	wsOrderModeALen    = wsOrderReqIDSize + rtx5tcp.BinaryOrderFastReqHeaderSize     // 132 bytes
-	wsOrderModeBMinLen = wsOrderReqIDSize + rtx5tcp.BinaryOrderFastReqHeaderSize + 2 // 134 bytes
-	wsOrderWorkers     = 32
-	wsOrderQueueCap    = 256
+	wsOrderReqIDSize                  = 4
+	wsOrderModeALen                   = wsOrderReqIDSize + rtx5tcp.BinaryOrderFastReqHeaderSize     // 132 bytes
+	wsOrderModeBMinLen                = wsOrderReqIDSize + rtx5tcp.BinaryOrderFastReqHeaderSize + 2 // 134 bytes
+	wsOrderWorkers                    = 32
+	wsOrderQueueCap                   = 256
+	wsOrderWorkerIdleTimeout          = 30 * time.Second
+	binaryOrderGatewayPrewarmInterval = 15 * time.Second
+	localGatewayDialCooldown          = 5 * time.Second
 )
 
-var binaryOrderWSUpgrader = websocket.Upgrader{
-	ReadBufferSize:    16 * 1024,
-	WriteBufferSize:   16 * 1024,
-	EnableCompression: false,
-	CheckOrigin:       isAllowedWebTerminalOrigin,
+var (
+	binaryOrderWSWriteBufPool sync.Pool
+
+	binaryOrderWSUpgrader = websocket.Upgrader{
+		ReadBufferSize:    16 * 1024,
+		WriteBufferSize:   16 * 1024,
+		WriteBufferPool:   &binaryOrderWSWriteBufPool,
+		EnableCompression: false,
+		CheckOrigin:       isAllowedWebTerminalOrigin,
+	}
+
+	wsOrderFrameBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 1024)
+			return &b
+		},
+	}
+
+	lastBinaryOrderPrewarmUnixNano atomic.Int64
+	localGatewayCooldown           atomic.Pointer[localGatewayFailureState]
+
+	wsOrderWorkerIdleTimeoutNs atomic.Int64
+	wsOrderWorkersActiveTotal  atomic.Int64
+	wsOrderWorkersSpawnedTotal atomic.Int64
+)
+
+type localGatewayFailureState struct {
+	addr    string
+	untilNs int64
 }
 
-var wsOrderFrameBufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, 1024)
-		return &b
-	},
+func getWSOrderWorkerIdleTimeout() time.Duration {
+	if ns := wsOrderWorkerIdleTimeoutNs.Load(); ns > 0 {
+		return time.Duration(ns)
+	}
+	return wsOrderWorkerIdleTimeout
+}
+
+// maybePrewarmBinaryOrderGatewayPool throttles server-wide gateway pool prewarming to at most
+// once per binaryOrderGatewayPrewarmInterval via an atomic CAS guard so tab reconnect storms
+// do not spawn 32 dial goroutines per connection.
+func maybePrewarmBinaryOrderGatewayPool() bool {
+	now := time.Now().UnixNano()
+	for {
+		prev := lastBinaryOrderPrewarmUnixNano.Load()
+		if prev != 0 && now >= prev && now-prev < int64(binaryOrderGatewayPrewarmInterval) {
+			return false
+		}
+		if lastBinaryOrderPrewarmUnixNano.CompareAndSwap(prev, now) {
+			go rtx5tcp.PrewarmBinaryOrderGatewayPool()
+			return true
+		}
+	}
+}
+
+func isLocalGatewayDialError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
 }
 
 // isAllowedWebTerminalOrigin validates browser WebSocket origins (http:// and https:// matching r.Host,
@@ -78,7 +131,7 @@ func setBinaryOrderCORSHeaders(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Access-Control-Allow-Origin", orig)
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, Cache-Control, Authorization")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, Cache-Control, Authorization, X-RTX5-Tab-Id")
 	w.Header().Set("Access-Control-Max-Age", "86400")
 	w.Header().Set("Timing-Allow-Origin", "*")
 }
@@ -94,8 +147,32 @@ func (s *WebTerminalServer) executeBinaryOrderPayload(link *brokerLink, payload 
 		return nil, errNoBrokerTarget
 	}
 	if link.local {
-		if rawResp, err := rtx5tcp.RawGatewayExecuteBinaryOrder(payload, timeout); err == nil && len(rawResp) >= rtx5tcp.BinaryOrderFastRespHeaderSize {
-			return rawResp, nil
+		st := localGatewayCooldown.Load()
+		skipLocal := false
+		var gwAddr string
+		if st != nil {
+			gwAddr = rtx5tcp.GetDefaultBinaryOrderGatewayAddr()
+			if st.addr == gwAddr && time.Now().UnixNano() < st.untilNs {
+				skipLocal = true
+			}
+		}
+		if !skipLocal {
+			rawResp, err := rtx5tcp.RawGatewayExecuteBinaryOrder(payload, timeout)
+			if err == nil && len(rawResp) >= rtx5tcp.BinaryOrderFastRespHeaderSize {
+				if st != nil {
+					localGatewayCooldown.Store(nil)
+				}
+				return rawResp, nil
+			}
+			if isLocalGatewayDialError(err) {
+				if gwAddr == "" {
+					gwAddr = rtx5tcp.GetDefaultBinaryOrderGatewayAddr()
+				}
+				localGatewayCooldown.Store(&localGatewayFailureState{
+					addr:    gwAddr,
+					untilNs: time.Now().Add(localGatewayDialCooldown).UnixNano(),
+				})
+			}
 		}
 	}
 	sess, err := link.getOrDialOrderSession()
@@ -103,6 +180,50 @@ func (s *WebTerminalServer) executeBinaryOrderPayload(link *brokerLink, payload 
 		return nil, err
 	}
 	return sess.SendBinaryOrderRaw(payload, timeout)
+}
+
+func readLimitedPooled(r io.Reader, limit int64) ([]byte, *[]byte, error) {
+	lr := io.LimitReader(r, limit)
+	bufPtr := wsOrderFrameBufPool.Get().(*[]byte)
+	buf := (*bufPtr)[:cap(*bufPtr)]
+	if int64(len(buf)) > limit {
+		buf = buf[:limit]
+	}
+	n, err := io.ReadFull(lr, buf)
+	switch {
+	case err == io.EOF:
+		releaseWSFrameBuf(bufPtr)
+		return nil, nil, nil
+	case err == io.ErrUnexpectedEOF:
+		return buf[:n], bufPtr, nil
+	case err == nil:
+		if int64(n) >= limit {
+			return buf[:n], bufPtr, nil
+		}
+		var one [1]byte
+		k, rerr := io.ReadFull(lr, one[:])
+		if k == 0 && rerr == io.EOF {
+			return buf[:n], bufPtr, nil
+		}
+		if rerr != nil {
+			releaseWSFrameBuf(bufPtr)
+			return nil, nil, rerr
+		}
+		rest, merr := io.ReadAll(lr)
+		if merr != nil {
+			releaseWSFrameBuf(bufPtr)
+			return nil, nil, merr
+		}
+		full := make([]byte, n+1+len(rest))
+		copy(full, buf[:n])
+		full[n] = one[0]
+		copy(full[n+1:], rest)
+		releaseWSFrameBuf(bufPtr)
+		return full, nil, nil
+	default:
+		releaseWSFrameBuf(bufPtr)
+		return nil, nil, err
+	}
 }
 
 func (s *WebTerminalServer) serveBinaryOrderHTTP(w http.ResponseWriter, r *http.Request) {
@@ -120,12 +241,16 @@ func (s *WebTerminalServer) serveBinaryOrderHTTP(w http.ResponseWriter, r *http.
 	}
 
 	var rawReq []byte
+	var pooledPtr *[]byte
 	if r.Body != nil {
 		defer r.Body.Close()
 		var err error
-		rawReq, err = io.ReadAll(io.LimitReader(r.Body, 64*1024))
+		rawReq, pooledPtr, err = readLimitedPooled(r.Body, 64*1024)
+		if pooledPtr != nil {
+			defer releaseWSFrameBuf(pooledPtr)
+		}
 		if err != nil {
-			writeBinaryOrderFastResp(w, r, rtx5tcp.BinaryOrderFastResp{
+			writeBinaryOrderFastResp(w, rtx5tcp.BinaryOrderFastResp{
 				Status:    rtx5tcp.BinaryOrderStatusBadRequest,
 				ErrorCode: "READ_BODY_ERROR",
 				Message:   err.Error(),
@@ -134,21 +259,26 @@ func (s *WebTerminalServer) serveBinaryOrderHTTP(w http.ResponseWriter, r *http.
 		}
 	}
 
-	req, err := rtx5tcp.DecodeBinaryOrderFastReq(rawReq)
-	if err != nil {
-		writeBinaryOrderFastResp(w, r, rtx5tcp.BinaryOrderFastResp{
+	var req rtx5tcp.BinaryOrderFastReq
+	if err := rtx5tcp.DecodeBinaryOrderFastReqInto(rawReq, &req); err != nil {
+		writeBinaryOrderFastResp(w, rtx5tcp.BinaryOrderFastResp{
 			Status:    rtx5tcp.BinaryOrderStatusBadRequest,
 			ErrorCode: "INVALID_BINARY_ORDER",
 			Message:   err.Error(),
 		})
 		return
 	}
-	clientKey := s.resolveClientSessionKey(w, r)
+	cookieSid := s.resolveClientSessionKey(w, r)
+	r = withSessionKey(r, cookieSid)
+	clientKey := s.resolveStreamSessionKey(w, r)
 	if len(req.AuthToken) > 0 {
 		s.setSessionOrderToken(clientKey, req.AuthToken)
+		if clientKey != cookieSid {
+			s.setSessionOrderToken(cookieSid, req.AuthToken)
+		}
 	}
 	if err := req.Validate(); err != nil {
-		writeBinaryOrderFastResp(w, r, rtx5tcp.BinaryOrderFastResp{
+		writeBinaryOrderFastResp(w, rtx5tcp.BinaryOrderFastResp{
 			Action:         req.Action,
 			Status:         rtx5tcp.BinaryOrderStatusBadRequest,
 			OrderTicket:    req.Ticket,
@@ -167,7 +297,7 @@ func (s *WebTerminalServer) serveBinaryOrderHTTP(w http.ResponseWriter, r *http.
 		canonicalLen += 2 + extrasLen
 	}
 	if canonicalLen > rtx5tcp.RTOMaxPayloadBytes {
-		writeBinaryOrderFastResp(w, r, rtx5tcp.BinaryOrderFastResp{
+		writeBinaryOrderFastResp(w, rtx5tcp.BinaryOrderFastResp{
 			Action:    req.Action,
 			Status:    rtx5tcp.BinaryOrderStatusBadRequest,
 			ErrorCode: "INVALID_BINARY_ORDER",
@@ -180,7 +310,7 @@ func (s *WebTerminalServer) serveBinaryOrderHTTP(w http.ResponseWriter, r *http.
 
 	rawResp, err := s.executeBinaryOrderPayload(s.linkForRequest(r), payload, 15*time.Second)
 	if err != nil {
-		writeBinaryOrderFastResp(w, r, rtx5tcp.BinaryOrderFastResp{
+		writeBinaryOrderFastResp(w, rtx5tcp.BinaryOrderFastResp{
 			Action:         req.Action,
 			Status:         504,
 			OrderTicket:    req.Ticket,
@@ -193,15 +323,14 @@ func (s *WebTerminalServer) serveBinaryOrderHTTP(w http.ResponseWriter, r *http.
 		return
 	}
 
-	writeBinaryOrderFastRespBytes(w, r, rawResp)
+	writeBinaryOrderFastRespBytes(w, rawResp)
 }
 
-func writeBinaryOrderFastResp(w http.ResponseWriter, r *http.Request, resp rtx5tcp.BinaryOrderFastResp) {
-	writeBinaryOrderFastRespBytes(w, r, rtx5tcp.EncodeBinaryOrderFastResp(resp))
+func writeBinaryOrderFastResp(w http.ResponseWriter, resp rtx5tcp.BinaryOrderFastResp) {
+	writeBinaryOrderFastRespBytes(w, rtx5tcp.EncodeBinaryOrderFastResp(resp))
 }
 
-func writeBinaryOrderFastRespBytes(w http.ResponseWriter, r *http.Request, encoded []byte) {
-	setBinaryOrderCORSHeaders(w, r)
+func writeBinaryOrderFastRespBytes(w http.ResponseWriter, encoded []byte) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -271,10 +400,192 @@ func releaseWSFrameBuf(bufPtr *[]byte) {
 	}
 }
 
+// wsOrderWorkerPool executes WebSocket binary orders with lazy on-demand worker spawning:
+// 0 goroutines are spawned on idle connections, workers scale up on demand up to maxWorkers
+// under bursts, scale back down to 0 after idleTimeout, and drain/exit cleanly on close().
+type wsOrderWorkerPool struct {
+	maxWorkers  int
+	idleTimeout time.Duration
+	exec        func(wsBinaryOrderJob)
+
+	handoffCh chan wsBinaryOrderJob
+	workCh    chan wsBinaryOrderJob
+	doneCh    chan struct{}
+	wg        sync.WaitGroup
+
+	closed atomic.Bool
+	mu     sync.Mutex
+	active int
+}
+
+func newWSOrderWorkerPool(maxWorkers, queueCap int, idleTimeout time.Duration, exec func(wsBinaryOrderJob)) *wsOrderWorkerPool {
+	if maxWorkers < 1 {
+		maxWorkers = 1
+	}
+	if queueCap < 1 {
+		queueCap = 1
+	}
+	if idleTimeout <= 0 {
+		idleTimeout = wsOrderWorkerIdleTimeout
+	}
+	return &wsOrderWorkerPool{
+		maxWorkers:  maxWorkers,
+		idleTimeout: idleTimeout,
+		exec:        exec,
+		handoffCh:   make(chan wsBinaryOrderJob),
+		workCh:      make(chan wsBinaryOrderJob, queueCap),
+		doneCh:      make(chan struct{}),
+	}
+}
+
+func (p *wsOrderWorkerPool) dispatch(job wsBinaryOrderJob) {
+	if p.closed.Load() {
+		releaseWSFrameBuf(job.poolBuf)
+		return
+	}
+	// Fast path: hand off directly to an idle waiting worker without locking or spawning.
+	select {
+	case p.handoffCh <- job:
+		return
+	default:
+	}
+
+	p.mu.Lock()
+	if p.closed.Load() {
+		p.mu.Unlock()
+		releaseWSFrameBuf(job.poolBuf)
+		return
+	}
+	select {
+	case p.handoffCh <- job:
+		p.mu.Unlock()
+		return
+	default:
+	}
+	if p.active < p.maxWorkers {
+		p.active++
+		p.wg.Add(1)
+		wsOrderWorkersActiveTotal.Add(1)
+		wsOrderWorkersSpawnedTotal.Add(1)
+		p.mu.Unlock()
+		go p.runWorker(job)
+		return
+	}
+	select {
+	case p.workCh <- job:
+		p.mu.Unlock()
+		return
+	default:
+		// Queue saturated at maxWorkers: preserve overflow execution while tracking wg.
+		p.wg.Add(1)
+		wsOrderWorkersActiveTotal.Add(1)
+		wsOrderWorkersSpawnedTotal.Add(1)
+		p.mu.Unlock()
+		go func() {
+			defer p.wg.Done()
+			defer wsOrderWorkersActiveTotal.Add(-1)
+			p.exec(job)
+		}()
+	}
+}
+
+func (p *wsOrderWorkerPool) runWorker(firstJob wsBinaryOrderJob) {
+	defer p.wg.Done()
+	defer wsOrderWorkersActiveTotal.Add(-1)
+
+	p.exec(firstJob)
+
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+
+	for {
+		// Fast non-blocking drain before resetting timer or parking.
+		select {
+		case job := <-p.workCh:
+			p.exec(job)
+			continue
+		default:
+		}
+
+		if p.closed.Load() {
+			p.mu.Lock()
+			select {
+			case job := <-p.workCh:
+				p.mu.Unlock()
+				p.exec(job)
+				continue
+			default:
+			}
+			p.active--
+			p.mu.Unlock()
+			return
+		}
+
+		if timer == nil {
+			timer = time.NewTimer(p.idleTimeout)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(p.idleTimeout)
+		}
+
+		select {
+		case job := <-p.handoffCh:
+			p.exec(job)
+		case job := <-p.workCh:
+			p.exec(job)
+		case <-p.doneCh:
+			p.mu.Lock()
+			select {
+			case job := <-p.workCh:
+				p.mu.Unlock()
+				p.exec(job)
+				continue
+			default:
+			}
+			p.active--
+			p.mu.Unlock()
+			return
+		case <-timer.C:
+			p.mu.Lock()
+			select {
+			case job := <-p.workCh:
+				p.mu.Unlock()
+				p.exec(job)
+				continue
+			default:
+			}
+			p.active--
+			p.mu.Unlock()
+			return
+		}
+	}
+}
+
+func (p *wsOrderWorkerPool) close() {
+	p.mu.Lock()
+	if !p.closed.Load() {
+		p.closed.Store(true)
+		close(p.doneCh)
+	}
+	p.mu.Unlock()
+	p.wg.Wait()
+}
+
 // serveBinaryOrderWS handles persistent Binary WebSocket connections on /__rtx5_binary_order_ws
 // with strict per-connection JWT isolation and 0.0ms direct RTO\x01 (:8190) dispatch.
 func (s *WebTerminalServer) serveBinaryOrderWS(w http.ResponseWriter, r *http.Request) {
-	clientKey := s.resolveClientSessionKey(w, r)
+	cookieSid := s.resolveClientSessionKey(w, r)
+	r = withSessionKey(r, cookieSid)
+	clientKey := s.resolveStreamSessionKey(w, r)
 	link := s.linkForRequest(r)
 	wsConn, err := binaryOrderWSUpgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -292,7 +603,7 @@ func (s *WebTerminalServer) serveBinaryOrderWS(w http.ResponseWriter, r *http.Re
 
 	wsConn.SetReadLimit(64 * 1024)
 	if link != nil && link.local {
-		go rtx5tcp.PrewarmBinaryOrderGatewayPool()
+		maybePrewarmBinaryOrderGatewayPool()
 	}
 
 	var (
@@ -300,8 +611,13 @@ func (s *WebTerminalServer) serveBinaryOrderWS(w http.ResponseWriter, r *http.Re
 		writeScratch = make([]byte, 0, 512)
 		lastWriteDL  time.Time
 		connToken    atomic.Value // strictly isolated per WebSocket connection
+		clearedToken atomic.Bool
 	)
-	connToken.Store(s.getSessionOrderToken(clientKey))
+	initTok := s.getSessionOrderToken(clientKey)
+	if initTok == "" && clientKey != cookieSid {
+		initTok = s.getSessionOrderToken(cookieSid)
+	}
+	connToken.Store(initTok)
 
 	writeWSRawResp := func(reqID uint32, rawResp []byte) error {
 		writeMu.Lock()
@@ -362,36 +678,24 @@ func (s *WebTerminalServer) serveBinaryOrderWS(w http.ResponseWriter, r *http.Re
 		_ = writeWSRawResp(job.reqID, rawResp)
 	}
 
-	workCh := make(chan wsBinaryOrderJob, wsOrderQueueCap)
-	var workersWG sync.WaitGroup
-	for i := 0; i < wsOrderWorkers; i++ {
-		workersWG.Add(1)
-		go func() {
-			defer workersWG.Done()
-			for job := range workCh {
-				executeOrderJob(job)
-			}
-		}()
-	}
-	defer func() {
-		close(workCh)
-		workersWG.Wait()
-	}()
+	workerPool := newWSOrderWorkerPool(wsOrderWorkers, wsOrderQueueCap, getWSOrderWorkerIdleTimeout(), executeOrderJob)
+	defer workerPool.close()
 
 	dispatchJob := func(reqID uint32, rawPayload []byte, poolBuf *[]byte) {
-		job := wsBinaryOrderJob{reqID: reqID, rawPayload: rawPayload, poolBuf: poolBuf}
-		select {
-		case workCh <- job:
-		default:
-			go executeOrderJob(job)
-		}
+		workerPool.dispatch(wsBinaryOrderJob{reqID: reqID, rawPayload: rawPayload, poolBuf: poolBuf})
 	}
 
 	resolveToken := func() string {
 		if tok, _ := connToken.Load().(string); tok != "" {
 			return tok
 		}
-		return s.getSessionOrderToken(clientKey)
+		if tok := s.getSessionOrderToken(clientKey); tok != "" {
+			return tok
+		}
+		if clientKey != cookieSid && !clearedToken.Load() {
+			return s.getSessionOrderToken(cookieSid)
+		}
+		return ""
 	}
 
 	handleTokenlessHeader := func(reqID uint32, hdr128 []byte, extrasBlock []byte, poolBuf *[]byte) {
@@ -540,12 +844,17 @@ func (s *WebTerminalServer) serveBinaryOrderWS(w http.ResponseWriter, r *http.Re
 				continue
 			}
 			if tokenLen == 0 {
+				clearedToken.Store(true)
 				connToken.Store("")
 				s.setSessionOrderToken(clientKey, "")
 			} else {
+				clearedToken.Store(false)
 				tok := string(msg[6 : 6+tokenLen])
 				connToken.Store(tok)
 				s.setSessionOrderToken(clientKey, tok)
+				if clientKey != cookieSid {
+					s.setSessionOrderToken(cookieSid, tok)
+				}
 				if link != nil && link.local {
 					go func(t string) {
 						_, _ = rtx5tcp.RawGatewayVerifyAccountSub(
@@ -642,11 +951,15 @@ func (s *WebTerminalServer) serveBinaryOrderWS(w http.ResponseWriter, r *http.Re
 			}
 
 			tokBytes := msg[134:afterTokenOff]
+			clearedToken.Store(false)
 			curConnTok, _ := connToken.Load().(string)
 			if len(curConnTok) != tokenLen || string(tokBytes) != curConnTok {
 				tok := string(tokBytes)
 				connToken.Store(tok)
 				s.setSessionOrderToken(clientKey, tok)
+				if clientKey != cookieSid {
+					s.setSessionOrderToken(cookieSid, tok)
+				}
 			}
 
 			var req rtx5tcp.BinaryOrderFastReq
@@ -752,7 +1065,9 @@ func (s *WebTerminalServer) serveBinaryAccountSub(w http.ResponseWriter, r *http
 		return
 	}
 
-	clientKey := s.resolveClientSessionKey(w, r)
+	cookieSid := s.resolveClientSessionKey(w, r)
+	r = withSessionKey(r, cookieSid)
+	clientKey := s.resolveStreamSessionKey(w, r)
 	appKind := resolveWebAppKind(r)
 	link := s.linkForRequest(r)
 	if link == nil {
@@ -771,6 +1086,9 @@ func (s *WebTerminalServer) serveBinaryAccountSub(w http.ResponseWriter, r *http
 		// only becomes the tab's bound login for 0x3A once proven (gateway verify 200, or its own tunnel got
 		// an event for it); the app kind the client sent never grants anything.
 		s.setSessionOrderToken(clientKey, sub.AuthToken)
+		if clientKey != cookieSid {
+			s.setSessionOrderToken(cookieSid, sub.AuthToken)
+		}
 		verified := false
 		if link != nil && link.local {
 			status, verr := rtx5tcp.RawGatewayVerifyAccountSub(cp, 3*time.Second)

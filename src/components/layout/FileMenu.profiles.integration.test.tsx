@@ -393,4 +393,19 @@ describe('FileMenu Profiles lifecycle with persisted workspaces', () => {
             applyBrokerChrome({});
         }
     });
+
+    it('keeps Save Workspace dialog open when Save As... is clicked from hover-opened menu even if pointer hovers elsewhere (BUG-0158)', async () => {
+        render(<MenuBar accountId={ACCOUNT} profileSymbols={PROFILE_SYMBOLS} />);
+
+        fireEvent.mouseEnter(screen.getByRole('button', { name: 'Open application menu' }).parentElement!);
+        fireEvent.mouseEnter(screen.getByText('Trading accounts').closest('button')!.parentElement!);
+        fireEvent.click(screen.getByTitle('Save current workspace as a new profile'));
+
+        const input = await screen.findByLabelText('Workspace Name');
+        expect(input).toBeInTheDocument();
+
+        // Moving pointer over another launcher item while Save Workspace dialog is open must not unmount it
+        fireEvent.mouseEnter(screen.getByRole('menuitem', { name: 'Language' }).parentElement!);
+        expect(screen.getByLabelText('Workspace Name')).toBeInTheDocument();
+    });
 });

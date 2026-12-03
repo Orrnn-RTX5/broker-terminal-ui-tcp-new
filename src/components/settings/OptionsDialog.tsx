@@ -3,7 +3,12 @@ import { createPortal } from 'react-dom';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { Icon, type IconName } from '../ui/Icon';
 import { useSettingsStore, type SettingsState } from '../../store/useSettingsStore';
-import { useOneClickDisclaimerStore } from '../../store/useOneClickDisclaimerStore';
+import {
+    disableOneClickTrading,
+    syncOneClickChartPanelVisibility,
+    useOneClickDisclaimerStore,
+    useOneClickTradingActive,
+} from '../../store/useOneClickDisclaimerStore';
 import { OneClickDisclaimerDialog } from '../ui/OneClickDisclaimerDialog';
 import { useThemeAppearanceStore } from '../../store/useThemeAppearanceStore';
 import { useAppStore } from '../../store/useAppStore';
@@ -42,6 +47,7 @@ function OpenOptionsDialog({ onClose, activeTab, setActiveTab }: {
     const themeAppearance = useThemeAppearanceStore();
     const [baseline, setBaseline] = useState<SettingsState>(() => useSettingsStore.getState().getSnapshot());
     const [themeBaseline, setThemeBaseline] = useState(() => useThemeAppearanceStore.getState().getSnapshot());
+    const [acceptedBaseline, setAcceptedBaseline] = useState(() => useOneClickDisclaimerStore.getState().acceptedInSession);
     const dialogRef = useRef<HTMLDivElement>(null);
     const currentTab = TABS.find((tab) => tab.id === activeTab)!;
     const dirty =
@@ -52,11 +58,16 @@ function OpenOptionsDialog({ onClose, activeTab, setActiveTab }: {
         if (JSON.stringify(useThemeAppearanceStore.getState().getSnapshot()) !== JSON.stringify(themeBaseline)) {
             useThemeAppearanceStore.getState().restoreSnapshot(themeBaseline);
         }
+        if (useOneClickDisclaimerStore.getState().acceptedInSession !== acceptedBaseline) {
+            useOneClickDisclaimerStore.getState().setAcceptedInSession(acceptedBaseline);
+            syncOneClickChartPanelVisibility(acceptedBaseline && baseline.trade.oneClickTrading);
+        }
         onClose();
-    }, [baseline, themeBaseline, onClose]);
+    }, [acceptedBaseline, baseline, themeBaseline, onClose]);
     const handleApply = () => {
         setBaseline(settings.getSnapshot());
         setThemeBaseline(themeAppearance.getSnapshot());
+        setAcceptedBaseline(useOneClickDisclaimerStore.getState().acceptedInSession);
     };
     const cancelFromKeyboard = useEffectEvent(handleCancel);
     useEffect(() => {
@@ -229,13 +240,11 @@ function TradeTab() {
     const disclaimerOwnerId = useId();
     const trade = useSettingsStore((state) => state.trade);
     const update = useSettingsStore((state) => state.updateTradeSettings);
-    const acceptedInSession = useOneClickDisclaimerStore((state) => state.acceptedInSession);
     const selectedSymbol = useAppStore((state) => state.selectedSymbol);
-    const oneClickActive = trade.oneClickTrading && acceptedInSession;
+    const oneClickActive = useOneClickTradingActive();
     const handleOneClickToggle = (nextEnabled: boolean) => {
         if (!nextEnabled) {
-            useOneClickDisclaimerStore.getState().resetSessionAcceptance();
-            update({ oneClickTrading: false });
+            disableOneClickTrading();
             return;
         }
         void useOneClickDisclaimerStore.getState().requestOneClickAcceptance(disclaimerOwnerId);

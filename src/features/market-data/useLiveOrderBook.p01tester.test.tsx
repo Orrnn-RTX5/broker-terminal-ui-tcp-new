@@ -17,6 +17,7 @@ import { useLiveOrderBook } from './useLiveOrderBook';
 const fetchMarketDataJson = vi.hoisted(() => vi.fn());
 vi.mock('./marketDataSession', () => ({
   fetchMarketDataJson,
+  isMarketDataEndpointUnsupported: () => false,
   useBrokerSessionRevision: () => 1,
 }));
 vi.mock('../../services/binaryTcpMarketStream', () => ({

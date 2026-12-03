@@ -300,4 +300,90 @@ describe('PendingOrdersPanel (real store + backend shapes)', () => {
     expect(buyRow.querySelector('.rtx-pending-cell--current-price')?.textContent).toBe('81752.5');
     expect(sellRow.querySelector('.rtx-pending-cell--current-price')?.textContent).toBe('1.0840');
   });
+
+  it('opens modify pending order on row double-click while stopping double-click on action cells (T1777)', () => {
+    const onModify = vi.fn();
+    render(<PendingOrdersPanel onModifyOrder={onModify} onCancelOrder={vi.fn()} />);
+
+    const row = screen.getByText('34671').closest('tr')!;
+    fireEvent.doubleClick(row);
+    expect(row.getAttribute('aria-selected')).toBe('true');
+    expect(onModify).toHaveBeenCalledTimes(1);
+    expect(onModify).toHaveBeenCalledWith(expect.objectContaining({ ticket: 34671, symbol: 'BTCUSD' }));
+
+    onModify.mockClear();
+    const cancelCell = row.querySelector('button.rtx-pending-row-btn--cancel')!.closest('td')!;
+    fireEvent.doubleClick(cancelCell);
+    expect(onModify).not.toHaveBeenCalled();
+  });
+
+  it('updates Current Price for the matching symbol tick without disturbing unrelated rows (W3-9c)', () => {
+    act(() => {
+      useAppStore.setState({
+        ticks: {
+          BTCUSD: { symbol: 'BTCUSD', bid: 81750.0, ask: 81752.5, spread: 2.5, timestamp: 1 },
+          EURUSD: { symbol: 'EURUSD', bid: 1.0840, ask: 1.0842, spread: 2, timestamp: 1, digits: 4 },
+        },
+      });
+    });
+
+    render(<PendingOrdersPanel onModifyOrder={vi.fn()} onCancelOrder={vi.fn()} />);
+
+    const buyRow = screen.getByText('34671').closest('tr')!;
+    const sellRow = screen.getByText('34672').closest('tr')!;
+    expect(buyRow.querySelector('.rtx-pending-cell--current-price')?.textContent).toBe('81752.5');
+    expect(sellRow.querySelector('.rtx-pending-cell--current-price')?.textContent).toBe('1.0840');
+
+    act(() => {
+      useAppStore.getState().setTicks({
+        ...useAppStore.getState().ticks,
+        GBPUSD: { symbol: 'GBPUSD', bid: 1.2500, ask: 1.2502, spread: 2, timestamp: 2, digits: 4 },
+      });
+    });
+    expect(buyRow.querySelector('.rtx-pending-cell--current-price')?.textContent).toBe('81752.5');
+    expect(sellRow.querySelector('.rtx-pending-cell--current-price')?.textContent).toBe('1.0840');
+
+    act(() => {
+      useAppStore.getState().setTicks({
+        ...useAppStore.getState().ticks,
+        EURUSD: { symbol: 'EURUSD', bid: 1.0845, ask: 1.0847, spread: 2, timestamp: 3, digits: 4 },
+      });
+    });
+    expect(buyRow.querySelector('.rtx-pending-cell--current-price')?.textContent).toBe('81752.5');
+    expect(sellRow.querySelector('.rtx-pending-cell--current-price')?.textContent).toBe('1.0845');
+  });
+
+  it('disables Modify, Cancel, bulk cancel, and row double-click when readOnly is true (Wave UI-9)', () => {
+    const onModify = vi.fn();
+    const onCancel = vi.fn();
+    render(<PendingOrdersPanel readOnly onModifyOrder={onModify} onCancelOrder={onCancel} />);
+
+    const row = screen.getByText('34671').closest('tr')!;
+    fireEvent.doubleClick(row);
+    expect(onModify).not.toHaveBeenCalled();
+
+    const modifyBtn = row.querySelector('button.rtx-pending-row-btn--modify') as HTMLButtonElement;
+    const cancelBtn = row.querySelector('button.rtx-pending-row-btn--cancel') as HTMLButtonElement;
+    const cancelAllBtn = document.querySelector('.rtx-pending-bulk-btn--all') as HTMLButtonElement;
+    expect(modifyBtn).toBeDisabled();
+    expect(cancelBtn).toBeDisabled();
+    expect(cancelAllBtn).toBeDisabled();
+
+    fireEvent.click(cancelBtn);
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('formats pending order expiry in MT5 YYYY.MM.DD HH:MM:SS format (BUG-0156)', () => {
+    render(<PendingOrdersPanel onModifyOrder={vi.fn()} onCancelOrder={vi.fn()} />);
+
+    const expectedDate = new Date(1792504500 * 1000);
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const expectedText = `${expectedDate.getFullYear()}.${pad2(expectedDate.getMonth() + 1)}.${pad2(expectedDate.getDate())} ${pad2(expectedDate.getHours())}:${pad2(expectedDate.getMinutes())}:${pad2(expectedDate.getSeconds())}`;
+
+    const gtcRow = screen.getByText('34671').closest('tr')!;
+    const datedRow = screen.getByText('34672').closest('tr')!;
+    expect(datedRow.textContent).toContain(expectedText);
+    expect(datedRow.textContent).not.toMatch(/\b(AM|PM)\b/);
+    expect(gtcRow.querySelectorAll('td')[9]?.textContent).toBe('—');
+  });
 });

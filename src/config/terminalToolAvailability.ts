@@ -17,7 +17,6 @@ export function lockedTerminalTool(tool: keyof typeof unavailableTerminalTools) 
 
 // Bottom-dock sections without a connected backend service stay visible and locked.
 export const unavailableDockSections = {
-    Mailbox: 'Mailbox is currently unavailable.',
     Calendar: 'Calendar is currently unavailable.',
     Articles: 'Articles is currently unavailable.',
     'Code Base': 'Code Base is currently unavailable.',

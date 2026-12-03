@@ -88,7 +88,7 @@ const normalizeImmediatePosition = (
     },
 ): Position | null => {
     const record = raw && typeof raw === 'object' ? raw as LooseRecord : {};
-    const id = Number.parseInt(String(record.position_ticket ?? record.position_id ?? record.ticket ?? record.id ?? ''), 10);
+    const id = Number.parseInt(String(record.position_ticket ?? record.ticket ?? record.id ?? record.position_id ?? ''), 10);
     if (!Number.isFinite(id) || id <= 0) return null;
 
     const openPrice = pickPositiveOpenPrice(

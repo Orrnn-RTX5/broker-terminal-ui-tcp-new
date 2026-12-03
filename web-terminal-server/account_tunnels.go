@@ -30,17 +30,18 @@ package main
 // only becomes its effective login (accountLogin, what delivery filters on) once proven: the gateway verified
 // the token, or its own tunnel received a 0x3A for that login (hub.authed).
 //
-// Locking (outer to inner): brokerLink.srcMu -> brokerLink.acctMu -> accountTunnel.mu -> hub.mu.
+// Locking (outer to inner): brokerLink.srcMu -> brokerLink.acctMu -> accountTunnel.mu -> hub.cacheMu -> hub.subsMu.
 // srcMu.Lock serialises every source/binding change; 0x3A delivery takes srcMu.RLock, so a tab moving between
 // sources can neither miss nor double-receive an event. srcMu is never taken per tick: the tick path takes
-// only hub.mu (write for the cache, read for the fan-out of non-blocking channel sends, no I/O). The commit
-// reconcile runs on its own goroutine, never on the mux reader. A tab leaves its old hub under that hub's
-// write lock and joins the new hub (snapshot queued first) under the new hub's write lock, so after the move
-// nothing more arrives from the old source.
+// only hub.cacheMu (write for the raw cache) then hub.subsMu (read for non-blocking channel fan-out, no I/O).
+// The commit reconcile runs on its own goroutine, never on the mux reader. A tab leaves its old hub under
+// that hub's subsMu write lock and joins the new hub (cached snapshot queued first) under cacheMu.RLock +
+// subsMu.Lock, so after the move nothing more arrives from the old source.
 
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"log"
 	"net"
 	"net/http"
@@ -285,8 +286,9 @@ type accountTunnel struct {
 	rearms        atomic.Int32 // consecutive re-arms that did not commit (indexes accountRearmDelays)
 	// unix nanos since when the tunnel has been uncommitted (0 while committed).
 	uncommittedSince atomic.Int64
-	lastMarket       atomic.Int64 // unix nanos: last market frame accepted from the tunnel (committed or arming)
-	lastRenew        atomic.Int64 // unix nanos: last identical 0x3B written again by renewSub
+	lastMarket       atomic.Int64  // unix nanos: last time market activity was observed (set on commit & when marketFramesRx advances)
+	lastMarketRx     atomic.Uint64 // hub.marketFramesRx value observed when lastMarket was stamped
+	lastRenew        atomic.Int64  // unix nanos: last identical 0x3B written again by renewSub
 
 	mu      sync.Mutex // sub, dialing, closed
 	sub     []byte     // latest 0x3B payload, re-sent after every dial
@@ -369,12 +371,20 @@ func (t *accountTunnel) resend() {
 
 // renewDue reports whether an identical 0x3B re-POST must be written again: the tunnel is up and committed and
 // has received no market frame (and no renewal / barrier) for accountSubRenewQuiet.
+// Quietness is tracked via hub.marketFramesRx so accountTunnel.onFrame avoids calling time.Now() per frame.
 func (t *accountTunnel) renewDue(now time.Time) bool {
 	if !t.live() || !t.hub.committed.Load() {
 		return false
 	}
+	nowNs := now.UnixNano()
+	rx := t.hub.marketFramesRx.Load()
+	prev := t.lastMarketRx.Load()
+	if rx != prev && t.lastMarketRx.CompareAndSwap(prev, rx) {
+		t.lastMarket.Store(nowNs)
+		return false
+	}
 	last := max(t.lastMarket.Load(), t.lastRenew.Load(), t.lastBarrier.Load())
-	return now.UnixNano()-last >= int64(accountSubRenewQuiet)
+	return nowNs-last >= int64(accountSubRenewQuiet)
 }
 
 // renewSub writes the latest 0x3B again on a committed tunnel without a barrier and without uncommitting it
@@ -486,11 +496,10 @@ func (t *accountTunnel) onFrame(s *rtx5tcp.MuxSession, frameType uint8, payload 
 		}
 		first = true
 	}
-	if isMarketFrame(frameType) {
-		t.lastMarket.Store(time.Now().UnixNano())
-	}
 	t.hub.handleControlFrame(frameType, payload)
 	if first && t.hub.armedAt.Load() != 0 && t.hub.committed.CompareAndSwap(false, true) {
+		t.lastMarketRx.Store(t.hub.marketFramesRx.Load())
+		t.lastMarket.Store(time.Now().UnixNano())
 		t.everCommitted.Store(true)
 		t.rearms.Store(0)
 		t.uncommittedSince.Store(0)
@@ -580,14 +589,9 @@ func (l *brokerLink) getOrCreateAccountTunnel(key accountKey, creator, ip string
 			t := &accountTunnel{key: key, login: key.login, creator: creator, creatorIP: ip, link: l, hub: newWebBinaryMarketHub()}
 			t.hub.acctOwner = t
 			t.hub.tradeSink = l.binHub
-			t.hub.onAuth = func(firstPayload []byte) {
-				go func() {
-					l.reconcileTunnel(t)
-					if len(firstPayload) > 0 {
-						l.binHub.broadcastTradeEvent(firstPayload)
-					}
-				}()
-			} // async so MuxSession.ServeLoop() is never blocked; delivers first 0x3A right after binding
+			t.hub.onAuth = func(_ []byte) {
+				go l.reconcileTunnel(t)
+			} // async so MuxSession.ServeLoop() is never blocked; effective logins are bound synchronously in noteAuthed
 			t.born.Store(time.Now().UnixNano())
 			t.uncommittedSince.Store(t.born.Load())
 			t.touch()
@@ -678,6 +682,7 @@ func (l *brokerLink) dialAccountTunnel(t *accountTunnel) {
 	t.hub.armedAt.Store(0)
 	t.hub.authed.Store(false)
 	t.hub.clearMarketCache()
+	t.lastMarketRx.Store(t.hub.marketFramesRx.Load())
 	t.markUncommitted()
 	t.rearms.Store(0)
 	t.lastBarrier.Store(time.Now().UnixNano()) // the dial's own sendLatest follows: no duplicate re-arm
@@ -745,6 +750,30 @@ func (l *brokerLink) keepAccountTunnelsWarm() {
 // (pruned, evicted), without needing a new POST: first attempt accountRetryMin after it is seen missing, then
 // doubling up to accountRetryMax. The backoff is forgotten once the tunnel exists again.
 func (l *brokerLink) recreateClaimedTunnels(now time.Time) {
+	// Pre-check under RLock: in steady state every claimed tab has its tunnel and retry is empty,
+	// so we never take exclusive srcMu.Lock() or allocate maps.
+	l.srcMu.RLock()
+	needWrite := len(l.retry) > 0
+	if !needWrite {
+		for s := range l.allSubs {
+			if s.claimLogin == 0 {
+				continue
+			}
+			b, ok := l.bindings[s.clientKey]
+			if !ok || b.key != s.acctKey || len(b.payload) == 0 {
+				continue
+			}
+			if l.lookupAcct(s.acctKey) == nil {
+				needWrite = true
+				break
+			}
+		}
+	}
+	l.srcMu.RUnlock()
+	if !needWrite {
+		return
+	}
+
 	type want struct {
 		clientKey, ip string
 		key           accountKey
@@ -797,6 +826,62 @@ func (l *brokerLink) recreateClaimedTunnels(now time.Time) {
 
 // pruneBindings forgets the subscriptions of sessions that have had no stream for sessionBindingIdleTTL.
 func (l *brokerLink) pruneBindings(now time.Time) {
+	// Pre-check under RLock so steady-state maintenance never blocks 0x3A RLock fanout.
+	l.srcMu.RLock()
+	if len(l.bindings) == 0 {
+		l.srcMu.RUnlock()
+		return
+	}
+	hasExpired := false
+	for _, b := range l.bindings {
+		if now.Sub(b.seen) > sessionBindingIdleTTL {
+			hasExpired = true
+			break
+		}
+	}
+	if !hasExpired {
+		l.srcMu.RUnlock()
+		return
+	}
+	needDelete := false
+	if len(l.allSubs) == 0 {
+		needDelete = true
+	} else if len(l.allSubs) <= 16 {
+		for k, b := range l.bindings {
+			if now.Sub(b.seen) <= sessionBindingIdleTTL {
+				continue
+			}
+			alive := false
+			for s := range l.allSubs {
+				if s.clientKey == k {
+					alive = true
+					break
+				}
+			}
+			if !alive {
+				needDelete = true
+				break
+			}
+		}
+	} else {
+		live := make(map[string]struct{}, len(l.allSubs))
+		for s := range l.allSubs {
+			live[s.clientKey] = struct{}{}
+		}
+		for k, b := range l.bindings {
+			if now.Sub(b.seen) > sessionBindingIdleTTL {
+				if _, ok := live[k]; !ok {
+					needDelete = true
+					break
+				}
+			}
+		}
+	}
+	l.srcMu.RUnlock()
+	if !needDelete {
+		return
+	}
+
 	l.srcMu.Lock()
 	defer l.srcMu.Unlock()
 	if len(l.bindings) == 0 {
@@ -859,6 +944,40 @@ func (l *brokerLink) pruneAccountTunnels(now time.Time) {
 	if n == 0 {
 		return
 	}
+	// Pre-check under RLock (lock order: srcMu -> acctMu): touch in-use tunnels atomically and skip
+	// exclusive locks completely when nothing qualifies for eviction.
+	needPrune := false
+	l.srcMu.RLock()
+	l.acctMu.RLock()
+	if len(l.acct) > 0 {
+		var keys map[accountKey]bool
+		var hubs map[*webBinaryMarketHub]bool
+		if len(l.allSubs) > 0 {
+			keys, hubs = l.inUseLocked()
+		}
+		for key, t := range l.acct {
+			inUse := keys[key] || hubs[t.hub]
+			if inUse {
+				t.touch()
+			}
+			neverCommitted := !t.everCommitted.Load() && !t.hub.committed.Load() && now.Sub(time.Unix(0, t.born.Load())) > accountTunnelCommitTimeout
+			idle := !inUse && now.Sub(time.Unix(0, t.lastActive.Load())) > accountTunnelIdleTimeout
+			stuck := false
+			if since := t.uncommittedSince.Load(); since != 0 && !t.hub.committed.Load() && !t.hub.authed.Load() {
+				stuck = now.Sub(time.Unix(0, since)) > accountTunnelStuckTimeout
+			}
+			if neverCommitted || idle || stuck {
+				needPrune = true
+				break
+			}
+		}
+	}
+	l.acctMu.RUnlock()
+	l.srcMu.RUnlock()
+	if !needPrune {
+		return
+	}
+
 	l.srcMu.Lock()
 	keys, hubs := l.inUseLocked()
 	var closing []*accountTunnel
@@ -955,12 +1074,97 @@ func (l *brokerLink) retire() {
 	l.closeAll()
 }
 
-// deliverTradeAll delivers a 0x3A event to every tab of the link whatever hub it is on. Under srcMu.RLock, so
-// a source switch cannot interleave with it.
-func (l *brokerLink) deliverTradeAll(pkt []byte, eventLogin int64, sum uint64, now int64) {
+// setSubLoginLocked updates s.accountLogin and keeps l.binHub's login-indexed 0x3A routing tables
+// (subsByLogin / wildcardSubs) in exact sync. Caller holds l.srcMu.Lock().
+func (l *brokerLink) setSubLoginLocked(s *webBinaryStreamSub, eff int64) {
+	prev := s.indexedLogin
+	s.accountLogin.Store(eff)
+	if prev == eff || l.binHub == nil {
+		return
+	}
+	h := l.binHub
+	if prev < 0 {
+		delete(h.wildcardSubs, s)
+	} else if prev > 0 {
+		if m := h.subsByLogin[prev]; m != nil {
+			delete(m, s)
+			if len(m) == 0 {
+				delete(h.subsByLogin, prev)
+			}
+		}
+	}
+	if eff < 0 {
+		if h.wildcardSubs == nil {
+			h.wildcardSubs = make(map[*webBinaryStreamSub]struct{})
+		}
+		h.wildcardSubs[s] = struct{}{}
+	} else if eff > 0 {
+		if h.subsByLogin == nil {
+			h.subsByLogin = make(map[int64]map[*webBinaryStreamSub]struct{})
+		}
+		m := h.subsByLogin[eff]
+		if m == nil {
+			m = make(map[*webBinaryStreamSub]struct{})
+			h.subsByLogin[eff] = m
+		}
+		m[s] = struct{}{}
+	}
+	s.indexedLogin = eff
+}
+
+// deliverTradeAll delivers a 0x3A event to matching tabs of the link whatever hub they are on.
+// Under srcMu.RLock, it checks the O(1) login index (subsByLogin / wildcardSubs) BEFORE allocating
+// the wrapped frame, computing FNV-1a, or calling time.Now().
+func (l *brokerLink) deliverTradeAll(payload []byte, eventLogin int64) {
+	if len(payload) > 65535 {
+		return
+	}
+	h := l.binHub
 	l.srcMu.RLock()
-	for s := range l.allSubs {
+	if h == nil {
+		l.srcMu.RUnlock()
+		return
+	}
+	if eventLogin > 0 {
+		loginSubs := h.subsByLogin[eventLogin]
+		if len(loginSubs) == 0 && len(h.wildcardSubs) == 0 {
+			l.srcMu.RUnlock()
+			return
+		}
+		pkt := wrapWebBinaryFrame(rtx5tcp.FrameBinaryTradeEvent, payload)
+		if len(pkt) == 0 {
+			l.srcMu.RUnlock()
+			return
+		}
+		sum := fnv1a64(payload)
+		now := time.Now().UnixNano()
+		for s := range loginSubs {
+			s.deliverTradeEvent(pkt, eventLogin, sum, now)
+		}
+		for s := range h.wildcardSubs {
+			s.deliverTradeEvent(pkt, eventLogin, sum, now)
+		}
+		l.srcMu.RUnlock()
+		return
+	}
+	if len(h.wildcardSubs) == 0 && len(h.subsByLogin) == 0 {
+		l.srcMu.RUnlock()
+		return
+	}
+	pkt := wrapWebBinaryFrame(rtx5tcp.FrameBinaryTradeEvent, payload)
+	if len(pkt) == 0 {
+		l.srcMu.RUnlock()
+		return
+	}
+	sum := fnv1a64(payload)
+	now := time.Now().UnixNano()
+	for s := range h.wildcardSubs {
 		s.deliverTradeEvent(pkt, eventLogin, sum, now)
+	}
+	for _, m := range h.subsByLogin {
+		for s := range m {
+			s.deliverTradeEvent(pkt, eventLogin, sum, now)
+		}
 	}
 	l.srcMu.RUnlock()
 }
@@ -987,73 +1191,138 @@ func (l *brokerLink) resolveLocked(s *webBinaryStreamSub) (*webBinaryMarketHub, 
 	return src, eff
 }
 
-type hubSnapshot struct {
-	ticks  []rtx5tcp.BinaryTick
-	depths []rtx5tcp.BinaryDepth
-	ver    uint64
-}
+// packSnapshotLocked packs the hub's raw [48]byte tick and [360]byte depth caches directly into
+// ready-to-write web binary chunk frames via copy() (single allocation per chunk, zero decode/re-encode).
+// Caller holds h.cacheMu (read or write).
+func (h *webBinaryMarketHub) packSnapshotLocked() [][]byte {
+	const (
+		tickChunk  = 64
+		depthChunk = 32
+		tickRS     = rtx5tcp.BinaryTickRecordSize
+		depthRS    = rtx5tcp.BinaryDepthRecordSize
+	)
+	nTicks := len(h.latestTicks)
+	nDepths := len(h.latestDepth)
+	if nTicks == 0 && nDepths == 0 {
+		return nil
+	}
+	numTickPkts := (nTicks + tickChunk - 1) / tickChunk
+	numDepthPkts := (nDepths + depthChunk - 1) / depthChunk
+	pkts := make([][]byte, 0, numTickPkts+numDepthPkts)
 
-// copySnapshotLocked copies the hub's latest ticks and depth. Caller holds h.mu (read or write).
-func (h *webBinaryMarketHub) copySnapshotLocked() hubSnapshot {
-	sn := hubSnapshot{
-		ticks:  make([]rtx5tcp.BinaryTick, 0, len(h.latestTicks)),
-		depths: make([]rtx5tcp.BinaryDepth, 0, len(h.latestDepth)),
-		ver:    h.ver,
-	}
-	for _, bt := range h.latestTicks {
-		sn.ticks = append(sn.ticks, bt)
-	}
-	for _, bd := range h.latestDepth {
-		sn.depths = append(sn.depths, bd)
-	}
-	return sn
-}
-
-func (sn hubSnapshot) encode() [][]byte {
-	var pkts [][]byte
-	const chunk = 64
-	for start := 0; start < len(sn.ticks); start += chunk {
-		end := min(start+chunk, len(sn.ticks))
-		if pkt := wrapWebBinaryFrame(rtx5tcp.FrameBinaryTickBatch, rtx5tcp.EncodeBinaryTickBatch(sn.ticks[start:end])); len(pkt) > 0 {
-			pkts = append(pkts, pkt)
+	if nTicks > 0 {
+		rem := nTicks
+		var pkt []byte
+		var off, inChunk int
+		for _, rec := range h.latestTicks {
+			if inChunk == 0 {
+				k := rem
+				if k > tickChunk {
+					k = tickChunk
+				}
+				pkt = make([]byte, 6+k*tickRS)
+				pkt[0] = rtx5tcp.FrameBinaryTickBatch
+				pkt[1] = 0
+				binary.LittleEndian.PutUint16(pkt[2:4], uint16(2+k*tickRS))
+				binary.LittleEndian.PutUint16(pkt[4:6], uint16(k))
+				off = 6
+				inChunk = k
+				rem -= k
+			}
+			copy(pkt[off:off+tickRS], rec[:])
+			off += tickRS
+			inChunk--
+			if inChunk == 0 {
+				pkts = append(pkts, pkt)
+			}
 		}
 	}
-	const depthChunk = 32
-	for start := 0; start < len(sn.depths); start += depthChunk {
-		end := min(start+depthChunk, len(sn.depths))
-		if pkt := wrapWebBinaryFrame(rtx5tcp.FrameBinaryDepthBatch, rtx5tcp.EncodeBinaryDepthBatch(sn.depths[start:end])); len(pkt) > 0 {
-			pkts = append(pkts, pkt)
+	if nDepths > 0 {
+		rem := nDepths
+		var pkt []byte
+		var off, inChunk int
+		for _, rec := range h.latestDepth {
+			if inChunk == 0 {
+				k := rem
+				if k > depthChunk {
+					k = depthChunk
+				}
+				pkt = make([]byte, 6+k*depthRS)
+				pkt[0] = rtx5tcp.FrameBinaryDepthBatch
+				pkt[1] = 0
+				binary.LittleEndian.PutUint16(pkt[2:4], uint16(2+k*depthRS))
+				binary.LittleEndian.PutUint16(pkt[4:6], uint16(k))
+				off = 6
+				inChunk = k
+				rem -= k
+			}
+			copy(pkt[off:off+depthRS], rec[:])
+			off += depthRS
+			inChunk--
+			if inChunk == 0 {
+				pkts = append(pkts, pkt)
+			}
 		}
 	}
 	return pkts
 }
 
-// snapshotPackets returns the encoded snapshot and the hub version it was taken at. The encoding is cached
-// per hub version and shared (read-only) by every tab moved onto the hub; nothing is encoded under a lock.
+// snapshotPackets returns the pre-encoded snapshot frames and the hub version they were taken at.
+// Cached per hub version and shared (read-only) by every tab attached/moved onto the hub.
 func (h *webBinaryMarketHub) snapshotPackets() ([][]byte, uint64) {
-	h.mu.RLock()
+	h.cacheMu.RLock()
 	if h.snapOK && h.snapVer == h.ver {
 		p, v := h.snapPkts, h.ver
-		h.mu.RUnlock()
+		h.cacheMu.RUnlock()
 		return p, v
 	}
-	sn := h.copySnapshotLocked()
-	h.mu.RUnlock()
-	pkts := sn.encode()
-	h.mu.Lock()
-	if h.ver == sn.ver {
-		h.snapPkts, h.snapVer, h.snapOK = pkts, sn.ver, true
+	pkts := h.packSnapshotLocked()
+	ver := h.ver
+	h.cacheMu.RUnlock()
+
+	h.cacheMu.Lock()
+	if h.ver == ver {
+		h.snapPkts, h.snapVer, h.snapOK = pkts, ver, true
 	}
-	h.mu.Unlock()
-	return pkts, sn.ver
+	h.cacheMu.Unlock()
+	return pkts, ver
+}
+
+// attachWithSnapshot attaches s to h and returns the cached snapshot packets consistent with the live
+// frames queued to s afterwards, never holding subsMu across snapshot packing.
+func (h *webBinaryMarketHub) attachWithSnapshot(s *webBinaryStreamSub) [][]byte {
+	for attempt := 0; ; attempt++ {
+		var pkts [][]byte
+		var ver uint64
+		if attempt < 3 {
+			pkts, ver = h.snapshotPackets()
+		}
+		h.cacheMu.RLock()
+		if attempt < 3 && h.ver != ver {
+			h.cacheMu.RUnlock()
+			continue
+		}
+		if attempt >= 3 {
+			if h.snapOK && h.snapVer == h.ver {
+				pkts = h.snapPkts
+			} else {
+				pkts = h.packSnapshotLocked()
+			}
+		}
+		h.subsMu.Lock()
+		h.subs[s] = struct{}{}
+		s.src.Store(h)
+		h.subsMu.Unlock()
+		h.cacheMu.RUnlock()
+		return pkts
+	}
 }
 
 // moveSubLocked switches the tab's market source to `to`: it leaves the old hub, drops the old source's
 // ticks/depth still queued for it (queued 0x22 candle frames are kept: the hub caches no candles, so they
 // would be lost), then joins the new hub with that hub's latest ticks/depth queued first. The snapshot is
-// encoded outside any hub lock (and shared per hub version); if the cache changed meanwhile (hub.ver) it is
-// retried, and after three tries encoded under the write lock. Only the enqueue and the subs insertion happen
-// under the destination's write lock, which is what orders the snapshot before the live frames.
+// reused from to.snapshotPackets() (and if retried 3 times, packed under cacheMu.RLock before subsMu.Lock,
+// never holding to.subsMu.Lock() or to.cacheMu.Lock() across full snapshot packing).
 // Caller holds srcMu.
 func (l *brokerLink) moveSubLocked(s *webBinaryStreamSub, to *webBinaryMarketHub) {
 	from := s.src.Load()
@@ -1061,9 +1330,9 @@ func (l *brokerLink) moveSubLocked(s *webBinaryStreamSub, to *webBinaryMarketHub
 		return
 	}
 	if from != nil {
-		from.mu.Lock()
+		from.subsMu.Lock()
 		delete(from.subs, s)
-		from.mu.Unlock()
+		from.subsMu.Unlock()
 	}
 	var keep [][]byte
 drain:
@@ -1091,14 +1360,19 @@ drain:
 		if attempt < 3 {
 			pkts, ver = to.snapshotPackets()
 		}
-		to.mu.Lock()
+		to.cacheMu.RLock()
 		if attempt < 3 && to.ver != ver {
-			to.mu.Unlock()
+			to.cacheMu.RUnlock()
 			continue
 		}
 		if attempt >= 3 {
-			pkts = to.copySnapshotLocked().encode()
+			if to.snapOK && to.snapVer == to.ver {
+				pkts = to.snapPkts
+			} else {
+				pkts = to.packSnapshotLocked()
+			}
 		}
+		to.subsMu.Lock()
 		for _, pkt := range pkts {
 			select {
 			case s.ch <- pkt:
@@ -1109,7 +1383,8 @@ drain:
 		}
 		to.subs[s] = struct{}{}
 		s.src.Store(to)
-		to.mu.Unlock()
+		to.subsMu.Unlock()
+		to.cacheMu.RUnlock()
 		return
 	}
 }
@@ -1120,7 +1395,7 @@ func (l *brokerLink) reconcileSubLocked(s *webBinaryStreamSub) {
 	}
 	from := s.src.Load()
 	to, eff := l.resolveLocked(s)
-	s.accountLogin.Store(eff)
+	l.setSubLoginLocked(s, eff)
 	l.moveSubLocked(s, to)
 	// The tab left a tunnel of another key (rotation / account switch): release it as soon as nothing uses it.
 	if from != nil && from != to && from.acctOwner != nil && s.claimLogin != 0 && from.acctOwner.key != s.acctKey {
@@ -1154,11 +1429,19 @@ func (l *brokerLink) bindClientAccount(clientKey string, claim int64, key accoun
 	if claim == 0 {
 		delete(l.bindings, clientKey)
 	} else {
-		l.bindings[clientKey] = sessionAcct{login: claim, key: key, verified: verified, payload: payload, ip: ip, seen: time.Now()}
+		bVerified := verified
+		if prev, ok := l.bindings[clientKey]; ok && prev.key == key && prev.verified {
+			bVerified = true
+		}
+		l.bindings[clientKey] = sessionAcct{login: claim, key: key, verified: bVerified, payload: payload, ip: ip, seen: time.Now()}
 	}
 	for s := range l.allSubs {
 		if s.clientKey == clientKey {
-			s.claimLogin, s.acctKey, s.verified = claim, key, verified
+			subVerified := verified
+			if claim != 0 && s.acctKey == key && s.verified {
+				subVerified = true
+			}
+			s.claimLogin, s.acctKey, s.verified = claim, key, subVerified
 			l.reconcileSubLocked(s)
 		}
 	}
@@ -1167,8 +1450,8 @@ func (l *brokerLink) bindClientAccount(clientKey string, claim int64, key accoun
 	closeSessions(sessions)
 }
 
-// attachSub registers a new stream and returns the source it starts on with that source's snapshot.
-func (l *brokerLink) attachSub(s *webBinaryStreamSub) (ticks []rtx5tcp.BinaryTick, depths []rtx5tcp.BinaryDepth) {
+// attachSub registers a new stream and returns its source's cached pre-encoded snapshot packets.
+func (l *brokerLink) attachSub(s *webBinaryStreamSub) [][]byte {
 	l.srcMu.Lock()
 	defer l.srcMu.Unlock()
 	if b, ok := l.bindings[s.clientKey]; ok {
@@ -1181,23 +1464,19 @@ func (l *brokerLink) attachSub(s *webBinaryStreamSub) (ticks []rtx5tcp.BinaryTic
 	}
 	l.allSubs[s] = struct{}{}
 	src, eff := l.resolveLocked(s)
-	s.accountLogin.Store(eff)
-	src.mu.Lock()
-	sn := src.copySnapshotLocked()
-	src.subs[s] = struct{}{}
-	s.src.Store(src)
-	src.mu.Unlock()
-	return sn.ticks, sn.depths
+	l.setSubLoginLocked(s, eff)
+	return src.attachWithSnapshot(s)
 }
 
 func (l *brokerLink) detachSub(s *webBinaryStreamSub) {
 	l.srcMu.Lock()
 	defer l.srcMu.Unlock()
 	s.closed.Store(true)
+	l.setSubLoginLocked(s, 0)
 	if src := s.src.Load(); src != nil {
-		src.mu.Lock()
+		src.subsMu.Lock()
 		delete(src.subs, s)
-		src.mu.Unlock()
+		src.subsMu.Unlock()
 	}
 	delete(l.allSubs, s)
 	if b, ok := l.bindings[s.clientKey]; ok {

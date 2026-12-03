@@ -2,7 +2,15 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { drawingApi } from './drawingApi';
 import { BRUSH_SHAPE_TOOLS } from '../drawing-tools/brushShapeToolCatalog';
-vi.mock('../api/brokerRequestGuard', () => ({ assertBrokerRequestAllowed: () => undefined }));
+vi.mock('../api/brokerRequestGuard', () => ({
+  assertBrokerRequestAllowed: () => undefined,
+  brokerBearerHeaders: (_url: string, token: string) => ({ Authorization: `Bearer ${token}` }),
+}));
+vi.mock('./brokerSession', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./brokerSession')>()),
+  getAccessToken: () => 'test-drawing-token',
+  getCommittedBrokerAccountSessionScope: () => ({ authenticated: true, brokerId: '' }),
+}));
 
 afterEach(() => vi.restoreAllMocks());
 

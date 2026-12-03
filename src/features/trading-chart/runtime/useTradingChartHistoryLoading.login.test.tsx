@@ -83,8 +83,11 @@ afterEach(() => {
 });
 
 describe('retained public canvas during account history replacement', () => {
-  it.each(['empty REST history', 'history rejected by the live-quote guard'])(
-    'restores the full loader before clearing the canvas for %s', async reason => {
+  it.each([
+    { reason: 'empty REST history', expectedPhase: 'no-data' as const },
+    { reason: 'history rejected by the live-quote guard', expectedPhase: 'receiving' as const },
+  ])(
+    'restores the full loader before clearing the canvas for $reason', async ({ reason, expectedPhase }) => {
       const harness = createHarness();
       if (reason === 'history rejected by the live-quote guard') {
         transport.derive.mockResolvedValue(derivedResponse(candles));
@@ -100,8 +103,38 @@ describe('retained public canvas during account history replacement', () => {
       expect(harness.discard.mock.invocationCallOrder[0]).toBeLessThan(harness.priceSetData.mock.invocationCallOrder[0]);
       expect(harness.discard.mock.invocationCallOrder[0]).toBeLessThan(harness.volumeSetData.mock.invocationCallOrder[0]);
       expect(harness.options.updateChartData).not.toHaveBeenCalled();
-      expect(harness.options.setLoadingPhase).toHaveBeenLastCalledWith('receiving');
+      expect(harness.options.setLoadingPhase).toHaveBeenLastCalledWith(expectedPhase);
     });
+
+  it('transitions M1 cold 0-bar symbols to no-data instead of staying stuck on receiving', async () => {
+    const harness = createHarness();
+    harness.options.timeframe = 'M1';
+    harness.options.prevTimeframeRef.current = 'M1';
+    transport.fetch.mockResolvedValue([]);
+    const view = renderHook(() => useTradingChartHistoryLoading(harness.options));
+    await act(() => view.result.current.loadHistory('1.XHKG', 'M1'));
+
+    expect(harness.discard).toHaveBeenCalledTimes(1);
+    expect(harness.options.resetEmptyHistoryState).toHaveBeenCalledWith('M1');
+    expect(harness.priceSetData).toHaveBeenCalledExactlyOnceWith([]);
+    expect(harness.volumeSetData).toHaveBeenCalledExactlyOnceWith([]);
+    expect(harness.options.setLoadingPhase).toHaveBeenLastCalledWith('no-data');
+  });
+
+  it('preserves displayed M1 history when an M1 refresh returns empty', async () => {
+    const harness = createHarness();
+    harness.options.timeframe = 'M1';
+    harness.options.prevTimeframeRef.current = 'M1';
+    harness.options.hasDisplayedHistoryRef.current = true;
+    harness.options.candlesRef.current = [...candles];
+    transport.fetch.mockResolvedValue([]);
+    const view = renderHook(() => useTradingChartHistoryLoading(harness.options));
+    await act(() => view.result.current.loadHistory('XAUUSD.raw', 'M1'));
+
+    expect(harness.priceSetData).not.toHaveBeenCalled();
+    expect(harness.options.candlesRef.current).toEqual(candles);
+    expect(harness.options.setLoadingPhase).toHaveBeenLastCalledWith('receiving');
+  });
 
   it('keeps the public surface until usable current-owner history is handed to the render owner', async () => {
     const harness = createHarness();

@@ -214,6 +214,7 @@ useEffect(() => {
           return true;
         };
 
+        let fetchedEmptyHistory = false;
         if (activeSymbol) {
           setLoadingPhase('connecting');
           try {
@@ -234,6 +235,7 @@ useEffect(() => {
             );
             if (!isCurrentResetHistoryLoad()) return;
 
+            fetchedEmptyHistory = fetchedCandles.length === 0;
             if (activeTf === 'M1' && fetchedCandles.length > 1) {
               const resetGapBackfill = await backfillRecentInteriorHistoryGaps({
                 symbol: activeSymbol,
@@ -292,7 +294,7 @@ useEffect(() => {
           return;
         }
 
-        setLoadingPhase('receiving');
+        setLoadingPhase(fetchedEmptyHistory ? 'no-data' : 'receiving');
       } catch { /* disposed */ }
     };
 

@@ -930,3 +930,222 @@ func TestBinaryOrderWS_InvalidModeBFrameDoesNotPoisonCachedToken(t *testing.T) {
 		t.Fatalf("expected gateway to receive unpoisoned connToken %q, got %q", "jwt-good-initial", observedTok)
 	}
 }
+
+func TestServeLocalBinaryAccountSubDeliveryAndFailures(t *testing.T) {
+	postSub := func(dc *DesktopClient, sub rtx5tcp.BinaryAccountSub) *httptest.ResponseRecorder {
+		body := rtx5tcp.EncodeBinaryAccountSub(sub)
+		req := httptest.NewRequest(http.MethodPost, "/__rtx5_binary_account_sub", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/octet-stream")
+		dc.mu.RLock()
+		gen := dc.brokerRouteGeneration
+		dc.mu.RUnlock()
+		req.Header.Set(brokerRouteGenerationHeader, fmt.Sprint(gen))
+		rec := httptest.NewRecorder()
+		dc.serveHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Active login bind when getOrDialSession fails must return 503 (never 204).
+	offlineClient := &DesktopClient{
+		cfg: AppConfig{
+			Kind:     KindTerminal,
+			PeerRole: rtx5tcp.RoleTraderTerminalClient,
+		},
+		targetTCPAddr:         "127.0.0.1:0",
+		brokerRouteGeneration: 7,
+		binHub:                newClientBinaryMarketHub(),
+	}
+	t.Cleanup(func() { clientBinaryAccountSubs.Delete(offlineClient) })
+
+	for _, sub := range []rtx5tcp.BinaryAccountSub{
+		{AccountLogin: 200074, AuthToken: "jwt-bind-offline"},
+		{AccountLogin: 0, AuthToken: "jwt-wildcard-offline"},
+	} {
+		rec := postSub(offlineClient, sub)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("offline bind (%+v) status = %d, want 503", sub, rec.Code)
+		}
+	}
+
+	// 2. Unbind (AccountLogin < 0 or empty/whitespace token) when offline stays best-effort 204 without hanging.
+	for _, sub := range []rtx5tcp.BinaryAccountSub{
+		{AccountLogin: -1, AuthToken: ""},
+		{AccountLogin: 200074, AuthToken: "   "},
+	} {
+		start := time.Now()
+		rec := postSub(offlineClient, sub)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("offline unbind (%+v) status = %d, want 204", sub, rec.Code)
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("offline unbind took %v, expected immediate return without dialing", elapsed)
+		}
+	}
+
+	// 3. Active login bind when SendControl fails on activeMux must return 503 and close broken session.
+	lnFail, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lnFail.Close()
+	go func() {
+		raw, aerr := lnFail.Accept()
+		if aerr != nil {
+			return
+		}
+		defer raw.Close()
+		tc, terr := rtx5tcp.AcceptTunnel(raw, 2*time.Second)
+		if terr == nil {
+			_ = tc.Close()
+		}
+	}()
+	tcFail, err := rtx5tcp.DialTunnel(lnFail.Addr().String(), rtx5tcp.RoleTraderTerminalClient, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	brokenSess := rtx5tcp.NewMuxSession(tcFail, false, nil, nil)
+	// Close underlying tunnel without running ServeLoop so getOrDialSession returns brokenSess,
+	// ownsBrokerMux returns true, and SendControl fails directly.
+	_ = brokenSess.Tunnel().Close()
+
+	sendFailClient := &DesktopClient{
+		cfg: AppConfig{
+			Kind:     KindTerminal,
+			PeerRole: rtx5tcp.RoleTraderTerminalClient,
+		},
+		targetTCPAddr:         "127.0.0.1:0",
+		brokerRouteGeneration: 9,
+		activeMux:             brokenSess,
+		binHub:                newClientBinaryMarketHub(),
+	}
+	t.Cleanup(func() {
+		clientBinaryAccountSubs.Delete(sendFailClient)
+		_ = brokenSess.Close()
+	})
+
+	recSendFail := postSub(sendFailClient, rtx5tcp.BinaryAccountSub{
+		AccountLogin: 200074,
+		AuthToken:    "jwt-send-fail",
+	})
+	if recSendFail.Code != http.StatusServiceUnavailable {
+		t.Fatalf("SendControl failure status = %d, want 503", recSendFail.Code)
+	}
+	select {
+	case <-brokenSess.Done():
+	default:
+		t.Fatal("expected broken session to be closed after SendControl failure")
+	}
+
+	// 4. Clean delivery on live session returns 204 and delivers FrameBinaryAccountSub (0x3B) to peer.
+	lnOK, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lnOK.Close()
+
+	receivedSub := make(chan rtx5tcp.BinaryAccountSub, 4)
+	go func() {
+		for {
+			raw, aerr := lnOK.Accept()
+			if aerr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				tc, terr := rtx5tcp.AcceptTunnel(c, 5*time.Second)
+				if terr != nil {
+					_ = c.Close()
+					return
+				}
+				srvSess := rtx5tcp.NewMuxSession(tc, true, nil, func(_ *rtx5tcp.MuxSession, ft uint8, _ uint32, _ uint8, payload []byte) {
+					if ft == rtx5tcp.FrameBinaryAccountSub {
+						if dec, derr := rtx5tcp.DecodeBinaryAccountSub(payload); derr == nil {
+							receivedSub <- dec
+						}
+					}
+				})
+				_ = srvSess.ServeLoop()
+			}(raw)
+		}
+	}()
+
+	liveClient := &DesktopClient{
+		cfg: AppConfig{
+			Kind:     KindTerminal,
+			PeerRole: rtx5tcp.RoleTraderTerminalClient,
+		},
+		targetTCPAddr:         lnOK.Addr().String(),
+		brokerRouteGeneration: 11,
+		binHub:                newClientBinaryMarketHub(),
+	}
+	t.Cleanup(func() {
+		clientBinaryAccountSubs.Delete(liveClient)
+		liveClient.mu.RLock()
+		m := liveClient.activeMux
+		om := liveClient.orderMux
+		liveClient.mu.RUnlock()
+		if m != nil {
+			_ = m.Close()
+		}
+		if om != nil && om != m {
+			_ = om.Close()
+		}
+	})
+
+	recOK := postSub(liveClient, rtx5tcp.BinaryAccountSub{
+		AccountLogin: 200074,
+		AuthToken:    "jwt-deliver-ok",
+	})
+	if recOK.Code != http.StatusNoContent {
+		t.Fatalf("clean delivery status = %d, want 204; body=%s", recOK.Code, recOK.Body.String())
+	}
+
+	select {
+	case got := <-receivedSub:
+		if got.AccountLogin != 200074 || got.AuthToken != "jwt-deliver-ok" {
+			t.Fatalf("server received unexpected BinaryAccountSub: %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for FrameBinaryAccountSub delivery")
+	}
+}
+
+func TestHandleServerControlFrame_IgnoresStaleSessionAndDeliversTradeEvent(t *testing.T) {
+	hub := newClientBinaryMarketHub()
+	sub := &localBinaryStreamSub{
+		prioCh: make(chan []byte, 8),
+		ch:     make(chan []byte, 8),
+	}
+	hub.subs[sub] = struct{}{}
+
+	activeSess := &rtx5tcp.MuxSession{}
+	staleSess := &rtx5tcp.MuxSession{}
+	dc := &DesktopClient{
+		activeMux: activeSess,
+		binHub:    hub,
+	}
+
+	evPayload, err := rtx5tcp.EncodeBinaryTradeEvent(rtx5tcp.BinaryTradeEvent{
+		EventKind:    rtx5tcp.BinaryTradeEventPositions,
+		AccountLogin: 200074,
+		TimestampMs:  time.Now().UnixMilli(),
+		Channel:      "positions",
+		Data:         []byte(`{"ticket":1}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dc.handleServerControlFrame(staleSess, rtx5tcp.FrameBinaryTradeEvent, 0, rtx5tcp.FlagFIN, evPayload)
+	if len(sub.prioCh) != 0 {
+		t.Fatalf("expected stale session 0x3A frame to be ignored, got %d queued", len(sub.prioCh))
+	}
+
+	dc.handleServerControlFrame(activeSess, rtx5tcp.FrameBinaryTradeEvent, 0, rtx5tcp.FlagFIN, evPayload)
+	if len(sub.prioCh) != 1 {
+		t.Fatalf("expected active session 0x3A frame in prioCh, got %d", len(sub.prioCh))
+	}
+	pkt := <-sub.prioCh
+	if len(pkt) != 4+len(evPayload) || pkt[0] != rtx5tcp.FrameBinaryTradeEvent {
+		t.Fatalf("unexpected wrapped 0x3A packet: len=%d type=%#x", len(pkt), pkt[0])
+	}
+}

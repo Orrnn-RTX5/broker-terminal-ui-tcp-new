@@ -3,7 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 
-import { SAVED_ACCOUNTS_STORAGE_KEY, useAppStore, type SavedAccount } from './useAppStore';
+import { SAVED_ACCOUNTS_STORAGE_KEY, isInvestorJwtToken, useAppStore, type SavedAccount } from './useAppStore';
+import { isReadOnlyAccountSession } from '../services/readOnlySession';
 import {
   getCommittedBrokerAccountSessionScope,
   onSessionChange,
@@ -545,5 +546,35 @@ describe('useAppStore authenticated login commit', () => {
       refreshToken: 'new-refresh',
       tokenExpiresAt: nextExpiry,
     }]);
+  });
+
+  it('detects JWT investor claim and account readonly status for isReadOnlyAccountSession (Wave UI-9)', () => {
+    const encodePart = (obj: Record<string, unknown>) =>
+      btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const investorJwt = `${encodePart({ alg: 'HS256', typ: 'JWT' })}.${encodePart({ sub: '9003', investor: true })}.sig`;
+    const masterJwt = `${encodePart({ alg: 'HS256', typ: 'JWT' })}.${encodePart({ sub: '9003', investor: false })}.sig`;
+
+    expect(isInvestorJwtToken(investorJwt)).toBe(true);
+    expect(isInvestorJwtToken(masterJwt)).toBe(false);
+
+    useAppStore.getState().setAuthenticated(true, '9003', investorJwt);
+    expect(useAppStore.getState().isInvestorSession).toBe(true);
+    expect(isReadOnlyAccountSession()).toBe(true);
+
+    useAppStore.getState().setAuthenticated(true, '9003', masterJwt);
+    expect(useAppStore.getState().isInvestorSession).toBe(false);
+    expect(isReadOnlyAccountSession()).toBe(false);
+
+    useAppStore.getState().setAccount({
+      login: 9003,
+      balance: 1000,
+      equity: 1000,
+      margin: 0,
+      freeMargin: 1000,
+      marginLevel: 0,
+      profit: 0,
+      status: 'readonly',
+    });
+    expect(isReadOnlyAccountSession()).toBe(true);
   });
 });

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const managerMocks = vi.hoisted(() => ({
   updateDrawingProperties: vi.fn(),
   deleteDrawing: vi.fn(),
+  reorderDrawing: vi.fn(),
 }));
 
 vi.mock('../services/drawingManager', () => ({
@@ -51,6 +52,7 @@ beforeEach(() => {
   cleanup();
   managerMocks.updateDrawingProperties.mockReset();
   managerMocks.deleteDrawing.mockReset();
+  managerMocks.reorderDrawing.mockReset();
 });
 
 afterEach(() => {
@@ -214,5 +216,24 @@ describe('WebDrawingSelectionToolbar', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Delete drawing' }));
     expect(managerMocks.deleteDrawing).toHaveBeenCalledWith('drawing-17', 'chart-xauusd-m1');
+  });
+
+  it('triggers Z-order bring/send actions and timeframe visibility toggles for drawings (T2703/T2704)', () => {
+    render(<WebDrawingSelectionToolbar />);
+    dispatchSelected();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bring forward' }));
+    expect(managerMocks.reorderDrawing).toHaveBeenCalledWith('drawing-17', 'forward', 'chart-xauusd-m1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send backward' }));
+    expect(managerMocks.reorderDrawing).toHaveBeenCalledWith('drawing-17', 'backward', 'chart-xauusd-m1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Timeframe visibility' }));
+    fireEvent.click(screen.getByLabelText('M1'));
+    expect(managerMocks.updateDrawingProperties).toHaveBeenCalledWith(
+      'drawing-17',
+      { visibleTimeframes: ['M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN'] },
+      'chart-xauusd-m1',
+    );
   });
 });

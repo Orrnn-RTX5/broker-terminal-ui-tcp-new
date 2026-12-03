@@ -176,4 +176,15 @@ describe('livePositionAggregates', () => {
     const live = computeLiveAccountMetricsFromAggregates({ ...account, floatingPnL: 12, unrealizedPL: 12 }, getPositionAggregatesForArray([]));
     expect(live.floatingPnL).toBe(0);
   });
+
+  it('zeros used margin and restores free margin when all positions are closed (NEW-BUG-G)', () => {
+    const live = computeLiveAccountMetricsFromAggregates(
+      { ...account, balance: 10000, credit: 250, margin: 412.5, freeMargin: 9837.5, marginLevel: 2484.85 },
+      getPositionAggregatesForArray([]),
+    );
+    expect(live.margin).toBe(0);
+    expect(live.equity).toBe(10250);
+    expect(live.freeMargin).toBe(10250);
+    expect(live.marginLevel).toBeNull();
+  });
 });

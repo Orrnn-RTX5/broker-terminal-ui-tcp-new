@@ -3173,6 +3173,8 @@ html.rtx-desktop-shell-active.rtx-skin-untitled-light .rtx-trade-table :is(thead
 }
 
 html.rtx-skin-untitled-light .rtx-trade-table :is(thead th, tbody td):last-child,
-html.rtx-desktop-shell-active.rtx-skin-untitled-light .rtx-trade-table :is(thead th, tbody td):last-child {
+html.rtx-desktop-shell-active.rtx-skin-untitled-light .rtx-trade-table :is(thead th, tbody td):last-child,
+html.rtx-skin-untitled-light .rtx-trade-table[data-grid='false'] :is(thead th, tbody td, tfoot td),
+html.rtx-desktop-shell-active.rtx-skin-untitled-light .rtx-trade-table[data-grid='false'] :is(thead th, tbody td, tfoot td) {
   border-right: none !important;
 }

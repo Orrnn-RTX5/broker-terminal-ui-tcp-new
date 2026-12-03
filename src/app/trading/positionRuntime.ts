@@ -32,7 +32,7 @@ export const normalizePositions = (payload: unknown): Position[] => {
 
   return source.flatMap((raw: RawRecord): Position[] => {
     const parsedId = Number.parseInt(String(
-      raw.position_ticket ?? raw.position_id ?? raw.ticket ?? raw.id ?? '',
+      raw.position_ticket ?? raw.ticket ?? raw.id ?? raw.position_id ?? '',
     ), 10);
     if (!Number.isFinite(parsedId) || parsedId <= 0) return [];
 
@@ -224,12 +224,12 @@ export const getPositionEventTicket = (message: unknown): number | null => {
   const envelope = (message ?? {}) as RawRecord;
   const ticket = Number.parseInt(String(
     payload?.position_ticket
-      ?? payload?.position_id
       ?? payload?.ticket
       ?? payload?.id
+      ?? payload?.position_id
       ?? envelope.position_ticket
-      ?? envelope.position_id
       ?? envelope.ticket
+      ?? envelope.position_id
       ?? '',
   ), 10);
   return Number.isFinite(ticket) && ticket > 0 ? ticket : null;

@@ -13,6 +13,8 @@ import { getCachedSymbolMarketStatus } from '../../hooks/useSymbolMarketStatus';
 import { captureTradeOrderIntent } from '../../services/orderLatencyTelemetry';
 import { requireTradingAuth } from '../../services/tradingAuthGate';
 import { getPositionsAuthoritativeSeq, useAppStore, type Position } from '../../store/useAppStore';
+import { isReadOnlyAccountSession } from '../../services/readOnlySession';
+import { isReplayLiveTradingBlocked, REPLAY_TRADING_DISABLED_TOOLTIP } from '../../features/bar-replay/liveOrderGuard';
 import { formatOrderError } from '../../utils/orderError';
 import { playSystemSound } from '../../utils/audio';
 import {
@@ -98,6 +100,8 @@ export interface OrderPanelSubmission {
   tp?: number;
   fillPolicy?: 'Fill or Kill' | 'Immediate or Cancel' | 'Return' | 'Book or Cancel';
   filling?: BinaryOrderFillPolicyInput;
+  deviation?: number;
+  executionMode?: 'Market' | 'Instant' | 'Request' | 'Exchange';
   expiration?: string;
   expirationTimestamp?: number;
   expiry?: number;
@@ -234,6 +238,10 @@ export const useOrderExecution = ({
     requestedVolume,
     protection,
   ) => {
+    if (isReadOnlyAccountSession()) {
+      publishOrderFeedback([feedbackLabel('Read-only investor session — trading is disabled')], 'warning');
+      return;
+    }
     const intentAtMs = typeof protection?.intentAtMs === 'number' && Number.isFinite(protection.intentAtMs)
       ? protection.intentAtMs
       : captureTradeOrderIntent();
@@ -317,6 +325,10 @@ export const useOrderExecution = ({
   ]);
 
   const handleDepthOrder = useCallback(async (request: DepthOrderRequest) => {
+    if (isReadOnlyAccountSession()) {
+      publishOrderFeedback([feedbackLabel('Read-only investor session — trading is disabled')], 'warning');
+      return;
+    }
     const intentAtMs = captureTradeOrderIntent();
     if (!requireTradingAuth({
       source: 'order-panel',
@@ -406,6 +418,14 @@ export const useOrderExecution = ({
   ]);
 
   const handleOrderPanelSubmit = useCallback(async (order: OrderPanelSubmission) => {
+    if (isReplayLiveTradingBlocked()) {
+      publishOrderFeedback([feedbackLabel(REPLAY_TRADING_DISABLED_TOOLTIP)], 'warning');
+      return;
+    }
+    if (isReadOnlyAccountSession()) {
+      publishOrderFeedback([feedbackLabel('Read-only investor session — trading is disabled')], 'warning');
+      return;
+    }
     const intentAtMs = typeof order.intentAtMs === 'number' && Number.isFinite(order.intentAtMs)
       ? order.intentAtMs
       : captureTradeOrderIntent();
@@ -527,11 +547,19 @@ export const useOrderExecution = ({
       const resolvedFilling = rawFilling !== undefined && rawFilling !== null
         ? normalizeBinaryOrderFillPolicy(rawFilling)
         : null;
+      const resolvedPrice = typeof order.price === 'number' && Number.isFinite(order.price) && order.price > 0
+        ? order.price
+        : undefined;
+      const resolvedDeviation = typeof order.deviation === 'number' && Number.isFinite(order.deviation) && order.deviation >= 0
+        ? Math.trunc(order.deviation)
+        : undefined;
       const orderPromise = api.orders.placeMarketOrder({
         symbol: submitSymbol,
         side,
         volume: order.volume,
         login: loginId,
+        ...(resolvedPrice !== undefined ? { price: resolvedPrice } : {}),
+        ...(resolvedDeviation !== undefined ? { deviation: resolvedDeviation } : {}),
         ...(resolvedSl && resolvedSl > 0 ? { price_sl: resolvedSl } : {}),
         ...(resolvedTp && resolvedTp > 0 ? { price_tp: resolvedTp } : {}),
         ...(resolvedFilling !== null && resolvedFilling > 0 ? { filling: resolvedFilling } : {}),

@@ -668,6 +668,7 @@ describe('BottomDock History live-deal integration', () => {
         let columnsMenu = await findSubmenuContaining('Market Value');
         expect(getMenuLabels(columnsMenu)).toEqual([
             'Ticket',
+            'Direction',
             'Status',
             'Market Value',
             'Commission',
@@ -680,6 +681,7 @@ describe('BottomDock History live-deal integration', () => {
         expect(within(columnsMenu).queryByText('Show All Columns')).not.toBeInTheDocument();
         expect(within(columnsMenu).queryByText('Reset Columns')).not.toBeInTheDocument();
         expect(within(columnsMenu).getByText('Ticket').closest('[role="menuitem"]')?.querySelector('[aria-hidden="true"] svg')).toBeInTheDocument();
+        expect(within(columnsMenu).getByText('Direction').closest('[role="menuitem"]')?.querySelector('[aria-hidden="true"] svg')).toBeInTheDocument();
         expect(within(columnsMenu).getByText('Status').closest('[role="menuitem"]')?.querySelector('[aria-hidden="true"] svg')).toBeNull();
         expect(within(columnsMenu).getByText('Change %').closest('[role="menuitem"]')?.querySelector('[aria-hidden="true"] svg')).toBeInTheDocument();
         expect(within(columnsMenu).getByText('Market Value').closest('[role="menuitem"]')?.querySelector('[aria-hidden="true"] svg')).toBeNull();
@@ -692,6 +694,7 @@ describe('BottomDock History live-deal integration', () => {
         await waitFor(() => expect(screen.queryByRole('columnheader', { name: 'Ticket' })).not.toBeInTheDocument());
         expect(JSON.parse(localStorage.getItem('rtx5_history_columns_v3') ?? '{}')).toEqual({
             ticket: false,
+            direction: true,
             status: false,
             marketValue: true,
             commission: false,
@@ -837,5 +840,30 @@ describe('BottomDock History live-deal integration', () => {
         expect(screen.getByText('0 records')).toBeInTheDocument();
         expect(screen.queryByTestId('history-row-status--777')).not.toBeInTheDocument();
         expect(screen.queryByText(/COMMISSION_CALC_FAILED/)).not.toBeInTheDocument();
+    });
+
+    it('never refetches history or balance ledger on logout when rtx_saved_username remains populated (BUG-0137)', async () => {
+        localStorage.setItem('rtx_saved_username', '200044');
+        useAppStore.setState({ isAuthenticated: true, accountId: '200044', authToken: 'tok-200044' });
+        const getHistorySpy = vi.spyOn(tradeGatewayApi, 'getHistoryDataSet').mockResolvedValue(historyDataSet());
+        const getBalanceSpy = vi.mocked(tradeGatewayApi.getBalanceHistory);
+        getBalanceSpy.mockResolvedValue([]);
+
+        renderHistoryDock();
+        fireEvent.click(screen.getByRole('button', { name: 'History — Closed orders and account history' }));
+        await screen.findByLabelText('History records');
+        await waitFor(() => expect(getHistorySpy).toHaveBeenCalledTimes(1));
+
+        getHistorySpy.mockClear();
+        getBalanceSpy.mockClear();
+
+        act(() => {
+            useAppStore.getState().logout();
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(getHistorySpy).not.toHaveBeenCalled();
+        expect(getBalanceSpy).not.toHaveBeenCalled();
     });
 });

@@ -293,12 +293,12 @@ func (e *acctEnv) loginAs(t *testing.T, s *webBinaryStreamSub, appKind string, l
 	t.Helper()
 	e.postSub(t, s.clientKey, appKind, login, token)
 	c := e.fb.connForRole(t, roleForAppKind(appKind), login)
-	waitFor(t, "account tunnel up", func() bool {
+	waitFor(t, "account tunnel up and armed", func() bool {
 		tn := e.tun(appKind, login, token)
-		return tn != nil && tn.live()
+		return tn != nil && tn.live() && tn.hub.armedAt.Load() != 0
 	})
+	pushTick(t, c, accSym) // post-barrier tick commits the tunnel cleanly without spurious extra ticks
 	waitFor(t, "tab moved to its tunnel source", func() bool {
-		pushTick(t, c, accSym) // frames before the barrier are dropped, so keep feeding until one counts
 		return s.src.Load() == e.tun(appKind, login, token).hub
 	})
 	return c
@@ -314,8 +314,13 @@ func (s *webBinaryStreamSub) effLogin() int64 { return s.accountLogin.Load() }
 func (e *acctEnv) commit(t *testing.T, c *fakeConn, appKind string, login int64, token string) {
 	t.Helper()
 	waitFor(t, "tunnel committed", func() bool {
-		pushTick(t, c, "COMMIT")
 		tn := e.tun(appKind, login, token)
+		if tn != nil && tn.hub.committed.Load() {
+			return true
+		}
+		if tn != nil && tn.hub.armedAt.Load() != 0 {
+			pushTick(t, c, "COMMIT")
+		}
 		return tn != nil && tn.hub.committed.Load()
 	})
 }

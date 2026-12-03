@@ -14,6 +14,7 @@ import { commandBus } from '../../../services/commandBus';
 import type { IndicatorManager } from '../../../services/indicatorManager';
 import { getChartPropertiesForSymbol, useChartSettingsStore, type ChartProperties } from '../../../store/useChartSettingsStore';
 import { toggleChartBackgroundLogoInStore } from '../../../utils/brokerWatermark';
+import { isEditableContextTarget } from '../../../utils/browserContextMenuGuard';
 import type { ChartTemplate } from '../../../store/useTemplateStore';
 import type { AddChartIndicatorRequest } from '../model/indicatorRequest';
 import type { Candle, ChartType, Timeframe } from '../../../types/chart';
@@ -177,6 +178,7 @@ export function useTradingChartContextMenuController({
   toggleLocalIndicator,
 }: UseTradingChartContextMenuControllerOptions) {
   const handleContextMenu = useCallback((event: ReactMouseEvent) => {
+    if (isEditableContextTarget(event.target)) return;
     event.preventDefault();
     activateActiveChartSource(activeChartSourceId);
 

@@ -266,4 +266,19 @@ describe('price line ownership during login', () => {
       lineVisible: true,
     }));
   });
+
+  it('skips redundant applyOptions calls when ASK and LAST quotes and colors have not changed (Wave UI-9)', () => {
+    const view = setup();
+    act(() => view.result.current.syncSupplementalPriceLines(102.5, 102.25));
+    view.askApply.mockClear();
+    view.lastApply.mockClear();
+
+    act(() => view.result.current.syncSupplementalPriceLines(102.5, 102.25));
+    expect(view.askApply).not.toHaveBeenCalled();
+    expect(view.lastApply).not.toHaveBeenCalled();
+
+    act(() => view.result.current.syncSupplementalPriceLines(102.75, 102.25));
+    expect(view.askApply).toHaveBeenCalledTimes(1);
+    expect(view.lastApply).not.toHaveBeenCalled();
+  });
 });

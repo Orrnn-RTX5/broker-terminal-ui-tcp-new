@@ -188,6 +188,7 @@ import {
   BinaryTcpOrderError,
   createFastBinaryClientOrderId,
   isBinaryTcpOrderEnabled,
+  normalizeBinaryOrderFillPolicy,
   resolveModifyPendingExpiryType,
   resolvePlacePendingExpiryType,
   sendBinaryTcpOrder,
@@ -197,6 +198,8 @@ import {
   type DecodedBinaryOrderResp,
 } from './binaryTcpOrderClient';
 import { escapeCsvCell } from '../utils/marketWatchExport';
+import { assertLiveOrdersAllowed } from '../features/bar-replay/liveOrderGuard';
+import { isReadOnlyAccountSession } from './readOnlySession';
 // dealing begin
 import { dealingOrderHooks, DEALING_OUTCOME_PENDING_CODE } from './dealing/dealingRuntimeHooks';
 // dealing end
@@ -1195,7 +1198,7 @@ type NormalizedGatewayOrder = LooseRecord & {
 type ExportRow = Record<string, unknown>;
 
 const normalizeGatewayPositionForApp = (raw: LooseRecord, index = 0): NormalizedGatewayPosition => {
-  const ticket = toFiniteNumber(raw?.position_ticket ?? raw?.position_id ?? raw?.ticket ?? raw?.id, index + 1);
+  const ticket = toFiniteNumber(raw?.position_ticket ?? raw?.ticket ?? raw?.id ?? raw?.position_id, index + 1);
   const openPrice = toFiniteNumber(raw?.price_open ?? raw?.open_price ?? raw?.openPrice ?? raw?.price, 0);
   const backendCurrentPrice = readBackendNumber(raw?.price_current ?? raw?.current_price ?? raw?.currentPrice);
   const backendProfit = readBackendNumber(raw?.profit ?? raw?.unrealized_pl ?? raw?.unrealized_pnl ?? raw?.unrealizedPnL);
@@ -1364,8 +1367,11 @@ export const authApi = {
   },
 
   logout(): void {
-    useAppStore.getState().logout();
-    endpoints.authApi.logout().catch(console.error);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('rtx:logout'));
+    } else {
+      useAppStore.getState().logout();
+    }
   },
 };
 
@@ -2370,9 +2376,95 @@ const resolveOrderFillingInput = (
   return raw !== undefined && raw !== null ? raw : undefined;
 };
 
+const HTTP_FILL_POLICY_BY_CODE: Record<number, 'FOK' | 'IOC' | 'RETURN' | 'BOC'> = {
+  1: 'FOK',
+  2: 'IOC',
+  3: 'RETURN',
+  4: 'BOC',
+};
+
+export const normalizeHttpFillPolicyName = (
+  rawValue: BinaryOrderFillPolicyInput | null | undefined,
+): 'FOK' | 'IOC' | 'RETURN' | 'BOC' | undefined => {
+  if (rawValue === undefined || rawValue === null) return undefined;
+  const code = normalizeBinaryOrderFillPolicy(rawValue);
+  return code !== null && code > 0 ? HTTP_FILL_POLICY_BY_CODE[code] : undefined;
+};
+
+export interface RequestQuoteRequest {
+  account_login?: number;
+  login?: number;
+  symbol: string;
+  side: 'buy' | 'sell' | 'BUY' | 'SELL';
+  volume: number;
+  sl?: number | null;
+  tp?: number | null;
+  price_sl?: number | null;
+  price_tp?: number | null;
+  fill_policy?: string | null;
+  fill_policy_code?: number | null;
+  filling?: BinaryOrderFillPolicyInput | null;
+  comment?: string | null;
+  client_order_id?: string;
+}
+
+export interface RequestQuoteResponse {
+  request_id: string;
+  account_login?: number;
+  symbol?: string;
+  side?: string;
+  volume?: number;
+  sl?: number;
+  tp?: number;
+  comment?: string;
+  execution_policy?: string;
+  fill_policy_code?: number;
+  state: string;
+  bid: number;
+  ask: number;
+  price: number;
+  re_timeout_ms: number;
+  created_at_ms: number;
+  priced_at_ms?: number;
+  expires_at_ms?: number;
+  client_order_id?: string;
+}
+
+export interface ConfirmRequestQuoteRequest {
+  request_id?: string;
+  account_login?: number;
+  login?: number;
+  client_order_id?: string;
+}
+
+export interface ConfirmRequestQuoteResponse {
+  status?: string;
+  state: string;
+  confirmed_state?: string;
+  request?: RequestQuoteResponse;
+  request_id: string;
+  account_login?: number;
+  symbol?: string;
+  side?: string;
+  volume?: number;
+  bid?: number;
+  ask?: number;
+  fill_price: number;
+  price?: number;
+  order_ticket: number;
+  position_ticket: number;
+  deal_ticket: number;
+  commission?: number;
+  client_order_id?: string;
+}
+
 export const ordersApi = {
   async placeMarketOrder(
-    data: endpoints.CreateOrderRequest & OrderFillPolicyInput,
+    data: endpoints.CreateOrderRequest & OrderFillPolicyInput & {
+      deviation?: number | null;
+      priceDeviation?: number | null;
+      price_deviation?: number | null;
+    },
     options: MarketOrderPlacementOptions = {},
   ): Promise<endpoints.Position> {
     const apiStartedAtMs = tradeOrderNow();
@@ -2412,7 +2504,15 @@ export const ordersApi = {
       if (trailingStepParam === 0 && trailingStopParam === undefined) trailingStepParam = undefined;
     }
     const hasTrailing = trailingStopParam !== undefined && trailingStopParam > 0;
-    const hasExtras = normalizedComment !== undefined || normalizedMagic !== undefined || hasTrailing;
+    const rawPrice = data.price;
+    const hasPositivePrice = typeof rawPrice === 'number' && Number.isFinite(rawPrice) && rawPrice > 0;
+    const rawDeviation = data.priceDeviation !== undefined
+      ? data.priceDeviation
+      : data.deviation !== undefined
+        ? data.deviation
+        : data.price_deviation;
+    const hasDeviation = rawDeviation !== undefined && rawDeviation !== null;
+    const hasExtras = normalizedComment !== undefined || normalizedMagic !== undefined || hasTrailing || hasDeviation;
 
     const suppliedClientOrderId = typeof data.client_order_id === 'string'
       ? data.client_order_id.trim()
@@ -2487,6 +2587,7 @@ export const ordersApi = {
       binaryEnqueueStartedAtMs = enqueueStartedAtMs;
       const binaryFlags = (sl > 0 ? BINARY_ORDER_FLAG_HAS_SL : 0)
         | (tp > 0 ? BINARY_ORDER_FLAG_HAS_TP : 0)
+        | (hasPositivePrice ? BINARY_ORDER_FLAG_HAS_PRICE : 0)
         | (hasTrailing ? BINARY_ORDER_FLAG_HAS_TRAILING : 0)
         | (hasExtras ? BINARY_ORDER_FLAG_HAS_EXTRAS : 0);
       const fillingParam = resolveOrderFillingInput(data);
@@ -2501,6 +2602,7 @@ export const ordersApi = {
         clientOrderId,
         authToken: getAuthToken(),
       };
+      if (hasPositivePrice) binaryParams.price = rawPrice;
       if (sl > 0) binaryParams.sl = sl;
       if (tp > 0) binaryParams.tp = tp;
       if (fillingParam !== undefined) binaryParams.filling = fillingParam;
@@ -2509,6 +2611,7 @@ export const ordersApi = {
         if (normalizedMagic !== undefined) binaryParams.magic = normalizedMagic;
         if (trailingStopParam !== undefined) binaryParams.trailingStop = trailingStopParam;
         if (trailingStepParam !== undefined) binaryParams.trailingStep = trailingStepParam;
+        if (hasDeviation) binaryParams.priceDeviation = rawDeviation;
       }
       if (options.signal) binaryParams.signal = options.signal;
       if (options.timeoutMs !== undefined) binaryParams.timeoutMs = options.timeoutMs;
@@ -3103,12 +3206,12 @@ export const ordersApi = {
       }
     }
     const hasTrailing = trailingStopParam !== undefined && trailingStopParam > 0;
-    const hasExtras = normalizedComment !== undefined || normalizedMagic !== undefined || hasTrailing || clearTrailing;
 
     const rawStopLimit = resolveRawStopLimitPrice(data);
     const rawSl = data.price_sl !== undefined ? data.price_sl : data.sl;
     const rawTp = data.price_tp !== undefined ? data.price_tp : data.tp;
     const rawExpiration = data.expiration !== undefined ? data.expiration : data.expiry;
+    const normalizedTif = typeof data.time_in_force === 'string' ? data.time_in_force.trim().toUpperCase() : '';
 
     let flags = 0;
     let priceParam: number | undefined;
@@ -3166,13 +3269,33 @@ export const ordersApi = {
       }
     }
 
-    if (rawExpiration !== undefined && rawExpiration !== null && String(rawExpiration) !== '') {
+    const hasExplicitClearExpiration = rawExpiration === null
+      || rawExpiration === 0
+      || rawExpiration === '0'
+      || rawExpiration === ''
+      || normalizedTif === 'GTC';
+    if (rawExpiration !== undefined && rawExpiration !== null && String(rawExpiration) !== '' && Number(rawExpiration) !== 0) {
       const parsedExp = normalizePendingExpiration(rawExpiration);
       if (parsedExp > 0) {
         flags |= BINARY_ORDER_FLAG_HAS_EXPIRATION;
         expirationParam = parsedExp;
       }
+    } else if (hasExplicitClearExpiration) {
+      flags |= BINARY_ORDER_FLAG_HAS_EXPIRATION;
+      expirationParam = 0;
     }
+
+    const expiryType = resolveModifyPendingExpiryType(
+      (flags & BINARY_ORDER_FLAG_HAS_EXPIRATION) !== 0,
+      data.expiryType,
+      data.expiry_type,
+      data.time_in_force,
+    );
+    const hasExtras = normalizedComment !== undefined
+      || normalizedMagic !== undefined
+      || hasTrailing
+      || clearTrailing
+      || expiryType !== undefined;
 
     if (clearTrailing) {
       flags |= BINARY_ORDER_FLAG_CLEAR_TRAILING;
@@ -3195,12 +3318,6 @@ export const ordersApi = {
 
     const clientOrderId = suppliedClientOrderId || createFastBinaryClientOrderId();
     const accountLogin = tryResolveTradingLogin();
-    const expiryType = resolveModifyPendingExpiryType(
-      (flags & BINARY_ORDER_FLAG_HAS_EXPIRATION) !== 0,
-      data.expiryType,
-      data.expiry_type,
-      data.time_in_force,
-    );
     const binarySubmittedAtMs = Date.now();
     const binaryParams: BinaryTcpOrderParams = {
       action: BINARY_ORDER_ACTION_MODIFY_PENDING,
@@ -3211,7 +3328,7 @@ export const ordersApi = {
       ...(stopLimitParam !== undefined && stopLimitParam > 0 ? { stopLimitPrice: stopLimitParam } : {}),
       ...(slParam !== undefined ? { sl: slParam } : {}),
       ...(tpParam !== undefined ? { tp: tpParam } : {}),
-      ...(expirationParam !== undefined && expirationParam > 0 ? { expiration: expirationParam } : {}),
+      ...(expirationParam !== undefined ? { expiration: expirationParam } : {}),
       ...(expiryType !== undefined ? { expiryType } : {}),
       ...(normalizedComment !== undefined ? { comment: normalizedComment } : {}),
       ...(normalizedMagic !== undefined ? { magic: normalizedMagic } : {}),
@@ -3367,7 +3484,116 @@ export const ordersApi = {
       throw err;
     }
   },
+
+  async requestQuote(
+    data: RequestQuoteRequest,
+    options: MarketOrderPlacementOptions = {},
+  ): Promise<RequestQuoteResponse> {
+    assertLiveOrdersAllowed('http-rest:POST:/orders/request-quote');
+    if (isReadOnlyAccountSession()) {
+      throw new Error('Read-only investor session — trading is disabled');
+    }
+    const accountLogin = resolveTradingLogin(data.account_login ?? data.login);
+    const symbol = requireSymbol(data.symbol);
+    const side = normalizeSideForApi(data.side);
+    const volume = requireVolume(data.volume);
+    const rawSl = data.price_sl !== undefined ? data.price_sl : data.sl;
+    const rawTp = data.price_tp !== undefined ? data.price_tp : data.tp;
+    const sl = normalizeMarketProtection(rawSl, 'SL');
+    const tp = normalizeMarketProtection(rawTp, 'TP');
+    const normalizedComment = data.comment !== undefined && data.comment !== null
+      ? validateAndNormalizeOrderComment(data.comment)
+      : undefined;
+    const suppliedClientOrderId = typeof data.client_order_id === 'string'
+      ? data.client_order_id.trim()
+      : '';
+    if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
+      throw new Error('client_order_id must be a UUID v4');
+    }
+    const fillingInput = resolveOrderFillingInput(data);
+    const resolvedFillCode = typeof data.fill_policy_code === 'number' && Number.isInteger(data.fill_policy_code)
+      ? data.fill_policy_code
+      : fillingInput !== undefined
+        ? normalizeBinaryOrderFillPolicy(fillingInput)
+        : null;
+    const canonicalFillPolicy = normalizeHttpFillPolicyName(fillingInput ?? data.fill_policy ?? data.fillPolicy)
+      ?? (resolvedFillCode !== null && resolvedFillCode > 0 ? HTTP_FILL_POLICY_BY_CODE[resolvedFillCode] : undefined);
+
+    const payload: Record<string, unknown> = {
+      account_login: accountLogin,
+      symbol,
+      side,
+      volume,
+      ...(sl > 0 ? { sl } : {}),
+      ...(tp > 0 ? { tp } : {}),
+      ...(canonicalFillPolicy ? { fill_policy: canonicalFillPolicy } : {}),
+      ...(resolvedFillCode !== null && resolvedFillCode >= 0 ? { fill_policy_code: resolvedFillCode } : {}),
+      ...(normalizedComment !== undefined ? { comment: normalizedComment } : {}),
+      ...(suppliedClientOrderId ? { client_order_id: suppliedClientOrderId } : {}),
+    };
+
+    return apiClient.post<RequestQuoteResponse>('/orders/request-quote', payload, {
+      baseUrl: API_V2_BASE_URL,
+      authToken: getAuthToken(),
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    });
+  },
+
+  async confirmRequestQuote(
+    requestIdOrData: string | ConfirmRequestQuoteRequest,
+    dataOrOptions?: ConfirmRequestQuoteRequest | MarketOrderPlacementOptions,
+    maybeOptions?: MarketOrderPlacementOptions,
+  ): Promise<ConfirmRequestQuoteResponse> {
+    assertLiveOrdersAllowed('http-rest:POST:/orders/request-quote/confirm');
+    if (isReadOnlyAccountSession()) {
+      throw new Error('Read-only investor session — trading is disabled');
+    }
+    const isStringArg = typeof requestIdOrData === 'string';
+    const data: ConfirmRequestQuoteRequest = isStringArg
+      ? (dataOrOptions && !('signal' in dataOrOptions) && !('timeoutMs' in dataOrOptions) && !('intentAtMs' in dataOrOptions)
+          ? (dataOrOptions as ConfirmRequestQuoteRequest)
+          : {})
+      : requestIdOrData;
+    const options: MarketOrderPlacementOptions = isStringArg
+      ? (maybeOptions ?? (dataOrOptions as MarketOrderPlacementOptions) ?? {})
+      : ((dataOrOptions as MarketOrderPlacementOptions) ?? {});
+    const requestId = (isStringArg ? requestIdOrData : data.request_id ?? '').trim();
+    if (!requestId) {
+      throw new Error('request_id is required');
+    }
+    const accountLogin = resolveTradingLogin(data.account_login ?? data.login);
+    const suppliedClientOrderId = typeof data.client_order_id === 'string'
+      ? data.client_order_id.trim()
+      : '';
+    if (suppliedClientOrderId && !isValidClientOrderId(suppliedClientOrderId)) {
+      throw new Error('client_order_id must be a UUID v4');
+    }
+    const payload: Record<string, unknown> = {
+      request_id: requestId,
+      account_login: accountLogin,
+      ...(suppliedClientOrderId ? { client_order_id: suppliedClientOrderId } : {}),
+    };
+
+    const response = await apiClient.post<ConfirmRequestQuoteResponse>(
+      `/orders/request-quote/${encodeURIComponent(requestId)}/confirm`,
+      payload,
+      {
+        baseUrl: API_V2_BASE_URL,
+        authToken: getAuthToken(),
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      },
+    );
+    const normalizedState = response.state || response.status || response.request?.state || 'EXECUTED';
+    return {
+      ...response,
+      state: normalizedState,
+    };
+  },
 };
+
+export const ordersV2Api = ordersApi;
 
 // ============================================
 // Market Data API

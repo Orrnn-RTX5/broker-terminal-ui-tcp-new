@@ -88,6 +88,12 @@ type DrawingWSMessage =
   | {
     type: 'pong';
     ts?: number;
+  }
+  | {
+    type: 'error';
+    error?: string;
+    code?: string;
+    retryable?: boolean;
   };
 
 function readRuntimeConfigRecord(): Record<string, unknown> | undefined {
@@ -101,8 +107,10 @@ function readRuntimeConfigRecord(): Record<string, unknown> | undefined {
   ) as Record<string, unknown> | undefined;
 }
 
-export function resolveDrawingSyncWsUrl(token: string): string {
-  const query = `token=${encodeURIComponent(token)}&clientId=${encodeURIComponent(DRAWING_SYNC_CLIENT_ID)}`;
+export function resolveDrawingSyncWsUrl(): string {
+  // Never place auth tokens in WebSocket query strings (leaks JWTs in URLs/logs);
+  // authenticate via the first WebSocket JSON frame instead.
+  const query = `clientId=${encodeURIComponent(DRAWING_SYNC_CLIENT_ID)}`;
   const cfg = readRuntimeConfigRecord();
   const explicit = typeof cfg?.DRAWING_SYNC_WS_URL === 'string' ? cfg.DRAWING_SYNC_WS_URL.trim() : '';
   if (explicit) {
@@ -140,6 +148,8 @@ class DrawingSyncService {
   private hasSnapshot = false;
   private cachedItems: DrawingSnapshotItem[] = [];
   private cachedHiddenMap: Record<string, boolean> = {};
+  private rejectedToken: string | null = null;
+  private lastConnectToken: string | null = null;
 
   private readonly handleVisibilityChange = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -190,12 +200,18 @@ class DrawingSyncService {
     this.hasSnapshot = false;
     this.cachedItems = [];
     this.cachedHiddenMap = {};
+    this.rejectedToken = null;
+    this.lastConnectToken = null;
   }
 
   private resolveActiveSession(): { key: string; token: string } | null {
     const scope = getCommittedBrokerAccountSessionScope();
     const token = getAccessToken();
     if (!scope.authenticated || !scope.accountId || !token) return null;
+    if (this.rejectedToken && token !== this.rejectedToken) {
+      this.rejectedToken = null;
+    }
+    if (this.rejectedToken === token) return null;
     const brokerId = (scope.brokerId || getRuntimeBrokerConfiguration().brokerId || 'default').trim().toLowerCase();
     return {
       key: `${brokerId}::${scope.accountId}`,
@@ -247,7 +263,8 @@ class DrawingSyncService {
 
   private connect(token: string, expectedSessionKey: string): void {
     this.clearTimers();
-    const wsUrl = resolveDrawingSyncWsUrl(token);
+    this.lastConnectToken = token;
+    const wsUrl = resolveDrawingSyncWsUrl();
     if (!wsUrl || typeof WebSocket === 'undefined') return;
 
     let socket: WebSocket;
@@ -261,6 +278,16 @@ class DrawingSyncService {
 
     socket.onopen = () => {
       if (this.ws !== socket || this.activeSessionKey !== expectedSessionKey) {
+        try { socket.close(); } catch { /* ignore */ }
+        return;
+      }
+      try {
+        socket.send(JSON.stringify({
+          action: 'auth',
+          token,
+          clientId: DRAWING_SYNC_CLIENT_ID,
+        }));
+      } catch {
         try { socket.close(); } catch { /* ignore */ }
         return;
       }
@@ -446,6 +473,14 @@ class DrawingSyncService {
           drawingManager.applyRemoteVisibility(undefined, undefined, hidden);
         } else {
           drawingManager.applyRemoteVisibility(msg.symbol, msg.timeframe, hidden);
+        }
+        break;
+      }
+
+      case 'error': {
+        if (!msg.retryable && this.lastConnectToken) {
+          this.rejectedToken = this.lastConnectToken;
+          this.teardownSocket();
         }
         break;
       }

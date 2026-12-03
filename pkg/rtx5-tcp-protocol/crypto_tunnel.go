@@ -499,11 +499,15 @@ func (t *TunnelConn) WriteMuxFramesBatch(items []MuxFrameBatchItem) error {
 
 // ReadMuxFrame reads, verifies Magic ('R','T','X',0x05), authenticates monotonic 96-bit GCM nonce + AAD,
 // and decrypts [FrameType, StreamID, Flags, Payload].
+// The returned payload is backed by a freshly allocated per-frame buffer with cap(payload) == len(payload),
+// granting the caller exclusive ownership to pass across goroutines without copying.
 func (t *TunnelConn) ReadMuxFrame() (frameType uint8, streamID uint32, flags uint8, payload []byte, err error) {
 	return t.ReadMuxFrameLimit(MaxEncryptedFrameBytes)
 }
 
 // ReadMuxFrameLimit rejects oversized encrypted frames before allocating their body.
+// The returned payload is backed by a freshly allocated per-frame buffer with cap(payload) == len(payload),
+// granting the caller exclusive ownership without exposing trailing AES-GCM tag capacity.
 func (t *TunnelConn) ReadMuxFrameLimit(maxCipherBytes uint32) (frameType uint8, streamID uint32, flags uint8, payload []byte, err error) {
 	t.readMu.Lock()
 	defer t.readMu.Unlock()
@@ -551,7 +555,9 @@ func (t *TunnelConn) ReadMuxFrameLimit(maxCipherBytes uint32) (frameType uint8, 
 	frameType = plain[0]
 	streamID = binary.BigEndian.Uint32(plain[1:5])
 	flags = plain[5]
-	payload = plain[6:]
+	// Cap slice capacity to len(plain) so the 16-byte trailing AES-GCM tag capacity is
+	// never exposed and cap(payload) == len(payload) for all callers (per-frame ownership).
+	payload = plain[6:len(plain):len(plain)]
 	return frameType, streamID, flags, payload, nil
 }
 

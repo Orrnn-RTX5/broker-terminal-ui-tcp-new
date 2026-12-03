@@ -27,6 +27,7 @@ import {
 } from '../../../services/keyboardShortcutManager';
 import type { SymbolMarketStatusState } from '../../../hooks/useSymbolMarketStatus';
 import { getChartDirectionalQuoteColors, type ChartProperties } from '../../../store/useChartSettingsStore';
+import { useOneClickTradingActive } from '../../../store/useOneClickDisclaimerStore';
 import { isChartBackgroundLogoVisible } from '../../../utils/brokerWatermark';
 import { DEFAULT_TEMPLATE_COLORS, type ChartTemplate } from '../../../store/useTemplateStore';
 import type {
@@ -44,7 +45,7 @@ import { isReplayTradingEnabled } from '../../bar-replay/flags';
 import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
 import type { Candle } from '../../../types/chart';
 
-type LoadingPhase = 'connecting' | 'receiving' | 'ready' | 'hidden';
+type LoadingPhase = 'connecting' | 'receiving' | 'no-data' | 'ready' | 'hidden';
 
 const ZOOM_BUTTON_CLASS_NAME = 'grid size-8 cursor-pointer place-items-center rounded hover:bg-[var(--ctx-hover,#3b3b40)] focus-visible:outline-2 focus-visible:outline-[var(--ctx-blue,#60a5fa)]';
 
@@ -301,7 +302,9 @@ export const TradingChartView = (props: TradingChartViewProps) => {
     return () => document.removeEventListener('keydown', handleEscape, true);
   }, [activeChartSourceId, closeZoomMode, ctxMenu.visible, isActive, zoomControlsOpen]);
 
-return (
+  const oneClickActive = useOneClickTradingActive();
+
+  return (
     <div
       className="rtx-chart-wrapper relative w-full h-full bg-[#0d0d0d]"
       data-chart-context-id={activeChartSourceId}
@@ -429,22 +432,32 @@ return (
           data-rtx-chart-loading={loadingPhase}
           role="status"
           style={{ backgroundColor: chartTheme.background, color: chartTheme.text, zIndex: 25 }}
-          className={`absolute inset-0 flex flex-col items-center justify-center transition-opacity duration-150 ${loadingPhase === 'ready' ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'}`}
+          className={`absolute inset-0 flex flex-col items-center justify-center transition-opacity duration-150 ${
+            loadingPhase === 'ready'
+              ? 'opacity-0 pointer-events-none'
+              : loadingPhase === 'no-data'
+                ? 'opacity-100 pointer-events-none'
+                : 'opacity-100 pointer-events-auto'
+          }`}
         >
-          <div className="flex items-end gap-1 mb-5 opacity-30" aria-hidden="true">
-            {Array.from({ length: 14 }).map((_, i) => (
-              <div
-                key={i}
-                className="w-2 bg-current rounded-sm animate-pulse"
-                style={{
-                  height: `${22 + ((i * 17) % 56)}px`,
-                  animationDelay: `${i * 80}ms`,
-                }}
-              />
-            ))}
-          </div>
+          {loadingPhase !== 'no-data' && (
+            <div className="flex items-end gap-1 mb-5 opacity-30" aria-hidden="true">
+              {Array.from({ length: 14 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="w-2 bg-current rounded-sm animate-pulse"
+                  style={{
+                    height: `${22 + ((i * 17) % 56)}px`,
+                    animationDelay: `${i * 80}ms`,
+                  }}
+                />
+              ))}
+            </div>
+          )}
           <div className="flex items-center gap-3">
-            <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
+            {loadingPhase !== 'no-data' && (
+              <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
+            )}
             <div
               key={loadingMessageIdx}
               className="text-sm tracking-wide transition-opacity duration-300"
@@ -510,7 +523,7 @@ return (
               className="rtx-chart-hud__quick-btn"
               data-testid="chart-hud-one-click-toggle"
               aria-label={tr('One-Click Trading')}
-              aria-pressed={showOneClick}
+              aria-pressed={oneClickActive && chartSettings.showQuickTradingButtons && showOneClick}
               title={`${tr('One-Click Trading')} (${formatShortcutString('Alt+T')})`}
               onPointerDown={(event) => event.stopPropagation()}
               onMouseDown={(event) => event.stopPropagation()}
@@ -710,7 +723,7 @@ return (
               }}><ChartSymbolTrigger symbol={symbol} panelId={panelId} />, {timeframe}</span>
             )}
             {chartSettings.showOHLC && (
-              <span style={{ display: (loadingPhase === 'connecting' || loadingPhase === 'receiving') && !retainedPublicChartSurface ? 'none' : 'contents' }}>
+              <span style={{ display: (loadingPhase === 'connecting' || loadingPhase === 'receiving' || loadingPhase === 'no-data') && !retainedPublicChartSurface ? 'none' : 'contents' }}>
                 <span style={{ fontWeight: 'var(--rtx-font-weight-body, 400)', color: '#475467' }}>
                   O: <span ref={ohlcOpenRef} className="rtx-chart-hud__ohlc-value" style={{
                     fontWeight: 500, color: 'var(--rtx-light-price)', background: 'transparent'
@@ -747,7 +760,7 @@ return (
               <span className="rtx-chart-hud__symbol" style={{ fontWeight: 'var(--rtx-font-weight-control, 400)', color: chartTheme.text }}><ChartSymbolTrigger symbol={symbol} panelId={panelId} />, {timeframe}</span>
             )}
             {chartSettings.showOHLC && (
-              <span style={{ display: (loadingPhase === 'connecting' || loadingPhase === 'receiving') && !retainedPublicChartSurface ? 'none' : 'contents' }}>
+              <span style={{ display: (loadingPhase === 'connecting' || loadingPhase === 'receiving' || loadingPhase === 'no-data') && !retainedPublicChartSurface ? 'none' : 'contents' }}>
                 <span>O: <span ref={ohlcOpenRef} className="rtx-chart-hud__ohlc-value" style={{ fontWeight: 500, color: chartTheme.text, background: 'transparent' }}>0.00000</span></span>
                 <span>H: <span ref={ohlcHighRef} className="rtx-chart-hud__ohlc-value" style={{ fontWeight: 500, color: hudQuoteColors.upColor, background: 'transparent' }}>0.00000</span></span>
                 <span>L: <span ref={ohlcLowRef} className="rtx-chart-hud__ohlc-value" style={{ fontWeight: 500, color: hudQuoteColors.downColor, background: 'transparent' }}>0.00000</span></span>

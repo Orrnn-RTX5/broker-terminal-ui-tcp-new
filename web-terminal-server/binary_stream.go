@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/binary"
-	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,6 +12,34 @@ import (
 
 	rtx5tcp "rtx5-tcp-protocol"
 )
+
+// Package-level read-only wire frames reused across all browser stream tabs.
+var (
+	noopPingFrame = []byte{rtx5tcp.FramePing, 0x00, 0x00, 0x00}
+	noopPadFrame  = func() []byte {
+		pad := make([]byte, 1028)
+		pad[0] = 0x00
+		pad[1] = 0x00
+		binary.LittleEndian.PutUint16(pad[2:4], 1024)
+		return pad
+	}()
+)
+
+func binarySymbolKeyOf(sym string) [rtx5tcp.BinarySymbolMaxBytes]byte {
+	var key [rtx5tcp.BinarySymbolMaxBytes]byte
+	n := len(sym)
+	if n > len(key) {
+		n = len(key)
+	}
+	for i := 0; i < n; i++ {
+		c := sym[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 32
+		}
+		key[i] = c
+	}
+	return key
+}
 
 type webBinaryStreamSub struct {
 	accountLogin atomic.Int64
@@ -37,9 +64,10 @@ type webBinaryStreamSub struct {
 	// Under brokerLink.srcMu only. claimLogin is the login the tab asked for; accountLogin (read by 0x3A
 	// delivery) is that login only once the claim is proven: the gateway verified the token or the tab's own
 	// account tunnel was accepted by :4443. acctKey names the tab's account tunnel (login + token hash).
-	claimLogin int64
-	acctKey    accountKey
-	verified   bool
+	claimLogin   int64
+	acctKey      accountKey
+	verified     bool
+	indexedLogin int64 // current login key stored in brokerLink's subsByLogin / wildcardSubs (under srcMu only)
 
 	// Recent 0x3A payload hashes (length + FNV-1a): the same event can arrive over an account tunnel and over
 	// the direct :8190 push loop; a tab must see it once. Backed by an O(1) map + ring buffer under tradeMu.
@@ -103,19 +131,37 @@ func fnv1a64(b []byte) uint64 {
 }
 
 type webBinaryMarketHub struct {
-	mu          sync.RWMutex
-	latestTicks map[string]rtx5tcp.BinaryTick
-	latestDepth map[string]rtx5tcp.BinaryDepth
-	subs        map[*webBinaryStreamSub]struct{}
-	loginByKey  map[string]int64
-	framesRx    atomic.Uint64
-	directOnce  sync.Once
+	// Split hub locks (lock order: cacheMu -> subsMu):
+	// cacheMu guards latestTicks, latestDepth, snapPkts, snapVer, snapOK, ver.
+	// latestTicks and latestDepth use fixed-width pointer-free arrays so Go places map buckets in GC noscan memory.
+	cacheMu     sync.RWMutex
+	latestTicks map[[rtx5tcp.BinarySymbolMaxBytes]byte][rtx5tcp.BinaryTickRecordSize]byte
+	latestDepth map[[rtx5tcp.BinarySymbolMaxBytes]byte][rtx5tcp.BinaryDepthRecordSize]byte
+	// Encoded snapshot cache (under cacheMu), valid while snapVer == ver: shared by every tab attached/moved onto the hub.
+	snapPkts [][]byte
+	snapVer  uint64
+	snapOK   bool
+	// ver counts cache changes (under cacheMu); attach/source-switch uses it to detect a cache that moved while packing.
+	ver uint64
+
+	// subsMu guards subs and loginByKey independently of cache writes/snapshot packing.
+	subsMu     sync.RWMutex
+	subs       map[*webBinaryStreamSub]struct{}
+	loginByKey map[string]int64
+
+	// Guest hub (brokerLink.binHub) only, guarded by brokerLink.srcMu:
+	// Login-indexed 0x3A routing tables (O(1) lookup per trade event instead of scanning allSubs).
+	subsByLogin  map[int64]map[*webBinaryStreamSub]struct{}
+	wildcardSubs map[*webBinaryStreamSub]struct{}
+
+	framesRx       atomic.Uint64
+	marketFramesRx atomic.Uint64
+	directOnce     sync.Once
 
 	// subs holds the tabs whose market source is THIS hub (guest hub or one account tunnel's hub).
 	// Account hubs only (set before the hub is shared, never changed afterwards):
 	//   tradeSink: the link's guest hub; 0x3A events from the account tunnel go through it.
-	//   onWarm:    called once per (re)dial on the first market frame; moves waiting tabs onto this hub.
-	// Guest hub only: tradePeers visits the account hubs a 0x3A event for eventLogin must also reach.
+	//   onAuth:    called once per (re)dial on the first matching 0x3A; reconciles tabs on this hub.
 	tradeSink *webBinaryMarketHub
 	onAuth    func(firstPayload []byte)
 	acctOwner *accountTunnel // the account tunnel this hub belongs to (nil on the guest hub)
@@ -126,21 +172,14 @@ type webBinaryMarketHub struct {
 	committed atomic.Bool
 	armedAt   atomic.Int64
 	authed    atomic.Bool
-	// Encoded snapshot cache (under mu), valid while snapVer == ver: shared by every tab moved onto the hub.
-	snapPkts [][]byte
-	snapVer  uint64
-	snapOK   bool
-	// ver counts cache changes (under mu); a source switch uses it to detect a cache that moved while it
-	// encoded the snapshot outside the lock.
-	ver uint64
-	// Guest hub only: delivers a 0x3A event to every tab of the link whatever hub it is on (brokerLink).
-	tradeFan func(pkt []byte, eventLogin int64, sum uint64, now int64)
+	// Guest hub only: delivers a 0x3A event to matching tabs of the link whatever hub they are on (brokerLink).
+	tradeFan func(payload []byte, eventLogin int64)
 }
 
 func newWebBinaryMarketHub() *webBinaryMarketHub {
 	return &webBinaryMarketHub{
-		latestTicks: make(map[string]rtx5tcp.BinaryTick, 256),
-		latestDepth: make(map[string]rtx5tcp.BinaryDepth, 256),
+		latestTicks: make(map[[rtx5tcp.BinarySymbolMaxBytes]byte][rtx5tcp.BinaryTickRecordSize]byte, 256),
+		latestDepth: make(map[[rtx5tcp.BinarySymbolMaxBytes]byte][rtx5tcp.BinaryDepthRecordSize]byte, 256),
 		subs:        make(map[*webBinaryStreamSub]struct{}),
 		loginByKey:  make(map[string]int64),
 	}
@@ -150,11 +189,13 @@ func (h *webBinaryMarketHub) clearMarketCache() {
 	if h == nil {
 		return
 	}
-	h.mu.Lock()
-	h.latestTicks = make(map[string]rtx5tcp.BinaryTick, 256)
-	h.latestDepth = make(map[string]rtx5tcp.BinaryDepth, 256)
+	h.cacheMu.Lock()
+	clear(h.latestTicks)
+	clear(h.latestDepth)
+	h.snapPkts = nil
+	h.snapOK = false
 	h.ver++
-	h.mu.Unlock()
+	h.cacheMu.Unlock()
 }
 
 func (h *webBinaryMarketHub) startDirectGatewayPushLoop() {
@@ -188,8 +229,8 @@ func wrapWebBinaryFrame(frameType uint8, payload []byte) []byte {
 }
 
 func (h *webBinaryMarketHub) bindClientAccount(clientKey string, accountLogin int64) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.subsMu.Lock()
+	defer h.subsMu.Unlock()
 	if accountLogin == 0 {
 		delete(h.loginByKey, clientKey)
 	} else {
@@ -208,41 +249,56 @@ func (h *webBinaryMarketHub) handleControlFrame(frameType uint8, payload []byte)
 	}
 	switch frameType {
 	case rtx5tcp.FrameBinaryTickBatch:
-		ticks, err := rtx5tcp.DecodeBinaryTickBatch(payload)
-		if err == nil && len(ticks) > 0 {
-			h.mu.Lock()
-			for _, t := range ticks {
-				h.latestTicks[t.Symbol] = t
+		const rs = rtx5tcp.BinaryTickRecordSize
+		if len(payload) >= 2 {
+			count := int(binary.LittleEndian.Uint16(payload[:2]))
+			if count > 0 && len(payload) >= 2+count*rs {
+				h.cacheMu.Lock()
+				for i, off := 0, 2; i < count; i, off = i+1, off+rs {
+					var key [rtx5tcp.BinarySymbolMaxBytes]byte
+					var rec [rs]byte
+					copy(key[:], payload[off:off+rtx5tcp.BinarySymbolMaxBytes])
+					copy(rec[:], payload[off:off+rs])
+					h.latestTicks[key] = rec
+				}
+				h.ver++
+				h.cacheMu.Unlock()
 			}
-			h.ver++
-			h.mu.Unlock()
 		}
 		h.framesRx.Add(1)
-		h.broadcastMarketPacket(wrapWebBinaryFrame(rtx5tcp.FrameBinaryTickBatch, payload))
+		h.marketFramesRx.Add(1)
+		h.broadcastMarketPayload(rtx5tcp.FrameBinaryTickBatch, payload)
 
 	case rtx5tcp.FrameBinaryCandleBatch:
 		h.framesRx.Add(1)
-		h.broadcastMarketPacket(wrapWebBinaryFrame(rtx5tcp.FrameBinaryCandleBatch, payload))
+		h.marketFramesRx.Add(1)
+		h.broadcastMarketPayload(rtx5tcp.FrameBinaryCandleBatch, payload)
 
 	case rtx5tcp.FrameBinaryDepthBatch, rtx5tcp.FrameLPDepthBatch:
-		depths, err := rtx5tcp.DecodeBinaryDepthBatch(payload)
-		if err == nil && len(depths) > 0 {
-			h.mu.Lock()
-			for _, d := range depths {
-				h.latestDepth[d.Symbol] = d
+		const rs = rtx5tcp.BinaryDepthRecordSize
+		if len(payload) >= 2 {
+			count := int(binary.LittleEndian.Uint16(payload[:2]))
+			if count > 0 && len(payload) >= 2+count*rs {
+				h.cacheMu.Lock()
+				for i, off := 0, 2; i < count; i, off = i+1, off+rs {
+					var key [rtx5tcp.BinarySymbolMaxBytes]byte
+					var rec [rs]byte
+					copy(key[:], payload[off:off+rtx5tcp.BinarySymbolMaxBytes])
+					copy(rec[:], payload[off:off+rs])
+					h.latestDepth[key] = rec
+				}
+				h.ver++
+				h.cacheMu.Unlock()
 			}
-			h.ver++
-			h.mu.Unlock()
 		}
 		h.framesRx.Add(1)
-		h.broadcastMarketPacket(wrapWebBinaryFrame(rtx5tcp.FrameBinaryDepthBatch, payload))
+		h.marketFramesRx.Add(1)
+		h.broadcastMarketPayload(rtx5tcp.FrameBinaryDepthBatch, payload)
 
 	case rtx5tcp.FrameBinaryTradeEvent:
 		h.framesRx.Add(1)
 		if len(payload) >= 10 {
-			if h.noteAuthed(int64(binary.LittleEndian.Uint64(payload[2:10])), payload) {
-				return
-			}
+			h.noteAuthed(int64(binary.LittleEndian.Uint64(payload[2:10])))
 		}
 		if h.tradeSink != nil {
 			h.tradeSink.broadcastTradeEvent(payload)
@@ -254,22 +310,54 @@ func (h *webBinaryMarketHub) handleControlFrame(frameType uint8, payload []byte)
 
 // noteAuthed proves the tunnel's subscription on its first matching 0x3A: the access server only pushes events
 // to a tunnel whose token it accepted (a rejected token can still receive the guest market feed, so market
-// frames prove nothing). When triggered, onAuth runs asynchronously (off MuxSession.ServeLoop) and delivers
-// firstPayload once reconcileTunnel has bound the tab's effective login. Returns true when onAuth took
-// ownership of delivering payload.
-func (h *webBinaryMarketHub) noteAuthed(eventLogin int64, payload []byte) bool {
+// frames prove nothing). Matching subscribers' effective accountLogin (and login index) is bound synchronously
+// BEFORE returning so frame #1 and any immediate subsequent 0x3A frames on ServeLoop are delivered in FIFO wire
+// order without drops, while reconcileTunnel runs asynchronously off MuxSession.ServeLoop.
+func (h *webBinaryMarketHub) noteAuthed(eventLogin int64) {
 	if h.onAuth == nil || h.authed.Load() {
-		return false
+		return
 	}
-	if o := h.acctOwner; o != nil && o.login != 0 && eventLogin != o.login {
-		return false
+	o := h.acctOwner
+	if o != nil && o.login != 0 && eventLogin != o.login {
+		return
 	}
-	if h.authed.CompareAndSwap(false, true) {
-		cp := append([]byte(nil), payload...)
-		h.onAuth(cp)
-		return true
+	if !h.authed.CompareAndSwap(false, true) {
+		return
 	}
-	return false
+	if o != nil && o.link != nil {
+		l := o.link
+		l.srcMu.Lock()
+		for s := range l.allSubs {
+			if s.claimLogin != 0 && s.acctKey == o.key {
+				l.setSubLoginLocked(s, s.claimLogin)
+			}
+		}
+		l.srcMu.Unlock()
+	} else if o == nil && eventLogin > 0 {
+		h.subsMu.RLock()
+		for s := range h.subs {
+			if s.accountLogin.Load() == 0 {
+				s.accountLogin.Store(eventLogin)
+			}
+		}
+		h.subsMu.RUnlock()
+	}
+	h.onAuth(nil)
+}
+
+// broadcastMarketPayload wraps and fans out a market frame ONLY when at least one tab is subscribed to this hub
+// (single subsMu.RLock acquisition, zero allocation when subs == 0).
+func (h *webBinaryMarketHub) broadcastMarketPayload(frameType uint8, payload []byte) {
+	if len(payload) == 0 || len(payload) > 65535 {
+		return
+	}
+	h.subsMu.RLock()
+	if len(h.subs) > 0 {
+		if pkt := wrapWebBinaryFrame(frameType, payload); len(pkt) > 0 {
+			h.broadcastMarketPacketLocked(pkt)
+		}
+	}
+	h.subsMu.RUnlock()
 }
 
 // broadcastMarketPacket sends pkt to every tab whose market source is this hub. Sends are non-blocking channel
@@ -279,8 +367,16 @@ func (h *webBinaryMarketHub) broadcastMarketPacket(pkt []byte) {
 	if len(pkt) == 0 {
 		return
 	}
+	h.subsMu.RLock()
+	if len(h.subs) > 0 {
+		h.broadcastMarketPacketLocked(pkt)
+	}
+	h.subsMu.RUnlock()
+}
+
+// broadcastMarketPacketLocked fans pkt out to all current subscribers. Caller holds h.subsMu.RLock().
+func (h *webBinaryMarketHub) broadcastMarketPacketLocked(pkt []byte) {
 	isTick := pkt[0] == rtx5tcp.FrameBinaryTickBatch && len(pkt) >= 4
-	h.mu.RLock()
 	for s := range h.subs {
 		if s.closed.Load() {
 			continue
@@ -302,7 +398,6 @@ func (h *webBinaryMarketHub) broadcastMarketPacket(pkt []byte) {
 			s.needResync.Store(true)
 		}
 	}
-	h.mu.RUnlock()
 }
 
 // conflateTick stores the ticks of a 0x21 frame as the latest pending tick of their symbols (slow path only).
@@ -327,14 +422,15 @@ type pendingTick struct {
 // tickConflator holds, per symbol, the newest 0x21 tick a backed-up tab has not been sent yet. Producers (hub
 // broadcast) only touch it on the slow path; the writer drains it. has is true while the map is non-empty.
 type tickConflator struct {
-	has atomic.Bool
-	sig chan struct{} // cap 1: wakes the writer when the map goes from empty to non-empty
-	mu  sync.Mutex
-	m   map[[rtx5tcp.BinarySymbolMaxBytes]byte]pendingTick
+	has   atomic.Bool
+	sig   chan struct{} // cap 1: wakes the writer when the map goes from empty to non-empty
+	mu    sync.Mutex
+	m     map[[rtx5tcp.BinarySymbolMaxBytes]byte]pendingTick
+	spare map[[rtx5tcp.BinarySymbolMaxBytes]byte]pendingTick // reusable empty map swapped in O(1) during take()
 }
 
 func newTickConflator() *tickConflator {
-	return &tickConflator{sig: make(chan struct{}, 1), m: make(map[[rtx5tcp.BinarySymbolMaxBytes]byte]pendingTick, 64)}
+	return &tickConflator{sig: make(chan struct{}, 1)}
 }
 
 // put stores every record of a 0x21 payload ([count u16][count x 48 B]) as its symbol's latest tick, overwriting
@@ -349,15 +445,27 @@ func (c *tickConflator) put(payload []byte, src *webBinaryMarketHub) (lost int) 
 		return 1
 	}
 	c.mu.Lock()
+	if c.m == nil && n > 0 {
+		capHint := n
+		if capHint < 64 {
+			capHint = 64
+		}
+		if capHint > maxPendingTickSymbols {
+			capHint = maxPendingTickSymbols
+		}
+		c.m = make(map[[rtx5tcp.BinarySymbolMaxBytes]byte]pendingTick, capHint)
+	}
 	for i := 0; i < n; i++ {
 		rec := payload[2+i*rs : 2+(i+1)*rs]
 		var key [rtx5tcp.BinarySymbolMaxBytes]byte
 		copy(key[:], rec)
-		pt, ok := c.m[key]
-		if !ok && len(c.m) >= maxPendingTickSymbols {
-			lost++
-			continue
+		if len(c.m) >= maxPendingTickSymbols {
+			if _, ok := c.m[key]; !ok {
+				lost++
+				continue
+			}
 		}
+		var pt pendingTick
 		copy(pt.rec[:], rec)
 		pt.src = src
 		c.m[key] = pt
@@ -376,16 +484,34 @@ func (c *tickConflator) put(payload []byte, src *webBinaryMarketHub) (lost int) 
 	return lost
 }
 
-// take appends the pending records (of src; all when src is nil) to dst and empties the map.
+// take swaps out the pending map in O(1) under c.mu, then appends the records (of src; all when src is nil) to
+// dst outside c.mu, clears the drained map, and returns it to m/spare for zero-alloc reuse.
 func (c *tickConflator) take(dst []byte, src *webBinaryMarketHub) []byte {
 	c.mu.Lock()
-	for _, v := range c.m {
+	taken := c.m
+	if len(taken) == 0 {
+		c.has.Store(false)
+		c.mu.Unlock()
+		return dst
+	}
+	c.m = c.spare
+	c.spare = nil
+	c.has.Store(false)
+	c.mu.Unlock()
+
+	for _, v := range taken {
 		if src == nil || v.src == src {
 			dst = append(dst, v.rec[:]...)
 		}
 	}
-	clear(c.m)
-	c.has.Store(false)
+	clear(taken)
+
+	c.mu.Lock()
+	if c.m == nil {
+		c.m = taken
+	} else if c.spare == nil {
+		c.spare = taken
+	}
 	c.mu.Unlock()
 	return dst
 }
@@ -461,24 +587,43 @@ func (h *webBinaryMarketHub) broadcastTradeEvent(payload []byte) {
 		return
 	}
 	eventLogin := int64(binary.LittleEndian.Uint64(payload[2:10]))
-	pkt := wrapWebBinaryFrame(rtx5tcp.FrameBinaryTradeEvent, payload)
-	if len(pkt) == 0 {
-		return
-	}
-	sum := fnv1a64(payload)
-	now := time.Now().UnixNano()
 	if h.tradeFan != nil {
-		h.tradeFan(pkt, eventLogin, sum, now)
+		h.tradeFan(payload, eventLogin)
 		return
 	}
-	h.deliverTradeEvent(pkt, eventLogin, sum, now)
+	h.deliverTradeEvent(payload, eventLogin)
 }
 
-// deliverTradeEvent sends the event to the tabs of this hub (a hub without a link, e.g. in tests).
-func (h *webBinaryMarketHub) deliverTradeEvent(pkt []byte, eventLogin int64, sum uint64, now int64) {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
+// deliverTradeEvent sends the event to the tabs of this hub (a hub without a link, e.g. in tests),
+// skipping frame wrapping, hashing, and time.Now() when no subscriber matches eventLogin.
+func (h *webBinaryMarketHub) deliverTradeEvent(payload []byte, eventLogin int64) {
+	if len(payload) > 65535 {
+		return
+	}
+	h.subsMu.RLock()
+	defer h.subsMu.RUnlock()
+	if len(h.subs) == 0 {
+		return
+	}
+	var pkt []byte
+	var sum uint64
+	var now int64
 	for s := range h.subs {
+		if s.closed.Load() {
+			continue
+		}
+		boundLogin := s.accountLogin.Load()
+		if boundLogin == 0 || (boundLogin > 0 && eventLogin > 0 && boundLogin != eventLogin) {
+			continue
+		}
+		if pkt == nil {
+			pkt = wrapWebBinaryFrame(rtx5tcp.FrameBinaryTradeEvent, payload)
+			if len(pkt) == 0 {
+				return
+			}
+			sum = fnv1a64(payload)
+			now = time.Now().UnixNano()
+		}
 		s.deliverTradeEvent(pkt, eventLogin, sum, now)
 	}
 }
@@ -524,10 +669,11 @@ func (s *webBinaryStreamSub) resyncPackets() [][]byte {
 	if !s.needResync.Load() {
 		return nil
 	}
-	if now := time.Now().UnixNano(); now-s.lastResync < int64(webResyncMinGap) {
+	now := time.Now().UnixNano()
+	if now-s.lastResync < int64(webResyncMinGap) {
 		return nil // too soon: needResync stays set, the writer retries on its resync timer
 	}
-	s.lastResync = time.Now().UnixNano()
+	s.lastResync = now
 	s.needResync.Store(false)
 	var keep [][]byte
 	for n := len(s.ch); n > 0; n-- {
@@ -582,7 +728,9 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 		return
 	}
 
-	clientKey := s.resolveClientSessionKey(w, r)
+	cookieSid := s.resolveClientSessionKey(w, r)
+	r = withSessionKey(r, cookieSid)
+	clientKey := s.resolveStreamSessionKey(w, r)
 	isSA := resolveWebAppKind(r) == "superadmin"
 	tabCtx := r.Context()
 	var link *brokerLink
@@ -621,7 +769,7 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 		}
 	} else {
 		// Prices come from this page's own broker (per-session broker targets).
-		link = s.linkForSession(clientKey)
+		link = s.linkForSession(cookieSid)
 		if link == nil || link.binHub == nil {
 			http.Error(w, errNoBrokerTarget.Error(), http.StatusServiceUnavailable)
 			return
@@ -631,9 +779,11 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
 
 	sub := &webBinaryStreamSub{
 		clientKey: clientKey,
@@ -643,12 +793,11 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 	}
 
 	// Registers the tab on its market source (guest hub, or its account tunnel's hub when that is up; the Super
-	// Admin hub for a Super Admin tab) and returns that source's snapshot.
-	var snaps []rtx5tcp.BinaryTick
-	var depthSnaps []rtx5tcp.BinaryDepth
+	// Admin hub for a Super Admin tab) and returns that source's cached pre-encoded snapshot packets.
+	var snapPkts [][]byte
 	if isSA {
 		saHub := s.superAdminHub()
-		snaps, depthSnaps = saHub.attachDirect(sub)
+		snapPkts = saHub.attachDirect(sub)
 		defer sub.pend.discard()
 		defer saHub.detachDirect(sub)
 		// The tab ends with its request or with the :9100 session (so it never shows stale prices as live); one
@@ -658,7 +807,7 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 		defer stopTab()
 		defer s.acquireSuperAdminRedialer(saToken)()
 	} else {
-		snaps, depthSnaps = link.attachSub(sub)
+		snapPkts = link.attachSub(sub)
 		defer sub.pend.discard() // runs after detachSub: frees the pending map when the tab closes
 		defer link.detachSub(sub)
 	}
@@ -672,59 +821,13 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 		}
 		return deadline
 	}
-	if isSA {
-		if tabCtx.Err() != nil {
-			return
-		}
-		_ = rc.SetWriteDeadline(streamWriteDeadline(time.Now()))
+	if tabCtx.Err() != nil {
+		return
 	}
-	bytesSent := 0
-	const chunk = 64
-	for start := 0; start < len(snaps); start += chunk {
-		end := start + chunk
-		if end > len(snaps) {
-			end = len(snaps)
-		}
-		pkt := wrapWebBinaryFrame(rtx5tcp.FrameBinaryTickBatch, rtx5tcp.EncodeBinaryTickBatch(snaps[start:end]))
-		if len(pkt) > 0 {
-			n, err := w.Write(pkt)
-			if err != nil {
-				return
-			}
-			bytesSent += n
-		}
-	}
-	const depthChunk = 32
-	for start := 0; start < len(depthSnaps); start += depthChunk {
-		end := start + depthChunk
-		if end > len(depthSnaps) {
-			end = len(depthSnaps)
-		}
-		pkt := wrapWebBinaryFrame(rtx5tcp.FrameBinaryDepthBatch, rtx5tcp.EncodeBinaryDepthBatch(depthSnaps[start:end]))
-		if len(pkt) > 0 {
-			n, err := w.Write(pkt)
-			if err != nil {
-				return
-			}
-			bytesSent += n
-		}
-	}
-	if bytesSent < 1024 {
-		pad := make([]byte, 1028)
-		pad[0] = 0x00
-		pad[1] = 0x00
-		binary.LittleEndian.PutUint16(pad[2:4], 1024)
-		if _, err := w.Write(pad); err != nil {
-			return
-		}
-	}
-	flusher.Flush()
+	// Set initial write deadline BEFORE writing the initial snapshot for ALL tabs (including non-SA tabs).
+	deadlineSet := time.Now()
+	_ = rc.SetWriteDeadline(streamWriteDeadline(deadlineSet))
 
-	keepAlive := time.NewTicker(10 * time.Second)
-	defer keepAlive.Stop()
-	noopPing := []byte{rtx5tcp.FramePing, 0x00, 0x00, 0x00}
-
-	var deadlineSet time.Time
 	refreshDeadline := func() {
 		if now := time.Now(); now.Sub(deadlineSet) >= webStreamWriteDeadlineRefresh {
 			deadlineSet = now
@@ -732,13 +835,80 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 		}
 	}
 
+	const webStreamWriteBufCap = 32 * 1024
+	writeBuf := make([]byte, 0, webStreamWriteBufCap)
+	var needFlush bool
+	flushWriteBuf := func() error {
+		if len(writeBuf) > 0 {
+			refreshDeadline()
+			_, err := w.Write(writeBuf)
+			writeBuf = writeBuf[:0]
+			if err != nil {
+				needFlush = false
+				return err
+			}
+			needFlush = true
+		}
+		if needFlush {
+			needFlush = false
+			flusher.Flush()
+		}
+		return nil
+	}
+	appendFrame := func(pkt []byte) error {
+		if len(pkt) == 0 {
+			return nil
+		}
+		if len(writeBuf) > 0 && len(writeBuf)+len(pkt) > cap(writeBuf) {
+			refreshDeadline()
+			if _, err := w.Write(writeBuf); err != nil {
+				writeBuf = writeBuf[:0]
+				needFlush = false
+				return err
+			}
+			writeBuf = writeBuf[:0]
+			needFlush = true
+		}
+		if len(pkt) > cap(writeBuf) {
+			refreshDeadline()
+			if _, err := w.Write(pkt); err != nil {
+				needFlush = false
+				return err
+			}
+			needFlush = true
+			return nil
+		}
+		writeBuf = append(writeBuf, pkt...)
+		return nil
+	}
+
+	bytesSent := 0
+	for _, pkt := range snapPkts {
+		if len(pkt) > 0 {
+			if err := appendFrame(pkt); err != nil {
+				return
+			}
+			bytesSent += len(pkt)
+		}
+	}
+	if bytesSent < 1024 {
+		if err := appendFrame(noopPadFrame); err != nil {
+			return
+		}
+	}
+	if err := flushWriteBuf(); err != nil {
+		return
+	}
+
+	keepAlive := time.NewTicker(10 * time.Second)
+	defer keepAlive.Stop()
+
 	drainPrio := func(limit int) (wrote bool, err error) {
 		for i := 0; i < limit; i++ {
 			select {
 			case pkt := <-sub.prioCh:
-				refreshDeadline()
-				if _, werr := w.Write(pkt); werr != nil {
-					return wrote, werr
+				if err = appendFrame(pkt); err != nil {
+					return wrote, err
 				}
 				wrote = true
 			default:
@@ -752,9 +922,8 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 		for i := 0; i < limit; i++ {
 			select {
 			case pkt := <-sub.ch:
-				refreshDeadline()
-				if _, werr := w.Write(pkt); werr != nil {
-					return wrote, werr
+				if err = appendFrame(pkt); err != nil {
+					return wrote, err
 				}
 				wrote = true
 			default:
@@ -786,11 +955,6 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 	}()
 	var lastFlush time.Time
 	var scratch conflateScratch
-	writeRaw := func(pkt []byte) error {
-		refreshDeadline()
-		_, err := w.Write(pkt)
-		return err
-	}
 	betweenPrio := func() error {
 		_, err := drainPrio(webStreamMaxPrioBurst)
 		return err
@@ -802,35 +966,41 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 			return
 		default:
 		}
-		// The 45 s write deadline is refreshed here, once per loop turn (and inside drainPrio/drainMarket);
-		// on an idle stream it relies on the 10 s keep-alive ticker waking the loop.
-		refreshDeadline()
 		if sub.needResync.Load() {
 			if pkts := sub.resyncPackets(); pkts != nil {
 				for _, pkt := range pkts {
-					refreshDeadline()
-					if _, err := w.Write(pkt); err != nil {
+					if err := appendFrame(pkt); err != nil {
 						return
 					}
 				}
-				flusher.Flush()
+				if err := flushWriteBuf(); err != nil {
+					return
+				}
 			}
-			if resyncC == nil && sub.needResync.Load() { // rate-limited: retry once the gap has passed
+			if resyncC == nil && sub.needResync.Load() { // rate-limited: retry once the remaining gap has passed
+				wait := webResyncMinGap - time.Duration(time.Now().UnixNano()-sub.lastResync)
+				if wait <= 0 {
+					wait = time.Millisecond
+				} else if wait > webResyncMinGap {
+					wait = webResyncMinGap
+				}
 				if resyncTimer == nil {
-					resyncTimer = time.NewTimer(webResyncMinGap)
+					resyncTimer = time.NewTimer(wait)
 				} else {
-					resyncTimer.Reset(webResyncMinGap)
+					resyncTimer.Reset(wait)
 				}
 				resyncC = resyncTimer.C
 			}
 		}
 		if sub.pend != nil && sub.pend.has.Load() {
 			if wait := webConflateInterval - time.Since(lastFlush); wait <= 0 {
-				if err := sub.flushConflated(&scratch, writeRaw, betweenPrio); err != nil {
+				if err := sub.flushConflated(&scratch, appendFrame, betweenPrio); err != nil {
+					return
+				}
+				if err := flushWriteBuf(); err != nil {
 					return
 				}
 				lastFlush = time.Now()
-				flusher.Flush()
 			} else if pendC == nil {
 				if pendTimer == nil {
 					pendTimer = time.NewTimer(wait)
@@ -844,11 +1014,13 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 			return
 		} else if wrote {
 			// Bound prio bursts before servicing sub.ch so 0x3A floods never starve 0x21 ticks,
-			// and coalesce the entire batch into a single flusher.Flush().
+			// and coalesce the entire batch into a single w.Write + flusher.Flush().
 			if _, err := drainMarket(webStreamMaxMarketBurst); err != nil {
 				return
 			}
-			flusher.Flush()
+			if err := flushWriteBuf(); err != nil {
+				return
+			}
 			continue
 		}
 
@@ -861,8 +1033,7 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 		case <-pendC:
 			pendC = nil
 		case pkt := <-sub.prioCh:
-			refreshDeadline()
-			if _, err := w.Write(pkt); err != nil {
+			if err := appendFrame(pkt); err != nil {
 				return
 			}
 			if _, err := drainPrio(webStreamMaxPrioBurst - 1); err != nil {
@@ -871,10 +1042,11 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 			if _, err := drainMarket(webStreamMaxMarketBurst); err != nil {
 				return
 			}
-			flusher.Flush()
+			if err := flushWriteBuf(); err != nil {
+				return
+			}
 		case pkt := <-sub.ch:
-			refreshDeadline()
-			if _, err := w.Write(pkt); err != nil {
+			if err := appendFrame(pkt); err != nil {
 				return
 			}
 			if _, err := drainMarket(webStreamMaxMarketBurst - 1); err != nil {
@@ -883,13 +1055,16 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 			if _, err := drainPrio(webStreamMaxPrioBurst); err != nil {
 				return
 			}
-			flusher.Flush()
-		case <-keepAlive.C:
-			refreshDeadline()
-			if _, err := w.Write(noopPing); err != nil {
+			if err := flushWriteBuf(); err != nil {
 				return
 			}
-			flusher.Flush()
+		case <-keepAlive.C:
+			if err := appendFrame(noopPingFrame); err != nil {
+				return
+			}
+			if err := flushWriteBuf(); err != nil {
+				return
+			}
 		}
 	}
 }
@@ -897,6 +1072,168 @@ func (s *WebTerminalServer) serveBinaryMarketStream(w http.ResponseWriter, r *ht
 type webDepthLevelJSON struct {
 	Price string `json:"price"`
 	Size  string `json:"size"`
+}
+
+func splitUnsignedDecimal(s string) (intPart, fracPart string, ok bool) {
+	if len(s) == 0 {
+		return "", "", false
+	}
+	dot := -1
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '.' {
+			if dot >= 0 {
+				return "", "", false
+			}
+			dot = i
+			continue
+		}
+		if c < '0' || c > '9' {
+			return "", "", false
+		}
+	}
+	if dot < 0 {
+		intPart = s
+	} else {
+		intPart = s[:dot]
+		fracPart = s[dot+1:]
+		if len(intPart) == 0 && len(fracPart) == 0 {
+			return "", "", false
+		}
+	}
+	// Trim leading zeros from integer part, preserving at least one digit if non-empty.
+	for len(intPart) > 1 && intPart[0] == '0' {
+		intPart = intPart[1:]
+	}
+	if len(intPart) == 0 {
+		intPart = "0"
+	}
+	return intPart, fracPart, true
+}
+
+// decimalSpreadString computes exact (ask - bid) for non-negative decimal strings formatted by
+// strconv.FormatFloat(..., 'f', -1, 64) without math/big allocations. Returns ("", false) on invalid
+// input or inverted spread (ask < bid). Trailing fractional zeros and a trailing decimal point are trimmed.
+func decimalSpreadString(bidStr, askStr string) (string, bool) {
+	bInt, bFrac, okB := splitUnsignedDecimal(bidStr)
+	aInt, aFrac, okA := splitUnsignedDecimal(askStr)
+	if !okB || !okA {
+		return "", false
+	}
+	places := len(bFrac)
+	if len(aFrac) > places {
+		places = len(aFrac)
+	}
+	// Compare ask vs bid.
+	cmp := 0
+	if len(aInt) != len(bInt) {
+		if len(aInt) > len(bInt) {
+			cmp = 1
+		} else {
+			cmp = -1
+		}
+	} else if aInt != bInt {
+		if aInt > bInt {
+			cmp = 1
+		} else {
+			cmp = -1
+		}
+	} else {
+		for i := 0; i < places; i++ {
+			da := byte('0')
+			if i < len(aFrac) {
+				da = aFrac[i]
+			}
+			db := byte('0')
+			if i < len(bFrac) {
+				db = bFrac[i]
+			}
+			if da != db {
+				if da > db {
+					cmp = 1
+				} else {
+					cmp = -1
+				}
+				break
+			}
+		}
+	}
+	if cmp < 0 {
+		return "", false
+	}
+	if cmp == 0 {
+		return "0", true
+	}
+
+	intLen := len(aInt)
+	need := intLen + places
+	if places > 0 {
+		need++
+	}
+	var stackBuf [128]byte
+	var buf []byte
+	if need <= len(stackBuf) {
+		buf = stackBuf[:need]
+	} else {
+		buf = make([]byte, need)
+	}
+
+	pos := need - 1
+	borrow := 0
+	for i := places - 1; i >= 0; i-- {
+		da := 0
+		if i < len(aFrac) {
+			da = int(aFrac[i] - '0')
+		}
+		db := 0
+		if i < len(bFrac) {
+			db = int(bFrac[i] - '0')
+		}
+		diff := da - db - borrow
+		if diff < 0 {
+			diff += 10
+			borrow = 1
+		} else {
+			borrow = 0
+		}
+		buf[pos] = byte('0' + diff)
+		pos--
+	}
+	if places > 0 {
+		buf[pos] = '.'
+		pos--
+	}
+	for i := 0; i < intLen; i++ {
+		da := int(aInt[len(aInt)-1-i] - '0')
+		db := 0
+		if i < len(bInt) {
+			db = int(bInt[len(bInt)-1-i] - '0')
+		}
+		diff := da - db - borrow
+		if diff < 0 {
+			diff += 10
+			borrow = 1
+		} else {
+			borrow = 0
+		}
+		buf[pos] = byte('0' + diff)
+		pos--
+	}
+
+	start := 0
+	for start < intLen-1 && buf[start] == '0' {
+		start++
+	}
+	end := need
+	if places > 0 {
+		for end > intLen+1 && buf[end-1] == '0' {
+			end--
+		}
+		if end == intLen+1 && buf[end-1] == '.' {
+			end--
+		}
+	}
+	return string(buf[start:end]), true
 }
 
 func (c *WebTerminalServer) tryServeCachedDepthSnapshot(w http.ResponseWriter, r *http.Request) bool {
@@ -909,13 +1246,18 @@ func (c *WebTerminalServer) tryServeCachedDepthSnapshot(w http.ResponseWriter, r
 	}
 	normP := strings.TrimPrefix(r.URL.Path, "/ext-api")
 	symbol := strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(normP, "/api/v2/depth/")))
-	if symbol == "" {
+	if symbol == "" || len(symbol) > rtx5tcp.BinarySymbolMaxBytes {
 		return false
 	}
-	link.binHub.mu.RLock()
-	bd, ok := link.binHub.latestDepth[symbol]
-	link.binHub.mu.RUnlock()
-	if !ok || (len(bd.Bids) == 0 && len(bd.Asks) == 0) {
+	key := binarySymbolKeyOf(symbol)
+	link.binHub.cacheMu.RLock()
+	raw, ok := link.binHub.latestDepth[key]
+	link.binHub.cacheMu.RUnlock()
+	if !ok {
+		return false
+	}
+	bd := rtx5tcp.ReadBinaryDepth(raw[:])
+	if len(bd.Bids) == 0 && len(bd.Asks) == 0 {
 		return false
 	}
 	if bd.TimestampMs > 0 && time.Since(time.UnixMilli(bd.TimestampMs)) > 5*time.Second {
@@ -962,23 +1304,9 @@ func (c *WebTerminalServer) tryServeCachedDepthSnapshot(w http.ResponseWriter, r
 
 	var spreadPtr *string
 	if len(bids) > 0 && len(asks) > 0 {
-		bRat, okB := new(big.Rat).SetString(bids[0].Price)
-		aRat, okA := new(big.Rat).SetString(asks[0].Price)
-		if !okB || !okA || aRat.Cmp(bRat) < 0 {
+		sp, okSp := decimalSpreadString(bids[0].Price, asks[0].Price)
+		if !okSp {
 			return false
-		}
-		places := 0
-		if i := strings.IndexByte(bids[0].Price, '.'); i >= 0 {
-			places = len(bids[0].Price) - i - 1
-		}
-		if i := strings.IndexByte(asks[0].Price, '.'); i >= 0 {
-			if d := len(asks[0].Price) - i - 1; d > places {
-				places = d
-			}
-		}
-		sp := new(big.Rat).Sub(aRat, bRat).FloatString(places)
-		if strings.Contains(sp, ".") {
-			sp = strings.TrimSuffix(strings.TrimRight(sp, "0"), ".")
 		}
 		spreadPtr = &sp
 	}

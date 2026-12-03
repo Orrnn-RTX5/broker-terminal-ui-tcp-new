@@ -296,4 +296,27 @@ describe('App timeframe restoration across refresh for all symbols', () => {
     expect(result.current.state.timeframe).toBe('H4');
     unmount();
   });
+
+  it('restores saved multi-chart dock tabs on reload without collapsing to one chart (BUG-0158)', () => {
+    const store = useDockLayoutStore.getState();
+    store.resetToDefaultLayout();
+    store.updatePanelProps('chart-default-container', {
+      title: 'EURUSD,H1',
+      props: { symbol: 'EURUSD', timeframe: 'H1' },
+    });
+    store.addChartPanel({ symbol: 'BTCUSD', timeframe: 'M15' });
+    store.saveLayout('10001');
+    const serializedBeforeReload = JSON.stringify(useDockLayoutStore.getState().layout);
+    expect(serializedBeforeReload).toContain('"symbol":"EURUSD"');
+    expect(serializedBeforeReload).toContain('"symbol":"BTCUSD"');
+
+    // Simulate reload resetting runtime store before App boot effect runs
+    store.resetToDefaultLayout();
+    const boot = runAppBootEffect({ isAuthenticated: true, accountId: '10001' });
+
+    const rootJson = JSON.stringify(useDockLayoutStore.getState().layout);
+    expect(rootJson).toContain('"symbol":"EURUSD"');
+    expect(rootJson).toContain('"symbol":"BTCUSD"');
+    expect(boot.setSelectedSymbol).toHaveBeenCalled();
+  });
 });

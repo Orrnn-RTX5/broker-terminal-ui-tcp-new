@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
 
-it('loads saved Arabic at startup while keeping the terminal layout LTR', async () => {
+it('loads saved Arabic at startup and switches document direction to RTL', async () => {
     const savedLanguage = localStorage.getItem('i18nextLng');
     const previousLang = document.documentElement.getAttribute('lang');
     const previousDir = document.documentElement.getAttribute('dir');
@@ -9,7 +9,7 @@ it('loads saved Arabic at startup while keeping the terminal layout LTR', async 
     try {
         localStorage.setItem('i18nextLng', 'ar');
         document.documentElement.lang = 'en';
-        document.documentElement.dir = 'rtl';
+        document.documentElement.dir = 'ltr';
 
         // A fresh import exercises the production detector and real locale
         // loading without an explicit call to changeInterfaceLanguage.
@@ -18,7 +18,7 @@ it('loads saved Arabic at startup while keeping the terminal layout LTR', async 
 
         expect(i18n.resolvedLanguage).toBe('ar');
         expect(document.documentElement.lang).toBe('ar');
-        expect(document.documentElement.dir).toBe('ltr');
+        expect(document.documentElement.dir).toBe('rtl');
         expect(localStorage.getItem('i18nextLng')).toBe('ar');
         expect(i18n.t('menu.view.languages')).toMatch(/[\u0600-\u06ff]/);
         expect(i18n.t('New Order', { ns: 'ui', keySeparator: false })).toMatch(/[\u0600-\u06ff]/);

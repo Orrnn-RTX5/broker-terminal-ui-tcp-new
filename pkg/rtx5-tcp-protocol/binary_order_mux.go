@@ -505,12 +505,25 @@ func RawGatewayVerifyAccountSub(rawSubPayload []byte, timeout time.Duration) (ui
 }
 
 // DialRawGatewayPushStream connects to addr over Raw Binary TCP (TCP_NODELAY, 512KB read buffer),
-// sends ['R','T','O', RTOOpSubscribePushStream (0x04), ReqID=0, PayloadLen=0], and loops reading
-// RTOOpPushTradeEvent (0x03) frames and invoking onPush(payload) until EOF or connection error.
+// sends ['R','T','O', RTOOpSubscribePushStream (0x04), ReqID=0, PayloadLen=len(key)] + optional
+// INTERNAL_API_KEY, and loops reading RTOOpPushTradeEvent (0x03) frames and invoking onPush(payload)
+// until EOF or connection error.
 func DialRawGatewayPushStream(addr string, onPush func(eventPayload []byte)) error {
+	return DialRawGatewayPushStreamWithKey(addr, os.Getenv("INTERNAL_API_KEY"), onPush)
+}
+
+// DialRawGatewayPushStreamWithKey connects to addr over Raw Binary TCP (TCP_NODELAY, 512KB read buffer),
+// sends ['R','T','O', RTOOpSubscribePushStream (0x04), ReqID=0, PayloadLen=len(key)] + optional trimmed
+// internalAPIKey, and loops reading RTOOpPushTradeEvent (0x03) frames and invoking onPush(payload) until
+// EOF or connection error.
+func DialRawGatewayPushStreamWithKey(addr string, internalAPIKey string, onPush func(eventPayload []byte)) error {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
 		addr = GetDefaultBinaryOrderGatewayAddr()
+	}
+	key := strings.TrimSpace(internalAPIKey)
+	if len(key) > RTOMaxPayloadBytes {
+		return fmt.Errorf("rtx5tcp: RTO push stream auth key length %d exceeds max %d", len(key), RTOMaxPayloadBytes)
 	}
 
 	dialer := net.Dialer{
@@ -529,16 +542,19 @@ func DialRawGatewayPushStream(addr string, onPush func(eventPayload []byte)) err
 		_ = tc.SetWriteBuffer(64 * 1024)
 	}
 
-	var subHdr [RTOFrameHeaderSize]byte
-	subHdr[0] = 'R'
-	subHdr[1] = 'T'
-	subHdr[2] = 'O'
-	subHdr[3] = RTOOpSubscribePushStream
-	// subHdr[4..7] = 0 (ReqID = 0 LE)
-	// subHdr[8..11] = 0 (PayloadLen = 0 LE)
+	subFrame := make([]byte, RTOFrameHeaderSize+len(key))
+	subFrame[0] = 'R'
+	subFrame[1] = 'T'
+	subFrame[2] = 'O'
+	subFrame[3] = RTOOpSubscribePushStream
+	// subFrame[4..7] = 0 (ReqID = 0 LE)
+	binary.LittleEndian.PutUint32(subFrame[8:12], uint32(len(key)))
+	if len(key) > 0 {
+		copy(subFrame[RTOFrameHeaderSize:], key)
+	}
 
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if _, err := conn.Write(subHdr[:]); err != nil {
+	if _, err := conn.Write(subFrame); err != nil {
 		return err
 	}
 	_ = conn.SetWriteDeadline(time.Time{})

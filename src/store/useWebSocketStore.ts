@@ -79,10 +79,16 @@ export const useWebSocketStore = create<WebSocketStoreState>((set) => ({
       const fixState = source === 'fix_socket' ? newState : prev.fixConnectionState;
       const legacyState = source === 'legacy_mt5' ? newState : prev.legacyConnectionState;
 
-      // Determine the most optimistic connection state for the UI indicator.
-      // If either socket is fully connected, the app is "Connected".
+      // Determine the most optimistic connection state for the UI indicator
+      // while never masking an explicit offline state behind a stale socket.
       let nextUiState: ConnectionState = legacyState;
-      if (fixState === 'connected' || legacyState === 'connected') {
+      if (
+        fixState === 'offline'
+        || legacyState === 'offline'
+        || (typeof navigator !== 'undefined' && navigator.onLine === false)
+      ) {
+        nextUiState = 'offline';
+      } else if (fixState === 'connected' || legacyState === 'connected') {
         nextUiState = 'connected';
       } else if (fixState !== 'disconnected') {
         nextUiState = fixState;

@@ -210,6 +210,7 @@ export function transformServerDrawingToClient(serverDrawing: ServerDrawing): Cl
 
 class DrawingApiService {
   private pendingTimeframe?: string;
+  private rejectedAuthToken: string | null = null;
 
   /**
    * Passes the active chart timeframe into the next saveDrawing call without
@@ -312,11 +313,23 @@ class DrawingApiService {
     };
   }
 
+  private resolveAuthorizedToken(): string | null {
+    const token = getAccessToken();
+    if (!token || this.rejectedAuthToken === token) {
+      return null;
+    }
+    if (this.rejectedAuthToken && token !== this.rejectedAuthToken) {
+      this.rejectedAuthToken = null;
+    }
+    return token;
+  }
+
   /**
    * Load drawings + visibility state for a symbol/timeframe from the live broker sync server.
    */
   async loadDrawingState(symbol: string, timeframe?: string): Promise<LoadDrawingStateResult> {
-    const token = getAccessToken();
+    const urlBase = this.baseUrl;
+    const token = this.resolveAuthorizedToken();
     if (!token) {
       return { drawings: [], authoritative: false };
     }
@@ -326,7 +339,7 @@ class DrawingApiService {
     if (sym) params.set('symbol', sym);
     if (tf) params.set('timeframe', tf);
     const query = params.toString();
-    const url = query ? `${this.baseUrl}?${query}` : this.baseUrl;
+    const url = query ? `${urlBase}?${query}` : urlBase;
 
     try {
       const response = await fetch(url, {
@@ -335,9 +348,14 @@ class DrawingApiService {
         cache: 'no-store',
         redirect: 'error',
       });
+      if (response.status === 401) {
+        this.rejectedAuthToken = token;
+        return { drawings: [], authoritative: false };
+      }
       if (!response.ok) {
         return { drawings: [], authoritative: false };
       }
+      this.rejectedAuthToken = null;
       const data = (await response.json()) as Partial<LoadDrawingsResponse>;
       if (!data || data.success === false || !Array.isArray(data.drawings)) {
         return { drawings: [], authoritative: false };
@@ -366,17 +384,26 @@ class DrawingApiService {
    * Save or upsert a drawing
    */
   async saveDrawing(drawing: ClientDrawing, symbol: string): Promise<string> {
+    const url = this.baseUrl;
     const timeframe = this.pendingTimeframe;
     this.pendingTimeframe = undefined;
+    const token = this.resolveAuthorizedToken();
+    if (!token) {
+      return '';
+    }
     const payload = this.transformClientToServer(drawing, symbol, timeframe);
 
-    const response = await fetch(this.baseUrl, {
+    const response = await fetch(url, {
       method: 'POST',
       headers: this.getHeaders(),
       body: JSON.stringify(payload),
       redirect: 'error',
     });
 
+    if (response.status === 401) {
+      this.rejectedAuthToken = token;
+      return '';
+    }
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
       throw new Error(errorData.message || errorData.error || `Save failed: HTTP ${response.status}`);
@@ -395,12 +422,21 @@ class DrawingApiService {
    * Delete a drawing by server ID
    */
   async deleteDrawing(serverId: string): Promise<void> {
-    const response = await fetch(`${this.baseUrl}/${encodeURIComponent(serverId)}`, {
+    const urlBase = this.baseUrl;
+    const token = this.resolveAuthorizedToken();
+    if (!token) {
+      return;
+    }
+    const response = await fetch(`${urlBase}/${encodeURIComponent(serverId)}`, {
       method: 'DELETE',
       headers: this.getHeaders(),
       redirect: 'error',
     });
 
+    if (response.status === 401) {
+      this.rejectedAuthToken = token;
+      return;
+    }
     if (!response.ok && response.status !== 404) {
       throw new Error(`Delete failed: HTTP ${response.status}`);
     }
@@ -410,19 +446,25 @@ class DrawingApiService {
    * Clear all drawings for a symbol/timeframe on the live account.
    */
   async clearDrawings(symbol: string, timeframe?: string): Promise<void> {
-    if (!getAccessToken()) return;
+    const urlBase = this.baseUrl;
+    const token = this.resolveAuthorizedToken();
+    if (!token) return;
     const params = new URLSearchParams();
     const sym = String(symbol || '').trim().toUpperCase();
     const tf = String(timeframe || '').trim().toUpperCase();
     if (sym) params.set('symbol', sym);
     if (tf) params.set('timeframe', tf);
     const query = params.toString();
-    const url = query ? `${this.baseUrl}?${query}` : this.baseUrl;
+    const url = query ? `${urlBase}?${query}` : urlBase;
     const response = await fetch(url, {
       method: 'DELETE',
       headers: this.getHeaders(),
       redirect: 'error',
     });
+    if (response.status === 401) {
+      this.rejectedAuthToken = token;
+      return;
+    }
     if (!response.ok && response.status !== 404) {
       throw new Error(`Clear drawings failed: HTTP ${response.status}`);
     }
@@ -436,8 +478,10 @@ class DrawingApiService {
     timeframe: string | undefined,
     drawingsHidden: boolean,
   ): Promise<DrawingVisibilityResponse | null> {
-    if (!getAccessToken()) return null;
-    const response = await fetch(`${this.baseUrl}/visibility`, {
+    const urlBase = this.baseUrl;
+    const token = this.resolveAuthorizedToken();
+    if (!token) return null;
+    const response = await fetch(`${urlBase}/visibility`, {
       method: 'PUT',
       headers: this.getHeaders(),
       body: JSON.stringify({
@@ -447,6 +491,10 @@ class DrawingApiService {
       }),
       redirect: 'error',
     });
+    if (response.status === 401) {
+      this.rejectedAuthToken = token;
+      return null;
+    }
     if (!response.ok) {
       throw new Error(`Visibility update failed: HTTP ${response.status}`);
     }

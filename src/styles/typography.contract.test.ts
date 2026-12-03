@@ -30,6 +30,7 @@ const marketWatchSource = [
   readSource('src/components/market-watch/MarketWatchGrid.tsx'),
   readSource('src/components/market-watch/MarketWatchSymbolExplorer.tsx'),
   readSource('src/components/market-watch/MarketWatchRow.tsx'),
+  readSource('src/components/market-watch/market-watch-desktop.css'),
 ].join('\n');
 const bottomDockSource = [
   readSource('src/components/BottomDock.tsx'),
@@ -155,7 +156,7 @@ describe('enterprise typography contract', () => {
   it('locks Market Watch, trade dock, status, and journal to measured reference roles', () => {
     expect(marketWatchSource).toMatch(/className="rtx-market-watch__symbol"[\s\S]*fontSize: 13,[\s\S]*fontWeight: 500/);
     expect(marketWatchSource).toMatch(/rtx-market-watch__column-heading[\s\S]*fontSize: 12,[\s\S]*fontWeight: 500/);
-    expect(marketWatchSource).toContain('.rtx-market-watch .rtx-market-watch__price .price-big { font-size: inherit !important; font-weight: inherit !important; }');
+    expect(marketWatchSource).toMatch(/\.rtx-market-watch \.rtx-market-watch__price \.price-big\s*\{\s*font-size: inherit !important;\s*font-weight: inherit !important;\s*\}/);
     expect(advancedCss).toMatch(/\.text-\\\[14px\\\],[\s\S]*\.rtx-market-watch__symbol,[\s\S]*\.rtx-market-watch__daily,[\s\S]*font-size: var\(--rtx-advanced-primary-font-size, 14px\) !important;/);
     expect(advancedCss).toMatch(/\.text-\\\[13px\\\],[\s\S]*\.rtx-market-watch__column-heading,[\s\S]*font-size: var\(--rtx-advanced-dense-font-size, 13px\) !important;/);
     expect(bottomDockSource).toContain('rtx-trade-table__head sticky top-0');

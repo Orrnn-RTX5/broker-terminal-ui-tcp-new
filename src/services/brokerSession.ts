@@ -44,6 +44,19 @@ export type SessionChangeReason =
 type SessionChangeCallback = (reason: SessionChangeReason) => void;
 
 const sessionChangeListeners = new Set<SessionChangeCallback>();
+let activeSessionAbortController = new AbortController();
+
+export function getActiveSessionAbortSignal(): AbortSignal {
+  return activeSessionAbortController.signal;
+}
+
+export function abortActiveSessionRequests(reason = 'session_ended'): void {
+  const previous = activeSessionAbortController;
+  activeSessionAbortController = new AbortController();
+  if (!previous.signal.aborted) {
+    previous.abort(new DOMException(`Session request aborted: ${reason}`, 'AbortError'));
+  }
+}
 
 const emitAuthTokenUpdated = (): void => {
   invalidateBrokerSessionHotCache();
@@ -525,6 +538,7 @@ export function onSessionChange(cb: SessionChangeCallback): () => void {
 }
 
 export function emitSessionChange(reason: SessionChangeReason): void {
+  if (reason !== 'token_rotation') abortActiveSessionRequests(reason);
   invalidateBrokerSessionHotCache();
   if (reason !== 'token_rotation') invalidateInteractiveLogin();
   notifyRoutingChanged();

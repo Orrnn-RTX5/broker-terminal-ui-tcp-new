@@ -191,4 +191,58 @@ describe('ModifyPositionDialog SL/TP seeding (no fake 0.00)', () => {
         await waitFor(() => expect(mocks.placeMarketOrder).toHaveBeenCalled());
         await waitFor(() => expect(screen.getByText(/protection level violates the current closing price/)).not.toBeNull());
     });
+
+    it('enables Modify #submit when a position with sl=0,tp=0 receives auto-seeded valid SL/TP (BUG-0130)', () => {
+        render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={makePosition({ id: 201, sl: 0, tp: 0 })} />);
+        const modifyBtn = screen.getByRole('button', { name: /modify #201/i });
+        expect(modifyBtn).not.toBeDisabled();
+    });
+
+    it('disables Modify #submit when position SL/TP match existing levels even with trailing-zero edits (BUG-0160)', () => {
+        render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={makePosition({ id: 203, sl: 1.339, tp: 1.341 })} />);
+        const modifyBtn = screen.getByRole('button', { name: /modify #203/i });
+        expect(modifyBtn).toBeDisabled();
+
+        fireEvent.change(slInput(), { target: { value: '1.339' } });
+        expect(modifyBtn).toBeDisabled();
+
+        fireEvent.change(slInput(), { target: { value: '1.33850' } });
+        expect(modifyBtn).not.toBeDisabled();
+
+        fireEvent.change(slInput(), { target: { value: '1.33900' } });
+        expect(modifyBtn).toBeDisabled();
+    });
+
+    it.each([
+        ['BUY', 'sl', '1.33981', '1.33900', /must be below Bid/i],
+        ['BUY', 'tp', '1.33981', '1.34100', /must be above Bid/i],
+        ['SELL', 'sl', '1.33983', '1.34100', /must be above Ask/i],
+        ['SELL', 'tp', '1.33983', '1.33900', /must be below Ask/i],
+    ] as const)(
+        'disables Modify #submit and shows inline role=alert error on invalid %s %s bound (T2011-T2012)',
+        (side, field, badVal, goodVal, expectedPattern) => {
+            render(
+                <ModifyPositionDialog
+                    isOpen
+                    onClose={vi.fn()}
+                    position={makePosition({ id: 202, side, sl: 0, tp: 0 })}
+                />,
+            );
+
+            const targetInput = field === 'sl' ? slInput() : tpInput();
+            const modifyBtn = screen.getByRole('button', { name: /modify #202/i }) as HTMLButtonElement;
+
+            fireEvent.change(targetInput, { target: { value: badVal } });
+            const alert = screen.getByRole('alert');
+            expect(alert).toHaveTextContent(expectedPattern);
+            expect(modifyBtn.disabled).toBe(true);
+
+            fireEvent.click(modifyBtn);
+            expect(mocks.modifyPosition).not.toHaveBeenCalled();
+
+            fireEvent.change(targetInput, { target: { value: goodVal } });
+            expect(screen.queryByRole('alert')).toBeNull();
+            expect(modifyBtn.disabled).toBe(false);
+        },
+    );
 });

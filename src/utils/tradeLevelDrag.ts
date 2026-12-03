@@ -735,7 +735,7 @@ export const pendingOrderPriceViolation = ({
     ? tickSize
     : (safeDigits !== null ? Math.pow(10, -safeDigits) : 0);
   const minDist = Math.max(0, Number(stopsLevelTicks) || 0) * step;
-  const normType = String(orderType || '').trim().toLowerCase();
+  const normType = String(orderType || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   const fmt = (v: number) => (safeDigits !== null ? formatProtectionPrice(v, safeDigits) : String(v));
 
   if (ask > 0 && normType === 'buy_limit' && price >= ask - minDist + 1e-12) {

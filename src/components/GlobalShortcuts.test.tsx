@@ -361,4 +361,29 @@ describe('GlobalShortcuts chart shortcut registration', () => {
     disposeKeyboardListener();
     listeners.forEach(({ eventName, listener }) => window.removeEventListener(eventName, listener));
   });
+
+  it('opens ChartObjectsDialog on Ctrl+B even when focus is on a WebDrawingSelectionToolbar control (BUG-0138)', () => {
+    registerActiveChart('chart-active', 'EURUSD', 'M5');
+    const objectListListener = vi.fn();
+    window.addEventListener('open-object-list', objectListListener);
+
+    render(<GlobalShortcuts {...createProps()} />);
+    const disposeKeyboardListener = keyboardShortcutManager.initialize();
+
+    const toolbar = document.createElement('div');
+    toolbar.className = 'web-drawing-selection-toolbar';
+    const widthSelect = document.createElement('select');
+    toolbar.appendChild(widthSelect);
+    document.body.appendChild(toolbar);
+
+    try {
+      widthSelect.focus();
+      fireEvent.keyDown(widthSelect, { key: 'b', code: 'KeyB', ctrlKey: true });
+      expect(objectListListener).toHaveBeenCalledTimes(1);
+    } finally {
+      disposeKeyboardListener();
+      window.removeEventListener('open-object-list', objectListListener);
+      toolbar.remove();
+    }
+  });
 });

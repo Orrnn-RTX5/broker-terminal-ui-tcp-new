@@ -742,7 +742,11 @@ html.rtx-desktop-shell-active .rtx-trade-table :is(thead th, tbody td) {
 
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-bottom-dock :is(.rtx-trade-table, .rtx-history-table, .rtx-exposure-tab table, .rtx-pending-orders-table, .rtx-journal-table) :is(thead th, tbody td:not(.rtx-journal-spacer-cell)):last-child,
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-history-tab .rtx-trade-table :is(thead th, tbody td):last-child,
-html.rtx-advanced-view.rtx-skin-untitled-light .rtx-bottom-dock .rtx-history-table[data-grid='false'] :is(thead th, tbody td:not(.rtx-journal-spacer-cell)),
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-bottom-dock :is(.rtx-trade-table, .rtx-history-table)[data-grid='false'] :is(thead th, tbody td:not(.rtx-journal-spacer-cell), tfoot td),
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-history-tab .rtx-trade-table[data-grid='false'] :is(thead th, tbody td, tfoot td),
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-trade-table[data-grid='false'] :is(thead th, tbody td, tfoot td),
+html.rtx-skin-untitled-light .rtx-trade-table[data-grid='false'] :is(thead th, tbody td, tfoot td),
+html.rtx-desktop-shell-active .rtx-trade-table[data-grid='false'] :is(thead th, tbody td, tfoot td),
 html.rtx-advanced-view.rtx-skin-untitled-light .rtx-trade-table :is(thead th, tbody td):last-child,
 html.rtx-skin-untitled-light .rtx-trade-table :is(thead th, tbody td):last-child,
 html.rtx-desktop-shell-active .rtx-trade-table :is(thead th, tbody td):last-child {

@@ -5,7 +5,7 @@ import { useUiTranslation } from '../../../hooks/useUiTranslation';
 import { useTerminalStartupReady } from '../../../startup/TerminalStartupBoundary';
 import type { Timeframe } from '../../../types/chart';
 
-export type TradingChartLoadingPhase = 'connecting' | 'receiving' | 'ready' | 'hidden';
+export type TradingChartLoadingPhase = 'connecting' | 'receiving' | 'no-data' | 'ready' | 'hidden';
 
 interface UseTradingChartLoadingPresentationOptions {
   activeTimeframe: Timeframe;
@@ -28,11 +28,13 @@ export function useTradingChartLoadingPresentation({
   const loadingMessages = useMemo(() => (
     loadingPhase === 'connecting'
       ? [tr('Connecting to market data…')]
-      : [
-        `${symbol} ${activeTimeframe} · ${tr('Loading…')}`,
-        tr('Aggregating M1 candles…'),
-        tr('Preparing chart…'),
-      ]
+      : loadingPhase === 'no-data'
+        ? [tr('No chart data')]
+        : [
+          `${symbol} ${activeTimeframe} · ${tr('Loading…')}`,
+          tr('Aggregating M1 candles…'),
+          tr('Preparing chart…'),
+        ]
   ), [activeTimeframe, loadingPhase, symbol, tr]);
 
   useTerminalStartupReady('chart', loadingPhase === 'ready' || loadingPhase === 'hidden');
@@ -41,7 +43,7 @@ export function useTradingChartLoadingPresentation({
     marketDataReadySymbolRef.current = symbol;
     setApiError(null);
     setLoadingPhase(previous => (
-      previous === 'connecting' || previous === 'receiving' ? 'ready' : previous
+      previous === 'connecting' || previous === 'receiving' || previous === 'no-data' ? 'ready' : previous
     ));
   }, [symbol]);
 

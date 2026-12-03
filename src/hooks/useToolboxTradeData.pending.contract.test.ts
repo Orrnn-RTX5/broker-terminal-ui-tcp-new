@@ -32,7 +32,7 @@ describe('Toolbox provisional market-order source contract', () => {
     expect(dockSource).toContain('[...pendingPositions, ...sortedArrayPositions]');
     expect(dockSource).toContain('const isPendingPlacement = Boolean(');
     expect(dockSource).toContain('disabled={isPendingPlacement}');
-    expect(dockSource).toContain('openModifyPosition(position);');
+    expect(dockSource).toContain('openModifyPosition(latestPositionRef.current);');
     expect(dockSource).toContain('sessionScope: getCurrentBrokerAccountSessionScopeKey()');
     expect(dockSource).toContain('if (isPendingPlacement) return;');
   });

@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TradeTab } from './TradeTab';
 import { PendingOrdersPanel } from './PendingOrdersPanel';
 import { useAppStore } from '../../../store/useAppStore';
+import { ACCOUNT_METRICS_MAX_AGE_MS } from '../../../services/accountMetrics';
 import {
   registerDailyChangePriceModes,
   resetDailyChangePriceModeRegistryForTests,
@@ -186,5 +187,136 @@ describe('TradeTab & PendingOrdersPanel — exact symbol digits formatting', () 
     expect(screen.getAllByText('75755.50').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('75500.10')).toBeInTheDocument();
     expect(screen.getByText('76000.80')).toBeInTheDocument();
+  });
+
+  it('never flashes — after >10s idle when fresh account arrives, retains quiet backend values past maxAge, and rejects future stamps >5s ahead until clock catches up', () => {
+    vi.useFakeTimers();
+    try {
+      const t0 = 1_788_250_000_000;
+      vi.setSystemTime(t0);
+      const formatMoney = (value: number | null | undefined) => (
+        typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—'
+      );
+
+      const { container, rerender } = render(
+        <TradeTab
+          positions={[]}
+          account={null}
+          onClosePosition={vi.fn()}
+          onModifyPosition={vi.fn()}
+          formatMoney={formatMoney}
+          loading={false}
+          error={null}
+        />,
+      );
+
+      // Simulate >10s idle while account === null (interval inactive, metricsNow at t0).
+      act(() => {
+        vi.advanceTimersByTime(10_500);
+      });
+      const arrivedAt = Date.now();
+      const freshAccount = {
+        balance: 10_000,
+        equity: 10_250,
+        margin: 200,
+        freeMargin: 10_050,
+        marginLevel: 5125,
+        unrealizedPL: 250,
+        credit: 50,
+        currency: 'USD',
+        leverage: 100,
+        hasBackendBalance: true,
+        hasBackendEquity: true,
+        hasBackendMargin: true,
+        hasBackendFreeMargin: true,
+        hasBackendMarginLevel: true,
+        hasBackendCredit: true,
+        metricUpdatedAt: {
+          balance: arrivedAt,
+          equity: arrivedAt,
+          margin: arrivedAt,
+          freeMargin: arrivedAt,
+          marginLevel: arrivedAt,
+          credit: arrivedAt,
+        },
+      };
+
+      rerender(
+        <TradeTab
+          positions={[]}
+          account={freshAccount as never}
+          onClosePosition={vi.fn()}
+          onModifyPosition={vi.fn()}
+          formatMoney={formatMoney}
+          loading={false}
+          error={null}
+        />,
+      );
+
+      const footerText = () => container.textContent ?? '';
+      expect(footerText()).toContain('10000.00');
+      expect(footerText()).toContain('50.00');
+      expect(footerText()).toContain('10050.00');
+
+      // Quiet account retains valid backend values past ACCOUNT_METRICS_MAX_AGE_MS.
+      act(() => {
+        vi.advanceTimersByTime(ACCOUNT_METRICS_MAX_AGE_MS + 1_500);
+      });
+      expect(footerText()).toContain('10000.00');
+      expect(footerText()).toContain('10050.00');
+      expect(footerText()).toContain('50.00');
+
+      // Bogus future stamp (> Date.now() + 5_000) is rejected until the 1s clock catches up.
+      const bogusFuture = Date.now() + 8_000;
+      rerender(
+        <TradeTab
+          positions={[]}
+          account={{
+            ...freshAccount,
+            metricUpdatedAt: {
+              balance: bogusFuture,
+              equity: bogusFuture,
+              margin: bogusFuture,
+              freeMargin: bogusFuture,
+              marginLevel: bogusFuture,
+              credit: bogusFuture,
+            },
+          } as never}
+          onClosePosition={vi.fn()}
+          onModifyPosition={vi.fn()}
+          formatMoney={formatMoney}
+          loading={false}
+          error={null}
+        />,
+      );
+      expect(footerText()).not.toContain('10000.00');
+      expect(footerText()).not.toContain('10050.00');
+      expect(footerText()).not.toContain('50.00');
+
+      act(() => {
+        vi.advanceTimersByTime(4_000);
+      });
+      expect(footerText()).toContain('10000.00');
+      expect(footerText()).toContain('10050.00');
+      expect(footerText()).toContain('50.00');
+
+      // Explicit backend stale status hides metrics immediately.
+      rerender(
+        <TradeTab
+          positions={[]}
+          account={{ ...freshAccount, metricsStatus: 'stale' } as never}
+          onClosePosition={vi.fn()}
+          onModifyPosition={vi.fn()}
+          formatMoney={formatMoney}
+          loading={false}
+          error={null}
+        />,
+      );
+      expect(footerText()).not.toContain('10000.00');
+      expect(footerText()).not.toContain('10050.00');
+      expect(footerText()).not.toContain('50.00');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

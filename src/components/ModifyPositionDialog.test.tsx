@@ -663,4 +663,23 @@ describe('ModifyPositionDialog chart toolbar', () => {
         });
         expect(screen.queryByText('Position modified successfully')).not.toBeInTheDocument();
     });
+
+    it('enforces 31-character comment limit on ModifyPositionDialog input and payload (BUG-0136)', async () => {
+        mocks.modifyPosition.mockResolvedValueOnce(undefined);
+        const position = { ...makePosition(176), sl: 1.31, tp: 1.37 };
+        mocks.positions = [position];
+
+        render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={position} />);
+        const commentInput = screen.getByLabelText(/comment/i) as HTMLInputElement;
+        expect(commentInput.maxLength).toBe(31);
+        fireEvent.change(commentInput, { target: { value: '1234567890123456789012345678901234567890' } });
+        expect(commentInput.value).toBe('1234567890123456789012345678901');
+
+        fireEvent.click(screen.getByRole('button', { name: /modify #176/i }));
+        await waitFor(() => expect(mocks.modifyPosition).toHaveBeenCalled());
+        expect(mocks.modifyPosition).toHaveBeenCalledWith(
+            176,
+            expect.objectContaining({ comment: '1234567890123456789012345678901' }),
+        );
+    });
 });

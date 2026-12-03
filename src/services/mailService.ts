@@ -27,7 +27,7 @@ export interface SendMailReplyInput {
   body: string;
 }
 
-export type MailErrorKind = 'unauthenticated' | 'unavailable' | 'validation' | 'failed';
+export type MailErrorKind = 'unauthenticated' | 'forbidden' | 'unavailable' | 'validation' | 'failed';
 
 export class MailServiceError extends Error {
   constructor(
@@ -40,7 +40,7 @@ export class MailServiceError extends Error {
   }
 }
 
-const UNAUTHENTICATED_STATUSES = new Set([401, 403]);
+const UNAUTHENTICATED_STATUSES = new Set([401]);
 const UNAVAILABLE_STATUSES = new Set([404, 501, 502, 503]);
 
 const mailV2Options = (options?: ApiRequestOptions): ApiRequestOptions => ({
@@ -72,17 +72,30 @@ const toUnixMs = (value: unknown): number | null => {
 };
 
 const toNormalizedId = (value: unknown): number | string | null => {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return Math.trunc(value);
+  if (typeof value === 'number') {
+    const truncated = Math.trunc(value);
+    return Number.isSafeInteger(truncated) && truncated > 0 ? truncated : null;
   }
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (!trimmed) return null;
-    if (/^\d+$/.test(trimmed)) {
+    if (/^[1-9]\d*$/.test(trimmed)) {
       const numeric = Number(trimmed);
-      if (Number.isSafeInteger(numeric) && numeric > 0) return numeric;
+      if (Number.isSafeInteger(numeric)) return numeric;
     }
     return trimmed;
+  }
+  return null;
+};
+
+const toReplyTargetId = (value: unknown): number | string | null => {
+  if (typeof value === 'number') {
+    const truncated = Math.trunc(value);
+    return Number.isSafeInteger(truncated) && truncated > 0 ? truncated : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed || null;
   }
   return null;
 };
@@ -114,16 +127,45 @@ export const normalizeMailMessage = (raw: unknown): MailMessage | null => {
 
   const readAt = toUnixMs(record.read_at ?? record.readAt);
   const read = toBoolean(record.read ?? record.is_read ?? record.isRead) || readAt !== null;
+  const senderLogin = toFiniteNumber(record.sender_login ?? record.senderLogin);
+  const recipientLogin = toFiniteNumber(record.recipient_login ?? record.recipientLogin);
 
   return {
     id,
     subject: subject || '(No subject)',
     body,
-    from: toTrimmedString(record.from ?? record.sender ?? record.from_name ?? record.fromName) || 'Broker Desk',
-    to: toTrimmedString(record.to ?? record.recipient ?? record.to_name ?? record.toName),
+    from:
+      toTrimmedString(
+        record.from
+        ?? record.sender
+        ?? record.from_name
+        ?? record.fromName
+        ?? record.sender_name
+        ?? record.senderName
+        ?? record.sender_user_id
+        ?? record.senderUserId,
+      )
+      || (senderLogin !== null && senderLogin > 0 ? String(Math.trunc(senderLogin)) : 'Broker Desk'),
+    to:
+      toTrimmedString(
+        record.to
+        ?? record.recipient
+        ?? record.to_name
+        ?? record.toName
+        ?? record.recipient_user_id
+        ?? record.recipientUserId,
+      )
+      || (recipientLogin !== null && recipientLogin > 0 ? String(Math.trunc(recipientLogin)) : ''),
     category: toTrimmedString(record.category ?? record.type),
     read,
-    replyToId: toNormalizedId(record.reply_to_id ?? record.replyToId ?? record.parent_id ?? record.parentId),
+    replyToId: toNormalizedId(
+      record.reply_to_id
+      ?? record.replyToId
+      ?? record.parent_id
+      ?? record.parentId
+      ?? record.parent_mail_id
+      ?? record.parentMailId,
+    ),
     createdAt: toUnixMs(record.created_at ?? record.createdAt ?? record.time ?? record.timestamp) ?? 0,
     readAt,
   };
@@ -154,6 +196,9 @@ export const mapMailServiceError = (error: unknown): MailServiceError => {
   if (error instanceof ApiError) {
     if (UNAUTHENTICATED_STATUSES.has(error.status)) {
       return new MailServiceError('unauthenticated', 'Authentication is required to access mailbox messages', error.status);
+    }
+    if (error.status === 403) {
+      return new MailServiceError('forbidden', error.message || 'You do not have permission to perform this mailbox action', 403);
     }
     if (UNAVAILABLE_STATUSES.has(error.status)) {
       return new MailServiceError('unavailable', 'Mailbox service is unavailable on this server', error.status);
@@ -201,12 +246,12 @@ export async function markMailMessageRead(
   }
 
   try {
-    const payload = await apiClient.post<{ id?: unknown; read?: unknown; read_at?: unknown; readAt?: unknown }>(
+    const payload = await apiClient.post<{ id?: unknown; mail_id?: unknown; mailId?: unknown; read?: unknown; read_at?: unknown; readAt?: unknown }>(
       `/mail/${encodeURIComponent(String(normalizedId))}/read`,
       {},
       mailV2Options({ signal: options?.signal }),
     );
-    const parsedId = toNormalizedId(payload?.id) ?? normalizedId;
+    const parsedId = toNormalizedId(payload?.id ?? payload?.mail_id ?? payload?.mailId) ?? normalizedId;
     const readAt = toUnixMs(payload?.read_at ?? payload?.readAt) ?? Date.now();
     return {
       id: parsedId,
@@ -228,12 +273,12 @@ export async function deleteMailMessage(
   }
 
   try {
-    const payload = await apiClient.delete<{ id?: unknown; status?: unknown }>(
+    const payload = await apiClient.delete<{ id?: unknown; deleted_mail_id?: unknown; mail_id?: unknown; mailId?: unknown; status?: unknown }>(
       `/mail/${encodeURIComponent(String(normalizedId))}`,
       mailV2Options({ signal: options?.signal }),
     );
     return {
-      id: toNormalizedId(payload?.id) ?? normalizedId,
+      id: toNormalizedId(payload?.id ?? payload?.deleted_mail_id ?? payload?.mail_id ?? payload?.mailId) ?? normalizedId,
       status: toTrimmedString(payload?.status) || 'deleted',
     };
   } catch (error) {
@@ -245,11 +290,11 @@ export async function replyToMailMessage(
   input: SendMailReplyInput,
   options?: { signal?: AbortSignal },
 ): Promise<MailMessage | null> {
-  const normalizedId = toNormalizedId(input.id);
+  const replyTargetId = toReplyTargetId(input.id);
   const body = input.body.trim();
   const subject = input.subject?.trim() ?? '';
 
-  if (normalizedId === null || !body) {
+  if (replyTargetId === null || !body) {
     throw new MailServiceError('validation', 'Valid message ID and non-empty reply body are required', 400);
   }
 
@@ -257,8 +302,8 @@ export async function replyToMailMessage(
     const payload = await apiClient.post<unknown>(
       '/mail/reply',
       {
-        mail_id: normalizedId,
-        id: normalizedId,
+        mail_id: replyTargetId,
+        id: replyTargetId,
         ...(subject ? { subject } : {}),
         body,
       },

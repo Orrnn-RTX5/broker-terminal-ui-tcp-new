@@ -282,6 +282,7 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
     let lastTickKey = '';
     let lastSelectionKey = chartSelectionPresentationKeyRef.current;
     let lastMarketGapSeriesRefreshTime: number | null = null;
+    let hasUnsyncedLiveCandle = false;
     let pendingLiveChartPaint = false;
     let pendingLiveChartRequiresFullRender = false;
     let pendingLiveShouldScrollToRealtime = false;
@@ -339,6 +340,9 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
       if (isDisposedRef.current || !seriesRef.current || !chartRef.current) {
         return false;
       }
+      if (lastMarketGapSeriesRefreshTime === c.time) {
+        return false;
+      }
       const activeSymbol = prevSymbolRef.current || symbol;
       const activeTf = getActiveTimeframe();
       const marketGapOptions = {
@@ -348,11 +352,11 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
         separatorOffsetSeconds: (time: number) => getChartDisplayOffsetSeconds(time, activeTf, brokerTimeOffsetSecRef.current),
         periodSeparatorInterval: chartSettingsRef.current.periodSeparatorInterval,
       };
-      const candlesForFormatting = upsertCandleIntoHistory(candlesRef.current, c).candles;
+      const existingCandles = candlesRef.current;
+      const candlesForFormatting = existingCandles.length > 0 && existingCandles[existingCandles.length - 1].time === c.time
+        ? existingCandles
+        : upsertCandleIntoHistory(existingCandles, c).candles;
       if (!shouldRecomputeMarketGapSeparatorsForCandle(candlesForFormatting, c, marketGapOptions)) {
-        return false;
-      }
-      if (lastMarketGapSeriesRefreshTime === c.time) {
         return false;
       }
       lastMarketGapSeriesRefreshTime = c.time;
@@ -414,9 +418,9 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
         } else {
           series.update({ time: c.time as Time, open: c.open, high: c.high, low: c.low, close: c.close });
         }
+        const displayVolume = getDisplayVolume(c, chartSettingsRef.current);
         if (volumeRef.current && shouldBuildVolumeData(chartSettingsRef.current) && shouldShowVolumeForChartType(ct)) {
           const theme = chartThemeRef.current;
-          const displayVolume = getDisplayVolume(c, chartSettingsRef.current);
           volumeRef.current.update({
             time: c.time as Time,
             value: displayVolume,
@@ -424,11 +428,11 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
           });
         }
         updateDrawingCandle(lastRenderedCandlesRef.current, c);
-        const drawingContext = drawingRuntimeContextRef.current;
         if (drawingRenderFrameRef.current === null && drawingRenderSettledFrameRef.current === null) {
+          const drawingContext = drawingRuntimeContextRef.current;
           runtimeCallbacksRef.current.scheduleDrawingRenderAfterChartData?.(drawingContext.symbol, drawingContext.timeframe as Timeframe);
         }
-        updateLegendDOMRef.current?.(c.open, c.high, c.low, c.close, getDisplayVolume(c, chartSettingsRef.current));
+        updateLegendDOMRef.current?.(c.open, c.high, c.low, c.close, displayVolume);
         if (isNewCandle) {
           refreshMarketGapSeriesForCandle(c);
         }
@@ -492,6 +496,10 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
       const active = currentCandleRef.current;
       if (!active) return;
 
+      if (hasUnsyncedLiveCandle) {
+        hasUnsyncedLiveCandle = false;
+        syncCandleIntoRef(active);
+      }
       const isNew = queuedVSyncNewBar;
       queuedVSyncNewBar = false;
       push(active, isNew);
@@ -544,6 +552,10 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
       pendingLiveShouldScrollToRealtime = false;
       if (!current) return;
 
+      if (hasUnsyncedLiveCandle) {
+        hasUnsyncedLiveCandle = false;
+        syncCandleIntoRef(current);
+      }
       if (!fullModelPainted) {
         push(current, false, true);
       } else {
@@ -699,6 +711,7 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
             return;
           }
           runtimeCallbacksRef.current.cancelQueuedChartRender?.();
+          hasUnsyncedLiveCandle = false;
           candlesRef.current = [];
           currentCandleRef.current = null;
           prevPriceRef.current = null;
@@ -727,12 +740,8 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
         }
         return;
       } else {
-        const guard = updateLiveQuoteGuardState({
-          lastAcceptedQuote: lastAcceptedQuoteRef.current,
-          incompatibleQuoteCount: incompatibleQuoteCountRef.current,
-        }, true, price);
-        lastAcceptedQuoteRef.current = guard.state.lastAcceptedQuote;
-        incompatibleQuoteCountRef.current = guard.state.incompatibleQuoteCount;
+        lastAcceptedQuoteRef.current = price;
+        incompatibleQuoteCountRef.current = 0;
       }
 
       let ts = rawTimestampMs;
@@ -753,14 +762,13 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
         timestamp: rawTimestampMs,
         volume: 1,
       });
-      const aggregationCandles = candleAggregationService.getCandles(
-        symbol,
-        activeTf as AggTimeframe,
-        true,
-        false,
-      );
       const latestAggregatedCandle = aggregationUpdates.get(activeTf as AggTimeframe)
-        ?? aggregationCandles[aggregationCandles.length - 1];
+        ?? candleAggregationService.getCandles(
+          symbol,
+          activeTf as AggTimeframe,
+          true,
+          false,
+        ).at(-1);
       const tfs = getTimeframeSeconds(activeTf as AggTimeframe);
       const tickPeriod = getTimeframePeriodSeconds(
         ts,
@@ -793,10 +801,12 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
       if (!currentCandleRef.current) {
         currentCandleRef.current = derivedCurrentCandle
           ?? { time: candleTime, open: price, high: price, low: price, close: price, volume: 1, tickVolume: 1, closed: false };
+        hasUnsyncedLiveCandle = false;
         syncCandleIntoRef(currentCandleRef.current);
         isNewBar = true;
       } else if (candleTime > currentCandleRef.current.time) {
         isNewBar = rolloverModel(candleTime, price, activeTf as AggTimeframe);
+        hasUnsyncedLiveCandle = false;
         if (currentCandleRef.current && currentCandleRef.current.time === candleTime && derivedCurrentCandle) {
           // Preserve chained MT5 open while folding in any wider derived high/low envelope
           const chainedOpen = currentCandleRef.current.open;
@@ -826,41 +836,43 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
             closed: false,
           };
         }
-        syncCandleIntoRef(currentCandleRef.current);
+        hasUnsyncedLiveCandle = true;
       }
 
       scheduleVSyncLivePaint(isNewBar);
 
       // SL/TP cross server-refresh detection
-      activeTradeSnapshotsRef.current.forEach((trade) => {
-        if (tradeLevelCrossRefreshPendingRef.current.has(trade.key)) return;
-        let shouldRefreshForCross = false;
-        if (trade.side === 'BUY') {
-          if (trade.sl != null && trade.sl > 0 && execBid <= trade.sl) shouldRefreshForCross = true;
-          if (trade.tp != null && trade.tp > 0 && execBid >= trade.tp) shouldRefreshForCross = true;
-        } else {
-          if (trade.sl != null && trade.sl > 0 && execAsk >= trade.sl) shouldRefreshForCross = true;
-          if (trade.tp != null && trade.tp > 0 && execAsk <= trade.tp) shouldRefreshForCross = true;
-        }
-
-        if (shouldRefreshForCross) {
-          tradeLevelCrossRefreshPendingRef.current.add(trade.key);
-          const crossDispatchNow = Date.now();
-          if (crossDispatchNow - lastCrossRefreshDispatchAtRef.current >= TRADE_LEVEL_CROSS_REFRESH_MIN_DISPATCH_INTERVAL_MS) {
-            lastCrossRefreshDispatchAtRef.current = crossDispatchNow;
-            window.dispatchEvent(new Event('rtx:force-refresh-positions'));
-            const login = Number.parseInt(String(useAppStore.getState().accountId ?? ''), 10);
-            if (Number.isFinite(login) && login > 0) {
-              window.dispatchEvent(new CustomEvent('rtx:refresh-trade-history-requested', {
-                detail: { login },
-              }));
-            }
+      if (activeTradeSnapshotsRef.current.size > 0) {
+        activeTradeSnapshotsRef.current.forEach((trade) => {
+          if (tradeLevelCrossRefreshPendingRef.current.has(trade.key)) return;
+          let shouldRefreshForCross = false;
+          if (trade.side === 'BUY') {
+            if (trade.sl != null && trade.sl > 0 && execBid <= trade.sl) shouldRefreshForCross = true;
+            if (trade.tp != null && trade.tp > 0 && execBid >= trade.tp) shouldRefreshForCross = true;
+          } else {
+            if (trade.sl != null && trade.sl > 0 && execAsk >= trade.sl) shouldRefreshForCross = true;
+            if (trade.tp != null && trade.tp > 0 && execAsk <= trade.tp) shouldRefreshForCross = true;
           }
-          window.setTimeout(() => {
-            tradeLevelCrossRefreshPendingRef.current.delete(trade.key);
-          }, 2500);
-        }
-      });
+
+          if (shouldRefreshForCross) {
+            tradeLevelCrossRefreshPendingRef.current.add(trade.key);
+            const crossDispatchNow = Date.now();
+            if (crossDispatchNow - lastCrossRefreshDispatchAtRef.current >= TRADE_LEVEL_CROSS_REFRESH_MIN_DISPATCH_INTERVAL_MS) {
+              lastCrossRefreshDispatchAtRef.current = crossDispatchNow;
+              window.dispatchEvent(new Event('rtx:force-refresh-positions'));
+              const login = Number.parseInt(String(useAppStore.getState().accountId ?? ''), 10);
+              if (Number.isFinite(login) && login > 0) {
+                window.dispatchEvent(new CustomEvent('rtx:refresh-trade-history-requested', {
+                  detail: { login },
+                }));
+              }
+            }
+            window.setTimeout(() => {
+              tradeLevelCrossRefreshPendingRef.current.delete(trade.key);
+            }, 2500);
+          }
+        });
+      }
     };
 
     // Subscribe directly to raw Binary TCP ticks in Desktop/TCP mode (or QuoteSocketManager in browser mode)
@@ -953,6 +965,7 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
         if (!Number.isFinite(activePeriodStart) || c.time < Number(activePeriodStart)) {
           markFinalizedCandleTime(finalizedCandleTimeByTimeframe, candleTimeframe, c.time);
         }
+        hasUnsyncedLiveCandle = false;
         candlesRef.current = mergeBackendCandlePage(candlesRef.current, [c]).candles;
         if (!currentCandleRef.current || c.time >= currentCandleRef.current.time) {
           currentCandleRef.current = { ...c };
@@ -983,6 +996,7 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
           low: Math.min(c.open, currentCandleRef.current.low, c.low),
           closed: false,
         };
+        hasUnsyncedLiveCandle = false;
         syncCandleIntoRef(currentCandleRef.current);
         if (runtimeCallbacksRef.current.isPotentialMarketClosedPlaceholder?.(currentCandleRef.current)) {
           runtimeCallbacksRef.current.updateChartData?.(candlesRef.current);
@@ -995,6 +1009,7 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
 
       if (!currentCandleRef.current) {
         currentCandleRef.current = { ...c };
+        hasUnsyncedLiveCandle = false;
         syncCandleIntoRef(currentCandleRef.current);
         if (runtimeCallbacksRef.current.isPotentialMarketClosedPlaceholder?.(currentCandleRef.current)) {
           runtimeCallbacksRef.current.updateChartData?.(candlesRef.current);
@@ -1010,6 +1025,7 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
         rolloverModel(c.time, c.close, activeTf);
         if (currentCandleRef.current && currentCandleRef.current.time === c.time) {
           currentCandleRef.current = { ...c };
+          hasUnsyncedLiveCandle = false;
           syncCandleIntoRef(currentCandleRef.current);
           if (runtimeCallbacksRef.current.isPotentialMarketClosedPlaceholder?.(currentCandleRef.current)) {
             runtimeCallbacksRef.current.updateChartData?.(candlesRef.current);
@@ -1156,6 +1172,7 @@ export const useTradingChartLiveCandleRuntime = (options: UseTradingChartLiveCan
           activeFormingCandle
           && liveCandleMutationGenerationByTimeRef.current.has(activeFormingCandle.time),
         );
+        hasUnsyncedLiveCandle = false;
         candlesRef.current = mergeAuthoritativeCandleHistory(candlesRef.current, protectedSnapshot, {
           formingLiveCandle: activeFormingCandle,
           hasNewerLiveMutation: hasNewerLiveSnapshotMutation,

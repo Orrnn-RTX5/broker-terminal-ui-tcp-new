@@ -22,12 +22,53 @@ const resolveRestEndpoint = (endpoint: string): { baseUrl: string; endpoint: str
     ? { baseUrl: API_V2_BASE_URL, endpoint: toV2Endpoint(endpoint) }
     : { baseUrl: getApiRootBaseUrl(), endpoint };
 
+const unsupportedDepthEndpoints = new Set<string>();
+
+onSessionChange((reason) => {
+  if (reason !== 'token_rotation') {
+    unsupportedDepthEndpoints.clear();
+  }
+});
+
+const getDepthCapabilityKey = (endpoint: string): string | null => {
+  const path = endpoint.split('?')[0]?.trim() ?? '';
+  if (!path.startsWith('/api/v2/depth/')) return null;
+  const serverKey = getServerUrl().replace(/\/+$/, '') || API_V2_BASE_URL;
+  return `${serverKey}::${path.toUpperCase()}`;
+};
+
+const isDepthUnsupportedError = (err: unknown): boolean => (
+  err instanceof ApiError
+  && err.status === 501
+  && /DEPTH_UNSUPPORTED/i.test(err.message)
+);
+
+export const isMarketDataEndpointUnsupported = (endpoint: string): boolean => {
+  const key = getDepthCapabilityKey(endpoint);
+  return key !== null && unsupportedDepthEndpoints.has(key);
+};
+
+export const resetUnsupportedMarketDataEndpointsForTests = (): void => {
+  unsupportedDepthEndpoints.clear();
+};
+
 export const fetchMarketDataJson = async <T,>(
   endpoint: string,
   params?: Record<string, unknown>,
 ): Promise<T> => {
+  const depthKey = getDepthCapabilityKey(endpoint);
+  if (depthKey !== null && unsupportedDepthEndpoints.has(depthKey)) {
+    throw new ApiError(501, 'DEPTH_UNSUPPORTED');
+  }
   const request = resolveRestEndpoint(endpoint);
-  return apiClient.get<T>(request.endpoint, { baseUrl: request.baseUrl, params });
+  try {
+    return await apiClient.get<T>(request.endpoint, { baseUrl: request.baseUrl, params });
+  } catch (err) {
+    if (depthKey !== null && isDepthUnsupportedError(err)) {
+      unsupportedDepthEndpoints.add(depthKey);
+    }
+    throw err;
+  }
 };
 
 export interface ApiSessionDescriptor {

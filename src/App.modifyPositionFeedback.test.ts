@@ -14,15 +14,31 @@ const modifyStart = appSource.indexOf('const handleModifyPosition = async (');
 const modifyEnd = appSource.indexOf('const handleCloseBulk = async (', modifyStart);
 const modifyHandler = appSource.slice(modifyStart, modifyEnd);
 
+const tryStart = modifyHandler.indexOf('try {');
 const catchStart = modifyHandler.indexOf('} catch (err');
-const successBranch = modifyHandler.slice(0, catchStart);
+const preTryGuard = modifyHandler.slice(0, tryStart);
+const successBranch = modifyHandler.slice(tryStart, catchStart);
 const failureBranch = modifyHandler.slice(catchStart);
 
 describe('Modify SL/TP feedback source contract (T6)', () => {
+  it('read-only investor session warns and returns before modifying', () => {
+    expect(modifyStart).toBeGreaterThan(-1);
+    expect(tryStart).toBeGreaterThan(-1);
+    expect(preTryGuard).toContain('if (isReadOnlyAccountSession())');
+    expect(preTryGuard).toContain(
+      "publishOrderFeedback([feedbackLabel('Read-only investor session — trading is disabled')], 'warning');",
+    );
+    expect(preTryGuard).toContain('return;');
+    expect(preTryGuard.indexOf('isReadOnlyAccountSession()')).toBeLessThan(
+      preTryGuard.indexOf('captureTradeOrderIntent()'),
+    );
+  });
+
   it('modify failure shows a toast with the formatted error (never console-only)', () => {
     expect(modifyStart).toBeGreaterThan(-1);
     expect(modifyEnd).toBeGreaterThan(modifyStart);
-    expect(catchStart).toBeGreaterThan(-1);
+    expect(tryStart).toBeGreaterThan(-1);
+    expect(catchStart).toBeGreaterThan(tryStart);
 
     // The existing toast mechanism is reused — no new UI is built here.
     expect(modifyHandler).not.toContain('displayToast(');

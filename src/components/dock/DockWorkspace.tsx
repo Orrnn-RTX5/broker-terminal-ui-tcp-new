@@ -362,9 +362,12 @@ export const DockWorkspace = React.memo(function DockWorkspace({
             );
         }
         if (panel.component === 'EmptyChartArea') {
+            const fallbackSymbol = resolveChartSymbol(selectedSymbol)
+                || authorizedChartSymbols[0]
+                || resolveChartSymbol(allSymbols[0]);
             return (
                 <div
-                    className="rtx-empty-chart-area flex-1 w-full h-full min-h-0 min-w-0 relative bg-[#0e0e12] flex items-center justify-center"
+                    className="rtx-empty-chart-area flex-1 w-full h-full min-h-0 min-w-0 relative bg-[#0e0e12] flex items-center justify-center p-4"
                     onDragOver={e => e.preventDefault()}
                     onDrop={e => {
                         e.preventDefault();
@@ -373,7 +376,30 @@ export const DockWorkspace = React.memo(function DockWorkspace({
                             window.dispatchEvent(new CustomEvent('openChart', { detail: { symbol: draggedSymbol } }));
                         }
                     }}
-                />
+                >
+                    <div className="rtx-empty-chart-card flex flex-col items-center justify-center gap-3 text-center max-w-xs px-6 py-5 rounded-md border border-[#28282e]/80 bg-[#141419]/70">
+                        <div className="text-[13px] font-medium text-[#d4d4d8]">
+                            {tr('No charts open')}
+                        </div>
+                        <div className="text-[11px] leading-relaxed text-[#8b8b95]">
+                            {tr('Open a chart to view live prices or drag a symbol from Market Watch.')}
+                        </div>
+                        <button
+                            type="button"
+                            data-testid="empty-workspace-new-chart-btn"
+                            onClick={() => {
+                                if (fallbackSymbol) {
+                                    window.dispatchEvent(new CustomEvent('openChart', { detail: { symbol: fallbackSymbol } }));
+                                    return;
+                                }
+                                window.dispatchEvent(new CustomEvent('openSymbolsDialog'));
+                            }}
+                            className="rtx-empty-chart-cta inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded text-[12px] font-medium bg-[#2563eb] hover:bg-[#1d4ed8] text-white transition-colors cursor-pointer"
+                        >
+                            <span>+ {tr('New Chart')}</span>
+                        </button>
+                    </div>
+                </div>
             );
         }
         return <div className="p-4 text-muted-foreground whitespace-nowrap overflow-hidden">{tr("Unknown Panel type: ")}{panel.component}</div>;

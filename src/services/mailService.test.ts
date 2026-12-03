@@ -61,6 +61,15 @@ describe('mailService', () => {
       readAt: 1_763_860_500_000,
     });
     expect(normalizeMailMessage(null)).toBeNull();
+    expect(normalizeMailMessage({ id: '0042', subject: 'Leading zero', body: 'Keep string' })).toMatchObject({
+      id: '0042',
+    });
+    expect(normalizeMailMessage({ id: '42', subject: 'Canonical int', body: 'Normalize int' })).toMatchObject({
+      id: 42,
+    });
+    expect(normalizeMailMessage({ id: '9007199254740993', subject: 'Huge ID', body: 'Keep string' })).toMatchObject({
+      id: '9007199254740993',
+    });
   });
 
   it('fetches mailbox messages from GET /api/v2/mail', async () => {
@@ -149,7 +158,50 @@ describe('mailService', () => {
     });
   });
 
-  it('maps 401/403 to unauthenticated and 404/503 to unavailable errors', async () => {
+  it('preserves string reply target IDs such as "0042" and "42"', async () => {
+    const postSpy = vi.spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({
+        id: 21,
+        subject: 'Re: Zero-padded',
+        body: 'First reply',
+        from: '10001',
+        read: true,
+        reply_to_id: '0042',
+        created_at: 1_763_860_300,
+      })
+      .mockResolvedValueOnce({
+        id: 22,
+        subject: 'Re: Numeric string',
+        body: 'Second reply',
+        from: '10001',
+        read: true,
+        reply_to_id: '42',
+        created_at: 1_763_860_400,
+      });
+
+    const first = await replyToMailMessage({ id: '0042', body: 'First reply' });
+    expect(postSpy).toHaveBeenNthCalledWith(1, '/mail/reply', {
+      mail_id: '0042',
+      id: '0042',
+      body: 'First reply',
+    }, {
+      baseUrl: API_V2_BASE_URL,
+      signal: undefined,
+    });
+    expect(first).toMatchObject({ id: 21, replyToId: '0042' });
+
+    await replyToMailMessage({ id: '42', body: 'Second reply' });
+    expect(postSpy).toHaveBeenNthCalledWith(2, '/mail/reply', {
+      mail_id: '42',
+      id: '42',
+      body: 'Second reply',
+    }, {
+      baseUrl: API_V2_BASE_URL,
+      signal: undefined,
+    });
+  });
+
+  it('maps 401 to unauthenticated, 403 to forbidden, and 404/503 to unavailable errors', async () => {
     vi.spyOn(apiClient, 'get')
       .mockRejectedValueOnce(new ApiError(401, 'Unauthorized'))
       .mockRejectedValueOnce(new ApiError(403, 'Forbidden'))
@@ -163,8 +215,9 @@ describe('mailService', () => {
     } satisfies Partial<MailServiceError>);
     await expect(fetchMailMessages()).rejects.toMatchObject({
       name: 'MailServiceError',
-      kind: 'unauthenticated',
+      kind: 'forbidden',
       status: 403,
+      message: 'Forbidden',
     } satisfies Partial<MailServiceError>);
     await expect(fetchMailMessages()).rejects.toMatchObject({
       name: 'MailServiceError',

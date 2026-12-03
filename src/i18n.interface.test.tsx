@@ -32,7 +32,7 @@ beforeEach(async () => { await changeInterfaceLanguage('en'); });
 afterEach(async () => { cleanup(); vi.restoreAllMocks(); await changeInterfaceLanguage('en'); });
 
 describe('interface language changes', () => {
-    it.each(['web', 'desktop'])('keeps the %s layout LTR when Arabic is selected from the language menu', async (surface) => {
+    it.each(['web', 'desktop'])('switches the %s layout to RTL when Arabic is selected and back to LTR for English', async (surface) => {
         if (surface === 'desktop') {
             Object.defineProperty(window, 'electron', { configurable: true, writable: true, value: { window: {} } });
         }
@@ -54,7 +54,7 @@ describe('interface language changes', () => {
             fireEvent.click(screen.getByRole('menuitemradio', { name: arabicName }));
             await waitFor(() => expect(screen.getByRole('heading').textContent).toMatch(/[\u0600-\u06ff]/));
             expect(document.documentElement).toHaveAttribute('lang', 'ar');
-            expect(document.documentElement).toHaveAttribute('dir', 'ltr');
+            expect(document.documentElement).toHaveAttribute('dir', 'rtl');
             expect(screen.getByTestId('draft')).toBe(input);
             expect(input).toHaveValue('EURUSD 200004');
             expect(screen.getByTestId('broker-value')).toHaveTextContent('XAUUSD · 200001 · 4,414.650');
@@ -149,7 +149,7 @@ describe('interface language changes', () => {
         await act(async () => { await changeInterfaceLanguage('ar'); });
         expect(screen.getByRole('heading').textContent).toMatch(/[\u0600-\u06ff]/);
         expect(document.documentElement.lang).toBe('ar');
-        expect(document.documentElement.dir).toBe('ltr');
+        expect(document.documentElement.dir).toBe('rtl');
         expect(screen.getByTestId('draft')).toBe(input);
     });
 

@@ -98,11 +98,27 @@ type WebTerminalServer struct {
 	dirRefreshMu         sync.Mutex
 	cachedOrderAuthToken atomic.Value // fallback string
 
-	sessionMu     sync.RWMutex
-	sessionTokens map[string]string
+	sessionMu      sync.RWMutex
+	sessionTokens  map[string]string
+	sessionTokenAt map[string]time.Time
 
-	logoMu    sync.RWMutex
-	logoCache map[string]*cachedBrokerLogo
+	logoMu       sync.RWMutex
+	logoCache    map[string]*cachedBrokerLogo
+	logoFlightMu sync.Mutex
+	logoFlights  map[string]*logoFlight
+
+	assetCacheMu    sync.RWMutex
+	assetCache      map[staticAssetKey]*cachedStaticAsset
+	assetCacheOrder []staticAssetKey
+	assetFlightMu   sync.Mutex
+	assetFlights    map[staticAssetKey]*assetFlight
+
+	distFSMu          sync.RWMutex
+	distFSCache       map[string]cachedDistFS
+	indexCacheMu      sync.RWMutex
+	indexCache        map[indexHTMLCacheKey]*cachedIndexHTML
+	embeddedLogoMu    sync.RWMutex
+	embeddedLogoCache map[embeddedLogoCacheKey]*cachedEmbeddedLogo
 
 	drawingHubOnce sync.Once
 	drawingHub     *drawingSyncHub
@@ -158,28 +174,39 @@ func envOrDefault(key, def string) string {
 	return def
 }
 
+func matchExplicitWebAppKind(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = strings.ToLower(s)
+	if strings.Contains(s, "superadmin") {
+		return "superadmin"
+	}
+	if strings.Contains(s, "admin") {
+		return "admin"
+	}
+	if strings.Contains(s, "manager") {
+		return "manager"
+	}
+	if strings.Contains(s, "terminal") {
+		return "terminal"
+	}
+	return ""
+}
+
 func resolveWebAppKind(r *http.Request) string {
 	if r == nil {
 		return "terminal"
 	}
-	for _, explicit := range []string{
-		strings.ToLower(strings.TrimSpace(r.URL.Query().Get("__app"))),
-		strings.ToLower(strings.TrimSpace(r.Header.Get("X-RTX5-Web-App"))),
-	} {
-		if explicit == "" {
-			continue
+	if r.URL != nil && strings.Contains(r.URL.RawQuery, "__app") {
+		if kind := matchExplicitWebAppKind(r.URL.Query().Get("__app")); kind != "" {
+			return kind
 		}
-		if strings.Contains(explicit, "superadmin") {
-			return "superadmin"
-		}
-		if strings.Contains(explicit, "admin") {
-			return "admin"
-		}
-		if strings.Contains(explicit, "manager") {
-			return "manager"
-		}
-		if strings.Contains(explicit, "terminal") {
-			return "terminal"
+	}
+	if hdr := r.Header.Get("X-RTX5-Web-App"); hdr != "" {
+		if kind := matchExplicitWebAppKind(hdr); kind != "" {
+			return kind
 		}
 	}
 
@@ -524,12 +551,51 @@ func (c *WebTerminalServer) resolveClientSessionKey(w http.ResponseWriter, r *ht
 	return sid
 }
 
+func requestTabID(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if tabID := strings.TrimSpace(r.Header.Get("X-RTX5-Tab-Id")); tabID != "" {
+		if len(tabID) > 128 {
+			tabID = tabID[:128]
+		}
+		return tabID
+	}
+	if r.URL != nil && strings.Contains(r.URL.RawQuery, "__tab") {
+		if tabID := strings.TrimSpace(r.URL.Query().Get("__tab")); tabID != "" {
+			if len(tabID) > 128 {
+				tabID = tabID[:128]
+			}
+			return tabID
+		}
+	}
+	return ""
+}
+
+// resolveStreamSessionKey isolates per-tab stream/account/order-token state within the same browser
+// cookie session when X-RTX5-Tab-Id or query __tab is present, falling back to resolveClientSessionKey
+// when absent.
+func (c *WebTerminalServer) resolveStreamSessionKey(w http.ResponseWriter, r *http.Request) string {
+	sid := c.resolveClientSessionKey(w, r)
+	if tabID := requestTabID(r); tabID != "" {
+		return sid + ":tab:" + tabID
+	}
+	return sid
+}
+
 func (c *WebTerminalServer) setSessionOrderToken(sessionKey, tok string) {
 	tok = strings.TrimSpace(tok)
 	if tok == "" {
 		if sessionKey != "" {
+			c.sessionMu.RLock()
+			_, exists := c.sessionTokens[sessionKey]
+			c.sessionMu.RUnlock()
+			if !exists {
+				return
+			}
 			c.sessionMu.Lock()
 			delete(c.sessionTokens, sessionKey)
+			delete(c.sessionTokenAt, sessionKey)
 			c.sessionMu.Unlock()
 		}
 		return
@@ -537,11 +603,62 @@ func (c *WebTerminalServer) setSessionOrderToken(sessionKey, tok string) {
 	if sessionKey == "" {
 		return
 	}
+	now := time.Now()
+	c.sessionMu.RLock()
+	curTok := c.sessionTokens[sessionKey]
+	curAt := c.sessionTokenAt[sessionKey]
+	c.sessionMu.RUnlock()
+	if curTok == tok && !curAt.IsZero() && now.Sub(curAt) < sessionBindingTouchGap {
+		return
+	}
 	c.sessionMu.Lock()
 	if c.sessionTokens == nil {
 		c.sessionTokens = make(map[string]string)
 	}
+	if c.sessionTokenAt == nil {
+		c.sessionTokenAt = make(map[string]time.Time)
+	}
 	c.sessionTokens[sessionKey] = tok
+	c.sessionTokenAt[sessionKey] = now
+	c.sessionMu.Unlock()
+}
+
+func (c *WebTerminalServer) pruneSessionTokens(now time.Time) {
+	c.sessionMu.RLock()
+	if len(c.sessionTokens) == 0 {
+		c.sessionMu.RUnlock()
+		return
+	}
+	needWrite := false
+	for k := range c.sessionTokens {
+		at := c.sessionTokenAt[k]
+		if at.IsZero() || now.Sub(at) > sessionBindingTTL {
+			needWrite = true
+			break
+		}
+	}
+	c.sessionMu.RUnlock()
+	if !needWrite {
+		return
+	}
+	c.sessionMu.Lock()
+	if c.sessionTokenAt == nil && len(c.sessionTokens) > 0 {
+		c.sessionTokenAt = make(map[string]time.Time, len(c.sessionTokens))
+	}
+	for k := range c.sessionTokens {
+		at := c.sessionTokenAt[k]
+		if at.IsZero() {
+			c.sessionTokenAt[k] = now
+		} else if now.Sub(at) > sessionBindingTTL {
+			delete(c.sessionTokens, k)
+			delete(c.sessionTokenAt, k)
+		}
+	}
+	for k := range c.sessionTokenAt {
+		if _, ok := c.sessionTokens[k]; !ok {
+			delete(c.sessionTokenAt, k)
+		}
+	}
 	c.sessionMu.Unlock()
 }
 
@@ -555,17 +672,130 @@ func (c *WebTerminalServer) getSessionOrderToken(sessionKey string) string {
 	return strings.TrimSpace(tok)
 }
 
-func (c *WebTerminalServer) getActiveDistFSForApp(appKind string) fs.FS {
+type otaAppEpoch struct {
+	uiSource    string
+	treeSHA     string
+	releaseID   string
+	lastChecked int64
+	hasOTAError bool
+}
+
+type cachedDistFS struct {
+	fsys       fs.FS
+	epoch      otaAppEpoch
+	isDiskDir  bool
+	dirTag     string
+	resolvedAt int64
+}
+
+type indexHTMLCacheKey struct {
+	appKind   string
+	epoch     otaAppEpoch
+	isDiskDir bool
+	dirTag    string
+	patchKey  string
+}
+
+type cachedIndexHTML struct {
+	raw         []byte
+	gz          []byte
+	lenRawStr   string
+	lenGzStr    string
+	size        int64
+	modUnixNano int64
+}
+
+type embeddedLogoCacheKey struct {
+	appKind   string
+	epoch     otaAppEpoch
+	isDiskDir bool
+	dirTag    string
+}
+
+type cachedEmbeddedLogo struct {
+	cand        string
+	data        []byte
+	etag        string
+	lenStr      string
+	size        int64
+	modUnixNano int64
+	found       bool
+}
+
+func (c *WebTerminalServer) otaEpochForApp(appKind string) otaAppEpoch {
 	if appKind == "" {
 		appKind = "terminal"
 	}
-	terminalEmbeddedFS := func() fs.FS {
+	c.otaMu.RLock()
+	ep := otaAppEpoch{
+		uiSource:    c.appUISources[appKind],
+		treeSHA:     c.appTreeSHAs[appKind],
+		releaseID:   c.latestOTAReleaseID,
+		lastChecked: c.lastOTACheckedUnix,
+		hasOTAError: c.lastOTAError != "",
+	}
+	c.otaMu.RUnlock()
+	return ep
+}
+
+func (c *WebTerminalServer) invalidateDistFSCache(appKind string) {
+	if appKind == "" {
+		appKind = "terminal"
+	}
+	c.distFSMu.Lock()
+	delete(c.distFSCache, appKind)
+	c.distFSMu.Unlock()
+}
+
+func (c *WebTerminalServer) getActiveDistFSWithMeta(appKind string) (fs.FS, otaAppEpoch, bool, string) {
+	if appKind == "" {
+		appKind = "terminal"
+	}
+	ep := c.otaEpochForApp(appKind)
+	c.distFSMu.RLock()
+	cached, ok := c.distFSCache[appKind]
+	c.distFSMu.RUnlock()
+	if ok && cached.fsys != nil && cached.epoch == ep {
+		verifiedEmbedded := !c.localUIOnly && !cached.isDiskDir &&
+			appKind == "terminal" && ep.uiSource == "embedded" && ep.lastChecked > 0 && !ep.hasOTAError
+		if verifiedEmbedded {
+			return cached.fsys, ep, false, cached.dirTag
+		}
+		if time.Now().UnixNano()-cached.resolvedAt < int64(5*time.Second) {
+			return cached.fsys, ep, cached.isDiskDir, cached.dirTag
+		}
+	}
+
+	fsys, isDiskDir, dirTag := c.resolveActiveDistFSForApp(appKind)
+	ep = c.otaEpochForApp(appKind)
+	if fsys != nil {
+		c.distFSMu.Lock()
+		if c.distFSCache == nil {
+			c.distFSCache = make(map[string]cachedDistFS, 4)
+		}
+		c.distFSCache[appKind] = cachedDistFS{
+			fsys:       fsys,
+			epoch:      ep,
+			isDiskDir:  isDiskDir,
+			dirTag:     dirTag,
+			resolvedAt: time.Now().UnixNano(),
+		}
+		c.distFSMu.Unlock()
+	}
+	return fsys, ep, isDiskDir, dirTag
+}
+
+func (c *WebTerminalServer) resolveActiveDistFSForApp(appKind string) (fs.FS, bool, string) {
+	if appKind == "" {
+		appKind = "terminal"
+	}
+	terminalEmbeddedFS := func() (fs.FS, bool, string) {
 		if c.externalDist != "" {
 			if st, err := os.Stat(filepath.Join(c.externalDist, "index.html")); err == nil && !st.IsDir() {
-				return os.DirFS(c.externalDist)
+				return os.DirFS(c.externalDist), true, filepath.Clean(c.externalDist)
 			}
 		}
-		return c.distRoot
+		return c.distRoot, false, "embedded"
 	}
 	cacheCandidates := []string{
 		filepath.Join(c.exeDir, "..", "runtime-data", "ui-cache", appKind),
@@ -578,16 +808,16 @@ func (c *WebTerminalServer) getActiveDistFSForApp(appKind string) fs.FS {
 	if c.localUIOnly {
 		if appKind == "terminal" && c.externalDist != "" {
 			if st, err := os.Stat(filepath.Join(c.externalDist, "index.html")); err == nil && !st.IsDir() {
-				return os.DirFS(c.externalDist)
+				return os.DirFS(c.externalDist), true, filepath.Clean(c.externalDist)
 			}
 		}
 		// Local dev mode: serve local ui-dist builds only; an old OTA cache must not shadow them.
 		for _, cand := range distCandidates {
 			if st, err := os.Stat(filepath.Join(cand, "index.html")); err == nil && !st.IsDir() {
-				return os.DirFS(cand)
+				return os.DirFS(cand), true, filepath.Clean(cand)
 			}
 		}
-		return c.distRoot
+		return c.distRoot, false, "embedded"
 	}
 
 	var terminalUISource string
@@ -600,50 +830,55 @@ func (c *WebTerminalServer) getActiveDistFSForApp(appKind string) fs.FS {
 		// matches the signed manifest, serve it directly so stale disk directories in
 		// ui-cache/terminal or ui-dist/terminal can never shadow a newly deployed binary.
 		if verifiedEmbedded {
-			if embFS := terminalEmbeddedFS(); embFS != nil {
-				return embFS
+			if embFS, isDisk, dirTag := terminalEmbeddedFS(); embFS != nil {
+				return embFS, isDisk, dirTag
 			}
 		}
 	}
 
 	for _, cand := range cacheCandidates {
 		if st, err := os.Stat(filepath.Join(cand, "index.html")); err == nil && !st.IsDir() {
-			return os.DirFS(cand)
+			return os.DirFS(cand), true, filepath.Clean(cand)
 		}
 	}
 
 	if appKind == "terminal" && terminalUISource != "ui-dist" {
 		// In production mode, never let an unverified stale ui-dist/terminal directory
 		// shadow the deployed binary's embedded terminal bundle.
-		if embFS := terminalEmbeddedFS(); embFS != nil {
-			return embFS
+		if embFS, isDisk, dirTag := terminalEmbeddedFS(); embFS != nil {
+			return embFS, isDisk, dirTag
 		}
 	}
 
 	for _, cand := range distCandidates {
 		if st, err := os.Stat(filepath.Join(cand, "index.html")); err == nil && !st.IsDir() {
-			return os.DirFS(cand)
+			return os.DirFS(cand), true, filepath.Clean(cand)
 		}
 	}
 	if appKind != "terminal" {
 		_ = c.syncHotUIOTA()
 		for _, cand := range cacheCandidates {
 			if st, err := os.Stat(filepath.Join(cand, "index.html")); err == nil && !st.IsDir() {
-				return os.DirFS(cand)
+				return os.DirFS(cand), true, filepath.Clean(cand)
 			}
 		}
 		for _, cand := range distCandidates {
 			if st, err := os.Stat(filepath.Join(cand, "index.html")); err == nil && !st.IsDir() {
-				return os.DirFS(cand)
+				return os.DirFS(cand), true, filepath.Clean(cand)
 			}
 		}
 	}
 	if appKind == "terminal" {
-		if embFS := terminalEmbeddedFS(); embFS != nil {
-			return embFS
+		if embFS, isDisk, dirTag := terminalEmbeddedFS(); embFS != nil {
+			return embFS, isDisk, dirTag
 		}
 	}
-	return c.distRoot
+	return c.distRoot, false, "embedded"
+}
+
+func (c *WebTerminalServer) getActiveDistFSForApp(appKind string) fs.FS {
+	fsys, _, _, _ := c.getActiveDistFSWithMeta(appKind)
+	return fsys
 }
 
 func (c *WebTerminalServer) getActiveDistFS() fs.FS {
@@ -654,6 +889,16 @@ func (c *WebTerminalServer) superAdminCandidatesForLink(link *brokerLink) []stri
 	c.mu.RLock()
 	sa := strings.TrimSpace(c.superAdminTCP)
 	c.mu.RUnlock()
+
+	if h, p, err := net.SplitHostPort(sa); err == nil && p != "" && p != "9100" {
+		trimmed := strings.Trim(h, "[]")
+		if strings.EqualFold(trimmed, "localhost") {
+			return []string{sa}
+		}
+		if ip := net.ParseIP(trimmed); ip != nil && ip.IsLoopback() {
+			return []string{sa}
+		}
+	}
 
 	var list []string
 	add := func(addr string) {
@@ -685,19 +930,19 @@ func (c *WebTerminalServer) superAdminCandidatesForLink(link *brokerLink) []stri
 		linkHost = hostToSuperAdmin(linkTarget)
 	}
 
-	if sa == "" || strings.EqualFold(sa, "185.126.217.108:9100") ||
+	if sa == "" || strings.EqualFold(sa, "51.195.188.172:9100") ||
 		strings.EqualFold(sa, "127.0.0.1:9100") || strings.EqualFold(sa, "localhost:9100") || strings.EqualFold(sa, "[::1]:9100") {
 		add("127.0.0.1:9100")
 		add(linkHost)
 		add(defHost)
 		add(sa)
-		add("185.126.217.108:9100")
+		add("51.195.188.172:9100")
 	} else {
 		add(sa)
 		add(linkHost)
 		add(defHost)
 		add("127.0.0.1:9100")
-		add("185.126.217.108:9100")
+		add("51.195.188.172:9100")
 	}
 	return list
 }
@@ -741,13 +986,33 @@ func (c *WebTerminalServer) backgroundReconnectLoop() {
 		defKey := c.defaultLinkKey
 		c.linksMu.RUnlock()
 		// Keep the default broker's tunnels warm always, other brokers' while pages use them.
-		for _, l := range c.activeLinks() {
+		// Run keepLinkWarm concurrently with bounded concurrency so 1 stalled broker never delays healthy brokers.
+		links := c.activeLinks()
+		var warmWG sync.WaitGroup
+		const maxWarmConcurrency = 8
+		var warmSem chan struct{}
+		if len(links) > 1 {
+			warmSem = make(chan struct{}, maxWarmConcurrency)
+		}
+		for _, l := range links {
 			isDefault := linkKey(l.id, l.target) == defKey
 			if !isDefault && l.isIdle(now) {
 				continue
 			}
-			keepLinkWarm(l, firstBoot && isDefault)
+			fb := firstBoot && isDefault
+			if warmSem == nil {
+				keepLinkWarm(l, fb)
+				continue
+			}
+			warmWG.Add(1)
+			warmSem <- struct{}{}
+			go func(link *brokerLink, isFirstBoot bool) {
+				defer warmWG.Done()
+				defer func() { <-warmSem }()
+				keepLinkWarm(link, isFirstBoot)
+			}(l, fb)
 		}
+		warmWG.Wait()
 		firstBoot = false
 
 		c.mu.RLock()
@@ -889,16 +1154,17 @@ func (c *WebTerminalServer) switchSessionBroker(sessionKey, brokerID, brokerName
 }
 
 func (c *WebTerminalServer) maybeRefreshBrokerDirectoryOnRequest() {
-	if c.superAdminTCP == "" {
-		return
-	}
 	c.mu.RLock()
+	saTCP := c.superAdminTCP
 	count := len(c.cachedBrokers)
 	age := time.Since(c.cachedBrokersAt)
 	c.mu.RUnlock()
+	if saTCP == "" {
+		return
+	}
 
-	needFastRefresh := count <= 1 && age > 2*time.Second
-	needStaleRefresh := age > 3*time.Second
+	needFastRefresh := count == 0 && age > 2*time.Second
+	needStaleRefresh := age > 10*time.Second
 	if !needFastRefresh && !needStaleRefresh {
 		return
 	}
@@ -1070,8 +1336,8 @@ func requestIsHTTPS(r *http.Request) bool {
 		return true
 	}
 	if xfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); xfp != "" {
-		first := strings.TrimSpace(strings.Split(xfp, ",")[0])
-		if strings.EqualFold(first, "https") {
+		firstPart, _, _ := strings.Cut(xfp, ",")
+		if strings.EqualFold(strings.TrimSpace(firstPart), "https") {
 			return true
 		}
 	}
@@ -1269,6 +1535,10 @@ func (w *corsProtectedResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, err
 	return nil, nil, fmt.Errorf("hijack not supported")
 }
 
+func (w *corsProtectedResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 const loginTargetHeader = "X-RTX5-Login-Target"
 
 type loginTargetVerifiedResponseWriter struct {
@@ -1310,6 +1580,10 @@ func (w *loginTargetVerifiedResponseWriter) Hijack() (net.Conn, *bufio.ReadWrite
 		return h.Hijack()
 	}
 	return nil, nil, fmt.Errorf("hijack not supported")
+}
+
+func (w *loginTargetVerifiedResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 func (c *WebTerminalServer) verifyManagerLoginTarget(r *http.Request, link *brokerLink) bool {
@@ -1364,16 +1638,112 @@ func (c *WebTerminalServer) verifyManagerLoginTarget(r *http.Request, link *brok
 	return true
 }
 
+const (
+	webPortalHSTSHeaderValue = "max-age=31536000; includeSubDomains"
+	// Verified across terminal, manager, admin, and superadmin SPAs:
+	// - inline boot scripts (terminal SSO/splash, admin white-label) require script-src 'unsafe-inline' (no 'unsafe-eval')
+	// - injected toolbar/drawer styles + React inline styles + Manager Google Fonts require style-src 'unsafe-inline' + fonts.googleapis.com/fonts.gstatic.com
+	// - CSS data:image/svg+xml, chart/report blob: exports, custom https: broker logos, data:audio alerts, module Workers, PrintPreviewDialog iframes, and Admin desktop release checks (api.github.com)
+	webPortalHTMLContentSecurityPolicy = "default-src 'self'; " +
+		"script-src 'self' 'unsafe-inline'; " +
+		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+		"font-src 'self' data: https://fonts.gstatic.com; " +
+		"img-src 'self' data: blob: https:; " +
+		"media-src 'self' data: blob:; " +
+		"connect-src 'self' ws: wss: https://api.github.com; " +
+		"worker-src 'self' blob:; " +
+		"frame-src 'self' blob:; " +
+		"object-src 'none'; " +
+		"base-uri 'self'; " +
+		"form-action 'self'; " +
+		"frame-ancestors 'none'"
+)
+
+func applyBaselineWebSecurityHeaders(h http.Header, isHTTPS bool) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	// The one-time SSO token lives in the URL fragment; pages must never send a Referer.
+	h.Set("Referrer-Policy", "no-referrer")
+	if isHTTPS {
+		h.Set("Strict-Transport-Security", webPortalHSTSHeaderValue)
+	}
+}
+
+// securityHeadersResponseWriter enforces single-value baseline security headers right before
+// headers commit so proxied upstream Header().Add() calls cannot duplicate or override them,
+// while leaving Content-Security-Policy for HTML and SVG handlers to control.
+type securityHeadersResponseWriter struct {
+	http.ResponseWriter
+	isHTTPS bool
+	applied bool
+}
+
+func (w *securityHeadersResponseWriter) enforce() {
+	if w.applied {
+		return
+	}
+	w.applied = true
+	applyBaselineWebSecurityHeaders(w.Header(), w.isHTTPS)
+}
+
+func (w *securityHeadersResponseWriter) WriteHeader(statusCode int) {
+	if statusCode == http.StatusSwitchingProtocols {
+		w.applied = true
+		w.ResponseWriter.WriteHeader(statusCode)
+		return
+	}
+	w.enforce()
+	w.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (w *securityHeadersResponseWriter) Write(p []byte) (int, error) {
+	w.enforce()
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *securityHeadersResponseWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		w.enforce()
+		f.Flush()
+	}
+}
+
+func (w *securityHeadersResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h, ok := w.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return nil, nil, fmt.Errorf("hijack not supported")
+}
+
+func (w *securityHeadersResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	isWSUpgrade := strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket")
+	if !isWSUpgrade {
+		w = &securityHeadersResponseWriter{
+			ResponseWriter: w,
+			isHTTPS:        requestIsHTTPS(r),
+		}
+	}
 	if allowedOrigin := applyLoopbackCORSHeaders(w, r); allowedOrigin != "" && r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	p := r.URL.Path
+	// Pure static SPA asset fast-path: bypass session cookie / context cloning, broker link lookup,
+	// and API route classification while keeping securityHeadersResponseWriter & loopback CORS intact.
+	if !isWSUpgrade && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		!strings.Contains(p, "..") &&
+		(strings.HasPrefix(p, "/assets/") || p == "/brand/terminal-icon.png" || p == "/brand/rtx5-app-icon.png") {
+		c.serveEmbeddedSPA(w, r)
+		return
+	}
+
 	sessionKey := c.resolveClientSessionKey(w, r)
 	r = withSessionKey(r, sessionKey)
 	appKind := resolveWebAppKind(r)
-	link := c.linkForRequest(r) // this page's broker (per-session broker targets, with X-Broker-ID header lookup for cookieless calls)
 
 	switch p {
 	case "/__rtx5_manager_vault_login":
@@ -1381,6 +1751,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 			return
 		}
+		link := c.linkForRequest(r)
 		if appKind == "superadmin" || !c.verifyManagerLoginTarget(r, link) {
 			writeJSON(w, http.StatusPreconditionFailed, map[string]any{"error": "login target mismatch"})
 			return
@@ -1412,17 +1783,18 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(tcpToolbarJS)
+		c.serveInlineCompressedJS(w, r, "rtx5-tcp-toolbar.js", tcpToolbarJS)
 		return
 
 	case "/tcp-security-drawer.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(securityDrawerJS)
+		c.serveInlineCompressedJS(w, r, "tcp-security-drawer.js", securityDrawerJS)
 		return
 
 	case "/api/tcp-client/status":
+		link := c.linkForRequest(r)
 		httpOrigin, wsOrigin, _, _ := c.requestOrigin(r)
 		c.mu.RLock()
 		saTarget := c.superAdminTCP
@@ -1447,7 +1819,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			if saTarget != "" {
 				target = saTarget
 			} else {
-				target = "185.126.217.108:9100"
+				target = "51.195.188.172:9100"
 			}
 		}
 		connected := false
@@ -1561,7 +1933,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case "/api/tcp-client/brokers":
 		c.maybeRefreshBrokerDirectoryOnRequest()
-		writeJSON(w, http.StatusOK, c.getCachedBrokerDirectory(r, link))
+		writeJSON(w, http.StatusOK, c.getCachedBrokerDirectory(r, c.linkForRequest(r)))
 		return
 
 	case "/api/tcp-client/switch-broker":
@@ -1643,7 +2015,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if svc, rewritten, ok := classifySuperAdminRoute(r); ok {
-			c.proxyOverBinaryTCPForApp(w, r, link, "superadmin", svc, rewritten)
+			c.proxyOverBinaryTCPForApp(w, r, c.linkForRequest(r), "superadmin", svc, rewritten)
 			return
 		}
 		c.serveEmbeddedSPA(w, r)
@@ -1665,7 +2037,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		normP := strings.TrimPrefix(p, "/ext-api")
 		if brokerID, ok := extractBrokerLogoID(normP); ok {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
-			c.serveDynamicBrokerLogo(w, r, link, brokerID)
+			c.serveDynamicBrokerLogo(w, r, c.linkForRequest(r), brokerID)
 			return
 		}
 	}
@@ -1673,6 +2045,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		normP := strings.TrimPrefix(p, "/ext-api")
 		if normP == "/health" || normP == "/readiness" {
+			link := c.linkForRequest(r)
 			sess, err := c.getOrDialSessionForApp(link, appKind)
 			bid, bnm, _ := c.linkIdentity(link)
 			tAddr := c.publicTCPAddrForLink(r, link)
@@ -1690,12 +2063,12 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if normP == "/api/v2/broker/servers" || normP == "/api/v1/broker/servers" {
 			c.maybeRefreshBrokerDirectoryOnRequest()
-			c.serveBrokerDirectoryPayload(w, r, link, true)
+			c.serveBrokerDirectoryPayload(w, r, c.linkForRequest(r), true)
 			return
 		}
 		if normP == "/api/v2/brokers" || normP == "/api/v1/brokers" {
 			c.maybeRefreshBrokerDirectoryOnRequest()
-			c.serveBrokerDirectoryPayload(w, r, link, false)
+			c.serveBrokerDirectoryPayload(w, r, c.linkForRequest(r), false)
 			return
 		}
 		if strings.HasPrefix(normP, "/api/v2/depth/") && c.tryServeCachedDepthSnapshot(w, r) {
@@ -1704,7 +2077,7 @@ func (c *WebTerminalServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if svc, rewritten, ok := classifyBrokerRoute(appKind, r); ok {
-		c.proxyOverBinaryTCPForApp(w, r, link, appKind, svc, rewritten)
+		c.proxyOverBinaryTCPForApp(w, r, c.linkForRequest(r), appKind, svc, rewritten)
 		return
 	}
 
@@ -1804,6 +2177,7 @@ func (c *WebTerminalServer) serveBrokerDirectoryPayload(w http.ResponseWriter, r
 	}
 
 	items := make([]map[string]any, 0, len(list))
+	var staleLogoIDs []string
 	for _, b := range list {
 		tcpAddr := b.TCPAddr
 		if tcpAddr == "" || (isLoopbackTarget(tcpAddr) && curTCP != "" && !isLoopbackTarget(curTCP)) {
@@ -1818,7 +2192,11 @@ func (c *WebTerminalServer) serveBrokerDirectoryPayload(w http.ResponseWriter, r
 		logoURL := httpOrigin + "/brand/terminal-icon.png"
 		logoVersion := ""
 		if bid := strings.TrimSpace(b.BrokerID); bid != "" {
-			logoVersion = c.getOrRefreshBrokerLogoVersion(r.Context(), link, bid, b.LogoVersion, b.LogoUpdatedAt)
+			var needsRefresh bool
+			logoVersion, needsRefresh = c.cachedBrokerLogoVersion(bid, b.LogoVersion, b.LogoUpdatedAt)
+			if needsRefresh {
+				staleLogoIDs = append(staleLogoIDs, bid)
+			}
 			logoURL = httpOrigin + "/api/v1/brokers/" + url.PathEscape(bid) + "/logo"
 			if logoVersion != "" {
 				logoURL += "?v=" + url.QueryEscape(logoVersion)
@@ -1872,6 +2250,9 @@ func (c *WebTerminalServer) serveBrokerDirectoryPayload(w http.ResponseWriter, r
 			item["logo_version"] = logoVersion
 		}
 		items = append(items, item)
+	}
+	if len(staleLogoIDs) > 0 && (c.hasSuperAdminEndpoint() || link != nil) {
+		go c.refreshBrokerLogosAsync(link, staleLogoIDs)
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
@@ -2005,6 +2386,11 @@ func (c *WebTerminalServer) proxyOverBinaryTCPForApp(w http.ResponseWriter, r *h
 			clone.Header.Set("X-Broker-ID", canonID)
 		}
 	}
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
+		isStreamingOrBinaryProxyPath(rewrittenPath) ||
+		strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") {
+		setUnbufferedProxyHeaders(outWriter.Header())
+	}
 	sess.ProxyHTTP(outWriter, clone, targetService)
 }
 
@@ -2105,7 +2491,7 @@ func classifyBrokerRoute(appKind string, r *http.Request) (service string, rewri
 
 	// Normalize GET /api/v2/orders/pending?account_login={login} -> /api/v2/orders/pending/{login}
 	// so Manager UI's fetchPendingOrders(accountLogin) hits gateway's GET /api/v2/orders/pending/{login}.
-	if r.Method == http.MethodGet && p == "/api/v2/orders/pending" && r.URL != nil {
+	if r.Method == http.MethodGet && p == "/api/v2/orders/pending" && r.URL != nil && r.URL.RawQuery != "" {
 		q := r.URL.Query()
 		login := strings.TrimSpace(q.Get("account_login"))
 		if login == "" {
@@ -2223,7 +2609,8 @@ func classifyTerminalRoute(r *http.Request) (service string, rewrittenPath strin
 
 func (c *WebTerminalServer) serveEmbeddedBrokerLogo(w http.ResponseWriter, r *http.Request) {
 	appKind := resolveWebAppKind(r)
-	activeFS := c.getActiveDistFSForApp(appKind)
+	activeFS, epoch, isDiskDir, dirTag := c.getActiveDistFSWithMeta(appKind)
+	key := embeddedLogoCacheKey{appKind: appKind, epoch: epoch, isDiskDir: isDiskDir, dirTag: dirTag}
 	candidates := []string{
 		"brand/terminal-icon.png",
 		"brand/rtx5-app-icon.png",
@@ -2233,36 +2620,112 @@ func (c *WebTerminalServer) serveEmbeddedBrokerLogo(w http.ResponseWriter, r *ht
 		"rtx5-logo-mark.png",
 		"favicon.png",
 	}
-	for _, cand := range candidates {
-		f, err := activeFS.Open(cand)
-		if err != nil {
-			continue
+
+	c.embeddedLogoMu.RLock()
+	entry := c.embeddedLogoCache[key]
+	c.embeddedLogoMu.RUnlock()
+
+	if entry != nil && isDiskDir {
+		valid := false
+		if entry.found && entry.cand != "" {
+			if st, serr := fs.Stat(activeFS, entry.cand); serr == nil && !st.IsDir() &&
+				st.Size() == entry.size && st.ModTime().UnixNano() == entry.modUnixNano {
+				valid = true
+				// If a higher-priority logo candidate was newly added on disk, bypass the lower-priority cache hit.
+				for _, higher := range candidates {
+					if higher == entry.cand {
+						break
+					}
+					if hst, herr := fs.Stat(activeFS, higher); herr == nil && !hst.IsDir() && hst.Size() > 0 {
+						valid = false
+						break
+					}
+				}
+			}
 		}
-		data, rerr := io.ReadAll(f)
-		_ = f.Close()
-		if rerr == nil && len(data) > 0 {
-			w.Header().Set("Content-Type", "image/png")
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
-			if w.Header().Get("Access-Control-Allow-Origin") == "" {
-				w.Header().Set("Access-Control-Allow-Origin", "*")
-			}
-			if w.Header().Get("Vary") == "" {
-				w.Header().Set("Vary", "Origin")
-			}
-			w.Header().Set("X-RTX5-Broker-Logo-Source", "embedded")
-			w.WriteHeader(http.StatusOK)
-			if r.Method != http.MethodHead {
-				_, _ = w.Write(data)
-			}
-			return
+		if !valid {
+			c.embeddedLogoMu.Lock()
+			delete(c.embeddedLogoCache, key)
+			c.embeddedLogoMu.Unlock()
+			entry = nil
 		}
 	}
-	http.NotFound(w, r)
+
+	if entry == nil {
+		resolved := &cachedEmbeddedLogo{}
+		for _, cand := range candidates {
+			f, err := activeFS.Open(cand)
+			if err != nil {
+				continue
+			}
+			st, stErr := f.Stat()
+			data, rerr := io.ReadAll(f)
+			_ = f.Close()
+			if rerr == nil && len(data) > 0 {
+				resolved.cand = cand
+				resolved.data = data
+				resolved.etag = formatStrongByteETag(data)
+				resolved.lenStr = strconv.Itoa(len(data))
+				resolved.found = true
+				if stErr == nil && st != nil {
+					resolved.size = st.Size()
+					resolved.modUnixNano = st.ModTime().UnixNano()
+				}
+				break
+			}
+		}
+		if resolved.found || !isDiskDir {
+			c.embeddedLogoMu.Lock()
+			if c.embeddedLogoCache == nil {
+				c.embeddedLogoCache = make(map[embeddedLogoCacheKey]*cachedEmbeddedLogo, 4)
+			} else {
+				for k := range c.embeddedLogoCache {
+					if k.appKind == key.appKind && k != key {
+						delete(c.embeddedLogoCache, k)
+					}
+				}
+			}
+			c.embeddedLogoCache[key] = resolved
+			c.embeddedLogoMu.Unlock()
+		} else {
+			c.embeddedLogoMu.Lock()
+			delete(c.embeddedLogoCache, key)
+			c.embeddedLogoMu.Unlock()
+		}
+		entry = resolved
+	}
+
+	if !entry.found || len(entry.data) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+
+	hdr := w.Header()
+	hdr.Set("Content-Type", "image/png")
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("Cache-Control", "no-cache, must-revalidate")
+	hdr.Set("ETag", entry.etag)
+	hdr.Set("Last-Modified", staticFallbackModTimeStr)
+	if hdr.Get("Access-Control-Allow-Origin") == "" {
+		hdr.Set("Access-Control-Allow-Origin", "*")
+	}
+	if hdr.Get("Vary") == "" {
+		hdr.Set("Vary", "Origin")
+	}
+	hdr.Set("X-RTX5-Broker-Logo-Source", "embedded")
+	if headerMatchesETag(r.Header.Get("If-None-Match"), entry.etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	hdr.Set("Content-Length", entry.lenStr)
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(entry.data)
+	}
 }
 
 func (c *WebTerminalServer) serveEmbeddedSPA(w http.ResponseWriter, r *http.Request) {
-	cleanPath := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	cleanPath := cleanStaticRequestPath(r.URL.Path)
 	if cleanPath == "" || cleanPath == "." {
 		c.serveIndexHTML(w, r)
 		return
@@ -2271,11 +2734,63 @@ func (c *WebTerminalServer) serveEmbeddedSPA(w http.ResponseWriter, r *http.Requ
 		c.serveEmbeddedBrokerLogo(w, r)
 		return
 	}
+	if cleanPath == "index.html" {
+		c.serveIndexHTML(w, r)
+		return
+	}
 
 	appKind := resolveWebAppKind(r)
-	activeFS := c.getActiveDistFSForApp(appKind)
+	activeFS, epoch, isDiskDir, dirTag := c.getActiveDistFSWithMeta(appKind)
+	isImmutableAsset := strings.HasPrefix(cleanPath, "assets/")
+	assetKey := c.assetCacheKeyForAppRoot(appKind, epoch, isDiskDir, dirTag, cleanPath)
+	if isImmutableAsset && !isDiskDir {
+		// Fast-path: check in-memory asset cache BEFORE Open/Stat/Close for embedded immutable hashed /assets/* bundles.
+		c.assetCacheMu.RLock()
+		entry := c.assetCache[assetKey]
+		c.assetCacheMu.RUnlock()
+		if entry != nil {
+			hdr := w.Header()
+			hdr.Set("X-Content-Type-Options", "nosniff")
+			hdr.Set("Cache-Control", "public, max-age=31536000, immutable")
+			if entry.contentType != "" {
+				hdr.Set("Content-Type", entry.contentType)
+			}
+			writeStaticAssetResponse(w, r, entry)
+			return
+		}
+	}
+
+	if isImmutableAsset && isDiskDir {
+		// Disk-backed /assets/*: stat first so live edits and deletions in ui-dist/assets/* take effect immediately,
+		// while unchanged files still serve pre-compressed cached bytes without re-reading or re-compressing.
+		if st, serr := fs.Stat(activeFS, cleanPath); serr == nil && !st.IsDir() {
+			c.assetCacheMu.RLock()
+			entry := c.assetCache[assetKey]
+			c.assetCacheMu.RUnlock()
+			if entry != nil && entry.size == st.Size() && entry.modUnixNano == st.ModTime().UnixNano() {
+				hdr := w.Header()
+				hdr.Set("X-Content-Type-Options", "nosniff")
+				hdr.Set("Cache-Control", "public, max-age=31536000, immutable")
+				if entry.contentType != "" {
+					hdr.Set("Content-Type", entry.contentType)
+				}
+				writeStaticAssetResponse(w, r, entry)
+				return
+			}
+		} else {
+			c.assetCacheMu.Lock()
+			delete(c.assetCache, assetKey)
+			c.assetCacheMu.Unlock()
+		}
+	}
+
 	f, err := activeFS.Open(cleanPath)
 	if err != nil {
+		if isDiskDir {
+			c.assetCacheMu.Lock()
+			delete(c.assetCache, assetKey)
+			c.assetCacheMu.Unlock()
+		}
 		ext := strings.ToLower(path.Ext(cleanPath))
 		if ext != "" && ext != ".html" {
 			http.NotFound(w, r)
@@ -2292,17 +2807,20 @@ func (c *WebTerminalServer) serveEmbeddedSPA(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if cleanPath == "index.html" {
-		c.serveIndexHTML(w, r)
+	hdr := w.Header()
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	if isImmutableAsset {
+		hdr.Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		hdr.Set("Cache-Control", "public, max-age=300, must-revalidate")
+	}
+	ctype := mime.TypeByExtension(path.Ext(cleanPath))
+	if ctype != "" {
+		hdr.Set("Content-Type", ctype)
+	}
+	if entry, lerr := c.loadStaticAssetCachedWithKey(activeFS, assetKey, cleanPath, ctype, st, f); lerr == nil {
+		writeStaticAssetResponse(w, r, entry)
 		return
-	}
-
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if strings.HasPrefix(cleanPath, "assets/") {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	}
-	if ctype := mime.TypeByExtension(path.Ext(cleanPath)); ctype != "" {
-		w.Header().Set("Content-Type", ctype)
 	}
 	if rs, ok := f.(io.ReadSeeker); ok {
 		http.ServeContent(w, r, st.Name(), st.ModTime(), rs)
@@ -2314,25 +2832,69 @@ func (c *WebTerminalServer) serveEmbeddedSPA(w http.ResponseWriter, r *http.Requ
 
 func (c *WebTerminalServer) serveIndexHTML(w http.ResponseWriter, r *http.Request) {
 	appKind := resolveWebAppKind(r)
-	activeFS := c.getActiveDistFSForApp(appKind)
+	patchKey := "broker"
+	injectTag := `<script src="/rtx5-tcp-toolbar.js"></script>`
+	if appKind == "superadmin" {
+		patchKey = "superadmin"
+		injectTag = `<script src="/tcp-security-drawer.js"></script>`
+	}
+
+	activeFS, epoch, isDiskDir, dirTag := c.getActiveDistFSWithMeta(appKind)
+	key := indexHTMLCacheKey{appKind: appKind, epoch: epoch, isDiskDir: isDiskDir, dirTag: dirTag, patchKey: patchKey}
+
+	var diskSize, diskModNano int64
+	var haveDiskStat bool
+	if isDiskDir {
+		if st, serr := fs.Stat(activeFS, "index.html"); serr == nil && !st.IsDir() {
+			diskSize = st.Size()
+			diskModNano = st.ModTime().UnixNano()
+			haveDiskStat = true
+		} else {
+			// Active disk root lost index.html: invalidate stale indexCache & distFSCache
+			// immediately and re-resolve so deletion/removal falls back cleanly.
+			c.indexCacheMu.Lock()
+			delete(c.indexCache, key)
+			c.indexCacheMu.Unlock()
+			c.invalidateDistFSCache(appKind)
+			activeFS, epoch, isDiskDir, dirTag = c.getActiveDistFSWithMeta(appKind)
+			key = indexHTMLCacheKey{appKind: appKind, epoch: epoch, isDiskDir: isDiskDir, dirTag: dirTag, patchKey: patchKey}
+			if isDiskDir {
+				if st2, serr2 := fs.Stat(activeFS, "index.html"); serr2 == nil && !st2.IsDir() {
+					diskSize = st2.Size()
+					diskModNano = st2.ModTime().UnixNano()
+					haveDiskStat = true
+				}
+			}
+		}
+	}
+
+	c.indexCacheMu.RLock()
+	entry := c.indexCache[key]
+	c.indexCacheMu.RUnlock()
+	if entry != nil && (!isDiskDir || (haveDiskStat && entry.size == diskSize && entry.modUnixNano == diskModNano)) {
+		c.writeCachedIndexHTML(w, r, entry)
+		return
+	}
+
 	f, err := activeFS.Open("index.html")
 	if err != nil {
+		if isDiskDir {
+			c.indexCacheMu.Lock()
+			delete(c.indexCache, key)
+			c.indexCacheMu.Unlock()
+			c.invalidateDistFSCache(appKind)
+		}
 		http.Error(w, "Embedded UI index.html missing", http.StatusInternalServerError)
 		return
 	}
-	defer f.Close()
+	st, stErr := f.Stat()
 	raw, err := io.ReadAll(f)
+	_ = f.Close()
 	if err != nil {
 		http.Error(w, "Read index.html failed", http.StatusInternalServerError)
 		return
 	}
 
-	var injectTag string
-	if appKind == "superadmin" {
-		injectTag = `<script src="/tcp-security-drawer.js"></script>`
-	} else {
-		injectTag = `<script src="/rtx5-tcp-toolbar.js"></script>`
-	}
 	if idx := bytes.LastIndex(bytes.ToLower(raw), []byte("</body>")); idx >= 0 {
 		patched := make([]byte, 0, len(raw)+len(injectTag)+2)
 		patched = append(patched, raw[:idx]...)
@@ -2343,12 +2905,59 @@ func (c *WebTerminalServer) serveIndexHTML(w http.ResponseWriter, r *http.Reques
 		raw = append(raw, []byte(injectTag)...)
 	}
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "no-store")
-	// The one-time SSO token lives in the URL fragment; the page must never send a Referer.
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	_, _ = w.Write(raw)
+	gz := compressGzipPooled(raw)
+	entry = &cachedIndexHTML{
+		raw:       raw,
+		gz:        gz,
+		lenRawStr: strconv.Itoa(len(raw)),
+		lenGzStr:  strconv.Itoa(len(gz)),
+	}
+	if stErr == nil && st != nil {
+		entry.size = st.Size()
+		entry.modUnixNano = st.ModTime().UnixNano()
+	}
+
+	c.indexCacheMu.Lock()
+	if c.indexCache == nil {
+		c.indexCache = make(map[indexHTMLCacheKey]*cachedIndexHTML, 8)
+	} else {
+		for k := range c.indexCache {
+			if k.appKind == key.appKind && k.patchKey == key.patchKey && k != key {
+				delete(c.indexCache, k)
+			}
+		}
+	}
+	c.indexCache[key] = entry
+	c.indexCacheMu.Unlock()
+
+	c.writeCachedIndexHTML(w, r, entry)
+}
+
+func (c *WebTerminalServer) writeCachedIndexHTML(w http.ResponseWriter, r *http.Request, entry *cachedIndexHTML) {
+	hdr := w.Header()
+	hdr.Set("Content-Type", "text/html; charset=utf-8")
+	hdr.Set("Cache-Control", "no-store")
+	applyBaselineWebSecurityHeaders(hdr, requestIsHTTPS(r))
+	hdr.Set("Content-Security-Policy", webPortalHTMLContentSecurityPolicy)
+	if r != nil && len(entry.raw) >= staticCompressMinBytes && acceptsContentEncoding(r.Header.Get("Accept-Encoding"), "gzip") {
+		addVaryHeader(hdr, "Accept-Encoding")
+		if len(entry.gz) > 0 {
+			hdr.Set("Content-Encoding", "gzip")
+			hdr.Set("Content-Length", entry.lenGzStr)
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			_, _ = w.Write(entry.gz)
+			return
+		}
+	}
+	if r != nil && r.Method == http.MethodHead {
+		hdr.Set("Content-Length", entry.lenRawStr)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = w.Write(entry.raw)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

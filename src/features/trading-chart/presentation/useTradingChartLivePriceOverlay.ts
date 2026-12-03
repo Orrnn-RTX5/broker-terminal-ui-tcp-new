@@ -28,6 +28,15 @@ interface UseTradingChartLivePriceOverlayOptions {
   seriesRef: MutableRefObject<ISeriesApi<SeriesType> | null>;
 }
 
+interface SupplementalPriceLineState {
+  visible: boolean;
+  price?: number;
+  color?: string;
+  title?: string;
+}
+
+const supplementalPriceLineStateCache = new WeakMap<IPriceLine, SupplementalPriceLineState>();
+
 const syncSupplementalPriceLineEntry = (
   lineRef: MutableRefObject<IPriceLine | null>,
   series: ISeriesApi<SeriesType>,
@@ -37,8 +46,13 @@ const syncSupplementalPriceLineEntry = (
   title: string,
 ) => {
   if (!visible || !Number.isFinite(price) || price <= 0) {
+    const line = lineRef.current;
+    if (!line) return;
+    const cached = supplementalPriceLineStateCache.get(line);
+    if (cached && !cached.visible) return;
     try {
-      lineRef.current?.applyOptions({ lineVisible: false, axisLabelVisible: false });
+      line.applyOptions({ lineVisible: false, axisLabelVisible: false });
+      supplementalPriceLineStateCache.set(line, { visible: false });
     } catch {
       lineRef.current = null;
     }
@@ -56,11 +70,25 @@ const syncSupplementalPriceLineEntry = (
   };
 
   try {
-    if (!lineRef.current) {
-      lineRef.current = series.createPriceLine(options);
-    } else {
-      lineRef.current.applyOptions(options);
+    const existing = lineRef.current;
+    if (!existing) {
+      const created = series.createPriceLine(options);
+      lineRef.current = created;
+      supplementalPriceLineStateCache.set(created, { visible: true, price, color, title });
+      return;
     }
+    const cached = supplementalPriceLineStateCache.get(existing);
+    if (
+      cached
+      && cached.visible
+      && cached.price === price
+      && cached.color === color
+      && cached.title === title
+    ) {
+      return;
+    }
+    existing.applyOptions(options);
+    supplementalPriceLineStateCache.set(existing, { visible: true, price, color, title });
   } catch {
     lineRef.current = null;
   }
@@ -94,8 +122,50 @@ export function useTradingChartLivePriceOverlay({
   const livePriceCanvasManagedRef = useRef(false);
   const requestLivePriceCanvasUpdateRef = useRef<(() => void) | null>(null);
   const lastSupplementalPricesRef = useRef<{ ask: number; last: number } | null>(null);
+  const overlayColorCacheRef = useRef<{
+    background: string;
+    foreground: string;
+    directionalColor: string;
+    useEnterpriseLight: boolean;
+    colors: LivePriceOverlayColors;
+  } | null>(null);
+  const lastPaintedDomRef = useRef<{
+    y: number;
+    top: string;
+    lineColor: string;
+    badgeBg: string;
+    badgeColor: string;
+    livePrice: number;
+    digits: number | null;
+    priceText: string;
+  } | null>(null);
+
+  const resolveLivePriceOverlayColors = useCallback((directionalColor: string): LivePriceOverlayColors => {
+    const palette = livePriceColorPaletteRef.current;
+    const useEnterpriseLight = useEnterpriseLightPricePaletteRef.current;
+    const cached = overlayColorCacheRef.current;
+    if (
+      cached
+      && cached.background === palette.background
+      && cached.foreground === palette.foreground
+      && cached.directionalColor === directionalColor
+      && cached.useEnterpriseLight === useEnterpriseLight
+    ) {
+      return cached.colors;
+    }
+    const colors = getLivePriceOverlayColors(palette, directionalColor, useEnterpriseLight);
+    overlayColorCacheRef.current = {
+      background: palette.background,
+      foreground: palette.foreground,
+      directionalColor,
+      useEnterpriseLight,
+      colors,
+    };
+    return colors;
+  }, []);
 
   const hideLivePriceOverlay = useCallback((clearPrice = true) => {
+    lastPaintedDomRef.current = null;
     if (clearPrice) {
       livePriceRef.current = null;
       livePriceScaleWidthRef.current = null;
@@ -103,8 +173,11 @@ export function useTradingChartLivePriceOverlay({
       // These canvas lines outlive setData([]). Hide the old quote before the
       // broker/account selection clears its candles or paints a new scale.
       for (const lineRef of [askPriceLineRef, lastPriceLineRef]) {
+        const line = lineRef.current;
+        if (!line) continue;
         try {
-          lineRef.current?.applyOptions({ lineVisible: false, axisLabelVisible: false });
+          line.applyOptions({ lineVisible: false, axisLabelVisible: false });
+          supplementalPriceLineStateCache.set(line, { visible: false });
         } catch { lineRef.current = null; }
       }
     }
@@ -232,18 +305,66 @@ export function useTradingChartLivePriceOverlay({
     );
     livePriceOverlayColorsRef.current = overlayColors;
 
-    line.style.top = `${y}px`;
-    applyLivePriceHorizontalGeometry(priceScaleWidth);
-    line.style.borderTopColor = overlayColors.lineColor;
-    line.style.display = 'block';
+    const prev = lastPaintedDomRef.current;
+    const top = prev && prev.y === y ? prev.top : `${y}px`;
+    const priceText = prev && prev.livePrice === livePrice && prev.digits === digits
+      ? prev.priceText
+      : formatChartAxisPrice(livePrice, digits);
 
-    badge.style.top = `${y}px`;
-    badge.style.background = overlayColors.badgeBackground;
-    badge.style.color = overlayColors.badgeTextColor;
-    if (livePriceValueRef.current) {
-      livePriceValueRef.current.textContent = formatChartAxisPrice(livePrice, digits);
+    if (!prev || prev.top !== top) {
+      line.style.top = top;
+      badge.style.top = top;
     }
-    badge.style.display = 'block';
+    applyLivePriceHorizontalGeometry(priceScaleWidth);
+    if (!prev || prev.lineColor !== overlayColors.lineColor) {
+      line.style.borderTopColor = overlayColors.lineColor;
+    }
+    if (!prev) {
+      line.style.display = 'block';
+      badge.style.display = 'block';
+    } else {
+      if (line.style.display !== 'block') line.style.display = 'block';
+      if (badge.style.display !== 'block') badge.style.display = 'block';
+    }
+    if (!prev || prev.badgeBg !== overlayColors.badgeBackground) {
+      badge.style.background = overlayColors.badgeBackground;
+    }
+    if (!prev || prev.badgeColor !== overlayColors.badgeTextColor) {
+      badge.style.color = overlayColors.badgeTextColor;
+    }
+    if (livePriceValueRef.current && (!prev || prev.priceText !== priceText)) {
+      livePriceValueRef.current.textContent = priceText;
+    }
+    if (!prev) {
+      lastPaintedDomRef.current = {
+        y,
+        top,
+        lineColor: overlayColors.lineColor,
+        badgeBg: overlayColors.badgeBackground,
+        badgeColor: overlayColors.badgeTextColor,
+        livePrice,
+        digits,
+        priceText,
+      };
+    } else if (
+      prev.y !== y
+      || prev.top !== top
+      || prev.lineColor !== overlayColors.lineColor
+      || prev.badgeBg !== overlayColors.badgeBackground
+      || prev.badgeColor !== overlayColors.badgeTextColor
+      || prev.livePrice !== livePrice
+      || prev.digits !== digits
+      || prev.priceText !== priceText
+    ) {
+      prev.y = y;
+      prev.top = top;
+      prev.lineColor = overlayColors.lineColor;
+      prev.badgeBg = overlayColors.badgeBackground;
+      prev.badgeColor = overlayColors.badgeTextColor;
+      prev.livePrice = livePrice;
+      prev.digits = digits;
+      prev.priceText = priceText;
+    }
   }, [applyLivePriceHorizontalGeometry, getLivePriceDirectionalColor, resolvedPriceDigitsRef]);
 
   const renderLivePriceOnCanvas = useCallback((
@@ -263,17 +384,16 @@ export function useTradingChartLivePriceOverlay({
     livePriceRef.current = livePrice;
     const y = series.priceToCoordinate(livePrice);
     if (y === null || y === undefined || !Number.isFinite(y)) {
+      lastPaintedDomRef.current = null;
       if (livePriceBadgeRef.current) {
-        livePriceBadgeRef.current.style.display = 'none';
-        livePriceBadgeRef.current.style.top = '-9999px';
+        if (livePriceBadgeRef.current.style.display !== 'none') livePriceBadgeRef.current.style.display = 'none';
+        if (livePriceBadgeRef.current.style.top !== '-9999px') livePriceBadgeRef.current.style.top = '-9999px';
       }
       return;
     }
 
-    const overlayColors = getLivePriceOverlayColors(
-      livePriceColorPaletteRef.current,
+    const overlayColors = resolveLivePriceOverlayColors(
       getLivePriceDirectionalColor(activeCandle?.time, livePrice),
-      useEnterpriseLightPricePaletteRef.current,
     );
     livePriceOverlayColorsRef.current = overlayColors;
 
@@ -297,7 +417,7 @@ export function useTradingChartLivePriceOverlay({
     // Synchronize the right-axis price badge (and hidden DOM proxy) on the exact
     // same frame that the forming candle and canvas price line commit.
     const scaleWidth = series.priceScale().width();
-    if (livePriceLineRef.current) {
+    if (livePriceLineRef.current && livePriceLineRef.current.dataset.canvasLineActive !== 'true') {
       livePriceLineRef.current.dataset.canvasLineActive = 'true';
     }
     paintLivePriceOverlay(livePrice, y, scaleWidth, activeCandle?.time, livePrice);
@@ -308,6 +428,7 @@ export function useTradingChartLivePriceOverlay({
     getLivePriceDirectionalColor,
     isDisposedRef,
     paintLivePriceOverlay,
+    resolveLivePriceOverlayColors,
   ]);
 
   const repaintLivePriceOverlayFromCurrentPrice = useCallback((activeCandle: Candle) => {
@@ -331,13 +452,13 @@ export function useTradingChartLivePriceOverlay({
     // so the price line never jumps ahead of or lags behind the forming candle.
     if (livePriceCanvasManagedRef.current && requestLivePriceCanvasUpdateRef.current) {
       livePriceRef.current = livePrice;
-      const overlayColors = getLivePriceOverlayColors(
-        livePriceColorPaletteRef.current,
+      const overlayColors = resolveLivePriceOverlayColors(
         getLivePriceDirectionalColor(activeCandle.time, activeCandle.close),
-        useEnterpriseLightPricePaletteRef.current,
       );
       livePriceOverlayColorsRef.current = overlayColors;
-      livePriceLineRef.current.dataset.canvasLineActive = 'true';
+      if (livePriceLineRef.current.dataset.canvasLineActive !== 'true') {
+        livePriceLineRef.current.dataset.canvasLineActive = 'true';
+      }
       requestLivePriceCanvasUpdateRef.current();
       return;
     }
@@ -380,7 +501,7 @@ export function useTradingChartLivePriceOverlay({
     hideLivePriceOverlay,
     isDisposedRef,
     paintLivePriceOverlay,
-    resolvedPriceDigitsRef,
+    resolveLivePriceOverlayColors,
     seriesRef,
   ]);
 

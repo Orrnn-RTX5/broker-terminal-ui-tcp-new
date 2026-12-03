@@ -46,6 +46,11 @@ import {
 import { projectDrawingTimeAtLogical } from '../drawing-tools/geometry/drawingTimeProjection';
 import { candleAggregationService, getTimeframeSeconds, type OHLCV, type Timeframe as AggTimeframe } from '../services/candleAggregationService';
 import { useAppStore } from '../store/useAppStore';
+import {
+  disableOneClickTrading,
+  isOneClickTradingAccepted,
+  useOneClickDisclaimerStore,
+} from '../store/useOneClickDisclaimerStore';
 import { commandBus } from '../services/commandBus';
 import {
   buildChartSeriesPriceFormat,
@@ -96,6 +101,7 @@ import { useTradingChartContextMenuController, useTradingChartContextMenuState }
 import { useTradingChartViewportReset } from '../features/trading-chart/runtime/useTradingChartViewportReset';
 import { TRADING_VIEW_HANDLE_SCALE, TRADING_VIEW_HANDLE_SCROLL } from '../features/trading-chart/runtime/chartInteractionOptions';
 import { useTradingChartTradeRuntime, type ActiveTradeSnapshot } from '../features/trading-chart/runtime/useTradingChartTradeRuntime';
+import { useTradingChartAlertLines } from '../features/trading-chart/runtime/chartAlertLinesRuntime';
 import { buildChartTheme, CHART_AXIS_FONT_FAMILY, isLightChartBackground, LIGHT_CHART_AXIS_FONT_FAMILY, PERIOD_SEPARATOR_PIXEL_DEDUP_DISTANCE, readChartAxisFontSize, readChartPriceScaleMinWidth } from '../features/trading-chart/presentation/chartTheme';
 import { TradingChartView } from '../features/trading-chart/presentation/TradingChartView';
 import { useTradingChartLivePriceOverlay } from '../features/trading-chart/presentation/useTradingChartLivePriceOverlay';
@@ -723,9 +729,19 @@ export const TradingChart = React.memo(function TradingChart({
     setShowOneClick(visible);
   }, [symbol]);
 
+  const oneClickDisclaimerOwnerId = useId();
   const toggleOneClickTrading = useCallback(() => {
-    setOneClickPanelVisible(!showOneClickRef.current);
-  }, [setOneClickPanelVisible]);
+    if (isOneClickTradingAccepted()) {
+      if (showOneClickRef.current) {
+        disableOneClickTrading();
+        setOneClickPanelVisible(false);
+      } else {
+        setOneClickPanelVisible(true);
+      }
+      return;
+    }
+    void useOneClickDisclaimerStore.getState().requestOneClickAcceptance(oneClickDisclaimerOwnerId);
+  }, [oneClickDisclaimerOwnerId, setOneClickPanelVisible]);
 
   useEffect(() => subscribeWorkspaceViewReset(() => {
     userHiddenOneClickRef.current = false;
@@ -980,6 +996,7 @@ export const TradingChart = React.memo(function TradingChart({
     seriesRef,
   });
   const repaintTradeOverlayGeometryRef = useRef<() => void>(() => undefined);
+  const repaintAlertLinesGeometryRef = useRef<() => void>(() => undefined);
   const leftVisibleTimeRef = useRef<number | null>(null);
   const lastAcceptedQuoteRef = useRef<number | null>(null);
   const incompatibleQuoteCountRef = useRef(0);
@@ -1970,6 +1987,9 @@ export const TradingChart = React.memo(function TradingChart({
         );
         markCandlesReady();
         if (pending.cachedBaseline) setLoadingPhase('hidden');
+      } else if (pending.finishLoadingAfterRender) {
+        discardRetainedPublicChartSurface();
+        setLoadingPhase('no-data');
       } else if (pending.releaseLivePaintAfterRender && seriesData.length > 0) {
         // A sparse live baseline may update behind the opaque loading surface
         // while authoritative history is still in flight. Release direct live
@@ -3403,8 +3423,13 @@ useTradingChartLiveCandleRuntime({
           );
         }
       }
-      countdown.textContent = text;
-      countdown.style.display = text ? 'block' : 'none';
+      if (countdown.textContent !== text) {
+        countdown.textContent = text;
+      }
+      const nextDisplay = text ? 'block' : 'none';
+      if (countdown.style.display !== nextDisplay) {
+        countdown.style.display = nextDisplay;
+      }
     };
 
     updateLivePriceCountdown();
@@ -3847,6 +3872,7 @@ useTradingChartTradeRuntime({
     livePriceOverlayColorsRef,
     livePriceRef,
     overlayRef,
+    onOverlayRelayoutRef: repaintAlertLinesGeometryRef,
     postInteractionCallbacksRef,
     postInteractionCoordinatorRef,
     prevSymbolRef,
@@ -3861,6 +3887,20 @@ useTradingChartTradeRuntime({
     tradeAllowed: tradeAllowed && !isReplayActiveOnPanel,
     tradeLevelCrossRefreshPendingRef,
     visibleRuntime: tradeRuntimeVisibleRuntime,
+  });
+
+  useTradingChartAlertLines({
+    chartRef,
+    seriesRef,
+    containerRef,
+    overlayRef,
+    symbol,
+    brokerAccountSessionScope,
+    digits: resolvedPriceDigits,
+    isActive: isActive && !isReplayActiveOnPanel,
+    isChartSurfaceLight,
+    tr,
+    repaintAlertLinesGeometryRef,
   });
 
 

@@ -349,43 +349,6 @@ const findLastStrictlyOlderTick = (ticks: readonly Tick[], timestamp: number | n
   return null;
 };
 
-function calculateVWAP(ticks: Tick[]): number {
-  if (ticks.length === 0) return 0;
-
-  let totalVolume = 0;
-  let totalValue = 0;
-
-  ticks.forEach((tick) => {
-    const price = (tick.bid + tick.ask) / 2;
-    const volume = tick.volume || 1;
-    totalValue += price * volume;
-    totalVolume += volume;
-  });
-
-  return totalVolume > 0 ? totalValue / totalVolume : 0;
-}
-
-function calculateSMA(prices: number[], period: number): number {
-  if (prices.length < period) return prices[prices.length - 1] || 0;
-
-  const slice = prices.slice(-period);
-  const sum = slice.reduce((acc, price) => acc + price, 0);
-  return sum / period;
-}
-
-function calculateEMA(prices: number[], period: number, prevEMA?: number): number {
-  if (prices.length === 0) return 0;
-  if (prices.length < period) return calculateSMA(prices, prices.length);
-
-  const latestPrice = prices[prices.length - 1];
-  if (!prevEMA) {
-    return calculateSMA(prices, period);
-  }
-
-  const multiplier = 2 / (period + 1);
-  return (latestPrice - prevEMA) * multiplier + prevEMA;
-}
-
 function aggregateTicksToOHLCV(ticks: Tick[], timeframeMs: number): OHLCV[] {
   if (ticks.length === 0) return [];
 
@@ -436,33 +399,46 @@ function calculateStats(
   const now = Date.now();
   const twentyFourHoursAgo = now - 24 * 60 * 60 * 1000;
 
-  // Get ticks from last 24 hours
-  const ticks24h = tickBuffer.filter((t) => t.timestamp >= twentyFourHoursAgo);
-
-  // Calculate high/low
   let high24h = currentTick.bid;
   let low24h = currentTick.ask;
   let volume24h = 0;
+  let vwapTotalValue = 0;
+  let vwapTotalVolume = 0;
+  let first24hMid: number | null = null;
 
-  ticks24h.forEach((tick) => {
-    high24h = Math.max(high24h, tick.bid, tick.ask);
-    low24h = Math.min(low24h, tick.bid, tick.ask);
+  for (let i = 0; i < tickBuffer.length; i += 1) {
+    const tick = tickBuffer[i];
+    if (tick.timestamp < twentyFourHoursAgo) continue;
+    const mid = (tick.bid + tick.ask) / 2;
+    if (first24hMid === null) first24hMid = mid;
+    if (tick.bid > high24h) high24h = tick.bid;
+    if (tick.ask > high24h) high24h = tick.ask;
+    if (tick.bid < low24h) low24h = tick.bid;
+    if (tick.ask < low24h) low24h = tick.ask;
     volume24h += tick.volume || 0;
-  });
+    const vwapVol = tick.volume || 1;
+    vwapTotalValue += mid * vwapVol;
+    vwapTotalVolume += vwapVol;
+  }
 
-  // Calculate change
   const currentPrice = (currentTick.bid + currentTick.ask) / 2;
-  const price24hAgo = ticks24h.length > 0 ? (ticks24h[0].bid + ticks24h[0].ask) / 2 : currentPrice;
+  const price24hAgo = first24hMid ?? currentPrice;
   const change24h = currentPrice - price24hAgo;
   const changePercent24h = price24hAgo > 0 ? (change24h / price24hAgo) * 100 : 0;
+  const vwap = vwapTotalVolume > 0 ? vwapTotalValue / vwapTotalVolume : 0;
 
-  // Calculate VWAP
-  const vwap = calculateVWAP(ticks24h);
-
-  // Calculate moving averages from OHLCV data
-  const closePrices = ohlcv1h.map((candle) => candle.close);
-  const sma20 = calculateSMA(closePrices, 20);
-  const ema20 = calculateEMA(closePrices, 20);
+  let sma20 = 0;
+  const len = ohlcv1h.length;
+  if (len >= 20) {
+    let smaSum = 0;
+    for (let i = len - 20; i < len; i += 1) {
+      smaSum += ohlcv1h[i].close;
+    }
+    sma20 = smaSum / 20;
+  } else if (len > 0) {
+    sma20 = ohlcv1h[len - 1].close || 0;
+  }
+  const ema20 = sma20;
 
   return {
     symbol,

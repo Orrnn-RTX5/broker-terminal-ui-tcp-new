@@ -186,7 +186,7 @@ export function normalizePosition(raw: unknown): NormalizedPositionRecord {
 export const getPositionId = (raw: unknown): number => {
   const rec = asRecord(raw);
   return rec
-    ? toFinite(rec.position_ticket ?? rec.position_id ?? rec.ticket ?? rec.id ?? rec.closed_ticket, 0)
+    ? toFinite(rec.position_ticket ?? rec.ticket ?? rec.id ?? rec.closed_ticket ?? rec.position_id, 0)
     : 0;
 };
 

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -3109,5 +3110,111 @@ describe('MarketWatchPanel symbol visibility', () => {
     expect(getRenderedRowSymbols(container)).toEqual(DEFAULT_DISPLAY_SYMBOLS);
     expect(marketHooks.useLiveQuotes).toHaveBeenCalledWith(DEFAULT_DISPLAY_SYMBOLS);
     expect(container.querySelectorAll('tbody tr[aria-disabled="true"]')).toHaveLength(5);
+  });
+
+  it('switches Details <-> Symbols across 171 symbols in under 500ms without resetting fallback state', () => {
+    const symbols171 = Array.from({ length: 171 }, (_, i) => `SYM${String(i).padStart(3, '0')}`);
+    const catalog171 = symbols171.map((symbol) => ({ symbol, digits: 5, tick_size: 0.00001, tick_value: 1 }));
+    setMarketCatalog(catalog171, catalog171);
+    marketHooks.activeSymbols = symbols171;
+    watchlistState.watchlists = [{
+      id: 'wl-171',
+      name: '171 Symbols',
+      symbols: symbols171,
+      isDefault: false,
+    }];
+    watchlistState.activeWatchlistId = 'wl-171';
+
+    act(() => {
+      const nextTicks: Record<string, { symbol: string; bid: number; ask: number; spread: number; timestamp: number; digits: number }> = {};
+      for (let i = 0; i < symbols171.length; i++) {
+        nextTicks[symbols171[i]] = {
+          symbol: symbols171[i],
+          bid: 1.1 + i * 0.001,
+          ask: 1.1002 + i * 0.001,
+          spread: 2,
+          timestamp: Date.now(),
+          digits: 5,
+        };
+      }
+      useAppStore.getState().setTicks(nextTicks);
+    });
+
+    const { container } = render(
+      <MarketWatchPanel
+        allSymbols={symbols171}
+        chartSymbols={symbols171}
+        selectedSymbol="SYM000"
+        onSymbolSelect={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelectorAll('tbody tr.rtx-market-watch__row').length).toBeGreaterThan(0);
+
+    const toDetailsStart = performance.now();
+    fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+    const toDetailsMs = performance.now() - toDetailsStart;
+    expect(screen.getByRole('region', { name: 'SYM000 Details' })).toBeInTheDocument();
+
+    const toSymbolsStart = performance.now();
+    fireEvent.click(screen.getByRole('tab', { name: 'Symbols' }));
+    const toSymbolsMs = performance.now() - toSymbolsStart;
+    expect(screen.getByRole('tab', { name: 'Symbols' })).toHaveAttribute('aria-selected', 'true');
+
+    expect(toDetailsMs).toBeLessThan(500);
+    expect(toSymbolsMs).toBeLessThan(500);
+  });
+
+  it('advances row selection and DOM focus on ArrowDown, ArrowUp, Home, and End (BUG-0140)', () => {
+    const onSymbolSelectSpy = vi.fn();
+    function StatefulMarketWatchHarness() {
+      const [selected, setSelected] = useState('EURUSD');
+      return (
+        <MarketWatchPanel
+          allSymbols={DEFAULT_SYMBOLS}
+          chartSymbols={DEFAULT_SYMBOLS}
+          selectedSymbol={selected}
+          onSymbolSelect={(symbol) => {
+            onSymbolSelectSpy(symbol);
+            setSelected(symbol);
+          }}
+        />
+      );
+    }
+
+    render(<StatefulMarketWatchHarness />);
+
+    const eurusdRow = screen.getByText('EURUSD').closest('tr')!;
+    fireEvent.click(eurusdRow);
+    expect(eurusdRow).toHaveFocus();
+    expect(eurusdRow).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(eurusdRow, { key: 'ArrowDown' });
+    const gbpusdRow = screen.getByText('GBPUSD').closest('tr')!;
+    expect(onSymbolSelectSpy).toHaveBeenLastCalledWith('GBPUSD');
+    expect(gbpusdRow).toHaveAttribute('aria-selected', 'true');
+    expect(gbpusdRow).toHaveFocus();
+
+    fireEvent.keyDown(gbpusdRow, { key: 'ArrowDown' });
+    const usdjpyRow = screen.getByText('USDJPY').closest('tr')!;
+    expect(onSymbolSelectSpy).toHaveBeenLastCalledWith('USDJPY');
+    expect(usdjpyRow).toHaveAttribute('aria-selected', 'true');
+    expect(usdjpyRow).toHaveFocus();
+
+    fireEvent.keyDown(usdjpyRow, { key: 'ArrowUp' });
+    expect(onSymbolSelectSpy).toHaveBeenLastCalledWith('GBPUSD');
+    expect(gbpusdRow).toHaveAttribute('aria-selected', 'true');
+    expect(gbpusdRow).toHaveFocus();
+
+    fireEvent.keyDown(gbpusdRow, { key: 'End' });
+    const btcusdRow = screen.getByText('BTCUSD').closest('tr')!;
+    expect(onSymbolSelectSpy).toHaveBeenLastCalledWith('BTCUSD');
+    expect(btcusdRow).toHaveAttribute('aria-selected', 'true');
+    expect(btcusdRow).toHaveFocus();
+
+    fireEvent.keyDown(btcusdRow, { key: 'Home' });
+    expect(onSymbolSelectSpy).toHaveBeenLastCalledWith('EURUSD');
+    expect(eurusdRow).toHaveAttribute('aria-selected', 'true');
+    expect(eurusdRow).toHaveFocus();
   });
 });

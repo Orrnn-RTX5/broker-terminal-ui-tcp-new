@@ -43,6 +43,36 @@ const DAILY_CHANGE_CONTEXT_ALIAS_GROUPS = [
   ['market_status', 'quote_status'], ['negative_reference_convention'], ['reference_price_adjustment'], ['price_adjustment'],
 ] as const;
 
+const EMPTY_RECORD: Record<string, unknown> = Object.freeze({});
+
+const PROVIDER_KEYS = ['provider', 'quote_provider'] as const;
+const REFERENCE_PROVIDER_KEYS = ['reference_provider'] as const;
+const SESSION_ID_KEYS = ['session_id', 'trading_day'] as const;
+const REFERENCE_SESSION_ID_KEYS = ['reference_session_id'] as const;
+const PRICE_ADJUSTMENT_KEYS = ['price_adjustment'] as const;
+const REFERENCE_PRICE_ADJUSTMENT_KEYS = ['reference_price_adjustment'] as const;
+
+const BID_MODE_NAMES = new Set([
+  'bid',
+  'bidprice',
+  'bybid',
+  'bybidprice',
+  'chartmodebid',
+  'symbolchartmodebid',
+]);
+
+const LAST_MODE_NAMES = new Set([
+  'last',
+  'lastprice',
+  'bylast',
+  'bylastprice',
+  'chartmodelast',
+  'symbolchartmodelast',
+]);
+
+const isNonZero = (value: number): boolean => value !== 0;
+const isPositive = (value: number): boolean => value > 0;
+
 const asRecord = (value: unknown): Record<string, unknown> | undefined => (
   value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -60,11 +90,11 @@ const toFiniteNumber = (value: unknown): number | undefined => {
 const readFirstFiniteAlias = (
   quote: Record<string, unknown>,
   keys: readonly string[],
-  accept: (value: number) => boolean = () => true,
+  accept?: (value: number) => boolean,
 ): number | undefined => {
-  for (const key of keys) {
-    const numeric = toFiniteNumber(quote[key]);
-    if (numeric !== undefined && accept(numeric)) return numeric;
+  for (let i = 0; i < keys.length; i += 1) {
+    const numeric = toFiniteNumber(quote[keys[i]]);
+    if (numeric !== undefined && (!accept || accept(numeric))) return numeric;
   }
   return undefined;
 };
@@ -72,9 +102,41 @@ const readFirstFiniteAlias = (
 const hasOwnAlias = (
   record: Record<string, unknown> | undefined,
   keys: readonly string[],
-): record is Record<string, unknown> => Boolean(
-  record && keys.some((key) => Object.prototype.hasOwnProperty.call(record, key)),
-);
+): record is Record<string, unknown> => {
+  if (!record) return false;
+  for (let i = 0; i < keys.length; i += 1) {
+    if (Object.prototype.hasOwnProperty.call(record, keys[i])) return true;
+  }
+  return false;
+};
+
+const hasSuppliedAlias = (
+  record: Record<string, unknown>,
+  keys: readonly string[],
+): boolean => {
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const findAliasOwner = (
+  child: Record<string, unknown> | undefined,
+  env0: Record<string, unknown> | undefined,
+  ancestorEnvelopes: readonly unknown[],
+  keys: readonly string[],
+): Record<string, unknown> | undefined => {
+  if (hasOwnAlias(child, keys)) return child;
+  if (hasOwnAlias(env0, keys)) return env0;
+  for (let i = 0; i < ancestorEnvelopes.length; i += 1) {
+    const candidate = asRecord(ancestorEnvelopes[i]);
+    if (hasOwnAlias(candidate, keys)) return candidate;
+  }
+  return undefined;
+};
 
 /**
  * Compose the Daily Change metadata carried by a normalized quote payload and
@@ -82,6 +144,7 @@ const hasOwnAlias = (
  * semantic alias group: if the child owns any alias in a group, that complete
  * child group wins even when its value is null, unknown, or otherwise invalid.
  * This prevents an outer wrapper from silently overriding explicit child data.
+ * Callers treat the returned context as read-only.
  */
 export const composeDailyChangeQuoteContext = (
   payload: unknown,
@@ -89,23 +152,25 @@ export const composeDailyChangeQuoteContext = (
   ancestorEnvelopes: readonly unknown[] = [],
 ): Record<string, unknown> => {
   const child = asRecord(payload);
-  const envelopes = [envelope, ...ancestorEnvelopes]
-    .map(asRecord)
-    .filter((record): record is Record<string, unknown> => record !== undefined);
+  const env0 = asRecord(envelope);
+  if (!env0 && ancestorEnvelopes.length === 0) {
+    return child ?? {};
+  }
+
   const context: Record<string, unknown> = {};
 
-  DAILY_CHANGE_CONTEXT_ALIAS_GROUPS.forEach((keys) => {
-    const source = hasOwnAlias(child, keys)
-      ? child
-      : envelopes.find((candidate) => hasOwnAlias(candidate, keys));
-    if (!source) return;
+  for (let g = 0; g < DAILY_CHANGE_CONTEXT_ALIAS_GROUPS.length; g += 1) {
+    const keys = DAILY_CHANGE_CONTEXT_ALIAS_GROUPS[g];
+    const source = findAliasOwner(child, env0, ancestorEnvelopes, keys);
+    if (!source) continue;
 
-    keys.forEach((key) => {
+    for (let k = 0; k < keys.length; k += 1) {
+      const key = keys[k];
       if (Object.prototype.hasOwnProperty.call(source, key)) {
         context[key] = source[key];
       }
-    });
-  });
+    }
+  }
 
   return context;
 };
@@ -119,22 +184,8 @@ const normalizeChartPriceMode = (value: unknown): DailyChangePriceMode | undefin
   if (typeof value !== 'string') return undefined;
 
   const normalized = value.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-  if ([
-    'bid',
-    'bidprice',
-    'bybid',
-    'bybidprice',
-    'chartmodebid',
-    'symbolchartmodebid',
-  ].includes(normalized)) return 'bid';
-  if ([
-    'last',
-    'lastprice',
-    'bylast',
-    'bylastprice',
-    'chartmodelast',
-    'symbolchartmodelast',
-  ].includes(normalized)) return 'last';
+  if (BID_MODE_NAMES.has(normalized)) return 'bid';
+  if (LAST_MODE_NAMES.has(normalized)) return 'last';
   return undefined;
 };
 
@@ -157,7 +208,7 @@ export const readDailyChangePriceMode = (payload: unknown): DailyChangePriceMode
 export const readDailyChangeLastPrice = (payload: unknown): number | undefined => {
   const quote = asRecord(payload);
   return quote
-    ? readFirstFiniteAlias(quote, LAST_PRICE_KEYS, value => value > 0)
+    ? readFirstFiniteAlias(quote, LAST_PRICE_KEYS, isPositive)
     : undefined;
 };
 
@@ -196,7 +247,7 @@ export const resolveDailyChangePercent = (
   if (currentPrice === undefined) return undefined;
 
   const settlementPrice = quote
-    ? readFirstFiniteAlias(quote, SETTLEMENT_PRICE_KEYS, value => value > 0)
+    ? readFirstFiniteAlias(quote, SETTLEMENT_PRICE_KEYS, isPositive)
     : undefined;
   const normalizedPreviousClose = toFiniteNumber(previousClose);
   const baseline = settlementPrice
@@ -281,30 +332,29 @@ const readTime = (value: unknown): number | undefined => {
 
 /** Preserve sparse field ownership, including explicit invalidation by null. */
 export const readDailyChangeInput = (payload: unknown, mode?: DailyChangePriceMode): DailyChangeInput => {
-  const quote = asRecord(payload) ?? {};
+  const quote = asRecord(payload) ?? EMPTY_RECORD;
   const result: DailyChangeInput = {
     bid: toFiniteNumber(quote.bid),
     last: readFirstFiniteAlias(quote, LAST_PRICE_KEYS),
     mode: hasOwnAlias(quote, CHART_PRICE_MODE_KEYS) ? readDailyChangePriceMode(quote) ?? null : mode,
-    provider: readText(quote, ['provider', 'quote_provider']),
-    referenceProvider: readText(quote, ['reference_provider']),
-    sessionId: readText(quote, ['session_id', 'trading_day']),
-    referenceSessionId: readText(quote, ['reference_session_id']),
+    provider: readText(quote, PROVIDER_KEYS),
+    referenceProvider: readText(quote, REFERENCE_PROVIDER_KEYS),
+    sessionId: readText(quote, SESSION_ID_KEYS),
+    referenceSessionId: readText(quote, REFERENCE_SESSION_ID_KEYS),
     sessionStart: readTime(quote.session_start),
     sessionEnd: readTime(quote.session_end),
     referenceMode: normalizeChartPriceMode(quote.reference_price_mode),
     referenceAsOf: readTime(quote.reference_as_of),
-    adjustment: readText(quote, ['price_adjustment']),
-    referenceAdjustment: readText(quote, ['reference_price_adjustment']),
+    adjustment: readText(quote, PRICE_ADJUSTMENT_KEYS),
+    referenceAdjustment: readText(quote, REFERENCE_PRICE_ADJUSTMENT_KEYS),
   };
-  const supplied = (keys: readonly string[]) => keys.some(key => Object.prototype.hasOwnProperty.call(quote, key) && quote[key] !== undefined);
-  if (supplied(PREVIOUS_CLOSE_PRICE_KEYS)) result.previousClose = readFirstFiniteAlias(quote, PREVIOUS_CLOSE_PRICE_KEYS) ?? null;
-  if (supplied(SETTLEMENT_PRICE_KEYS)) {
+  if (hasSuppliedAlias(quote, PREVIOUS_CLOSE_PRICE_KEYS)) result.previousClose = readFirstFiniteAlias(quote, PREVIOUS_CLOSE_PRICE_KEYS) ?? null;
+  if (hasSuppliedAlias(quote, SETTLEMENT_PRICE_KEYS)) {
     // MT5 settlement must be nonzero. Zero means no settlement is applicable.
-    result.settlement = readFirstFiniteAlias(quote, SETTLEMENT_PRICE_KEYS, value => value !== 0) ?? null;
+    result.settlement = readFirstFiniteAlias(quote, SETTLEMENT_PRICE_KEYS, isNonZero) ?? null;
   }
-  if (supplied(DAILY_CHANGE_PERCENT_KEYS)) result.upstreamPercent = readDailyChangePercent(quote) ?? null;
-  if (supplied(DAILY_CHANGE_PRICE_KEYS)) result.upstreamChange = readFirstFiniteAlias(quote, DAILY_CHANGE_PRICE_KEYS) ?? null;
+  if (hasSuppliedAlias(quote, DAILY_CHANGE_PERCENT_KEYS)) result.upstreamPercent = readDailyChangePercent(quote) ?? null;
+  if (hasSuppliedAlias(quote, DAILY_CHANGE_PRICE_KEYS)) result.upstreamChange = readFirstFiniteAlias(quote, DAILY_CHANGE_PRICE_KEYS) ?? null;
   const convention = quote.negative_reference_convention;
   if (convention === 'signed' || convention === 'absolute') result.negativeConvention = convention;
   const status = quote.quote_status ?? quote.market_status;

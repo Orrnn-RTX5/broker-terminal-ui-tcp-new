@@ -243,4 +243,99 @@ describe('ModifyPositionDialog pending-order', () => {
     });
     expect(mocks.modifyPendingOrder).not.toHaveBeenCalled();
   });
+
+  it('disables submit when Buy Limit price >= Ask and re-enables once corrected (T2013)', () => {
+    render(
+      <ModifyPositionDialog
+        isOpen
+        onClose={() => {}}
+        position={{
+          ...pendingPosition,
+          orderType: 'buy_limit',
+          stopsLevel: 10,
+          digits: 1,
+          tickSize: 0.5,
+        } as unknown as typeof pendingPosition}
+        kind="pending-order"
+      />,
+    );
+
+    const priceInput = document.getElementById('modify-position-34671-price') as HTMLInputElement;
+    const submitButton = screen.getByRole('button', { name: /modify #34671/i }) as HTMLButtonElement;
+
+    // Ask is 81755.1: entering 81755.5 (>= Ask) must show error immediately and disable submit.
+    fireEvent.change(priceInput, { target: { value: '81755.5' } });
+    expect(screen.getByText(/Buy Limit price must be below Ask/i)).toBeTruthy();
+    expect(submitButton.disabled).toBe(true);
+
+    fireEvent.click(submitButton);
+    expect(mocks.modifyPendingOrder).not.toHaveBeenCalled();
+
+    // Correcting price to 81700.0 (< Ask - StopsLevel) clears error and re-enables submit.
+    fireEvent.change(priceInput, { target: { value: '81700.0' } });
+    expect(screen.queryByText(/Buy Limit price must be below Ask/i)).toBeNull();
+    expect(submitButton.disabled).toBe(false);
+  });
+
+  it.each([
+    ['sell_limit', 'SELL', '81754.0', /Sell Limit price must be above Bid/i],
+    ['buy_stop', 'BUY', '81754.5', /Buy Stop price must be above Ask/i],
+    ['sell_stop', 'SELL', '81756.0', /Sell Stop price must be below Bid/i],
+  ] as const)(
+    'disables submit and shows inline error immediately for %s bound violations (T2014-T2016)',
+    (orderType, side, badPrice, expectedPattern) => {
+      render(
+        <ModifyPositionDialog
+          isOpen
+          onClose={() => {}}
+          position={{
+            ...pendingPosition,
+            side,
+            orderType,
+            stopsLevel: 0,
+            digits: 1,
+            tickSize: 0.5,
+          } as unknown as typeof pendingPosition}
+          kind="pending-order"
+        />,
+      );
+
+      const priceInput = document.getElementById('modify-position-34671-price') as HTMLInputElement;
+      const submitButton = screen.getByRole('button', { name: /modify #34671/i }) as HTMLButtonElement;
+      fireEvent.change(priceInput, { target: { value: badPrice } });
+      expect(screen.getByText(expectedPattern)).toBeTruthy();
+      expect(submitButton.disabled).toBe(true);
+    },
+  );
+
+  it('sends time_in_force GTC with expiry=0 when reverting a Specified expiry to GTC (T1807)', async () => {
+    const futureExpirySec = Math.floor(Date.now() / 1000) + 3600;
+    render(
+      <ModifyPositionDialog
+        isOpen
+        onClose={() => {}}
+        position={{
+          ...pendingPosition,
+          orderType: 'buy_limit',
+          openPrice: 81700.0,
+          timeInForce: 'GTD',
+          expiry: futureExpirySec,
+          digits: 1,
+          tickSize: 0.5,
+        } as unknown as typeof pendingPosition}
+        kind="pending-order"
+      />,
+    );
+
+    const expirySelect = screen.getByLabelText(/Expiration mode/i) as HTMLSelectElement;
+    fireEvent.change(expirySelect, { target: { value: 'GTC' } });
+    fireEvent.click(screen.getByRole('button', { name: /modify #34671/i }));
+
+    await waitFor(() => {
+      expect(mocks.modifyPendingOrder).toHaveBeenCalledWith(34671, expect.objectContaining({
+        time_in_force: 'GTC',
+        expiry: 0,
+      }));
+    });
+  });
 });

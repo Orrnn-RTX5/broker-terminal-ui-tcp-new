@@ -3,9 +3,11 @@ import { getStoredAccountLogin, type TradeHistoryDataSet } from '../../../api/tr
 import { getTradeWebSocketClient } from '../../../api/tradeSocket';
 import { TRADE_HISTORY_REFRESH_COMPLETED_EVENT, type TradeHistoryRefreshCompletedEventDetail } from '../../../contracts/terminalEvents';
 import {
+  getAccessToken,
   getCommittedBrokerAccountSessionScope,
   getCommittedBrokerAccountSessionScopeKey,
   onCommittedBrokerAccountSessionScopeChange,
+  onSessionChange,
 } from '../../../services/brokerSession';
 import {
   invalidateTerminalHistory,
@@ -160,6 +162,8 @@ export const useHistoryDataController = (
 
   const refreshBalanceHistory = useCallback(async (options?: { background?: boolean }) => {
     const ledgerSerial = ++ledgerSerialRef.current;
+    const storeState = useAppStore.getState();
+    if (!storeState.isAuthenticated && !storeState.accountId) return;
     const login = Number.isFinite(activeLogin) && activeLogin > 0 ? activeLogin : null;
     if (!login) return;
 
@@ -194,6 +198,11 @@ export const useHistoryDataController = (
   const fetchHistory = useCallback(async (options?: HistoryFetchOptions) => {
     const requestSerial = ++requestSerialRef.current;
     const ledgerSerial = ++ledgerSerialRef.current;
+    const storeState = useAppStore.getState();
+    if (!storeState.isAuthenticated && !storeState.accountId) {
+      if (!options?.background) setLoading(false);
+      return;
+    }
     const login = Number.isFinite(activeLogin) && activeLogin > 0 ? activeLogin : null;
     if (!login) {
       setError('No account login found');
@@ -278,6 +287,11 @@ export const useHistoryDataController = (
     }
     setLedger(null);
     /* eslint-enable react-hooks/set-state-in-effect */
+    const storeState = useAppStore.getState();
+    if (!storeState.isAuthenticated && !storeState.accountId) {
+      setLoading(false);
+      return;
+    }
     void fetchHistory({ background: Boolean(cached) });
   }, [activeLogin, activeScopeKey, fetchHistory, requestScope]);
 
@@ -461,14 +475,17 @@ export const useHistoryDataController = (
     if (!login) return undefined;
 
     const initialTimer = window.setTimeout(() => {
+      if (!useAppStore.getState().isAuthenticated || !getAccessToken()) return;
       void refreshBalanceHistory({ background: true });
     }, 0);
     const intervalId = window.setInterval(() => {
+      if (!useAppStore.getState().isAuthenticated || !getAccessToken()) return;
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       void refreshBalanceHistory({ background: true });
     }, BALANCE_REALTIME_POLL_MS);
 
     const handleVisibilityChange = () => {
+      if (!useAppStore.getState().isAuthenticated || !getAccessToken()) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         void refreshBalanceHistory({ background: true });
       }
@@ -481,17 +498,36 @@ export const useHistoryDataController = (
     };
   }, [activeLogin, liveWithdrawalSync, refreshBalanceHistory]);
 
-  useEffect(() => onCommittedBrokerAccountSessionScopeChange(() => {
-    requestSerialRef.current += 1;
-    ledgerSerialRef.current += 1;
-    setHistoryData(EMPTY_HISTORY_DATA_SET);
-    setOrdersPending(false);
-    setBalanceLoading(false);
-    setError(null);
-    setFinancialScope(null);
-    setLedger(null);
-    setSessionResetVersion(version => version + 1);
-  }), []);
+  useEffect(() => {
+    const unsubscribeScope = onCommittedBrokerAccountSessionScopeChange(() => {
+      requestSerialRef.current += 1;
+      ledgerSerialRef.current += 1;
+      if (historyStateRefreshTimerRef.current !== null) {
+        window.clearTimeout(historyStateRefreshTimerRef.current);
+        historyStateRefreshTimerRef.current = null;
+      }
+      setHistoryData(EMPTY_HISTORY_DATA_SET);
+      setOrdersPending(false);
+      setBalanceLoading(false);
+      setError(null);
+      setFinancialScope(null);
+      setLedger(null);
+      setSessionResetVersion(version => version + 1);
+    });
+    const unsubscribeSession = onSessionChange((reason) => {
+      if (reason === 'token_rotation') return;
+      requestSerialRef.current += 1;
+      ledgerSerialRef.current += 1;
+      if (historyStateRefreshTimerRef.current !== null) {
+        window.clearTimeout(historyStateRefreshTimerRef.current);
+        historyStateRefreshTimerRef.current = null;
+      }
+    });
+    return () => {
+      unsubscribeScope();
+      unsubscribeSession();
+    };
+  }, []);
 
   return {
     historyData,

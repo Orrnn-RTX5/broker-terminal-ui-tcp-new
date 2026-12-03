@@ -55,23 +55,36 @@ func liveSuperAdminMux(s *rtx5tcp.MuxSession) *rtx5tcp.MuxSession {
 	return nil
 }
 
+func (c *WebTerminalServer) superAdminDialSem() chan struct{} {
+	c.saFeed.dialSemOnce.Do(func() {
+		c.saFeed.dialSem = make(chan struct{}, 1)
+	})
+	return c.saFeed.dialSem
+}
+
 func (c *WebTerminalServer) lockSuperAdminDial(ctx context.Context) error {
-	if ctx.Done() == nil {
-		c.saDialMu.Lock()
+	sem := c.superAdminDialSem()
+	if ctx == nil || ctx.Done() == nil {
+		sem <- struct{}{}
 		return nil
 	}
-	for !c.saDialMu.TryLock() {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
 	if err := ctx.Err(); err != nil {
-		c.saDialMu.Unlock()
 		return err
 	}
-	return nil
+	select {
+	case sem <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-sem
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *WebTerminalServer) unlockSuperAdminDial() {
+	<-c.superAdminDialSem()
 }
 
 func (c *WebTerminalServer) dialSuperAdmin(ctx context.Context, target, token string) (*rtx5tcp.MuxSession, error) {
@@ -114,7 +127,7 @@ func (c *WebTerminalServer) getOrDialSuperAdminBootstrap(ctx context.Context, li
 	if err := c.lockSuperAdminDial(ctx); err != nil {
 		return nil, err
 	}
-	defer c.saDialMu.Unlock()
+	defer c.unlockSuperAdminDial()
 	if s := liveSuperAdminMux(c.superAdminBootstrap); s != nil {
 		return s, nil
 	}
@@ -152,7 +165,7 @@ func (c *WebTerminalServer) getOrDialSuperAdminFeed(ctx context.Context, token s
 	if err := c.lockSuperAdminDial(ctx); err != nil {
 		return nil, err
 	}
-	defer c.saDialMu.Unlock()
+	defer c.unlockSuperAdminDial()
 	if s := c.activeSuperAdminFeed(); s != nil {
 		return s, nil
 	}

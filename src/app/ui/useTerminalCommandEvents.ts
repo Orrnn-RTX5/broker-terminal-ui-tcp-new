@@ -66,7 +66,16 @@ interface UseTerminalCommandEventsOptions {
   openOrderPanelForSymbol: (
     symbol: unknown,
     price?: { bid: number; ask: number },
-    draft?: { orderType?: string; side?: string; price?: number },
+    draft?: {
+      orderType?: string;
+      side?: string;
+      price?: number;
+      volume?: number;
+      sl?: number;
+      tp?: number;
+      slPoints?: number;
+      tpPoints?: number;
+    },
   ) => boolean;
   setShowDataWindow: Dispatch<SetStateAction<boolean>>;
   setShowAccountPanel: Dispatch<SetStateAction<boolean>>;
@@ -404,12 +413,35 @@ export const useTerminalCommandEvents = ({
       orderType?: string;
       side?: string;
       price?: number;
-      draft?: { orderType?: string; side?: string; price?: number };
+      volume?: number;
+      sl?: number;
+      tp?: number;
+      slPoints?: number;
+      tpPoints?: number;
+      draft?: {
+        orderType?: string;
+        side?: string;
+        price?: number;
+        volume?: number;
+        sl?: number;
+        tp?: number;
+        slPoints?: number;
+        tpPoints?: number;
+      };
     }>) => {
       const detail = event.detail;
       const draft = detail?.draft ?? (
-        detail?.side || detail?.orderType || detail?.price
-          ? { orderType: detail.orderType, side: detail.side, price: detail.price }
+        detail?.side || detail?.orderType || detail?.price || detail?.volume || detail?.sl || detail?.tp || detail?.slPoints || detail?.tpPoints
+          ? {
+            orderType: detail.orderType,
+            side: detail.side,
+            price: detail.price,
+            volume: detail.volume,
+            sl: detail.sl,
+            tp: detail.tp,
+            slPoints: detail.slPoints,
+            tpPoints: detail.tpPoints,
+          }
           : undefined
       );
       openOrderPanelForSymbol(detail?.symbol, undefined, draft);

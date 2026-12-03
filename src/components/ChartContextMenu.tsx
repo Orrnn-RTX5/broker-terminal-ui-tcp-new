@@ -577,7 +577,7 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
                 ? prev
                 : nextLayout
         ));
-    });
+    }, [visible, x, y, targetContextId]);
 
     // ── Close on Escape ──
     useEffect(() => {
@@ -1332,7 +1332,10 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
             <MenuItem
                 icon={<Camera size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-icon, #8a8a9a)' }} />}
                 label={tr("Save as Picture")}
-                onClick={() => closeThen(() => { onSaveAsPicture(); })}
+                onClick={() => {
+                    onClose();
+                    onSaveAsPicture();
+                }}
             />
 
             {/* ── Properties ── */}

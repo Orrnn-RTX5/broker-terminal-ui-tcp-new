@@ -1,10 +1,10 @@
 import { useUiTranslation } from '../hooks/useUiTranslation';
 import { getChartPatternTool } from './chartPatternToolCatalog';
-import { Lock, Settings2, Trash2, Unlock } from 'lucide-react';
+import { ArrowDown, ArrowUp, Clock, Lock, Settings2, Trash2, Unlock } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { drawingManager } from '../services/drawingManager';
-import type { Drawing } from './model/drawing';
+import { DRAWING_TIMEFRAMES, type Drawing } from './model/drawing';
 import './WebDrawingSelectionToolbar.css';
 import { PositionDrawingSettings } from './PositionDrawingSettings';
 import { getBrushShapeTool } from './brushShapeToolCatalog';
@@ -22,6 +22,8 @@ interface DrawingSelectionDetail {
   fillColor?: string;
   fillOpacity?: number;
   locked?: boolean;
+  visibleTimeframes?: string[];
+  contextTimeframe?: string;
   annotation?: Drawing['annotation'];
   anchorClientX: number;
   anchorClientY: number;
@@ -42,6 +44,9 @@ export function WebDrawingSelectionToolbar() {
   const [position, setPosition] = useState<ToolbarPosition | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const [settingsDrawing, setSettingsDrawing] = useState<Drawing | null>(null);
+  const [openTfKey, setOpenTfKey] = useState<string | null>(null);
+  const selectionScopeKey = selection ? `${selection.contextId ?? ''}:${selection.drawingId}` : null;
+  const tfMenuOpen = selectionScopeKey !== null && openTfKey === selectionScopeKey;
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- closes the position settings dialog when selection changes or clears so re-selecting does not reopen a stale dialog
     setSettingsDrawing(null);
@@ -116,6 +121,22 @@ export function WebDrawingSelectionToolbar() {
       properties,
       selection.contextId,
     );
+  };
+
+  const selectedTimeframes = Array.isArray(selection.visibleTimeframes)
+    ? selection.visibleTimeframes.map(tf => tf.trim().toUpperCase()).filter(Boolean)
+    : [];
+
+  const toggleTimeframeVisibility = (tf: string) => {
+    const normalized = tf.trim().toUpperCase();
+    const base = selectedTimeframes.length > 0 ? selectedTimeframes : [...DRAWING_TIMEFRAMES];
+    const next = base.includes(normalized)
+      ? base.filter(item => item !== normalized)
+      : [...base, normalized];
+    const ordered = DRAWING_TIMEFRAMES.filter(item => next.includes(item));
+    update({
+      visibleTimeframes: ordered.length === 0 || ordered.length === DRAWING_TIMEFRAMES.length ? undefined : ordered,
+    });
   };
 
   return createPortal(
@@ -193,6 +214,65 @@ export function WebDrawingSelectionToolbar() {
         type="button" aria-label={tr("Position drawing settings")} title={tr("Position drawing settings")} disabled={selection.locked}
         onClick={() => setSettingsDrawing(drawingManager.getDrawings(selection.contextId).find(drawing => drawing.id === selection.drawingId) ?? null)}
       ><Settings2 aria-hidden="true" size={17} /></button>}
+
+      {!pictograph && (
+        <>
+          <button
+            type="button"
+            aria-label={tr("Bring forward")}
+            title={tr("Bring forward")}
+            onClick={() => drawingManager.reorderDrawing?.(selection.drawingId, 'forward', selection.contextId)}
+          >
+            <ArrowUp aria-hidden="true" size={16} strokeWidth={1.6} />
+          </button>
+
+          <button
+            type="button"
+            aria-label={tr("Send backward")}
+            title={tr("Send backward")}
+            onClick={() => drawingManager.reorderDrawing?.(selection.drawingId, 'backward', selection.contextId)}
+          >
+            <ArrowDown aria-hidden="true" size={16} strokeWidth={1.6} />
+          </button>
+
+          <div className="web-drawing-selection-toolbar__tf-wrapper">
+            <button
+              type="button"
+              aria-label={tr("Timeframe visibility")}
+              title={tr("Timeframe visibility")}
+              aria-expanded={tfMenuOpen}
+              onClick={() => setOpenTfKey(prev => (prev === selectionScopeKey ? null : selectionScopeKey))}
+            >
+              <Clock aria-hidden="true" size={16} strokeWidth={1.6} />
+            </button>
+            {tfMenuOpen && (
+              <div className="web-drawing-selection-toolbar__tf-popover" role="group" aria-label={tr("Visible timeframes")}>
+                <label className="web-drawing-selection-toolbar__tf-option">
+                  <input
+                    type="checkbox"
+                    checked={selectedTimeframes.length === 0}
+                    onChange={() => update({ visibleTimeframes: undefined })}
+                  />
+                  <span>{tr("All timeframes")}</span>
+                </label>
+                {DRAWING_TIMEFRAMES.map((tf) => {
+                  const checked = selectedTimeframes.length === 0 || selectedTimeframes.includes(tf);
+                  return (
+                    <label key={tf} className="web-drawing-selection-toolbar__tf-option">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleTimeframeVisibility(tf)}
+                      />
+                      <span>{tf}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </>
+      )}
 
       <button
         type="button"

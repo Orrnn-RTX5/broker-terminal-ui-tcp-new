@@ -97,10 +97,14 @@ func ServeRestrictedRPC(tunnel *TunnelConn, resolver TargetResolver, maxCipherBy
 		if session == nil {
 			session = NewMuxSession(tunnel, true, resolver, nil)
 			session.restrictedRPC = true
+			session.httpClient = &http.Client{
+				Transport:     sharedLoopbackHTTPTransport,
+				CheckRedirect: sharedLoopbackHTTPClient.CheckRedirect,
+			}
 			defer session.Close()
 		}
 		session.httpClient.Timeout = remaining
-		session.handleResolvedRPC(sid, req)
+		session.handleResolvedRPC(session.sessionCtx, sid, req)
 		readDeadline = deadline
 		if maxCipherBytes <= 64*1024 {
 			readDeadline = minTime(deadline, time.Now().Add(5*time.Second))

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestWebViewDelayedNativeCallbackRetainsPinnedOwnership(t *testing.T) {
@@ -175,4 +177,224 @@ func TestWebViewClipboardReadRequiresTheTrustedTerminalOrigin(t *testing.T) {
 			t.Errorf("granted clipboard permission to %s", untrusted)
 		}
 	}
+}
+
+var (
+	wvTaskMemAlloc  = wvOle32.NewProc("CoTaskMemAlloc")
+	wvRtlMoveMemory = syscall.NewLazyDLL("kernel32.dll").NewProc("RtlMoveMemory")
+)
+
+func allocCoTaskUTF16(t *testing.T, s string) uintptr {
+	t.Helper()
+	u16, err := syscall.UTF16FromString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bytesLen := uintptr(len(u16) * 2)
+	ptr, _, _ := wvTaskMemAlloc.Call(bytesLen)
+	if ptr == 0 {
+		t.Fatal("CoTaskMemAlloc returned nil")
+	}
+	_, _, _ = wvRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&u16[0])), bytesLen)
+	runtime.KeepAlive(u16)
+	return ptr
+}
+
+func TestWebViewCOMVtableSlotsFit64(t *testing.T) {
+	if webViewAddNavigationStarting >= 64 || webViewRemoveNavigationStarting >= 64 ||
+		webViewAddNewWindowRequested >= 64 || webViewRemoveNewWindowRequested >= 64 {
+		t.Fatalf("WebView2 COM slot exceeds 64-entry vtable")
+	}
+	var com webViewCOM
+	if unsafe.Sizeof(*com.methods) != 64*unsafe.Sizeof(uintptr(0)) {
+		t.Fatalf("unexpected vtable size")
+	}
+}
+
+func TestWebViewPermissionRequested_ExplicitDenyAndTrustedClipboardOnly(t *testing.T) {
+	origin, err := url.Parse("http://127.0.0.1:18403")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &webViewHost{trustedOrigin: origin}
+	cb := newWebViewCallback(host, &wvPermissionCallbacks, &wvIIDPermission)
+	defer wvRelease(cb)
+
+	var currentKind uint32
+	var currentURI string
+	var uriErr uintptr
+	var stateCalls []uintptr
+
+	var vtable [64]uintptr
+	vtable[permissionGetKind] = syscall.NewCallback(func(_ uintptr, outKind *uint32) uintptr {
+		*outKind = currentKind
+		return 0
+	})
+	vtable[permissionGetURI] = syscall.NewCallback(func(_ uintptr, outURI *uintptr) uintptr {
+		if uriErr != 0 {
+			*outURI = 0
+			return uriErr
+		}
+		*outURI = allocCoTaskUTF16(t, currentURI)
+		return 0
+	})
+	vtable[permissionPutState] = syscall.NewCallback(func(_ uintptr, state uintptr) uintptr {
+		stateCalls = append(stateCalls, state)
+		return 0
+	})
+	args := &webViewCOM{methods: &vtable}
+
+	// 1. Non-clipboard permission on trusted origin -> explicit permissionDeny
+	currentKind = 2 // e.g. camera
+	currentURI = "http://127.0.0.1:18403/terminal"
+	uriErr = 0
+	stateCalls = nil
+	wvPermissionRequested(cb, nil, args)
+	if len(stateCalls) != 1 || stateCalls[0] != permissionDeny {
+		t.Fatalf("non-clipboard stateCalls = %v, want [%d]", stateCalls, permissionDeny)
+	}
+
+	// 2. Clipboard permission on untrusted origin -> explicit permissionDeny
+	currentKind = permissionClipboardRead
+	currentURI = "http://127.0.0.1:18404/evil"
+	stateCalls = nil
+	wvPermissionRequested(cb, nil, args)
+	if len(stateCalls) != 1 || stateCalls[0] != permissionDeny {
+		t.Fatalf("untrusted clipboard stateCalls = %v, want [%d]", stateCalls, permissionDeny)
+	}
+
+	// 3. Clipboard permission when getURI fails -> explicit permissionDeny
+	uriErr = 0x80004005 // E_FAIL
+	stateCalls = nil
+	wvPermissionRequested(cb, nil, args)
+	if len(stateCalls) != 1 || stateCalls[0] != permissionDeny {
+		t.Fatalf("failed getURI stateCalls = %v, want [%d]", stateCalls, permissionDeny)
+	}
+
+	// 4. Clipboard permission on trusted origin -> permissionAllow
+	uriErr = 0
+	currentURI = "http://127.0.0.1:18403/terminal"
+	stateCalls = nil
+	wvPermissionRequested(cb, nil, args)
+	if len(stateCalls) != 1 || stateCalls[0] != permissionAllow {
+		t.Fatalf("trusted clipboard stateCalls = %v, want [%d]", stateCalls, permissionAllow)
+	}
+	_ = windows.GUID{}
+}
+
+func TestWebViewNavigationStarting_OriginLockdown(t *testing.T) {
+	origin, err := url.Parse("http://127.0.0.1:18403")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &webViewHost{trustedOrigin: origin}
+	cb := newWebViewCallback(host, &wvNavigationStartingCallbacks, &wvIIDNavigationStarting)
+	defer wvRelease(cb)
+
+	var currentURI string
+	var uriErr uintptr
+	var nilURI bool
+	var cancelCalls []uintptr
+
+	var vtable [64]uintptr
+	vtable[navStartingGetURI] = syscall.NewCallback(func(_ uintptr, outURI *uintptr) uintptr {
+		if uriErr != 0 {
+			*outURI = 0
+			return uriErr
+		}
+		if nilURI {
+			*outURI = 0
+			return 0
+		}
+		*outURI = allocCoTaskUTF16(t, currentURI)
+		return 0
+	})
+	vtable[navStartingPutCancel] = syscall.NewCallback(func(_ uintptr, cancel uintptr) uintptr {
+		cancelCalls = append(cancelCalls, cancel)
+		return 0
+	})
+	args := &webViewCOM{methods: &vtable}
+
+	// Trusted navigation -> not canceled
+	currentURI = "http://127.0.0.1:18403/dashboard"
+	uriErr = 0
+	nilURI = false
+	cancelCalls = nil
+	wvNavigationStarting(cb, nil, args)
+	if len(cancelCalls) != 0 {
+		t.Fatalf("trusted navigation unexpectedly canceled: %v", cancelCalls)
+	}
+
+	// Untrusted URIs -> canceled
+	for _, bad := range []string{
+		"http://127.0.0.1:18404/",
+		"https://127.0.0.1:18403/",
+		"https://evil.invalid/",
+		"http://user@127.0.0.1:18403/",
+		"javascript:alert(1)",
+		"file:///C:/Windows/win.ini",
+		"about:blank",
+	} {
+		currentURI = bad
+		uriErr = 0
+		nilURI = false
+		cancelCalls = nil
+		wvNavigationStarting(cb, nil, args)
+		if len(cancelCalls) != 1 || cancelCalls[0] != 1 {
+			t.Fatalf("navigation to %q cancelCalls = %v, want [1]", bad, cancelCalls)
+		}
+	}
+
+	// Error or nil URI -> canceled
+	uriErr = 0x80004005
+	cancelCalls = nil
+	wvNavigationStarting(cb, nil, args)
+	if len(cancelCalls) != 1 || cancelCalls[0] != 1 {
+		t.Fatalf("error getURI cancelCalls = %v, want [1]", cancelCalls)
+	}
+
+	uriErr = 0
+	nilURI = true
+	cancelCalls = nil
+	wvNavigationStarting(cb, nil, args)
+	if len(cancelCalls) != 1 || cancelCalls[0] != 1 {
+		t.Fatalf("nil getURI cancelCalls = %v, want [1]", cancelCalls)
+	}
+}
+
+func TestWebViewNewWindowRequested_BlocksPopups(t *testing.T) {
+	origin, err := url.Parse("http://127.0.0.1:18403")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &webViewHost{trustedOrigin: origin}
+	cb := newWebViewCallback(host, &wvNewWindowRequestedCallbacks, &wvIIDNewWindowRequested)
+	defer wvRelease(cb)
+
+	var handledCalls []uintptr
+	var vtable [64]uintptr
+	vtable[newWindowPutHandled] = syscall.NewCallback(func(_ uintptr, handled uintptr) uintptr {
+		handledCalls = append(handledCalls, handled)
+		return 0
+	})
+	args := &webViewCOM{methods: &vtable}
+
+	wvNewWindowRequested(cb, nil, args)
+	if len(handledCalls) != 1 || handledCalls[0] != 1 {
+		t.Fatalf("newWindow handledCalls = %v, want [1]", handledCalls)
+	}
+}
+
+func TestWebViewWndProc_NilControllerAfterCloseIsSafe(t *testing.T) {
+	prev := activeWebViewHost
+	defer func() { activeWebViewHost = prev }()
+
+	const testHWND uintptr = 0x12345
+	host := &webViewHost{hwnd: testHWND, closed: true, controller: nil}
+	activeWebViewHost = host
+
+	webViewWndProc(testHWND, wmSize, 0, 0)
+	webViewWndProc(testHWND, wmMove, 0, 0)
+	webViewWndProc(testHWND, wmActivate, 1, 0)
+	webViewWndProc(testHWND, wmDestroy, 0, 0)
 }

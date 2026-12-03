@@ -687,7 +687,10 @@ export function useTradingChartHistoryLoading({
         if (restoreProtectedDisplayedHistory(activeTf, 'empty-history-reload')) {
           return;
         }
-        if (activeTf === 'M1') {
+        if (
+          activeTf === 'M1'
+          && (hasDisplayedHistoryRef.current || candlesRef.current.length > 0 || currentCandleRef.current !== null)
+        ) {
           console.warn(`[Chart] Ignoring empty ${selectedSymbol} ${activeTf} history response to avoid replacing displayed history with a tiny live cluster.`);
           setLoadingPhase('receiving');
           return;
@@ -705,9 +708,7 @@ export function useTradingChartHistoryLoading({
         // PC clock is faster than the MT5 broker, all incoming ticks will be trapped
         // in the 'future' candle and the chart will never rollover (infinite volume bug).
         console.warn(`[Chart] No history for ${selectedSymbol} on ${activeTf} — live-only mode (waiting for first live tick)`);
-        // Keep overlay up; advance phase so users see "Receiving candles…" instead of
-        // a single live-tick candle behind a dismissed loader.
-        setLoadingPhase('receiving');
+        setLoadingPhase('no-data');
         return;
       }
 

@@ -14,6 +14,7 @@ let captureInFlight: Promise<void> | null = null;
 
 const MAX_SCREENSHOT_PIXELS = 36_000_000;
 const MAX_SCREENSHOT_EDGE = 16_384;
+const RENDER_FULL_SCREEN_TIMEOUT_MS = 5_000;
 
 type CaptureBounds = {
   width: number;
@@ -365,6 +366,65 @@ const downloadScreenshot = (blob: Blob, filename: string): void => {
   }
 };
 
+const renderViewportCanvasFallback = (
+  { width, height }: CaptureBounds,
+  scale: number,
+): HTMLCanvasElement => {
+  const output = document.createElement('canvas');
+  output.width = Math.max(1, Math.round(width * scale));
+  output.height = Math.max(1, Math.round(height * scale));
+  const ctx = output.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not create fallback screenshot canvas context.');
+  }
+
+  ctx.fillStyle = '#0d0d0d';
+  ctx.fillRect(0, 0, output.width, output.height);
+  ctx.scale(scale, scale);
+
+  const canvases = Array.from(document.querySelectorAll('canvas'));
+  for (const sourceCanvas of canvases) {
+    if (!sourceCanvas.width || !sourceCanvas.height) continue;
+    const rect = sourceCanvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    const style = window.getComputedStyle(sourceCanvas);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+    try {
+      ctx.drawImage(sourceCanvas, rect.left, rect.top, rect.width, rect.height);
+    } catch {
+      // Skip tainted canvases while preserving remaining chart surfaces.
+    }
+  }
+
+  return output;
+};
+
+const renderFullScreenWithFallback = async (
+  renderPromise: Promise<HTMLCanvasElement>,
+  bounds: CaptureBounds,
+  scale: number,
+): Promise<HTMLCanvasElement> => {
+  let timerId: number | undefined;
+  const timeoutSentinel = Symbol('screenshot-render-timeout');
+  try {
+    const result = await Promise.race<HTMLCanvasElement | typeof timeoutSentinel>([
+      renderPromise,
+      new Promise((resolve) => {
+        timerId = window.setTimeout(() => resolve(timeoutSentinel), RENDER_FULL_SCREEN_TIMEOUT_MS);
+      }),
+    ]);
+    if (result !== timeoutSentinel) {
+      return result;
+    }
+    console.warn('[Screenshot] Full-page DOM render timed out; falling back to viewport canvas composite.');
+    return renderViewportCanvasFallback(bounds, scale);
+  } finally {
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+    }
+  }
+};
+
 const runFullPageCapture = async (): Promise<void> => {
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const filename = `screenshot-${timestamp}.png`;
@@ -405,7 +465,7 @@ const runFullPageCapture = async (): Promise<void> => {
       canvasPromise = renderFullScreen(html2canvas, captureBounds, captureScale);
     }
 
-    const canvas = await canvasPromise;
+    const canvas = await renderFullScreenWithFallback(canvasPromise, captureBounds, captureScale);
     const blob = await canvasToPngBlob(canvas);
 
     if (canUsePreviewWindow(previewWindow)) {

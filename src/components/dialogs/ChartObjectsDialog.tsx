@@ -12,6 +12,7 @@ import React, {
 import { createPortal } from 'react-dom';
 import { useDraggableSheet } from '../../hooks/useDraggableSheet';
 
+import { DRAWING_TIMEFRAMES } from '../../drawing-tools/model/drawing';
 import { getTrendLineToolFromDrawing } from '../../drawing-tools/toolCatalog';
 import {
   drawingManager,
@@ -28,6 +29,8 @@ export interface ChartObjectsDrawingService {
   unselectAll: (targetContextId?: string) => number;
   deleteDrawing: (id: string, targetContextId?: string) => boolean;
   deleteSelected: (targetContextId?: string) => number;
+  reorderDrawing?: (id: string, direction: 'forward' | 'backward' | 'front' | 'back', targetContextId?: string) => boolean;
+  updateDrawingProperties?: (id: string, properties: Partial<Drawing>, targetContextId?: string) => boolean;
 }
 
 export interface ChartObjectsDialogProps {
@@ -103,6 +106,7 @@ const cloneDrawingForView = (drawing: Drawing): Drawing => ({
   ...drawing,
   points: drawing.points.map(point => ({ ...point })),
   pitchforkLevels: drawing.pitchforkLevels ? [...drawing.pitchforkLevels] : undefined,
+  visibleTimeframes: drawing.visibleTimeframes ? [...drawing.visibleTimeframes] : undefined,
 });
 
 const readDrawingsSnapshot = (
@@ -259,6 +263,22 @@ export const ChartObjectsDialog: React.FC<ChartObjectsDialogProps> = ({
     refresh();
   };
 
+  const reorderDrawing = (drawing: Drawing, direction: 'forward' | 'backward') => {
+    if (!targetContextId || !drawingService.reorderDrawing) return;
+    drawingService.reorderDrawing(drawing.id, direction, targetContextId);
+    refresh();
+  };
+
+  const setDrawingTimeframes = (drawing: Drawing, value: string) => {
+    if (!targetContextId || !drawingService.updateDrawingProperties) return;
+    drawingService.updateDrawingProperties(
+      drawing.id,
+      { visibleTimeframes: value === '__all__' ? undefined : [value] },
+      targetContextId,
+    );
+    refresh();
+  };
+
   if (!isOpen) return null;
 
   return createPortal(
@@ -353,13 +373,22 @@ export const ChartObjectsDialog: React.FC<ChartObjectsDialogProps> = ({
                   <th scope="col" className="border-b border-[var(--border-primary)] px-3 py-2.5">{tr("Object")}</th>
                   <th scope="col" className="border-b border-[var(--border-primary)] px-3 py-2.5">{tr("ID")}</th>
                   <th scope="col" className="border-b border-[var(--border-primary)] px-3 py-2.5">{tr("Style")}</th>
-                  <th scope="col" className="w-20 border-b border-[var(--border-primary)] px-4 py-2.5 text-right">{tr("Action")}</th>
+                  <th scope="col" className="border-b border-[var(--border-primary)] px-3 py-2.5">{tr("Timeframes")}</th>
+                  <th scope="col" className="w-28 border-b border-[var(--border-primary)] px-4 py-2.5 text-right">{tr("Action")}</th>
                 </tr>
               </thead>
               <tbody>
-                {drawings.map(drawing => {
+                {drawings.map((drawing, drawingIndex) => {
                   const displayName = getChartObjectDisplayName(drawing, tr);
                   const pictograph = drawing.type === 'stamp' ? getPictographStamp(drawing.subtype) : undefined;
+                  const visibleTfList = Array.isArray(drawing.visibleTimeframes)
+                    ? drawing.visibleTimeframes.map(tf => tf.trim().toUpperCase()).filter(Boolean)
+                    : [];
+                  const tfSelectValue = visibleTfList.length === 0
+                    ? '__all__'
+                    : visibleTfList.length === 1
+                      ? visibleTfList[0]
+                      : '__custom__';
                   return (
                     <tr
                       key={drawing.id}
@@ -394,15 +423,65 @@ export const ChartObjectsDialog: React.FC<ChartObjectsDialogProps> = ({
                           />
                           {tr(drawing.lineStyle ?? 'solid')} · {drawing.lineWidth ?? 2}{tr("px")}</span>}
                       </td>
+                      <td className="px-3 py-3 text-[11px] text-[var(--text-secondary)]">
+                        {drawingService.updateDrawingProperties ? (
+                          <select
+                            aria-label={tr("Visible timeframes for {{value0}} {{value1}}", { value0: displayName, value1: shortDrawingId(drawing.id) })}
+                            value={tfSelectValue}
+                            onChange={event => {
+                              if (event.target.value !== '__custom__') {
+                                setDrawingTimeframes(drawing, event.target.value);
+                              }
+                            }}
+                            className="h-6 rounded border border-[var(--border-secondary)] bg-[var(--bg-quaternary)] px-1.5 text-[11px] text-[var(--text-primary)]"
+                          >
+                            <option value="__all__">{tr("All")}</option>
+                            {tfSelectValue === '__custom__' && (
+                              <option value="__custom__">{visibleTfList.join(', ')}</option>
+                            )}
+                            {DRAWING_TIMEFRAMES.map(tf => (
+                              <option key={tf} value={tf}>{tf}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span>{visibleTfList.length > 0 ? visibleTfList.join(', ') : tr("All")}</span>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          aria-label={tr("Delete {{value0}} {{value1}}", { value0: displayName, value1: shortDrawingId(drawing.id) })}
-                          onClick={() => deleteDrawing(drawing)}
-                          className="rtx-chart-objects-dialog__delete inline-flex h-7 w-7 items-center justify-center rounded text-rose-400 hover:bg-rose-500/10 hover:text-rose-300 focus:outline-none focus:ring-1 focus:ring-rose-400"
-                        >
-                          <Icon name="trash" size="xs" />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          {drawingService.reorderDrawing && (
+                            <>
+                              <button
+                                type="button"
+                                aria-label={tr("Bring forward {{value0}} {{value1}}", { value0: displayName, value1: shortDrawingId(drawing.id) })}
+                                title={tr("Bring forward")}
+                                disabled={drawingIndex >= drawings.length - 1}
+                                onClick={() => reorderDrawing(drawing, 'forward')}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--bg-quaternary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+                              >
+                                ↑
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={tr("Send backward {{value0}} {{value1}}", { value0: displayName, value1: shortDrawingId(drawing.id) })}
+                                title={tr("Send backward")}
+                                disabled={drawingIndex === 0}
+                                onClick={() => reorderDrawing(drawing, 'backward')}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--bg-quaternary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+                              >
+                                ↓
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={tr("Delete {{value0}} {{value1}}", { value0: displayName, value1: shortDrawingId(drawing.id) })}
+                            onClick={() => deleteDrawing(drawing)}
+                            className="rtx-chart-objects-dialog__delete inline-flex h-7 w-7 items-center justify-center rounded text-rose-400 hover:bg-rose-500/10 hover:text-rose-300 focus:outline-none focus:ring-1 focus:ring-rose-400"
+                          >
+                            <Icon name="trash" size="xs" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

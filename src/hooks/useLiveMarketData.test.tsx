@@ -774,6 +774,63 @@ describe('useLiveQuotes REST fallback batching', () => {
     unmount();
   });
 
+  it('merges session metadata from a timestamp-less REST /quotes row without clobbering an existing websocket tick', async () => {
+    const websocketTick = {
+      symbol: 'EURUSD',
+      bid: 1.105,
+      ask: 1.1052,
+      spread: 0.0002,
+      timestamp: 1_788_250_050_000,
+      sourceTimestamp: 1_788_250_045_000,
+    };
+    useAppStore.getState().setTick('EURUSD', websocketTick);
+    useMarketDataStore.setState((state) => ({
+      symbolData: {
+        ...state.symbolData,
+        EURUSD: {
+          ...state.symbolData.EURUSD,
+          currentTick: websocketTick,
+        },
+      },
+    }));
+    apiGet.mockResolvedValueOnce({
+      quotes: [{
+        symbol: 'EURUSD',
+        bid: 1.09,
+        ask: 1.0902,
+        daily_open: 1.104,
+        previous_close: 1.103,
+        high_24h: 1.108,
+        low_24h: 1.101,
+        session: {
+          high_bid: 1.109,
+          low_bid: 1.1005,
+        },
+      }],
+    });
+
+    const { unmount } = renderHook(() => useLiveQuotes(['EURUSD']));
+    await flushPromises();
+
+    expect(apiGet).toHaveBeenCalledTimes(1);
+    expect(enqueueSnapshotTick).toHaveBeenCalledWith('EURUSD', expect.objectContaining({
+      symbol: 'EURUSD',
+      bid: 1.105,
+      ask: 1.1052,
+      spread: 0.0002,
+      timestamp: 1_788_250_050_000,
+      sourceTimestamp: 1_788_250_045_000,
+      open: 1.104,
+      close: 1.103,
+      high24h: 1.108,
+      low24h: 1.101,
+      bidHigh: 1.109,
+      bidLow: 1.1005,
+    }));
+
+    unmount();
+  });
+
   it('gives concurrent quote consumers independent demand source ids', () => {
     const { unmount } = renderHook(() => {
       useLiveQuotes(['EURUSD']);

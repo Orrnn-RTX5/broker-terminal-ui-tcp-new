@@ -12,6 +12,7 @@ import { formatShortcutInTooltip } from '../../utils/platformShortcut';
 import { useCommandBus } from '../../hooks/useCommandBus';
 import type { Command } from '../../types/commands';
 import { useAppStore } from '../../store/useAppStore';
+import { useIsReadOnlySession } from '../../services/readOnlySession';
 import { useLastSymbolStore } from '../../store/useLastSymbolStore';
 import { lastSymbolFeature } from '../../startup/terminalFeatures';
 import { useTerminalBarsStore } from '../../store/useTerminalBarsStore';
@@ -25,11 +26,8 @@ import { useDrawingToolPreferencesStore } from '../../store/useDrawingToolPrefer
 import type { ChartTemplate } from '../../store/useTemplateStore';
 import type { ToolbarState, ToolbarAction } from '../../store/toolbarState';
 import type { NormalizedMarketStatus } from '../../utils/marketStatus';
-import { RTX5_API_URL, normalizeBrokerServerUrl, normalizeServerUrl, toLocalDevProxyUrl } from '../../config/api';
 import { useDraggableSheet } from '../../hooks/useDraggableSheet';
-import { getAccessToken } from '../../services/brokerSession';
 import { forgetAllSavedLogins } from '../../services/savedLogins';
-import { brokerBearerHeaders } from '../../api/brokerRequestGuard';
 import { getActiveChartCommandTarget, getPanelIdFromChartContextId } from '../../services/chartCommandTarget';
 import { getActiveChartSourceId, subscribeActiveChartSource } from '../../services/activeChartSource';
 import { getDockPanelChartType, findChartPanel } from '../../services/chartTypeCommand';
@@ -91,16 +89,6 @@ import { suppressThemeTransitions } from '../../utils/themeTransitionSuppression
 
 const subscribeToolbarActiveChartSource = (listener: () => void): (() => void) => {
     return subscribeActiveChartSource(listener);
-};
-
-const getLogoutBase = (): string => {
-    const fallback = normalizeServerUrl(RTX5_API_URL || '');
-    if (typeof window === 'undefined') return fallback;
-
-    const serverUrl = normalizeBrokerServerUrl(localStorage.getItem('server_url') || localStorage.getItem('rtx_broker_server') || '');
-    if (serverUrl) return serverUrl;
-    if (fallback) return fallback;
-    return '';
 };
 
 const TRADE_HISTORY_OVERLAY_DIALOG_ID = 'rtx-trade-history-overlay-dialog';
@@ -458,6 +446,7 @@ const MainToolbar = ({
     });
     const accountId = useAppStore((s) => s.accountId) || '';
     const isAuthenticated = useAppStore((s) => s.isAuthenticated);
+    const isReadOnly = useIsReadOnlySession();
     const savedAccounts = useAppStore((s) => s.savedAccounts);
     const lastTradedSymbol = useLastSymbolStore((state) => state.lastSymbol);
     const lastSymbol = symbol.trim() || lastTradedSymbol;
@@ -661,11 +650,8 @@ const MainToolbar = ({
         }));
     }, [
         advancedViewEnabled,
-        advancedOptions.fontSize,
-        advancedOptions.density,
-        advancedOptions.accent,
-        advancedOptions.chartSurface,
-        advancedOptions.focusChart,
+        advancedOptions,
+        isDesktopShell,
     ]);
 
     useEffect(() => {
@@ -809,20 +795,6 @@ const MainToolbar = ({
     };
 
     const handleLogout = () => {
-        // Fire-and-forget the backend logout API (don't wait)
-        const logoutBase = getLogoutBase().replace(/\/$/, '');
-        const token = getAccessToken();
-        if (token) {
-            const url = toLocalDevProxyUrl(`${logoutBase}/api/logout`);
-            try {
-                void fetch(url, {
-                    method: 'POST',
-                    redirect: 'error',
-                    headers: { accept: '*/*', ...brokerBearerHeaders(url, token) },
-                }).catch(() => undefined);
-            } catch { /* Local logout also runs when the broker is unavailable. */ }
-        }
-
         // Keep the current document alive. App owns the central cleanup and
         // AppShell swaps the authenticated graph for the already-warm login UI.
         window.dispatchEvent(new CustomEvent('rtx:logout'));
@@ -936,10 +908,13 @@ const MainToolbar = ({
 
                             <button
                                 type="button"
-                                className="rtx-toolbar-action rtx-toolbar-action--primary text-[13px] font-normal font-segoe"
+                                disabled={isReadOnly}
+                                data-readonly-disabled={isReadOnly ? 'true' : undefined}
+                                className="rtx-toolbar-action rtx-toolbar-action--primary text-[13px] font-normal font-segoe disabled:opacity-45 disabled:cursor-not-allowed"
                                 title={tr("New Order (F9)")}
                                 aria-label={tr("New Order (F9)")}
                                 onClick={() => {
+                                    if (isReadOnly) return;
                                     window.dispatchEvent(new CustomEvent('openNewOrder', {
                                         detail: { symbol },
                                     }));
@@ -947,6 +922,18 @@ const MainToolbar = ({
                             >
                                 <span className="rtx-toolbar-action__label">{tr("New Order")}</span>
                             </button>
+
+                            {isReadOnly && (
+                                <span
+                                    data-testid="readonly-investor-badge"
+                                    role="status"
+                                    title={tr("Logged in with Investor (read-only) password. Trading is disabled.")}
+                                    aria-label={tr("Read-only investor session")}
+                                    className="rtx-readonly-badge inline-flex items-center rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300 whitespace-nowrap select-none"
+                                >
+                                    {tr("Read-Only")}
+                                </span>
+                            )}
 
                             {/* Last Symbol Trader Toggle */}
                             <button
@@ -1188,6 +1175,7 @@ const MainToolbar = ({
                     }}
                     onChartTypeChange={dispatchTargetedChartType}
                     onNewOrder={() => {
+                        if (isReadOnly) return;
                         window.dispatchEvent(new CustomEvent('openNewOrder', { detail: { symbol } }));
                     }}
                     onOpenSymbols={() => {

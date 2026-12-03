@@ -7,6 +7,7 @@ import { translateUi, useUiTranslation } from '../../../hooks/useUiTranslation';
 import { useDialogFocusScope } from '../../../hooks/useDialogFocusScope';
 import { useDraggableSheet } from '../../../hooks/useDraggableSheet';
 import { useAppStore, type Account } from '../../../store/useAppStore';
+import { useIsReadOnlySession } from '../../../services/readOnlySession';
 import { useChartSettingsStore } from '../../../store/useChartSettingsStore';
 import { useOneClickTrading } from '../../../store/useSettingsStore';
 import { isOneClickTradingAccepted, useOneClickDisclaimerStore } from '../../../store/useOneClickDisclaimerStore';
@@ -19,7 +20,9 @@ import { rememberTradeHistoryPositionLevels } from '../../../utils/tradeHistoryL
 import {
   resolveTradeAccountMetrics,
   resolveTradeProfit,
+  toBackendFinancialNumber,
 } from '../../../components/BottomDock.trade';
+import { getExposureContractSize } from '../../../components/BottomDock.exposure';
 import { onCommittedBrokerAccountSessionScopeChange } from '../../../services/brokerSession';
 import { TRADE_MODIFIED_EVENT, type TradeModifiedEventDetail } from '../../../contracts/terminalEvents';
 import type {
@@ -53,18 +56,27 @@ import { api } from '../../../services/api';
 import {
   ALL_TRADE_COLUMNS,
   clampTradeColumnWidth,
+  computeTradeChangePercent,
+  computeTradeMarketValue,
   DEFAULT_TRADE_COLUMNS,
   DEFAULT_TRADE_COLUMN_WIDTHS,
   DEFAULT_TRADE_FOOTER_METRICS,
+  formatTradeChangePercentValue,
+  formatTradeGroupedNumber,
+  formatTradeTimestamp,
   METRIC_UNAVAILABLE,
   normalizeTradeColumnWidths,
+  readTradeMagicNumber,
+  TRADE_AUTO_ARRANGE_STORAGE_KEY,
   TRADE_COLUMN_DEFS,
   TRADE_COLUMN_STORAGE_KEY,
   TRADE_COLUMN_WIDTH_STORAGE_KEY,
   TRADE_DEFAULT_SORT_DIRECTION,
   TRADE_FOOTER_METRIC_DEFS,
   TRADE_FOOTER_METRIC_STORAGE_KEY,
+  TRADE_GRID_STORAGE_KEY,
   TRADE_PROFIT_MODE_STORAGE_KEY,
+  TRADE_SHOW_MILLISECONDS_STORAGE_KEY,
   TRADE_SHOW_ON_CHARTS_AUTO_UPDATE_STORAGE_KEY,
   TRADE_VOLUME_MODE_STORAGE_KEY,
   type TradeColumnKey,
@@ -100,6 +112,7 @@ type TradeTabProps = {
   positions: ToolboxTradePosition[];
   pendingPositions?: ToolboxTradePosition[];
   account: Account | null;
+  instrumentCatalog?: readonly unknown[];
   onClosePosition: ClosePositionAction;
   onModifyPosition: ModifyPositionAction;
   onCancelOrder?: CancelOrderAction;
@@ -163,6 +176,7 @@ export const TradeTab = memo(function TradeTab({
     positions,
     pendingPositions = EMPTY_PENDING_POSITIONS,
     account,
+    instrumentCatalog,
     onClosePosition,
     onCancelOrder,
     onCancelBulkOrders,
@@ -174,6 +188,7 @@ export const TradeTab = memo(function TradeTab({
 }: TradeTabProps) {
     const tr = useUiTranslation();
     const accountId = useAppStore(s => s.accountId);
+    const isReadOnly = useIsReadOnlySession();
     const oneClickTradingSetting = useOneClickTrading();
     const acceptedInSession = useOneClickDisclaimerStore(s => s.acceptedInSession);
     const oneClickTrading = oneClickTradingSetting && acceptedInSession;
@@ -191,6 +206,9 @@ export const TradeTab = memo(function TradeTab({
     const [footerMetricVisibility, setFooterMetricVisibility] = useState<TradeFooterMetricVisibility>(() => safeReadJson(TRADE_FOOTER_METRIC_STORAGE_KEY, DEFAULT_TRADE_FOOTER_METRICS));
     const [profitMode, setProfitMode] = useState<TradeProfitMode>(() => safeReadString(TRADE_PROFIT_MODE_STORAGE_KEY, ['money', 'points'] as const, 'money'));
     const [volumeMode, setVolumeMode] = useState<TradeVolumeMode>(() => safeReadString(TRADE_VOLUME_MODE_STORAGE_KEY, ['lots', 'amounts'] as const, 'lots'));
+    const [showMilliseconds, setShowMilliseconds] = useState<boolean>(() => safeReadBoolean(TRADE_SHOW_MILLISECONDS_STORAGE_KEY, false));
+    const [autoArrange, setAutoArrange] = useState<boolean>(() => safeReadBoolean(TRADE_AUTO_ARRANGE_STORAGE_KEY, true));
+    const [showGrid, setShowGrid] = useState<boolean>(() => safeReadBoolean(TRADE_GRID_STORAGE_KEY, true));
     const [showOnChartsAutoUpdate, setShowOnChartsAutoUpdate] = useState<boolean>(() => safeReadBoolean(TRADE_SHOW_ON_CHARTS_AUTO_UPDATE_STORAGE_KEY, true));
     const [selectedPositionKey, setSelectedPositionKey] = useState<string | null>(null);
     const [customTrailingContext, setCustomTrailingContext] = useState<CustomTrailingContext | null>(null);
@@ -233,22 +251,24 @@ export const TradeTab = memo(function TradeTab({
     }>>({});
 
     const openModifyPosition = useCallback((position: ToolboxTradePosition) => {
+        if (isReadOnly) return;
         setModifyPositionContext({
             position,
             sessionScope: getCurrentBrokerAccountSessionScopeKey(),
             kind: 'position',
             mode: 'modify',
         });
-    }, []);
+    }, [isReadOnly]);
 
     const openClosePosition = useCallback((position: ToolboxTradePosition) => {
+        if (isReadOnly) return;
         setModifyPositionContext({
             position,
             sessionScope: getCurrentBrokerAccountSessionScopeKey(),
             kind: 'position',
             mode: 'close',
         });
-    }, []);
+    }, [isReadOnly]);
 
     const [tradeView, setTradeView] = useState<'positions' | 'pending'>(() => (
         readSessionString(SESSION_VIEW_KEYS.tradeView, ['positions', 'pending'] as const, 'positions')
@@ -263,6 +283,7 @@ export const TradeTab = memo(function TradeTab({
     const pendingCount = useAppStore((s) => s.orders?.length ?? 0);
 
     const openModifyPendingOrder = useCallback((order: PendingOrderView) => {
+        if (isReadOnly) return;
         const position = {
             id: order.ticket,
             symbol: order.symbol,
@@ -282,7 +303,7 @@ export const TradeTab = memo(function TradeTab({
             sessionScope: getCurrentBrokerAccountSessionScopeKey(),
             kind: 'pending-order',
         });
-    }, []);
+    }, [isReadOnly]);
 
     // Position and placement updates arrive directly from useToolboxTradeData;
     // quote ticks do not subscribe this table or delay confirmed trade changes.
@@ -391,6 +412,18 @@ export const TradeTab = memo(function TradeTab({
     }, [volumeMode]);
 
     useEffect(() => {
+        window.localStorage.setItem(TRADE_SHOW_MILLISECONDS_STORAGE_KEY, String(showMilliseconds));
+    }, [showMilliseconds]);
+
+    useEffect(() => {
+        window.localStorage.setItem(TRADE_AUTO_ARRANGE_STORAGE_KEY, String(autoArrange));
+    }, [autoArrange]);
+
+    useEffect(() => {
+        window.localStorage.setItem(TRADE_GRID_STORAGE_KEY, String(showGrid));
+    }, [showGrid]);
+
+    useEffect(() => {
         window.localStorage.setItem(TRADE_SHOW_ON_CHARTS_AUTO_UPDATE_STORAGE_KEY, String(showOnChartsAutoUpdate));
     }, [showOnChartsAutoUpdate]);
 
@@ -433,11 +466,21 @@ export const TradeTab = memo(function TradeTab({
     const totalSwap = activeAgg.totalSwap;
     const totalCommission = activeAgg.totalCommission;
     const [metricsNow, setMetricsNow] = useState(Date.now);
+    const isAccountActive = account !== null;
     useEffect(() => {
+        if (!isAccountActive) return undefined;
+        setMetricsNow((prev) => {
+            const now = Date.now();
+            return now > prev ? now : prev;
+        });
         const timer = window.setInterval(() => setMetricsNow(Date.now()), 1000);
         return () => window.clearInterval(timer);
-    }, []);
-    const baseAccountResolution = useMemo(() => resolveTradeAccountMetrics(account, metricsNow), [account, metricsNow]);
+    }, [isAccountActive, account]);
+    const effectiveMetricsNow = metricsNow;
+    const baseAccountResolution = useMemo(
+        () => resolveTradeAccountMetrics(account, effectiveMetricsNow),
+        [account, effectiveMetricsNow],
+    );
     const accountCredit = baseAccountResolution.credit;
     useEffect(() => {
         if (!account?.publicationToken) return;
@@ -457,17 +500,9 @@ export const TradeTab = memo(function TradeTab({
         return `${value.toFixed(2)}%`;
     }, []);
 
-    const formatTradeTime = useCallback((value?: number | string | null) => {
-        if (value === undefined || value === null || value === '' || value === 0) return '-';
-        const textValue = String(value).trim();
-        const numericValue = Number(textValue);
-        const date = Number.isFinite(numericValue)
-            ? new Date(numericValue > 1_000_000_000_000 ? numericValue : numericValue * 1000)
-            : new Date(textValue);
-        if (Number.isNaN(date.getTime())) return '-';
-        const pad = (n: number) => String(n).padStart(2, '0');
-        return `${date.getFullYear()}.${pad(date.getMonth() + 1)}.${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-    }, []);
+    const formatTradeTime = useCallback((value?: number | string | null) => (
+        formatTradeTimestamp(value, showMilliseconds)
+    ), [showMilliseconds]);
 
     // Spec digits only (position, registered catalog, live tick, store catalog); unknown renders raw (never guessed).
     const lookupTradeTickDigits = useCallback((symbol: string, positionDigits?: unknown): number | null => {
@@ -481,7 +516,7 @@ export const TradeTab = memo(function TradeTab({
 
     const formatTradeLevel = useCallback((value: unknown, symbol: string, positionDigits?: unknown) => {
         const price = Number(value);
-        return Number.isFinite(price) && price > 0 ? formatPrice(price, lookupTradeTickDigits(symbol, positionDigits) ?? undefined) : '0.00';
+        return Number.isFinite(price) && price > 0 ? formatPrice(price, lookupTradeTickDigits(symbol, positionDigits) ?? undefined) : '—';
     }, [lookupTradeTickDigits]);
 
     const getTradeTimeValue = useCallback((value?: number | string | null) => {
@@ -509,14 +544,14 @@ export const TradeTab = memo(function TradeTab({
         }
     }, [getTradeTimeValue]);
 
-    const toggleSort = (column: TradeSortColumn) => {
+    const toggleSort = useCallback((column: TradeSortColumn) => {
         setSortState(prev => {
             if (!prev || prev.column !== column) {
                 return { column, direction: TRADE_DEFAULT_SORT_DIRECTION[column] };
             }
             return { column, direction: prev.direction === 'asc' ? 'desc' : 'asc' };
         });
-    };
+    }, []);
 
     const isColumnVisible = useCallback((key: TradeColumnKey) => columnVisibility[key] !== false, [columnVisibility]);
 
@@ -659,13 +694,27 @@ export const TradeTab = memo(function TradeTab({
 
     const sortedArrayPositions = useMemo(() => {
         if (!sortState) return positions;
+        const directionMultiplier = sortState.direction === 'asc' ? 1 : -1;
+        const column = sortState.column;
+        if (column === 'profit') {
+            const keyed = positions.map((pos, index) => ({
+                pos,
+                index,
+                val: Number(getSortValue(pos, 'profit')),
+            }));
+            keyed.sort((a, b) => {
+                const diff = a.val - b.val;
+                return diff !== 0 ? diff * directionMultiplier : a.index - b.index;
+            });
+            return keyed.map((entry) => entry.pos);
+        }
         return [...positions].sort((a: ToolboxTradePosition, b: ToolboxTradePosition) => {
-            const aValue = getSortValue(a, sortState.column);
-            const bValue = getSortValue(b, sortState.column);
+            const aValue = getSortValue(a, column);
+            const bValue = getSortValue(b, column);
             const comparison = typeof aValue === 'string' || typeof bValue === 'string'
                 ? String(aValue).localeCompare(String(bValue), undefined, { numeric: true })
                 : Number(aValue) - Number(bValue);
-            return sortState.direction === 'asc' ? comparison : -comparison;
+            return comparison * directionMultiplier;
         });
     // profitSortVersion re-sorts on quote batches, only while Sort-by-Profit is active.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -725,19 +774,51 @@ export const TradeTab = memo(function TradeTab({
         }).replace(/,/g, ' ');
     }, [getTradePointsValue]);
 
+    const contractSizeBySymbol = useMemo(() => {
+        const sizes = new Map<string, number>();
+        if (!Array.isArray(instrumentCatalog)) return sizes;
+        instrumentCatalog.forEach((instrument) => {
+            if (!instrument || typeof instrument !== 'object') return;
+            const record = instrument as Record<string, unknown>;
+            const specification = record.brokerSpecification && typeof record.brokerSpecification === 'object'
+                ? record.brokerSpecification as Record<string, unknown>
+                : {};
+            const symbol = normalizeTradeSymbol(record.symbol ?? record.name ?? specification.symbol);
+            const size = Number(record.contractSize ?? record.contract_size ?? specification.contract_size ?? specification.contractSize);
+            if (symbol && Number.isFinite(size) && size > 0) sizes.set(symbol, size);
+        });
+        return sizes;
+    }, [instrumentCatalog]);
+
+    const getTradeContractSize = useCallback((pos: ToolboxTradePosition): number | null => {
+        const explicit = Number(pos.contractSize ?? pos.contract_size);
+        if (Number.isFinite(explicit) && explicit > 0) return explicit;
+        const fromCatalog = contractSizeBySymbol.get(normalizeTradeSymbol(pos.symbol));
+        if (fromCatalog !== undefined && Number.isFinite(fromCatalog) && fromCatalog > 0) return fromCatalog;
+        return getExposureContractSize(pos);
+    }, [contractSizeBySymbol]);
+
     const formatTradeVolume = useCallback((pos: ToolboxTradePosition) => {
         const rawVolume: unknown = pos?.volume;
+        let parsedLots: number | null = null;
         if (typeof rawVolume === 'number') {
-            return Number.isFinite(rawVolume) ? rawVolume.toFixed(2) : '0.00';
-        }
-        if (typeof rawVolume === 'string') {
+            parsedLots = Number.isFinite(rawVolume) ? rawVolume : null;
+        } else if (typeof rawVolume === 'string') {
             const trimmed = rawVolume.trim();
-            if (!trimmed) return '0.00';
-            const parsed = Number(trimmed);
-            return Number.isFinite(parsed) ? parsed.toFixed(2) : '0.00';
+            if (trimmed) {
+                const parsed = Number(trimmed);
+                parsedLots = Number.isFinite(parsed) ? parsed : null;
+            }
         }
-        return '0.00';
-    }, []);
+        if (volumeMode === 'lots') {
+            return parsedLots === null ? '0.00' : parsedLots.toFixed(2);
+        }
+        if (parsedLots === null) return METRIC_UNAVAILABLE;
+        const contractSize = getTradeContractSize(pos);
+        if (contractSize === null) return METRIC_UNAVAILABLE;
+        const amount = parsedLots * contractSize;
+        return Number.isFinite(amount) ? formatTradeGroupedNumber(amount, 0) : METRIC_UNAVAILABLE;
+    }, [getTradeContractSize, volumeMode]);
 
     const downloadTextFile = useCallback((content: string, filename: string, type: string) => {
         const url = URL.createObjectURL(new Blob([content], { type }));
@@ -757,14 +838,42 @@ export const TradeTab = memo(function TradeTab({
         if (isColumnVisible('ticket')) columns.push({ label: 'Ticket', value: pos => pos.ticket ?? pos.id ?? '-' });
         if (isColumnVisible('time')) columns.push({ label: 'Time', value: pos => formatTradeTime(pos.time_create ?? pos.openTime ?? pos.open_time ?? pos.time) });
         if (isColumnVisible('side')) columns.push({ label: 'Type', value: pos => String(pos.side ?? '').toLowerCase() || '-' });
-        if (isColumnVisible('volume')) columns.push({ label: 'Volume', value: pos => formatTradeVolume(pos) });
+        if (isColumnVisible('volume')) columns.push({ label: volumeMode === 'lots' ? 'Volume' : 'Amount', value: pos => formatTradeVolume(pos) });
         if (isColumnVisible('priceOpen')) columns.push({ label: 'Price Open', value: pos => formatTradePrice(pos.price_open ?? pos.open_price ?? pos.openPrice, pos.symbol ?? '', pos.digits) });
         if (isColumnVisible('sl')) columns.push({ label: 'S / L', value: pos => formatTradeLevel(pos.price_sl ?? pos.sl, pos.symbol ?? '', pos.digits) });
         if (isColumnVisible('tp')) columns.push({ label: 'T / P', value: pos => formatTradeLevel(pos.price_tp ?? pos.tp, pos.symbol ?? '', pos.digits) });
         if (isColumnVisible('priceCurrent')) columns.push({ label: 'Current Price', value: pos => formatTradePrice(pos.price_current ?? pos.current_price ?? pos.currentPrice ?? pos.livePrice, pos.symbol ?? '', pos.digits) });
+        if (isColumnVisible('marketValue')) {
+            columns.push({
+                label: 'Market Value',
+                value: (pos) => {
+                    const currentPrice = pos.hasBackendCurrentPrice === false
+                        ? null
+                        : toBackendFinancialNumber(pos.price_current ?? pos.current_price ?? pos.currentPrice ?? pos.livePrice);
+                    const openPrice = Number(pos.price_open ?? pos.open_price ?? pos.openPrice ?? pos.entryPrice ?? pos.price);
+                    const price = currentPrice !== null && Number.isFinite(currentPrice) && currentPrice > 0 ? currentPrice : openPrice;
+                    const value = computeTradeMarketValue(price, pos.volume, getTradeContractSize(pos));
+                    return value === null ? METRIC_UNAVAILABLE : formatTradeGroupedNumber(value, 2);
+                },
+            });
+        }
+        if (isColumnVisible('commission')) columns.push({ label: 'Commission', value: pos => formatMoney(pos.commission) });
         if (isColumnVisible('swap')) columns.push({ label: 'Swap', value: pos => formatMoney(pos.swap) });
         if (isColumnVisible('accountLogin')) columns.push({ label: 'Account Login', value: pos => pos.account_login ?? '-' });
         if (isColumnVisible('timeUpdate')) columns.push({ label: 'Time Update', value: pos => formatTradeTime(pos.time_update) });
+        if (isColumnVisible('changePercent')) {
+            columns.push({
+                label: 'Change %',
+                value: (pos) => {
+                    const currentPrice = pos.hasBackendCurrentPrice === false
+                        ? null
+                        : toBackendFinancialNumber(pos.price_current ?? pos.current_price ?? pos.currentPrice ?? pos.livePrice);
+                    const openPrice = Number(pos.price_open ?? pos.open_price ?? pos.openPrice ?? pos.entryPrice ?? pos.price);
+                    return formatTradeChangePercentValue(computeTradeChangePercent(openPrice, currentPrice));
+                },
+            });
+        }
+        if (isColumnVisible('magicNumber')) columns.push({ label: 'Magic Number', value: pos => readTradeMagicNumber(pos as never) });
         if (isColumnVisible('comment')) columns.push({ label: 'Comment', value: pos => pos.comment || '-' });
         if (isColumnVisible('profit')) {
             columns.push({
@@ -1028,25 +1137,25 @@ ${rows}
         const symbol = String(targetPosition?.symbol ?? position?.symbol ?? (activeChartSymbol || positions[0]?.symbol || '')).trim();
         const supportedPositions = positions.filter(isSupportedOpenPosition);
         const hasPositions = supportedPositions.length > 0;
-        const canModifyTarget = isSupportedOpenPosition(targetPosition);
+        const canModifyTarget = !isReadOnly && isSupportedOpenPosition(targetPosition);
         const targetTicket = targetPosition ? resolvePositionTicket(targetPosition) : null;
         const targetSymbol = String(targetPosition?.symbol ?? '').trim();
-        const canReverseTarget = canReverseOpenPosition(targetPosition);
+        const canReverseTarget = !isReadOnly && canReverseOpenPosition(targetPosition);
         const closeByCounterpart = canModifyTarget && targetPosition ? findCloseByCounterpart(targetPosition, positions) : null;
         const closeByTicket = closeByCounterpart ? readCloseByLegTicket(closeByCounterpart) : null;
         const currentTrail = canModifyTarget && targetPosition ? readPositionTrailingStop(targetPosition) : 0;
-        const hasAnyTrail = supportedPositions.some((p) => readPositionTrailingStop(p) > 0);
+        const hasAnyTrail = !isReadOnly && supportedPositions.some((p) => readPositionTrailingStop(p) > 0);
         const isCustomTrailActive = canModifyTarget
             && currentTrail > 0
             && !TRAILING_STOP_PRESETS.includes(currentTrail as (typeof TRAILING_STOP_PRESETS)[number]);
-        const isTrailingMenuDisabled = !hasPositions || (!canModifyTarget && !hasAnyTrail);
+        const isTrailingMenuDisabled = isReadOnly || !hasPositions || (!canModifyTarget && !hasAnyTrail);
         return [
             {
                 label: 'New Order',
                 shortcut: 'F9',
                 icon: <Icon name="plus" size="xs" />,
-                disabled: !symbol,
-                action: () => { if (symbol) window.dispatchEvent(new CustomEvent('openOrderDialog', { detail: { symbol } })); },
+                disabled: !symbol || isReadOnly,
+                action: () => { if (!isReadOnly && symbol) window.dispatchEvent(new CustomEvent('openOrderDialog', { detail: { symbol } })); },
             },
             {
                 label: 'Close Position',
@@ -1089,10 +1198,10 @@ ${rows}
             {
                 label: 'Bulk Operations',
                 submenu: [
-                    { label: 'Close All', disabled: !hasPositions, action: () => onCloseBulk?.('ALL') },
-                    { label: 'Close In-Profit', disabled: !hasPositions, action: () => onCloseBulk?.('WINNERS') },
-                    { label: 'Close In-Loss', disabled: !hasPositions, action: () => onCloseBulk?.('LOSERS') },
-                    ...(symbol ? [{ label: `Close All ${symbol}`, disabled: !activeAgg.heldSymbols.has(symbol.toUpperCase()), action: () => onCloseBulk?.('ALL', symbol) }] : []),
+                    { label: 'Close All', disabled: isReadOnly || !hasPositions, action: () => onCloseBulk?.('ALL') },
+                    { label: 'Close In-Profit', disabled: isReadOnly || !hasPositions, action: () => onCloseBulk?.('WINNERS') },
+                    { label: 'Close In-Loss', disabled: isReadOnly || !hasPositions, action: () => onCloseBulk?.('LOSERS') },
+                    ...(symbol ? [{ label: `Close All ${symbol}`, disabled: isReadOnly || !activeAgg.heldSymbols.has(symbol.toUpperCase()), action: () => onCloseBulk?.('ALL', symbol) }] : []),
                 ],
             },
             { divider: true },
@@ -1159,7 +1268,9 @@ ${rows}
                     },
                     {
                         label: 'Amounts',
-                        disabled: true,
+                        checked: volumeMode === 'amounts',
+                        action: () => setVolumeMode('amounts'),
+                        autoClose: false,
                     },
                 ],
             },
@@ -1223,9 +1334,26 @@ ${rows}
             },
             { label: 'Register as Signal', disabled: true },
             { divider: true },
-            { label: 'Show Milliseconds', disabled: true },
-            { label: 'Auto Arrange', checked: true, disabled: true, shortcut: 'A' },
-            { label: 'Grid', checked: true, disabled: true, shortcut: 'G' },
+            {
+                label: 'Show Milliseconds',
+                checked: showMilliseconds,
+                action: () => setShowMilliseconds(current => !current),
+                autoClose: false,
+            },
+            {
+                label: 'Auto Arrange',
+                checked: autoArrange,
+                shortcut: 'A',
+                action: () => setAutoArrange(current => !current),
+                autoClose: false,
+            },
+            {
+                label: 'Grid',
+                checked: showGrid,
+                shortcut: 'G',
+                action: () => setShowGrid(current => !current),
+                autoClose: false,
+            },
             { divider: true },
             {
                 label: 'Columns',
@@ -1239,14 +1367,33 @@ ${rows}
                         action: () => toggleColumn(column.key),
                         autoClose: false,
                     })),
-                    { divider: true },
-                    { label: 'Market Value', disabled: true },
-                    { label: 'Change %', disabled: true },
-                    { label: 'Magic Number', disabled: true },
                 ],
             },
         ];
     };
+
+    const handleTradeTabKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (tradeView !== 'positions') return;
+        if (tradeContextMenu !== null || customTrailingContext !== null || modifyPositionContext !== null) return;
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        const target = event.target as HTMLElement | null;
+        if (target && (
+            target.tagName === 'INPUT'
+            || target.tagName === 'TEXTAREA'
+            || target.tagName === 'SELECT'
+            || target.isContentEditable
+        )) {
+            return;
+        }
+        const key = event.key.toLowerCase();
+        if (key === 'a') {
+            event.preventDefault();
+            setAutoArrange(current => !current);
+        } else if (key === 'g') {
+            event.preventDefault();
+            setShowGrid(current => !current);
+        }
+    }, [customTrailingContext, modifyPositionContext, tradeContextMenu, tradeView]);
 
     useEffect(() => {
         if (showOnChartsAutoUpdate && activeCount > 0) {
@@ -1255,11 +1402,17 @@ ${rows}
         }
     }, [ensureTradeLevelsVisibleForSymbols, showOnChartsAutoUpdate, activeAgg.symbols, activeCount]);
 
+    const handleContainerContextMenu = useCallback((event: React.MouseEvent<HTMLElement>) => {
+        handleTradeContextMenu(event);
+    }, [handleTradeContextMenu]);
+
     return (
         <div
             ref={tradeTabRef}
-            className="rtx-trade-tab h-full cursor-default flex flex-col relative bg-[#131316] overflow-hidden"
-            onContextMenu={(event) => handleTradeContextMenu(event)}
+            tabIndex={-1}
+            onKeyDown={handleTradeTabKeyDown}
+            className="rtx-trade-tab h-full cursor-default flex flex-col relative bg-[#131316] overflow-hidden outline-none"
+            onContextMenu={handleContainerContextMenu}
         >
             <div className="rtx-trade-view-bar" role="tablist" aria-label="Trade views" data-dock-inner-header="true">
                 <button
@@ -1282,23 +1435,35 @@ ${rows}
                 </button>
                 <div ref={setPendingHeaderActionsHost} className="rtx-pending-header-actions ml-auto flex items-center" />
             </div>
+            {isReadOnly && (
+                <div
+                    data-testid="trade-readonly-banner"
+                    role="status"
+                    className="flex shrink-0 items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[11px] font-medium text-amber-300"
+                >
+                    <span>{tr('Read-Only (Investor) — Trading, order modifications, and account actions are disabled.')}</span>
+                </div>
+            )}
             {tradeView === 'pending' ? (
                 <PendingOrdersPanel
+                    readOnly={isReadOnly}
                     onModifyOrder={openModifyPendingOrder}
                     onCancelOrder={async (ticket) => { await onCancelOrder?.(ticket); }}
                     onCancelBulkOrders={onCancelBulkOrders}
                     onCancelOrderWithoutConfirm={onCancelOrderWithoutConfirm}
                     headerActionsHost={pendingHeaderActionsHost}
-                    onEmptyContextMenu={(event) => handleTradeContextMenu(event)}
+                    onEmptyContextMenu={handleContainerContextMenu}
                 />
             ) : (
             <TradeTable
+                readOnly={isReadOnly}
                 account={account}
+                autoArrange={autoArrange}
                 columnWidths={columnWidths}
                 displayedLivePositions={displayedLivePositions}
                 metricsPositions={positions}
                 tradeOverrides={tradeOverrides}
-                metricsNow={metricsNow}
+                metricsNow={effectiveMetricsNow}
                 totalSwap={totalSwap}
                 totalCommission={totalCommission}
                 openCount={activeCount}
@@ -1314,6 +1479,7 @@ ${rows}
                 formatTradeTime={formatTradeTime}
                 formatTradeVolume={formatTradeVolume}
                 getPositionKey={getPositionKey}
+                getTradeContractSize={getTradeContractSize}
                 getTradePointsValue={getTradePointsValue}
                 handleTradeContextMenu={handleTradeContextMenu}
                 isColumnVisible={isColumnVisible}
@@ -1327,6 +1493,7 @@ ${rows}
                 selectedPositionKey={selectedPositionKey}
                 setColumnWidths={setColumnWidths}
                 setSelectedPositionKey={setSelectedPositionKey}
+                showGrid={showGrid}
                 sortState={sortState}
                 startColumnResize={startColumnResize}
                 toggleFooterMetricMenu={toggleFooterMetricMenu}
@@ -1335,6 +1502,7 @@ ${rows}
                 visibleOptionalColumnCount={visibleOptionalColumnCount}
                 visibleTradeColumns={visibleTradeColumns}
                 visibleTradeTableWidth={visibleTradeTableWidth}
+                volumeMode={volumeMode}
             />
             )}
             {footerMetricMenu && (

@@ -113,11 +113,18 @@ func TestOnDemandBrokerDirectoryRefreshAndSwitchBroker(t *testing.T) {
 		"tcp_addr":    "192.168.1.48:4443",
 	})
 	withoutGeneration := httptest.NewRecorder()
-	dc.serveHTTP(withoutGeneration, httptest.NewRequest(http.MethodPost, "/api/tcp-client/switch-broker", bytes.NewReader(switchBody)))
+	dc.serveHTTP(withoutGeneration, newAuthorizedBridgeReq(dc, http.MethodPost, "/api/tcp-client/switch-broker", switchBody))
 	if withoutGeneration.Code != http.StatusForbidden {
 		t.Fatalf("expected generation-less switch to be rejected, got %d", withoutGeneration.Code)
 	}
-	req2 := httptest.NewRequest(http.MethodPost, "/api/tcp-client/switch-broker", bytes.NewReader(switchBody))
+	noToken := httptest.NewRecorder()
+	noTokenReq := httptest.NewRequest(http.MethodPost, "/api/tcp-client/switch-broker", bytes.NewReader(switchBody))
+	noTokenReq.Header.Set(brokerRouteGenerationHeader, fmt.Sprint(dc.brokerRouteGeneration))
+	dc.serveHTTP(noToken, noTokenReq)
+	if noToken.Code != http.StatusForbidden {
+		t.Fatalf("expected CSRF-less switch-broker to be rejected, got %d", noToken.Code)
+	}
+	req2 := newAuthorizedBridgeReq(dc, http.MethodPost, "/api/tcp-client/switch-broker", switchBody)
 	req2.Header.Set(brokerRouteGenerationHeader, fmt.Sprint(dc.brokerRouteGeneration))
 	rec2 := httptest.NewRecorder()
 	dc.serveHTTP(rec2, req2)

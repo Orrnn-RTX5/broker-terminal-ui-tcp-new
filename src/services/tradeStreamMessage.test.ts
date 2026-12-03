@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isTradeSubscriptionControlFrame } from './tradeStreamMessage';
+import {
+  isTradeSubscriptionControlFrame,
+  normalizeBinaryTradeEventChannel,
+  normalizeTradeChannelName,
+} from './tradeStreamMessage';
 
 describe('trade history stream admission', () => {
   it.each([
@@ -24,5 +28,40 @@ describe('trade history stream admission', () => {
     { type: 'update', action: 'subscribed', channel: 'orders.200001' },
   ])('preserves snapshots, changes, unknown events and attached initial data: %j', frame => {
     expect(isTradeSubscriptionControlFrame(frame)).toBe(false);
+  });
+});
+
+describe('binary trade event channel normalization', () => {
+  it.each([
+    ['rtx5.pending_orders.200036', 0, 'orders.200036'],
+    ['pending_orders.200036', 0, 'orders.200036'],
+    ['pending_order.200036', 0, 'orders.200036'],
+    ['order.200036', 0, 'orders.200036'],
+    ['rtx5.orders.200036', 0, 'orders.200036'],
+    ['accounts.200036', 0, 'account.200036'],
+    ['rtx5.accounts.200036', 0, 'account.200036'],
+    ['rtx5.account.200036', 0, 'account.200036'],
+    ['rtx5.positions.200036', 0, 'positions.200036'],
+    ['position.200036', 0, 'positions.200036'],
+    ['rtx5.metrics.200036', 0, 'metrics.200036'],
+    ['metric.200036', 0, 'metrics.200036'],
+    ['rtx5.deals.200036', 0, 'deals.200036'],
+    ['deal.200036', 0, 'deals.200036'],
+    ['rtx5.state.200036', 0, 'state.200036'],
+    ['rtx5.state.trivanta-markets.200036', 0, 'state.200036'],
+    ['trades.200036', 0, 'state.200036'],
+    ['trade.200036', 0, 'state.200036'],
+    ['rtx5.pending_orders', 200036, 'orders.200036'],
+    ['ticks.EURUSD.r', 0, 'ticks.EURUSD.r'],
+    ['rtx5.quotes.EURUSD', 0, 'quotes.EURUSD'],
+  ])('normalizes %s (fallback login %d) to %s', (rawChannel, login, expected) => {
+    expect(normalizeTradeChannelName(rawChannel, login)).toBe(expected);
+    expect(normalizeBinaryTradeEventChannel({ channel: rawChannel, accountLogin: login, eventKind: 0 })).toBe(expected);
+  });
+
+  it('falls back to eventKind prefix when channel is empty', () => {
+    expect(normalizeBinaryTradeEventChannel({ channel: '', accountLogin: 200036, eventKind: 2 })).toBe('orders.200036');
+    expect(normalizeBinaryTradeEventChannel({ channel: '', accountLogin: 200036, eventKind: 3 })).toBe('account.200036');
+    expect(normalizeBinaryTradeEventChannel({ channel: '', accountLogin: 200036, eventKind: 6 })).toBe('state.200036');
   });
 });

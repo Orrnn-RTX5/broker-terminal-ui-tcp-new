@@ -211,12 +211,14 @@ describe('OrderPanelDialog Options trade defaults (SUI-T8)', () => {
     fireEvent.change(volumeInput(), { target: { value: '0' } });
     fireEvent.blur(volumeInput());
     expect(volumeInput().value).toBe('0');
+    expect(screen.getByRole('button', { name: /buy by market/i })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: /buy by market/i }));
     expect(onSubmitOrder).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent(/greater than 0/i);
 
     // Dynamic symbol maxVolume & volumeStep enforced
     fireEvent.change(volumeInput(), { target: { value: '1.5' } });
+    expect(screen.getByRole('button', { name: /buy by market/i })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: /buy by market/i }));
     expect(onSubmitOrder).not.toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent(/cannot exceed 1/i);
@@ -274,8 +276,73 @@ describe('OrderPanelDialog Options trade defaults (SUI-T8)', () => {
     fireEvent.change(screen.getByLabelText('Symbol'), { target: { value: 'XAUUSD' } });
     expect(slInput().value).toBe('');
 
+    // Comment enforces 31-character limit
+    const commentInput = screen.getByLabelText('Comment') as HTMLInputElement;
+    expect(commentInput.maxLength).toBe(31);
+    fireEvent.change(commentInput, { target: { value: '1234567890123456789012345678901234567890' } });
+    expect(commentInput.value).toHaveLength(31);
+    expect(commentInput.value).toBe('1234567890123456789012345678901');
+
     // Escape closes dialog
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists last-used deviation after market order submission and respects default mode override (BUG-0152 T1734)', async () => {
+    const onSubmitOrder = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = renderTicket({ onSubmitOrder });
+    expect(deviationInput().value).toBe('0');
+
+    fireEvent.change(deviationInput(), { target: { value: '15' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /buy by market/i }));
+    });
+    expect(onSubmitOrder).toHaveBeenCalledWith(expect.objectContaining({ deviation: 15 }));
+    expect(localStorage.getItem('lastDeviationPoints')).toBe('15');
+
+    // Close and reopen in default 'last-used' mode: restored to '15' (never reset to '0')
+    rerender(
+      <OrderPanelDialog
+        isOpen={false}
+        onClose={vi.fn()}
+        symbol="EURUSD"
+        currentPrice={{ bid: 1.085, ask: 1.0852 }}
+        onSubmitOrder={onSubmitOrder}
+      />,
+    );
+    rerender(
+      <OrderPanelDialog
+        isOpen
+        onClose={vi.fn()}
+        symbol="EURUSD"
+        currentPrice={{ bid: 1.085, ask: 1.0852 }}
+        onSubmitOrder={onSubmitOrder}
+      />,
+    );
+    expect(deviationInput().value).toBe('15');
+
+    // Options explicit 'default' mode overrides stored last-used deviation
+    act(() => {
+      useSettingsStore.getState().updateTradeSettings({ defaultDeviationMode: 'default', defaultDeviation: 4 });
+    });
+    rerender(
+      <OrderPanelDialog
+        isOpen={false}
+        onClose={vi.fn()}
+        symbol="EURUSD"
+        currentPrice={{ bid: 1.085, ask: 1.0852 }}
+        onSubmitOrder={onSubmitOrder}
+      />,
+    );
+    rerender(
+      <OrderPanelDialog
+        isOpen
+        onClose={vi.fn()}
+        symbol="EURUSD"
+        currentPrice={{ bid: 1.085, ask: 1.0852 }}
+        onSubmitOrder={onSubmitOrder}
+      />,
+    );
+    expect(deviationInput().value).toBe('4');
   });
 });

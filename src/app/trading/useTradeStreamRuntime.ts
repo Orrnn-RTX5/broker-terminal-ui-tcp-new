@@ -10,7 +10,7 @@ import { getCommittedBrokerAccountSessionScope, getCommittedBrokerAccountSession
 import { createStateInvalidator } from '../../services/stateInvalidation';
 import { enqueueLiveTick } from '../../services/liveTickDispatcher';
 import { isEnhancedStoreHandledTickFrame, type WebSocketMessage } from '../../services/websocket-enhanced';
-import { isTradeSubscriptionControlFrame } from '../../services/tradeStreamMessage';
+import { isTradeSubscriptionControlFrame, normalizeTradeChannelName } from '../../services/tradeStreamMessage';
 import { decodePositionStreamMessage, getPositionStreamTicket } from '../../services/tradePositionStream';
 import { markPositionsStreamFrameIfStructural, requestPositionSnapshotRevalidation } from '../../services/positionSnapshotSafety';
 import {
@@ -53,13 +53,30 @@ const isEntryInDealFrame = (frame: unknown): boolean => {
 const PENDING_LIFECYCLE_NO_HISTORY_STATUSES = new Set([
   'placed', 'pending', 'new', 'accepted', 'modified', 'cancelled', 'canceled', 'rejected', 'expired', 'limit_activated',
 ]);
+const PENDING_LIFECYCLE_TERMINAL_HISTORY_STATUSES = new Set(['filled', 'triggered', 'executed']);
+const PENDING_LIFECYCLE_NO_HISTORY_EVENTS = new Set([
+  'order_created', 'order_placed', 'order_modified', 'order_updated', 'order_canceled', 'order_cancelled',
+  'pending_created', 'pending_placed', 'pending_modified', 'pending_updated', 'pending_canceled', 'pending_cancelled',
+  'pending_order_created', 'pending_order_placed', 'pending_order_modified', 'pending_order_updated',
+  'pending_order_canceled', 'pending_order_cancelled',
+  'pending_order_limit_activated', 'stop_limit_activated',
+  'order_expired', 'pending_order_expired', 'order_rejected', 'pending_order_rejected',
+]);
 
-/** True only for an orders.* frame that reports a known pending-order lifecycle status that cannot touch closed history. */
+/** True only for an orders.* frame that reports a known pending-order lifecycle status or event that cannot touch closed history. */
 const isKnownPendingLifecycleFrame = (frame: unknown): boolean => {
-  const outer = asRecord(asRecord(frame)?.data) ?? asRecord(frame);
+  const root = asRecord(frame);
+  const outer = asRecord(root?.data) ?? root;
   const inner = asRecord(outer?.data) ?? asRecord(outer?.order) ?? outer;
-  const status = String(inner?.status ?? outer?.status ?? '').trim().toLowerCase();
-  return PENDING_LIFECYCLE_NO_HISTORY_STATUSES.has(status);
+  const status = String(inner?.status ?? outer?.status ?? root?.status ?? '').trim().toLowerCase();
+  if (PENDING_LIFECYCLE_TERMINAL_HISTORY_STATUSES.has(status)) return false;
+  if (PENDING_LIFECYCLE_NO_HISTORY_STATUSES.has(status)) return true;
+  const eventName = String(
+    inner?.event ?? inner?.type ?? outer?.event ?? outer?.type ?? root?.event ?? root?.type ?? '',
+  ).trim().toLowerCase();
+  if (PENDING_LIFECYCLE_NO_HISTORY_EVENTS.has(eventName)) return true;
+  const entity = String(inner?.entity ?? outer?.entity ?? root?.entity ?? '').trim().toLowerCase();
+  return entity === 'orders' || entity === 'pending_orders';
 };
 
 const asRecord = (value: unknown): UnknownRecord | null => (
@@ -157,8 +174,10 @@ export const useTradeStreamRuntime = ({
       changedEntities.clear();
       const purgeScheduled = historyPurgeScheduled;
       historyPurgeScheduled = false;
-      const historyOnly = entities.length > 0 && entities.every((item) => item === 'history');
-      if (!historyOnly) {
+      const targetedRefreshOnly = entities.length > 0 && entities.every(
+        (item) => item === 'history' || item === 'orders' || item === 'pending_orders',
+      );
+      if (!targetedRefreshOnly) {
         window.dispatchEvent(new Event('rtx:trade-stream-recovered'));
       }
       if (entities.includes('positions') || entities.includes('*')) {
@@ -204,7 +223,7 @@ export const useTradeStreamRuntime = ({
 
     const scheduleStreamHistoryRefresh = (targetLogin: number, kind: 'close' | 'order', opensOnly = false): void => {
       if (opensOnly) {
-        if (isBinaryTcpOrderEnabled()) {
+        if (isBinaryTcpOrderEnabled() && getActiveBinaryTcpOrderCount() > 0) {
           if (openRefreshTimerRef.current !== null) window.clearTimeout(openRefreshTimerRef.current);
           const runOpen = () => {
             if (getActiveBinaryTcpOrderCount() > 0) {
@@ -218,10 +237,14 @@ export const useTradeStreamRuntime = ({
           openRefreshTimerRef.current = window.setTimeout(runOpen, 1200);
           return;
         }
+        if (openRefreshTimerRef.current !== null) {
+          window.clearTimeout(openRefreshTimerRef.current);
+          openRefreshTimerRef.current = null;
+        }
         openCoalescer.onFrame(targetLogin, kind);
         return;
       }
-      if (isBinaryTcpOrderEnabled()) {
+      if (isBinaryTcpOrderEnabled() && getActiveBinaryTcpOrderCount() > 0) {
         if (historyRefreshTimerRef.current !== null) {
           window.clearTimeout(historyRefreshTimerRef.current);
         }
@@ -237,12 +260,19 @@ export const useTradeStreamRuntime = ({
         historyRefreshTimerRef.current = window.setTimeout(run, 1200);
         return;
       }
+      if (historyRefreshTimerRef.current !== null) {
+        window.clearTimeout(historyRefreshTimerRef.current);
+        historyRefreshTimerRef.current = null;
+      }
       historyCoalescer.onFrame(targetLogin, kind);
     };
 
     const unsubscribe = subscribe('*', (message: unknown) => {
       try {
         const data = (asRecord(message) ?? {}) as WebSocketMessage;
+        const normalizedChannel = typeof data.channel === 'string' && data.channel.trim()
+          ? normalizeTradeChannelName(data.channel)
+          : '';
         const isTickLikeUpdate = data.type === 'update' && (
           Number.isFinite(Number(data?.bid))
           || Number.isFinite(Number(data?.ask))
@@ -250,24 +280,18 @@ export const useTradeStreamRuntime = ({
           || Number.isFinite(Number(data?.last))
           || Number.isFinite(Number(data?.lastPrice))
         );
-        const isLiveQuote = data.channel?.startsWith('quotes.');
+        const isLiveQuote = normalizedChannel.startsWith('quotes.');
 
         const isStateChannel = Boolean(
-          data.channel?.startsWith('state.')
-          || data.channel?.startsWith('rtx5.state.')
-          || (!data.channel && data.type === 'state_changed'),
+          normalizedChannel.startsWith('state.')
+          || (!normalizedChannel && data.type === 'state_changed'),
         );
         if (isStateChannel) {
           const payloadData = asRecord(data.data);
           const entityData = asRecord(payloadData?.data) ?? payloadData;
-          let login: number | null = null;
-          if (data.channel?.startsWith('state.')) {
-            login = getAcceptedChannelLogin(data.channel);
-          } else if (data.channel?.startsWith('rtx5.state.')) {
-            const rest = data.channel.slice('rtx5.state.'.length).trim();
-            const lastSeg = rest.includes('.') ? rest.slice(rest.lastIndexOf('.') + 1).trim() : rest;
-            login = lastSeg ? getAcceptedChannelLogin(`state.${lastSeg}`) : null;
-          }
+          let login: number | null = normalizedChannel.startsWith('state.')
+            ? getAcceptedChannelLogin(normalizedChannel)
+            : null;
           if (!login) {
             const candidateLogin = Number(
               data.account_login ?? data.login
@@ -292,19 +316,22 @@ export const useTradeStreamRuntime = ({
             historyPurgeCoalescer.trigger(login);
             historyPurgeScheduled = true;
           }
+          if ((entity === 'orders' || entity === 'pending_orders') && isSessionActive() && getLiveTradingLogin() === login) {
+            scheduleStreamHistoryRefresh(login, 'order', true);
+          }
           invalidator.invalidate(login);
           return;
         }
 
         if (
-          data.channel?.startsWith('account.')
-          || data.channel?.startsWith('metrics.')
+          normalizedChannel.startsWith('account.')
+          || normalizedChannel.startsWith('metrics.')
           || (
-            data.channel?.startsWith('positions.')
+            normalizedChannel.startsWith('positions.')
             && ((data.data as { type?: unknown } | undefined)?.type === 'metrics_update' || (data.data as { type?: unknown } | undefined)?.type === 'account_metrics')
           )
         ) {
-          const acceptedLogin = getAcceptedChannelLogin(data.channel);
+          const acceptedLogin = getAcceptedChannelLogin(normalizedChannel);
           if (!acceptedLogin) return;
           if (
             isBackendAccountForLogin(data, acceptedLogin, getCommittedBrokerAccountSessionScope().brokerId)
@@ -321,13 +348,13 @@ export const useTradeStreamRuntime = ({
             if (!isSessionActive() || getLiveTradingLogin() !== acceptedLogin) return;
             useAppStore.getState().setAccount(next);
           }
-          if (data.channel.startsWith('metrics.') || !decodePositionStreamMessage(data)) {
+          if (normalizedChannel.startsWith('metrics.') || !decodePositionStreamMessage(data)) {
             return;
           }
         }
 
-        if (data.channel?.startsWith('positions.') || data.channel?.startsWith('account.')) {
-          const acceptedLogin = getAcceptedChannelLogin(data.channel);
+        if (normalizedChannel.startsWith('positions.') || normalizedChannel.startsWith('account.')) {
+          const acceptedLogin = getAcceptedChannelLogin(normalizedChannel);
           if (!acceptedLogin) return;
           const bulkClose = readPositionBulkCloseEvent(data);
           if (bulkClose) {
@@ -490,17 +517,13 @@ export const useTradeStreamRuntime = ({
           return;
         }
 
-        if (data.channel?.startsWith('orders.') || data.channel?.startsWith('rtx5.pending_orders.') || data.channel?.startsWith('deals.')) {
-          const login = getAcceptedChannelLogin(
-            data.channel.startsWith('rtx5.pending_orders.')
-              ? `orders.${data.channel.slice('rtx5.pending_orders.'.length)}`
-              : data.channel,
-          );
+        if (normalizedChannel.startsWith('orders.') || normalizedChannel.startsWith('deals.')) {
+          const login = getAcceptedChannelLogin(normalizedChannel);
           if (!login || isTradeSubscriptionControlFrame(data)) return;
           markTradeWsMessage();
           // History is skipped only for frames positively known not to change it.
-          let frameMayChangeHistory = !data.channel.startsWith('deals.') && !isKnownPendingLifecycleFrame(data);
-          if (data.channel.startsWith('orders.') || data.channel.startsWith('rtx5.pending_orders.')) {
+          let frameMayChangeHistory = !normalizedChannel.startsWith('deals.') && !isKnownPendingLifecycleFrame(data);
+          if (normalizedChannel.startsWith('orders.')) {
             if (isDeletedPendingOrderFrame(data)) {
               const deletedTicket = readPendingOrderTicket(data);
               if (deletedTicket !== null) {
@@ -518,7 +541,7 @@ export const useTradeStreamRuntime = ({
               return;
             }
             const currentOrders = (useAppStore.getState().orders ?? []) as unknown as ReadonlyArray<Record<string, unknown>>;
-            const notice = parsePendingOrderLifecycleFrame(data.channel, data.data ?? data, currentOrders);
+            const notice = parsePendingOrderLifecycleFrame(normalizedChannel, data.data ?? data, currentOrders);
             if (notice) {
               const wasKnownPendingOrder = currentOrders.some(
                 (ord) => String(ord.ticket ?? ord.id ?? '') === notice.ticket,
@@ -655,19 +678,19 @@ export const useTradeStreamRuntime = ({
               }
             }
           }
-          if (data.channel.startsWith('deals.') && isHistoryPurgeDealFrame(data)) {
+          if (normalizedChannel.startsWith('deals.') && isHistoryPurgeDealFrame(data)) {
             invalidateTerminalHistory();
             historyPurgeCoalescer.trigger(login);
             return;
           }
-          if (data.channel.startsWith('deals.') && !isEntryInDealFrame(data)) frameMayChangeHistory = true;
+          if (normalizedChannel.startsWith('deals.') && !isEntryInDealFrame(data)) frameMayChangeHistory = true;
           scheduleStreamHistoryRefresh(login, 'order', !frameMayChangeHistory);
           return;
         }
 
-        if (data.type === 'tick' || isTickLikeUpdate || isLiveQuote || data.channel?.startsWith('ticks.') || data.channel === 'prices') {
+        if (data.type === 'tick' || isTickLikeUpdate || isLiveQuote || normalizedChannel.startsWith('ticks.') || normalizedChannel === 'prices') {
           const alreadyEnqueuedBySocketService = isEnhancedStoreHandledTickFrame(data);
-          const tickPayload: unknown = (isLiveQuote || data.channel?.startsWith('ticks.') || data.channel === 'prices') && data.data
+          const tickPayload: unknown = (isLiveQuote || normalizedChannel.startsWith('ticks.') || normalizedChannel === 'prices') && data.data
             ? data.data
             : data;
           const payloadContexts = alreadyEnqueuedBySocketService ? [] : parseTickPayloadContexts(tickPayload);
@@ -676,7 +699,7 @@ export const useTradeStreamRuntime = ({
 
           payloadContexts.forEach(({ payload: parsedTickData, envelopes }) => {
             const tickData = parsedTickData;
-            const channelSymbol = data.channel?.startsWith('ticks.') ? data.channel.slice('ticks.'.length).trim() : '';
+            const channelSymbol = normalizedChannel.startsWith('ticks.') ? normalizedChannel.slice('ticks.'.length).trim() : '';
             const envelopeSymbol = envelopes.find((candidate) => (
               typeof candidate.symbol === 'string' && candidate.symbol.trim()
             ))?.symbol;

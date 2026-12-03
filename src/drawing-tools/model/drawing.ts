@@ -81,6 +81,19 @@ export interface PositionSizing {
   quantityPrecision?: number;
 }
 
+export const DRAWING_TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN'] as const;
+
+export const isDrawingVisibleInTimeframe = (
+  drawing: Pick<Drawing, 'visibleTimeframes'>,
+  timeframe?: string,
+): boolean => {
+  const list = drawing.visibleTimeframes;
+  if (!Array.isArray(list) || list.length === 0) return true;
+  const normalized = String(timeframe ?? '').trim().toUpperCase();
+  if (!normalized) return true;
+  return list.some((tf) => tf.trim().toUpperCase() === normalized);
+};
+
 export interface Drawing {
   id: string;
   type: DrawingType;
@@ -95,6 +108,7 @@ export interface Drawing {
   fillOpacity?: number;
   selected?: boolean;
   locked?: boolean;
+  visibleTimeframes?: string[];
   serverId?: string;
   channelOffset?: number;
   rayLeft?: boolean;

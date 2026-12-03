@@ -34,13 +34,27 @@ const areCanonicalValuesEqual = (left: unknown, right: unknown): boolean => {
   const leftRecord = asRecord(left);
   const rightRecord = asRecord(right);
   if (!leftRecord || !rightRecord) return false;
-  const leftKeys = Object.keys(leftRecord).sort();
-  const rightKeys = Object.keys(rightRecord).sort();
-  return leftKeys.length === rightKeys.length
-    && leftKeys.every((key, index) => (
-      key === rightKeys[index]
-      && areCanonicalValuesEqual(leftRecord[key], rightRecord[key])
-    ));
+
+  let leftCount = 0;
+  for (const key in leftRecord) {
+    if (!Object.prototype.hasOwnProperty.call(leftRecord, key)) continue;
+    leftCount += 1;
+    if (
+      !Object.prototype.hasOwnProperty.call(rightRecord, key)
+      || !areCanonicalValuesEqual(leftRecord[key], rightRecord[key])
+    ) {
+      return false;
+    }
+  }
+
+  let rightCount = 0;
+  for (const key in rightRecord) {
+    if (Object.prototype.hasOwnProperty.call(rightRecord, key)) {
+      rightCount += 1;
+      if (rightCount > leftCount) return false;
+    }
+  }
+  return leftCount === rightCount;
 };
 
 /** Compares every upstream field while excluding AppStore-only derived fields. */
@@ -50,18 +64,26 @@ export const areCanonicalUpstreamTicksEqual = (left: unknown, right: unknown): b
   const rightRecord = asRecord(right);
   if (!leftRecord || !rightRecord) return false;
 
-  const leftKeys = Object.keys(leftRecord)
-    .filter(key => !DERIVED_APP_TICK_KEYS.has(key))
-    .sort();
-  const rightKeys = Object.keys(rightRecord)
-    .filter(key => !DERIVED_APP_TICK_KEYS.has(key))
-    .sort();
+  let leftCount = 0;
+  for (const key in leftRecord) {
+    if (!Object.prototype.hasOwnProperty.call(leftRecord, key) || DERIVED_APP_TICK_KEYS.has(key)) continue;
+    leftCount += 1;
+    if (
+      !Object.prototype.hasOwnProperty.call(rightRecord, key)
+      || !areCanonicalValuesEqual(leftRecord[key], rightRecord[key])
+    ) {
+      return false;
+    }
+  }
 
-  return leftKeys.length === rightKeys.length
-    && leftKeys.every((key, index) => (
-      key === rightKeys[index]
-      && areCanonicalValuesEqual(leftRecord[key], rightRecord[key])
-    ));
+  let rightCount = 0;
+  for (const key in rightRecord) {
+    if (Object.prototype.hasOwnProperty.call(rightRecord, key) && !DERIVED_APP_TICK_KEYS.has(key)) {
+      rightCount += 1;
+      if (rightCount > leftCount) return false;
+    }
+  }
+  return leftCount === rightCount;
 };
 
 /** Positive means incoming is fresher; zero is the same broker event time. */

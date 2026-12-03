@@ -508,4 +508,51 @@ describe('OneClickDisclaimerDialog (flat short MT5 sheet with session-default be
       window.removeEventListener('toggle-one-click-trading', onToggle);
     }
   });
+
+  it('hides chart One Click panels when disabled in Options -> Trade and rolls back Cancel cleanly (BUG-0153 T1903)', () => {
+    const toggleDetails: Array<Record<string, unknown> | null> = [];
+    const onToggle = (event: Event) => {
+      toggleDetails.push((event as CustomEvent<Record<string, unknown> | null>).detail);
+    };
+    window.addEventListener('toggle-one-click-trading', onToggle);
+
+    try {
+      render(
+        <>
+          <OptionsDialog isOpen onClose={() => undefined} />
+          <OneClickDisclaimerDialog globalHost />
+        </>,
+      );
+      fireEvent.click(screen.getByRole('tab', { name: 'Trade' }));
+      const toggle = screen.getByLabelText('One Click Trading');
+      expect(toggle).not.toBeChecked();
+
+      // Enable from Options -> Accept disclaimer -> turns ON & notifies charts
+      fireEvent.click(toggle);
+      fireEvent.click(within(screen.getByRole('dialog', { name: DIALOG_NAME })).getByRole('button', { name: ACCEPT_LABEL }));
+      expect(toggle).toBeChecked();
+      expect(sessionStorage.getItem(SESSION_VIEW_KEYS.oneClickHidden)).toBe('false');
+
+      // Disable from Options -> hides chart One Click panels & updates store
+      fireEvent.click(toggle);
+      expect(toggle).not.toBeChecked();
+      expect(sessionStorage.getItem(SESSION_VIEW_KEYS.oneClickHidden)).toBe('true');
+      expect(useOneClickDisclaimerStore.getState().acceptedInSession).toBe(false);
+      expect(useSettingsStore.getState().trade.oneClickTrading).toBe(false);
+      expect(toggleDetails).toEqual([
+        { visible: true, allCharts: true },
+        { visible: false, allCharts: true },
+      ]);
+
+      // Re-enable and then Cancel OptionsDialog -> rolls back session acceptance & settings together
+      fireEvent.click(toggle);
+      fireEvent.click(within(screen.getByRole('dialog', { name: DIALOG_NAME })).getByRole('button', { name: ACCEPT_LABEL }));
+      expect(toggle).toBeChecked();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(useOneClickDisclaimerStore.getState().acceptedInSession).toBe(false);
+      expect(useSettingsStore.getState().trade.oneClickTrading).toBe(false);
+    } finally {
+      window.removeEventListener('toggle-one-click-trading', onToggle);
+    }
+  });
 });

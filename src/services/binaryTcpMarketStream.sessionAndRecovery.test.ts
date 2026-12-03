@@ -56,6 +56,7 @@ describe('BinaryTcpMarketStream session isolation & reconnect state recovery', (
     resolveBody: () => void;
     rejectRead: (err: unknown) => void;
   }>;
+  let capturedHeaders: Array<{ url: string; headers: Record<string, string> }>;
 
   beforeEach(async () => {
     vi.resetModules();
@@ -66,8 +67,13 @@ describe('BinaryTcpMarketStream session isolation & reconnect state recovery', (
     harness.syncTokenCalls = [];
     harness.accountSubPosts = [];
     streamResolvers = [];
+    capturedHeaders = [];
 
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      capturedHeaders.push({
+        url,
+        headers: (init?.headers ?? {}) as Record<string, string>,
+      });
       if (url === '/__rtx5_binary_account_sub') {
         harness.accountSubPosts.push(decodeAccountSubBody(init?.body));
         return { ok: true, status: 200 };
@@ -205,6 +211,24 @@ describe('BinaryTcpMarketStream session isolation & reconnect state recovery', (
       await Promise.resolve();
       expect(mod.binaryTcpMarketStream.isConnected()).toBe(true);
       expect(states).toEqual([false, true, false, true]);
+    } finally {
+      off();
+    }
+  });
+
+  it('sends a shared per-tab X-RTX5-Tab-Id header on /__rtx5_binary_stream and /__rtx5_binary_account_sub', async () => {
+    harness.token = fakeJwt({ account_login: 200001 });
+    const off = mod.binaryTcpMarketStream.onStateChange(() => undefined);
+    try {
+      expect(streamResolvers).toHaveLength(1);
+      streamResolvers[0].resolveBody();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const streamReq = capturedHeaders.find((entry) => entry.url === '/__rtx5_binary_stream');
+      const subReq = capturedHeaders.find((entry) => entry.url === '/__rtx5_binary_account_sub');
+      expect(streamReq?.headers['X-RTX5-Tab-Id']).toBeTruthy();
+      expect(subReq?.headers['X-RTX5-Tab-Id']).toBe(streamReq?.headers['X-RTX5-Tab-Id']);
     } finally {
       off();
     }

@@ -24,6 +24,36 @@ describe('installBrowserContextMenuGuard', () => {
     blankDiv.remove();
   });
 
+  it('allows native context menu inside input, textarea, and contenteditable targets (BUG-0163)', () => {
+    cleanup = installBrowserContextMenuGuard(document);
+
+    const input = document.createElement('input');
+    const textarea = document.createElement('textarea');
+    const editable = document.createElement('div');
+    editable.setAttribute('contenteditable', 'true');
+    const editableText = document.createTextNode('editable');
+    editable.appendChild(editableText);
+    const nonEditableChild = document.createElement('span');
+    nonEditableChild.setAttribute('contenteditable', 'false');
+    editable.appendChild(nonEditableChild);
+
+    document.body.append(input, textarea, editable);
+
+    for (const target of [input, textarea, editable, editableText]) {
+      const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+
+    const blockedEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    nonEditableChild.dispatchEvent(blockedEvent);
+    expect(blockedEvent.defaultPrevented).toBe(true);
+
+    input.remove();
+    textarea.remove();
+    editable.remove();
+  });
+
   it('does not block browser DevTools keyboard shortcuts on Windows/Linux or Mac', () => {
     cleanup = installBrowserContextMenuGuard(document);
 

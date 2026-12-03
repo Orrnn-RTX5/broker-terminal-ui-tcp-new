@@ -37,12 +37,16 @@ export const readFiniteDailyChange = (value: unknown): number | null => {
 
 /** Return the newest real market-event time in normalized epoch milliseconds. */
 export const getLatestMarketWatchTimestamp = (...values: unknown[]): number | undefined => {
-  const timestamps = values.flatMap((value) => {
-    const parsed = Number(value);
-    if (!Number.isFinite(parsed) || parsed <= 0) return [];
-    return [parsed < 1_000_000_000_000 ? parsed * 1_000 : parsed];
-  });
-  return timestamps.length > 0 ? Math.max(...timestamps) : undefined;
+  let latest: number | undefined;
+  for (let i = 0; i < values.length; i += 1) {
+    const parsed = Number(values[i]);
+    if (!Number.isFinite(parsed) || parsed <= 0) continue;
+    const ms = parsed < 1_000_000_000_000 ? parsed * 1_000 : parsed;
+    if (latest === undefined || ms > latest) {
+      latest = ms;
+    }
+  }
+  return latest;
 };
 
 /** Broker quote precision published on one catalog row (normalized field, then raw broker spec). */

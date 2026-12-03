@@ -214,4 +214,42 @@ describe('ChartObjectsDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: `Delete ${displayName} pictograph` }));
     expect(service.deleteDrawing).toHaveBeenCalledWith('d-pictograph', 'chart-a');
   });
+
+  it('supports Z-order reordering and timeframe visibility updates when provided by drawingService (T2703/T2704)', () => {
+    const drawings = [
+      makeDrawing({ id: 'd-one', type: 'trendline' }),
+      makeDrawing({ id: 'd-two', type: 'hline' }),
+    ];
+    const reorderMock = vi.fn((id: string, dir: 'forward' | 'backward' | 'front' | 'back') => {
+      const idx = drawings.findIndex(d => d.id === id);
+      if (idx === -1) return false;
+      const next = dir === 'forward' ? Math.min(drawings.length - 1, idx + 1) : Math.max(0, idx - 1);
+      const [moved] = drawings.splice(idx, 1);
+      drawings.splice(next, 0, moved);
+      return true;
+    });
+    const updateMock = vi.fn((id: string, props: Partial<Drawing>) => {
+      const d = drawings.find(item => item.id === id);
+      if (!d) return false;
+      Object.assign(d, props);
+      return true;
+    });
+    const base = createDrawingService(drawings);
+    const service: ChartObjectsDrawingService = {
+      ...base,
+      getDrawings: () => drawings,
+      reorderDrawing: reorderMock,
+      updateDrawingProperties: updateMock,
+    };
+
+    render(<ChartObjectsDialog isOpen targetContextId="chart-a" symbol="EURUSD" drawingService={service} onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bring forward Trendline one' }));
+    expect(reorderMock).toHaveBeenCalledWith('d-one', 'forward', 'chart-a');
+
+    fireEvent.change(screen.getByLabelText('Visible timeframes for Horizontal line two'), {
+      target: { value: 'H1' },
+    });
+    expect(updateMock).toHaveBeenCalledWith('d-two', { visibleTimeframes: ['H1'] }, 'chart-a');
+  });
 });

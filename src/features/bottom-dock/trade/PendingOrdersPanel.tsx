@@ -1,7 +1,7 @@
 import { memo, useCallback, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import api from '../../../services/api';
-import { useAppStore, type Order } from '../../../store/useAppStore';
+import { useAppStore, useTick, type Order } from '../../../store/useAppStore';
 import { useConfirmStore } from '../../../store/useConfirmStore';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
 import { resolveSymbolPriceDigits } from '../../../components/market-watch/marketWatchPanelModel';
@@ -34,6 +34,14 @@ const toFiniteNumber = (value: unknown): number | null => {
 const formatPendingOrderType = (orderType: string): string => (
   orderType.trim().replace(/_+/g, ' ').toUpperCase()
 );
+
+const formatExpiryTimestamp = (rawSeconds: number): string => {
+  const millis = rawSeconds > 1_000_000_000_000 ? rawSeconds : rawSeconds * 1000;
+  const d = new Date(millis);
+  if (Number.isNaN(d.getTime())) return '—';
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}.${pad2(d.getMonth() + 1)}.${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+};
 
 // Map one backend pending row (GET /api/v2/orders/pending/{login} shape:
 // ticket, symbol, type, volume, price, price_sl/price_tp/sl_decimal,
@@ -101,7 +109,110 @@ type PendingOrdersPanelProps = {
   onCancelOrderWithoutConfirm?: (ticket: number) => Promise<void> | void;
   headerActionsHost?: HTMLElement | null;
   onEmptyContextMenu?: (event: React.MouseEvent<HTMLElement>) => void;
+  readOnly?: boolean;
 };
+
+type PendingOrderRowProps = {
+  order: PendingOrderView;
+  index: number;
+  isSelected: boolean;
+  busy: boolean;
+  readOnly?: boolean;
+  onSelect: (ticket: number) => void;
+  onModifyOrder: (order: PendingOrderView) => void;
+  onCancelOrder: (ticket: number) => void;
+  tr: ReturnType<typeof useUiTranslation>;
+};
+
+const PendingOrderRow = memo(function PendingOrderRow({
+  order,
+  index,
+  isSelected,
+  busy,
+  readOnly = false,
+  onSelect,
+  onModifyOrder,
+  onCancelOrder,
+  tr,
+}: PendingOrderRowProps) {
+  const orderTick = useTick(order.symbol);
+  // Spec digits only (order row, registered catalog, live tick, store catalog); unknown renders raw downstream.
+  const digits = resolveSymbolPriceDigits(order.symbol, order.digits, orderTick?.digits);
+  const rawCurrentMarket = order.side === 'BUY'
+    ? (toFiniteNumber(orderTick?.ask) ?? toFiniteNumber(orderTick?.bid))
+    : (toFiniteNumber(orderTick?.bid) ?? toFiniteNumber(orderTick?.ask));
+  const currentPriceLabel = rawCurrentMarket !== null && rawCurrentMarket > 0
+    ? formatPrice(rawCurrentMarket, digits)
+    : '—';
+
+  return (
+    <tr
+      aria-selected={isSelected}
+      onClick={() => onSelect(order.ticket)}
+      onDoubleClick={() => {
+        if (busy || readOnly) return;
+        onSelect(order.ticket);
+        onModifyOrder(order);
+      }}
+      className="rtx-pending-order-row border-b border-zinc-800 hover:bg-zinc-800/40 cursor-pointer"
+      data-ticket={order.ticket}
+      data-row-parity={index % 2 === 0 ? 'odd' : 'even'}
+    >
+      <td className="rtx-pending-cell--ticket py-1 pl-4 pr-2 text-left text-zinc-300 whitespace-nowrap">{order.ticket}</td>
+      <td className="rtx-pending-cell--symbol px-2 py-1 text-center text-zinc-300 whitespace-nowrap">{order.symbol}</td>
+      <td className="rtx-pending-cell--type px-2 py-1 text-center text-zinc-400 whitespace-nowrap">{formatPendingOrderType(order.orderType)}</td>
+      <td className={`rtx-pending-cell--side px-2 py-1 text-center font-semibold whitespace-nowrap ${order.side === 'BUY' ? 'text-emerald-400' : 'text-red-400'}`}>
+        <span className={`rtx-pending-side-badge ${order.side === 'BUY' ? 'rtx-pending-side-badge--buy' : 'rtx-pending-side-badge--sell'}`}>
+          {order.side}
+        </span>
+      </td>
+      <td className="rtx-pending-cell--volume px-2 py-1 text-center text-zinc-300 whitespace-nowrap">{order.volume}</td>
+      <td className="rtx-pending-cell--price px-2 py-1 text-center text-zinc-300 whitespace-nowrap">{formatPrice(order.price, digits)}</td>
+      <td className={`rtx-pending-cell--current-price px-2 py-1 text-center whitespace-nowrap ${currentPriceLabel === '—' ? 'text-zinc-500' : 'text-zinc-300'}`}>{currentPriceLabel}</td>
+      <td className={`px-2 py-1 text-center whitespace-nowrap ${order.sl > 0 ? 'text-red-400' : 'rtx-pending-cell--empty text-zinc-400'}`}>{order.sl > 0 ? formatPrice(order.sl, digits) : '—'}</td>
+      <td className={`px-2 py-1 text-center whitespace-nowrap ${order.tp > 0 ? 'text-emerald-400' : 'rtx-pending-cell--empty text-zinc-400'}`}>{order.tp > 0 ? formatPrice(order.tp, digits) : '—'}</td>
+      <td className={`px-2 py-1 text-center whitespace-nowrap ${order.expiry && order.expiry > 0 ? 'text-zinc-400' : 'rtx-pending-cell--empty text-zinc-400'}`}>
+        {order.expiry && order.expiry > 0 ? formatExpiryTimestamp(order.expiry) : '—'}
+      </td>
+      <td
+        className="px-2 py-1 text-center whitespace-nowrap"
+        onDoubleClick={(event) => event.stopPropagation()}
+      >
+        <button
+          type="button"
+          disabled={busy || readOnly}
+          data-ticket={order.ticket}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (readOnly) return;
+            onModifyOrder(order);
+          }}
+          className="rtx-pending-row-btn rtx-pending-row-btn--modify inline-flex h-[21px] items-center justify-center rounded-[3px] border border-zinc-600/60 bg-zinc-800/80 px-2 text-[11px] font-medium leading-none text-zinc-200 transition-colors hover:border-[#4597ff] hover:bg-[#4597ff] hover:text-white disabled:pointer-events-none disabled:opacity-45"
+        >
+          {tr('Modify')}
+        </button>
+      </td>
+      <td
+        className="px-2 py-1 text-center whitespace-nowrap"
+        onDoubleClick={(event) => event.stopPropagation()}
+      >
+        <button
+          type="button"
+          disabled={busy || readOnly}
+          data-ticket={order.ticket}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (readOnly) return;
+            onCancelOrder(order.ticket);
+          }}
+          className="rtx-pending-row-btn rtx-pending-row-btn--cancel inline-flex h-[21px] items-center justify-center rounded-[3px] border border-zinc-600/60 bg-zinc-800/80 px-2 text-[11px] font-medium leading-none text-[#ff5858] transition-colors hover:border-[#ff5858] hover:bg-[#ff5858] hover:text-white disabled:pointer-events-none disabled:opacity-45"
+        >
+          {tr('Cancel')}
+        </button>
+      </td>
+    </tr>
+  );
+});
 
 export const PendingOrdersPanel = memo(function PendingOrdersPanel({
   onModifyOrder,
@@ -110,10 +221,10 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
   onCancelOrderWithoutConfirm,
   headerActionsHost,
   onEmptyContextMenu,
+  readOnly = false,
 }: PendingOrdersPanelProps) {
   const tr = useUiTranslation();
   const storeOrders = useAppStore((s) => s.orders);
-  const storeTicks = useAppStore((s) => s.ticks);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedTicket, setSelectedTicket] = useState<number | null>(null);
@@ -131,7 +242,7 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
   // plus backend refresh (ds-19 U2 review gap). The outer handler may also
   // refresh, but the panel never relies on which handler is wired.
   const cancelOne = useCallback(async (ticket: number) => {
-    if (busy) return;
+    if (busy || readOnly) return;
     setBusy(true);
     setError(null);
     try {
@@ -143,11 +254,11 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
     } finally {
       setBusy(false);
     }
-  }, [busy, onCancelOrder]);
+  }, [busy, readOnly, onCancelOrder]);
 
   const cancelMany = useCallback(async (mode: 'ALL' | 'BUY' | 'SELL') => {
     const targets = orders.filter((o) => mode === 'ALL' || o.side === mode);
-    if (targets.length === 0 || busy) return;
+    if (targets.length === 0 || busy || readOnly) return;
     if (onCancelBulkOrders) {
       // Single-confirm bulk path (SUI-T5): the handler owns the ONE confirm,
       // sequential per-ticket keys, refresh and rethrow.
@@ -186,7 +297,7 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
     } finally {
       setBusy(false);
     }
-  }, [orders, busy, onCancelOrder, onCancelBulkOrders, onCancelOrderWithoutConfirm, tr]);
+  }, [orders, busy, readOnly, onCancelOrder, onCancelBulkOrders, onCancelOrderWithoutConfirm, tr]);
 
   if (orders.length === 0) {
     return (
@@ -210,7 +321,7 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
     <div className="rtx-pending-bulk-actions inline-flex items-center gap-1.5">
       <button
         type="button"
-        disabled={busy || buyCount === 0}
+        disabled={busy || readOnly || buyCount === 0}
         onClick={() => void cancelMany('BUY')}
         className="rtx-pending-bulk-btn rtx-pending-bulk-btn--buy inline-flex h-[21px] items-center justify-center rounded-[3px] border border-zinc-700/80 bg-zinc-800/75 px-2.5 text-[11px] font-medium leading-none text-zinc-200 transition-colors hover:border-[#4597ff] hover:bg-[#4597ff] hover:text-white disabled:pointer-events-none disabled:opacity-40"
       >
@@ -218,7 +329,7 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
       </button>
       <button
         type="button"
-        disabled={busy || sellCount === 0}
+        disabled={busy || readOnly || sellCount === 0}
         onClick={() => void cancelMany('SELL')}
         className="rtx-pending-bulk-btn rtx-pending-bulk-btn--sell inline-flex h-[21px] items-center justify-center rounded-[3px] border border-zinc-700/80 bg-zinc-800/75 px-2.5 text-[11px] font-medium leading-none text-zinc-200 transition-colors hover:border-[#ff5858] hover:bg-[#ff5858] hover:text-white disabled:pointer-events-none disabled:opacity-40"
       >
@@ -227,7 +338,7 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
       <span className="rtx-pending-bulk-sep h-3.5 w-px shrink-0 bg-zinc-700/80" aria-hidden="true" />
       <button
         type="button"
-        disabled={busy}
+        disabled={busy || readOnly}
         onClick={() => void cancelMany('ALL')}
         className="rtx-pending-bulk-btn rtx-pending-bulk-btn--all inline-flex h-[21px] items-center justify-center rounded-[3px] border border-zinc-700/80 bg-zinc-800/75 px-2.5 text-[11px] font-medium leading-none text-[#ff5858] transition-colors hover:border-[#ff5858] hover:bg-[#ff5858] hover:text-white disabled:pointer-events-none disabled:opacity-40"
       >
@@ -283,73 +394,20 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
             </tr>
           </thead>
           <tbody>
-            {orders.map((order, index) => {
-              // Spec digits only (order row, registered catalog, live tick, store catalog); unknown renders raw downstream.
-              const orderTick = (storeTicks ?? {})[order.symbol]
-                ?? (storeTicks ?? {})[order.symbol.toUpperCase()];
-              const digits = resolveSymbolPriceDigits(order.symbol, order.digits, orderTick?.digits);
-              const rawCurrentMarket = order.side === 'BUY'
-                ? (toFiniteNumber(orderTick?.ask) ?? toFiniteNumber(orderTick?.bid))
-                : (toFiniteNumber(orderTick?.bid) ?? toFiniteNumber(orderTick?.ask));
-              const currentPriceLabel = rawCurrentMarket !== null && rawCurrentMarket > 0
-                ? formatPrice(rawCurrentMarket, digits)
-                : '—';
-              return (
-                <tr
-                  key={order.ticket}
-                  aria-selected={selectedTicket === order.ticket}
-                  onClick={() => setSelectedTicket(order.ticket)}
-                  className="rtx-pending-order-row border-b border-zinc-800 hover:bg-zinc-800/40"
-                  data-ticket={order.ticket}
-                  data-row-parity={index % 2 === 0 ? 'odd' : 'even'}
-                >
-                  <td className="rtx-pending-cell--ticket py-1 pl-4 pr-2 text-left text-zinc-300 whitespace-nowrap">{order.ticket}</td>
-                  <td className="rtx-pending-cell--symbol px-2 py-1 text-center text-zinc-300 whitespace-nowrap">{order.symbol}</td>
-                  <td className="rtx-pending-cell--type px-2 py-1 text-center text-zinc-400 whitespace-nowrap">{formatPendingOrderType(order.orderType)}</td>
-                  <td className={`rtx-pending-cell--side px-2 py-1 text-center font-semibold whitespace-nowrap ${order.side === 'BUY' ? 'text-emerald-400' : 'text-red-400'}`}>
-                    <span className={`rtx-pending-side-badge ${order.side === 'BUY' ? 'rtx-pending-side-badge--buy' : 'rtx-pending-side-badge--sell'}`}>
-                      {order.side}
-                    </span>
-                  </td>
-                  <td className="rtx-pending-cell--volume px-2 py-1 text-center text-zinc-300 whitespace-nowrap">{order.volume}</td>
-                  <td className="rtx-pending-cell--price px-2 py-1 text-center text-zinc-300 whitespace-nowrap">{formatPrice(order.price, digits)}</td>
-                  <td className={`rtx-pending-cell--current-price px-2 py-1 text-center whitespace-nowrap ${currentPriceLabel === '—' ? 'text-zinc-500' : 'text-zinc-300'}`}>{currentPriceLabel}</td>
-                  <td className={`px-2 py-1 text-center whitespace-nowrap ${order.sl > 0 ? 'text-red-400' : 'rtx-pending-cell--empty text-zinc-400'}`}>{order.sl > 0 ? formatPrice(order.sl, digits) : '—'}</td>
-                  <td className={`px-2 py-1 text-center whitespace-nowrap ${order.tp > 0 ? 'text-emerald-400' : 'rtx-pending-cell--empty text-zinc-400'}`}>{order.tp > 0 ? formatPrice(order.tp, digits) : '—'}</td>
-                  <td className={`px-2 py-1 text-center whitespace-nowrap ${order.expiry && order.expiry > 0 ? 'text-zinc-400' : 'rtx-pending-cell--empty text-zinc-400'}`}>
-                    {order.expiry && order.expiry > 0 ? new Date(order.expiry * 1000).toLocaleString() : '—'}
-                  </td>
-                  <td className="px-2 py-1 text-center whitespace-nowrap">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      data-ticket={order.ticket}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onModifyOrder(order);
-                      }}
-                      className="rtx-pending-row-btn rtx-pending-row-btn--modify inline-flex h-[21px] items-center justify-center rounded-[3px] border border-zinc-600/60 bg-zinc-800/80 px-2 text-[11px] font-medium leading-none text-zinc-200 transition-colors hover:border-[#4597ff] hover:bg-[#4597ff] hover:text-white disabled:pointer-events-none disabled:opacity-45"
-                    >
-                      {tr('Modify')}
-                    </button>
-                  </td>
-                  <td className="px-2 py-1 text-center whitespace-nowrap">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      data-ticket={order.ticket}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void cancelOne(order.ticket);
-                      }}
-                      className="rtx-pending-row-btn rtx-pending-row-btn--cancel inline-flex h-[21px] items-center justify-center rounded-[3px] border border-zinc-600/60 bg-zinc-800/80 px-2 text-[11px] font-medium leading-none text-[#ff5858] transition-colors hover:border-[#ff5858] hover:bg-[#ff5858] hover:text-white disabled:pointer-events-none disabled:opacity-45"
-                    >
-                      {tr('Cancel')}
-                    </button>
-                  </td>
-                </tr>
-              );
-            })}
+            {orders.map((order, index) => (
+              <PendingOrderRow
+                key={order.ticket}
+                order={order}
+                index={index}
+                isSelected={selectedTicket === order.ticket}
+                busy={busy}
+                readOnly={readOnly}
+                onSelect={setSelectedTicket}
+                onModifyOrder={onModifyOrder}
+                onCancelOrder={cancelOne}
+                tr={tr}
+              />
+            ))}
           </tbody>
         </table>
       </div>

@@ -81,12 +81,24 @@ export const isOneClickTradingAccepted = (): boolean => {
   }
 };
 
+export const useOneClickTradingActive = (): boolean => {
+  const oneClickTradingSetting = useSettingsStore((state) => state.trade.oneClickTrading);
+  const acceptedInSession = useOneClickDisclaimerStore((state) => state.acceptedInSession);
+  return oneClickTradingSetting && acceptedInSession;
+};
+
 export const syncOneClickChartPanelVisibility = (visible: boolean): void => {
   writeSessionBoolean(SESSION_VIEW_KEYS.oneClickHidden, !visible);
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent('toggle-one-click-trading', {
     detail: { visible, allCharts: true },
   }));
+};
+
+export const disableOneClickTrading = (): void => {
+  useOneClickDisclaimerStore.getState().resetSessionAcceptance();
+  useSettingsStore.getState().updateTradeSettings({ oneClickTrading: false });
+  syncOneClickChartPanelVisibility(false);
 };
 
 export const useOneClickDisclaimerStore = create<OneClickDisclaimerState>((set, get) => ({

@@ -28,7 +28,10 @@ import {
   roundPriceToDigits,
   type SpreadMarkupMap,
 } from '../../utils/spreadMarkup';
-import { fetchMarketDataJson } from './marketDataSession';
+import {
+  fetchMarketDataJson,
+  isMarketDataEndpointUnsupported,
+} from './marketDataSession';
 import {
   getSpreadPips,
   normalizeOrderBook,
@@ -41,7 +44,7 @@ export const applySpreadMarkupToOrderBook = (
   orderBook: LiveOrderBook | null,
   markupMap: SpreadMarkupMap,
 ): LiveOrderBook | null => {
-  if (!orderBook) return orderBook;
+  if (!orderBook || markupMap.size === 0) return orderBook;
   const entry = markupMap.get(normalizeSpreadMarkupSymbol(orderBook.symbol));
   if (!entry) return orderBook;
   const bids = applySpreadMarkupToBookLevels(orderBook.bids, 'bid', entry, orderBook.asks);
@@ -74,9 +77,9 @@ export const decodedBinaryDepthToLiveOrderBook = (
 
   let bidTotal = 0;
   const bids: OrderBookLevel[] = [];
-  const rawBids = decoded.bids.slice(0, limit);
-  for (let i = 0; i < rawBids.length; i++) {
-    const level = rawBids[i];
+  const bidCount = Math.min(decoded.bids.length, limit);
+  for (let i = 0; i < bidCount; i++) {
+    const level = decoded.bids[i];
     if (Number.isFinite(level.price) && level.price > 0 && Number.isFinite(level.volume) && level.volume > 0) {
       bidTotal += level.volume;
       bids.push({
@@ -89,9 +92,9 @@ export const decodedBinaryDepthToLiveOrderBook = (
 
   let askTotal = 0;
   const asks: OrderBookLevel[] = [];
-  const rawAsks = decoded.asks.slice(0, limit);
-  for (let i = 0; i < rawAsks.length; i++) {
-    const level = rawAsks[i];
+  const askCount = Math.min(decoded.asks.length, limit);
+  for (let i = 0; i < askCount; i++) {
+    const level = decoded.asks[i];
     if (Number.isFinite(level.price) && level.price > 0 && Number.isFinite(level.volume) && level.volume > 0) {
       askTotal += level.volume;
       asks.push({
@@ -122,6 +125,12 @@ interface SessionRevisions {
   all: number;
   owner: number;
 }
+
+const isDepthUnsupportedError = (err: unknown): boolean => (
+  err instanceof ApiError
+  && err.status === 501
+  && /DEPTH_UNSUPPORTED/i.test(err.message)
+);
 
 const useOrderBookSessionRevisions = (): SessionRevisions => {
   const [revisions, setRevisions] = useState<SessionRevisions>({ all: 0, owner: 0 });
@@ -194,10 +203,17 @@ export function useLiveOrderBook(symbol: string, depth: number) {
       }
     }
 
+    const depthEndpoint = `/api/v2/depth/${encodeURIComponent(normalizedSymbol)}`;
+    if (typeof isMarketDataEndpointUnsupported === 'function' && isMarketDataEndpointUnsupported(depthEndpoint)) {
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     setError(null);
     try {
-      const response = await fetchMarketDataJson<unknown>(`/api/v2/depth/${encodeURIComponent(normalizedSymbol)}`, {
+      const response = await fetchMarketDataJson<unknown>(depthEndpoint, {
         limit: depth,
         levels: depth,
       });
@@ -218,6 +234,10 @@ export function useLiveOrderBook(symbol: string, depth: number) {
           setError(null);
           return;
         }
+      }
+      if (isDepthUnsupportedError(err)) {
+        setError(null);
+        return;
       }
       setError(err instanceof ApiError ? err.message : 'Failed to load order book');
       setOrderBook(null);

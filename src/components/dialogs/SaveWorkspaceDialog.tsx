@@ -124,7 +124,7 @@ export const SaveWorkspaceDialog: React.FC<SaveWorkspaceDialogProps> = ({
 
     return createPortal(
         <div 
-            className="fixed inset-0 bg-transparent flex items-center justify-center p-2 z-[9999]"
+            className="fixed inset-0 bg-transparent flex items-center justify-center p-2 z-[10050]"
             onClick={(e) => {
                 e.stopPropagation();
                 if (e.target === e.currentTarget) onCancel();

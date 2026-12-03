@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DockLayout } from '../../services/dockManager';
 import { commandBus } from '../../services/commandBus';
@@ -523,5 +523,66 @@ describe('DockWorkspace chart diagnostic attributes', () => {
         tradeAllowed: false,
       });
     });
+  });
+
+  it('renders + New Chart CTA inside EmptyChartArea and dispatches openChart on click (T2890)', () => {
+    const emptyLayout: DockLayout = {
+      version: 'empty-chart-cta-test',
+      floatingPanels: [],
+      root: {
+        id: 'root',
+        type: 'split',
+        ratio: 1,
+        children: [{
+          id: 'empty-chart-1',
+          type: 'panel',
+          component: 'EmptyChartArea',
+          title: '',
+          props: {},
+          ratio: 1,
+        }],
+      },
+    };
+
+    const onOpenChart = vi.fn();
+    const onOpenSymbols = vi.fn();
+    window.addEventListener('openChart', onOpenChart);
+    window.addEventListener('openSymbolsDialog', onOpenSymbols);
+    try {
+      const view = renderWorkspace(emptyLayout, 'BTCUSD');
+      const cta = screen.getByTestId('empty-workspace-new-chart-btn');
+      expect(cta.textContent).toContain('+ New Chart');
+
+      fireEvent.click(cta);
+      expect(onOpenChart).toHaveBeenCalledTimes(1);
+      expect((onOpenChart.mock.calls[0][0] as CustomEvent).detail).toEqual({ symbol: 'BTCUSD' });
+
+      view.rerender(
+        <DockWorkspace
+          globalChartType="candlestick"
+          globalTimeframe="M5"
+          allSymbols={[]}
+          chartSymbols={[]}
+          tradeSymbols={[]}
+          activeMarketSnapshot={createActiveMarketSnapshot({ symbols: [] })}
+          marketInstrumentsSnapshot={createMarketInstrumentsSnapshot({
+            symbols: [],
+            authorizedInstruments: [],
+            authorizedSymbols: [],
+          })}
+          selectedSymbol=""
+          onSymbolSelect={vi.fn()}
+          onClosePosition={vi.fn()}
+          onModifyPosition={vi.fn()}
+          onCancelOrder={vi.fn()}
+          onCloseBulk={vi.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByTestId('empty-workspace-new-chart-btn'));
+      expect(onOpenSymbols).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('openChart', onOpenChart);
+      window.removeEventListener('openSymbolsDialog', onOpenSymbols);
+    }
   });
 });

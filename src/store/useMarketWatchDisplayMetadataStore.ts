@@ -97,8 +97,11 @@ const writeMetadata = (symbol: string, value: MarketWatchDisplayMetadata, deferr
   }));
 };
 
+let cachedScopeKey = currentScopeKey();
+
 const ensureCurrentScope = (): string => {
   const scopeKey = currentScopeKey();
+  cachedScopeKey = scopeKey;
   if (useMarketWatchDisplayMetadataStore.getState().scopeKey !== scopeKey) {
     pendingMetadata.clear();
     useMarketWatchDisplayMetadataStore.setState((state) => ({
@@ -221,12 +224,11 @@ export const useMarketWatchDisplayMetadata = (
   symbol: unknown,
 ): MarketWatchDisplayMetadata | undefined => {
   const normalizedSymbol = normalizeSymbol(symbol);
-  return useMarketWatchDisplayMetadataStore((state) => {
-    const scopeKey = currentScopeKey();
-    return scopeKey && state.scopeKey === scopeKey && normalizedSymbol
+  return useMarketWatchDisplayMetadataStore((state) => (
+    normalizedSymbol && cachedScopeKey && state.scopeKey === cachedScopeKey
       ? state.bySymbol[normalizedSymbol]
-      : undefined;
-  });
+      : undefined
+  ));
 };
 
 export const useMarketWatchDisplayMetadataRevision = (enabled = true): number => (
@@ -355,8 +357,10 @@ export const resolveMarketWatchDisplayMetadata = (
 
 export const clearMarketWatchDisplayMetadata = (): void => {
   pendingMetadata.clear();
+  const scopeKey = currentScopeKey();
+  cachedScopeKey = scopeKey;
   useMarketWatchDisplayMetadataStore.setState((state) => ({
-    scopeKey: currentScopeKey(),
+    scopeKey,
     bySymbol: {},
     revision: state.revision + 1,
   }));
@@ -389,8 +393,10 @@ onCommittedBrokerAccountSessionScopeChange((scope) => {
   const identified = scope.authenticated
     ? Boolean(scope.accountId)
     : Boolean(scope.brokerId || scope.serverUrl);
+  const scopeKey = identified ? getCommittedBrokerAccountSessionScopeKey(scope) : '';
+  cachedScopeKey = scopeKey;
   useMarketWatchDisplayMetadataStore.setState((state) => ({
-    scopeKey: identified ? getCommittedBrokerAccountSessionScopeKey(scope) : '',
+    scopeKey,
     bySymbol: {},
     revision: state.revision + 1,
   }));

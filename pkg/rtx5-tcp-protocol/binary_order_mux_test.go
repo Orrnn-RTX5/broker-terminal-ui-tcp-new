@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -321,4 +322,105 @@ func BenchmarkSendBinaryOrderRawLoopback(b *testing.B) {
 	}
 	elapsed := time.Since(start)
 	b.ReportMetric(float64(elapsed.Microseconds())/float64(b.N), "us/order")
+}
+
+func TestDialRawGatewayPushStreamWithKey(t *testing.T) {
+	type subCapture struct {
+		opCode uint8
+		reqID  uint32
+		key    string
+	}
+
+	runCase := func(t *testing.T, rawKey, wantKey string) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+
+		wantPush := []byte{0x01, 0x02, 0xCA, 0xFE, 0xBA, 0xBE}
+		capCh := make(chan subCapture, 1)
+		errCh := make(chan error, 1)
+
+		go func() {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				errCh <- aerr
+				return
+			}
+			defer conn.Close()
+
+			var hdr [RTOFrameHeaderSize]byte
+			if _, rerr := io.ReadFull(conn, hdr[:]); rerr != nil {
+				errCh <- rerr
+				return
+			}
+			if hdr[0] != 'R' || hdr[1] != 'T' || hdr[2] != 'O' {
+				errCh <- fmt.Errorf("bad magic: %q", hdr[0:3])
+				return
+			}
+			pLen := binary.LittleEndian.Uint32(hdr[8:12])
+			keyBytes := make([]byte, pLen)
+			if pLen > 0 {
+				if _, rerr := io.ReadFull(conn, keyBytes); rerr != nil {
+					errCh <- rerr
+					return
+				}
+			}
+			capCh <- subCapture{
+				opCode: hdr[3],
+				reqID:  binary.LittleEndian.Uint32(hdr[4:8]),
+				key:    string(keyBytes),
+			}
+
+			var pushHdr [RTOFrameHeaderSize]byte
+			pushHdr[0] = 'R'
+			pushHdr[1] = 'T'
+			pushHdr[2] = 'O'
+			pushHdr[3] = RTOOpPushTradeEvent
+			binary.LittleEndian.PutUint32(pushHdr[8:12], uint32(len(wantPush)))
+			if _, werr := conn.Write(append(pushHdr[:], wantPush...)); werr != nil {
+				errCh <- werr
+				return
+			}
+			errCh <- nil
+		}()
+
+		var gotPush []byte
+		derr := DialRawGatewayPushStreamWithKey(ln.Addr().String(), rawKey, func(eventPayload []byte) {
+			gotPush = append([]byte(nil), eventPayload...)
+		})
+		if derr == nil {
+			t.Fatal("expected EOF after server closed connection")
+		}
+		if serr := <-errCh; serr != nil {
+			t.Fatalf("mock push server error: %v", serr)
+		}
+		got := <-capCh
+		if got.opCode != RTOOpSubscribePushStream || got.reqID != 0 {
+			t.Fatalf("unexpected subscribe header: op=%#x reqID=%d", got.opCode, got.reqID)
+		}
+		if got.key != wantKey {
+			t.Fatalf("subscribe key = %q, want %q", got.key, wantKey)
+		}
+		if !bytes.Equal(gotPush, wantPush) {
+			t.Fatalf("pushed payload = %x, want %x", gotPush, wantPush)
+		}
+	}
+
+	t.Run("trimmed non-empty key", func(t *testing.T) {
+		runCase(t, "  secret-internal-api-key \t\n", "secret-internal-api-key")
+	})
+
+	t.Run("empty key", func(t *testing.T) {
+		runCase(t, "   ", "")
+	})
+
+	t.Run("oversized key rejected", func(t *testing.T) {
+		err := DialRawGatewayPushStreamWithKey("127.0.0.1:1", strings.Repeat("k", RTOMaxPayloadBytes+1), nil)
+		if err == nil {
+			t.Fatal("expected error for oversized internal API key")
+		}
+	})
 }

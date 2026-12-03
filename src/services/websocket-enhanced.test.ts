@@ -1171,3 +1171,100 @@ describe('EnhancedWebSocketService web auth close refreshTokenAhead recovery', (
     service.destroy();
   });
 });
+
+describe('EnhancedWebSocketService binary trade event channel normalization & parity', () => {
+  type BinaryEventHandlerService = {
+    handleBinaryTradeEvent: (ev: {
+      eventKind: number;
+      accountLogin: number;
+      timestampMs: number;
+      channel: string;
+      payload: unknown;
+      rawText: string;
+    }) => void;
+  };
+
+  beforeEach(() => {
+    (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__ = {
+      BACKEND_TARGET: 'desktop',
+      API_HOST: 'http://127.0.0.1:8080',
+      WS_HOST: 'ws://127.0.0.1:8080',
+      BROKER_ID: 'enhanced-ws-test',
+    };
+    localStorage.clear();
+    sessionStorage.clear();
+    localStorage.setItem('broker_id', 'enhanced-ws-test');
+    localStorage.setItem('server_url', 'http://127.0.0.1:8080');
+    localStorage.setItem('auth_token', 'binary-test-token');
+    commitBrokerAccountSessionScope({
+      authenticated: true,
+      accountId: '200036',
+      brokerId: 'enhanced-ws-test',
+      serverUrl: 'http://127.0.0.1:8080',
+    });
+  });
+
+  afterEach(() => {
+    destroyWebSocketService();
+    delete (window as Window & { __RTX_RUNTIME_CONFIG__?: Record<string, unknown> }).__RTX_RUNTIME_CONFIG__;
+    commitBrokerAccountSessionScope({ authenticated: false, brokerId: '', serverUrl: '' });
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it.each([
+    ['rtx5.pending_orders.200036', 2, 'orders.200036'],
+    ['pending_orders.200036', 2, 'orders.200036'],
+    ['pending_order.200036', 2, 'orders.200036'],
+    ['accounts.200036', 3, 'account.200036'],
+    ['rtx5.accounts.200036', 3, 'account.200036'],
+    ['rtx5.positions.200036', 1, 'positions.200036'],
+    ['rtx5.metrics.200036', 4, 'metrics.200036'],
+    ['rtx5.deals.200036', 5, 'deals.200036'],
+  ])('normalizes binary trade channel %s to %s', (rawChannel, eventKind, expectedChannel) => {
+    const service = new EnhancedWebSocketService('wss://example.test/ws/v2');
+    const received: WebSocketMessage[] = [];
+    service.subscribe('*', (msg) => received.push(msg as WebSocketMessage));
+
+    (service as unknown as BinaryEventHandlerService).handleBinaryTradeEvent({
+      eventKind,
+      accountLogin: 200036,
+      timestampMs: 1_700_000_000_000,
+      channel: rawChannel,
+      payload: { type: 'order_created', data: { ticket: 501 } },
+      rawText: '',
+    });
+
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      type: 'channel_message',
+      channel: expectedChannel,
+      topic: expectedChannel,
+      account_login: 200036,
+    });
+    service.destroy();
+  });
+
+  it.each([
+    ['state.200036', 'orders'],
+    ['rtx5.state.200036', 'pending_orders'],
+    ['rtx5.state.trivanta-markets.200036', 'orders'],
+    ['trades.200036', 'orders'],
+  ])('normalizes %s (%s) and bridges to synthetic orders.<login>', (rawChannel, entity) => {
+    const service = new EnhancedWebSocketService('wss://example.test/ws/v2');
+    const received: WebSocketMessage[] = [];
+    service.subscribe('*', (msg) => received.push(msg as WebSocketMessage));
+
+    (service as unknown as BinaryEventHandlerService).handleBinaryTradeEvent({
+      eventKind: 6,
+      accountLogin: 200036,
+      timestampMs: 1_700_000_000_000,
+      channel: rawChannel,
+      payload: { type: 'state_changed', data: { entity } },
+      rawText: '',
+    });
+
+    expect(received.map((m) => m.channel)).toEqual(['state.200036', 'orders.200036']);
+    service.destroy();
+  });
+});

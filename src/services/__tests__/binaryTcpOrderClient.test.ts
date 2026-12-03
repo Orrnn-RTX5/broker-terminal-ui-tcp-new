@@ -9,11 +9,14 @@ import {
   BINARY_ORDER_ACTION_PLACE_PENDING,
   BINARY_ORDER_CODEC_VERSION,
   BINARY_ORDER_ENDPOINT,
+  BINARY_ORDER_EXPIRY_TYPE_GTC,
   BINARY_ORDER_EXTRA_TAG_COMMENT,
+  BINARY_ORDER_EXTRA_TAG_EXPIRY_TYPE,
   BINARY_ORDER_EXTRA_TAG_MAGIC,
   BINARY_ORDER_EXTRA_TAG_TRAILING_STEP,
   BINARY_ORDER_EXTRA_TAG_TRAILING_STOP,
   BINARY_ORDER_FLAG_CLEAR_TRAILING,
+  BINARY_ORDER_FLAG_HAS_EXPIRATION,
   BINARY_ORDER_FLAG_HAS_EXTRAS,
   BINARY_ORDER_FLAG_HAS_TRAILING,
   BINARY_ORDER_SUBTYPE_BUY_LIMIT,
@@ -194,10 +197,10 @@ describe('binaryTcpOrderClient fast-endpoint fallback & HTTP retry', () => {
       BINARY_ORDER_WS_URL: 'ws://127.0.0.1:18404/__rtx5_binary_order_ws',
     };
 
-    const fetchCalls: string[] = [];
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchCalls: Array<{ url: string; headers?: HeadersInit }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      fetchCalls.push(url);
+      fetchCalls.push({ url, headers: init?.headers });
       if (url.includes('18404')) {
         throw new TypeError('Failed to fetch');
       }
@@ -217,10 +220,11 @@ describe('binaryTcpOrderClient fast-endpoint fallback & HTTP retry', () => {
 
     expect(result.ok).toBe(true);
     expect(result.positionTicket).toBe(88001);
-    expect(fetchCalls).toEqual([
+    expect(fetchCalls.map((call) => call.url)).toEqual([
       'http://127.0.0.1:18404/__rtx5_binary_order',
       BINARY_ORDER_ENDPOINT,
     ]);
+    expect((fetchCalls[1].headers as Record<string, string>)['X-RTX5-Tab-Id']).toBeTruthy();
   });
 });
 
@@ -702,5 +706,66 @@ describe('binaryTcpOrderClient session reset on logout, account_change, and brok
     });
     expect(secondSock.close).toHaveBeenCalled();
     expect(SessionMockWebSocket.instances.length).toBe(3);
+  });
+
+  it('preserves HAS_EXPIRATION, expiration=0n, and expiryType TLV 0x19 for MODIFY_PENDING clear-to-GTC (BUG-0147)', async () => {
+    // 1. Default build (VITE_BINARY_ORDER_EXPIRY_TYPE_TLV_ENABLED OFF): HAS_EXPIRATION + expiration=0n preserved.
+    const reqPacket = encodeBinaryOrderReq({
+      action: BINARY_ORDER_ACTION_MODIFY_PENDING,
+      accountLogin: 5058375,
+      ticket: 7340514,
+      price: 1.15,
+      expiration: 0,
+      expiryType: BINARY_ORDER_EXPIRY_TYPE_GTC,
+      flags: BINARY_ORDER_FLAG_HAS_EXPIRATION,
+      clientOrderId: '550e8400-e29b-41d4-a716-446655440147',
+      authToken: 'test-token',
+    });
+    const reqView = new DataView(reqPacket.buffer, reqPacket.byteOffset, reqPacket.byteLength);
+    const reqFlags = reqView.getUint16(4, true);
+    expect((reqFlags & BINARY_ORDER_FLAG_HAS_EXPIRATION) !== 0).toBe(true);
+    expect((reqFlags & BINARY_ORDER_FLAG_HAS_EXTRAS) !== 0).toBe(false);
+    expect(reqView.getBigInt64(64, true)).toBe(0n);
+
+    // Price-only modify without expiry inputs must NOT set HAS_EXPIRATION
+    const priceOnlyReq = encodeBinaryOrderReq({
+      action: BINARY_ORDER_ACTION_MODIFY_PENDING,
+      accountLogin: 5058375,
+      ticket: 7340514,
+      price: 1.16,
+      clientOrderId: '550e8400-e29b-41d4-a716-446655440149',
+      authToken: 'test-token',
+    });
+    const priceOnlyView = new DataView(priceOnlyReq.buffer, priceOnlyReq.byteOffset, priceOnlyReq.byteLength);
+    expect((priceOnlyView.getUint16(4, true) & BINARY_ORDER_FLAG_HAS_EXPIRATION) === 0).toBe(true);
+
+    // 2. With VITE_BINARY_ORDER_EXPIRY_TYPE_TLV_ENABLED ON: HAS_EXPIRATION, HAS_EXTRAS, expiration=0n, and TLV 0x19=0 are all emitted.
+    vi.stubEnv('VITE_BINARY_ORDER_EXPIRY_TYPE_TLV_ENABLED', '1');
+    vi.resetModules();
+    try {
+      const enabledClient = await import('../binaryTcpOrderClient');
+      const wsFrame = enabledClient.encodeBinaryOrderWsModeAFrame(42, {
+        action: BINARY_ORDER_ACTION_MODIFY_PENDING,
+        accountLogin: 5058375,
+        ticket: 7340514,
+        price: 1.15,
+        expiration: 0,
+        expiryType: BINARY_ORDER_EXPIRY_TYPE_GTC,
+        flags: BINARY_ORDER_FLAG_HAS_EXPIRATION,
+        clientOrderId: '550e8400-e29b-41d4-a716-446655440148',
+      });
+      const wsView = new DataView(wsFrame.buffer, wsFrame.byteOffset, wsFrame.byteLength);
+      const wsFlags = wsView.getUint16(8, true); // 4B reqId + offset 4 flags
+      expect((wsFlags & BINARY_ORDER_FLAG_HAS_EXPIRATION) !== 0).toBe(true);
+      expect((wsFlags & BINARY_ORDER_FLAG_HAS_EXTRAS) !== 0).toBe(true);
+      expect(wsView.getBigInt64(68, true)).toBe(0n);
+      expect(Array.from(wsFrame.subarray(WS_FAST_ORDER_FRAME_SIZE))).toEqual([
+        3, 0,
+        BINARY_ORDER_EXTRA_TAG_EXPIRY_TYPE, 1, BINARY_ORDER_EXPIRY_TYPE_GTC,
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });

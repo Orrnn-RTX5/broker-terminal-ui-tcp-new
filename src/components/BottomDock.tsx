@@ -65,7 +65,7 @@ const CalendarTab = lazy(() => import('./layout/CalendarTab').then(module => ({ 
 const CompanyTab = lazy(() => import('./layout/CompanyTab').then(module => ({ default: module.CompanyTab })));
 const NewsTab = lazy(() => import('./layout/NewsTab').then(module => ({ default: module.NewsTab })));
 const AlertsTab = lazy(() => import('../features/bottom-dock/alerts/AlertsTab').then(module => ({ default: module.AlertsTab })));
-const MailboxTab = lazy(() => import('../features/bottom-dock/mailbox/MailboxTab').then(module => ({ default: module.MailboxTab })));
+const mailFeature = createPreloadableFeature(() => import('../features/bottom-dock/mailbox/MailboxTab').then(module => ({ default: module.MailboxTab })));
 const journalTabFeature = createPreloadableFeature(() => import('./layout/JournalTab').then(module => ({ default: module.JournalTab })));
 const JournalTab = journalTabFeature.Component;
 const historyFeature = createPreloadableFeature(() => import('../features/bottom-dock/history/HistoryTab').then(module => ({ default: module.HistoryTab })));
@@ -77,7 +77,7 @@ const MemoCalendarTab = memo(CalendarTab);
 const MemoCompanyTab = memo(CompanyTab);
 const MemoNewsTab = memo(NewsTab);
 const MemoAlertsTab = memo(AlertsTab);
-const MemoMailboxTab = memo(MailboxTab);
+const MemoMailboxTab = memo(mailFeature.Component);
 const MemoJournalTab = memo(JournalTab);
 
 const isMailboxTabEnabled = (): boolean => !isUnavailableDockSection('Mailbox');
@@ -106,7 +106,7 @@ const TABS: { id: TabType; locked?: boolean }[] = [
   { id: 'Exposure' },
   { id: 'Toolbox' },
   { id: 'News' },
-  { id: 'Mailbox', locked: true },
+  { id: 'Mailbox' },
   { id: 'Calendar', locked: true },
   { id: 'Company' },
   { id: 'Alerts' },
@@ -370,6 +370,7 @@ export function BottomDock({
                         positions={isTradeSurfaceLive ? toolboxTrade.positions ?? [] : HIDDEN_TAB_ROWS}
                         pendingPositions={isTradeSurfaceLive ? toolboxTrade.pendingPositions ?? [] : HIDDEN_TAB_ROWS}
                         account={isTradeSurfaceLive ? toolboxTrade.account : null}
+                        instrumentCatalog={historyInstrumentCatalog}
                         onClosePosition={handleTradeClosePosition}
                         onModifyPosition={onModifyPosition}
                         onCancelOrder={onCancelOrder}
@@ -402,6 +403,7 @@ export function BottomDock({
                     {(historyMounted || activeTab === 'History') && (
                         <Suspense fallback={null}>
                         <MemoHistoryTab
+                            active={activeTab === 'History'}
                             formatMoney={formatMoney}
                             instrumentCatalog={historyInstrumentCatalog}
                             accountBalance={resolveTradeAccountMetrics(toolboxTrade.account ?? account).balance}
@@ -497,10 +499,12 @@ export function BottomDock({
                                 onMouseEnter={() => {
                                     if (tab.id === 'History') void historyFeature.preload().catch(() => undefined);
                                     else if (tab.id === 'Journal') void journalTabFeature.preload().catch(() => undefined);
+                                    else if (tab.id === 'Mailbox') void mailFeature.preload().catch(() => undefined);
                                 }}
                                 onFocus={() => {
                                     if (tab.id === 'History') void historyFeature.preload().catch(() => undefined);
                                     else if (tab.id === 'Journal') void journalTabFeature.preload().catch(() => undefined);
+                                    else if (tab.id === 'Mailbox') void mailFeature.preload().catch(() => undefined);
                                 }}
                                 onClick={() => {
                                     if (unavailableReason) return;

@@ -603,15 +603,15 @@ func TestClassifyBrokerRoute_ParityEndpoints(t *testing.T) {
 			wantMatched: true,
 		},
 
-		// ── License (:8100) ──
+		// ── License (:8100) is SuperAdmin-only; Broker clients must not proxy /license/* ──
 		{
-			name:        "license status",
+			name:        "license status not routed for broker clients",
 			kind:        KindAdmin,
 			method:      http.MethodGet,
 			path:        "/license/status",
-			wantService: "license",
-			wantRewPath: "/license/status",
-			wantMatched: true,
+			wantService: "",
+			wantRewPath: "",
+			wantMatched: false,
 		},
 	}
 
@@ -744,4 +744,109 @@ func TestClassifySuperAdminRoute_ParityEndpoints(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestW39c_RouteHardeningAndSPAIsolationParity(t *testing.T) {
+	dc := &DesktopClient{
+		cfg: AppConfig{
+			Kind:             KindManager,
+			DefaultLocalAddr: "127.0.0.1:18402",
+		},
+		localOrigin: "http://127.0.0.1:18402",
+		binHub:      newClientBinaryMarketHub(),
+	}
+
+	t.Run("manager reports SPA pages do not proxy while reports v1 API does", func(t *testing.T) {
+		for _, spaPath := range []string{"/reports/daily", "/reports/agents", "/reports/analytics"} {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18402"+spaPath, nil)
+			req.Header.Set("Sec-Fetch-Dest", "document")
+			req.Header.Set("Accept", "text/html")
+			if svc, rew, ok := classifyBrokerRoute(KindManager, req); ok {
+				t.Fatalf("SPA path %s wrongly classified as (%q, %q)", spaPath, svc, rew)
+			}
+		}
+		for _, apiPath := range []string{"/reports/v1/summary", "/reports/api/v1/summary"} {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18402"+apiPath, nil)
+			svc, rew, ok := classifyBrokerRoute(KindManager, req)
+			if !ok || svc != "manager" || rew != apiPath {
+				t.Fatalf("API path %s = (%q, %q, %v), want (manager, %s, true)", apiPath, svc, rew, ok, apiPath)
+			}
+			docReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18402"+apiPath, nil)
+			docReq.Header.Set("Sec-Fetch-Dest", "document")
+			docReq.Header.Set("Accept", "text/html")
+			if svc2, rew2, ok2 := classifyBrokerRoute(KindManager, docReq); ok2 {
+				t.Fatalf("document navigation %s wrongly matched (%q, %q)", apiPath, svc2, rew2)
+			}
+		}
+	})
+
+	t.Run("EscapedPath double-unescape and smuggling blocked plus trailing slash auth login", func(t *testing.T) {
+		for _, badPath := range []string{
+			"/api/v2/auth/%256cogin",
+			"/api/%252e%252e/license/status",
+			"/api/v1/user@evil.com/profile",
+			"/api/v1/http://evil.com/x",
+			"/api/v1/test%3Fadmin=1",
+			"/api/v1/test%23frag",
+		} {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18402"+badPath, nil)
+			if svc, rew, ok := classifyBrokerRoute(KindManager, req); ok {
+				t.Fatalf("bad path %q matched (%q, %q), want false", badPath, svc, rew)
+			}
+			rec := httptest.NewRecorder()
+			dc.serveHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("serveHTTP(%q) status = %d, want 400", badPath, rec.Code)
+			}
+		}
+
+		for _, authPath := range []string{"/api/v2/auth/login/", "/API/V2/AUTH/LOGIN/"} {
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18402"+authPath, nil)
+			svc, rew, ok := classifyBrokerRoute(KindManager, req)
+			if !ok || svc != "manager" || rew != "/api/v2/auth/login" {
+				t.Fatalf("%s = (%q, %q, %v), want (manager, /api/v2/auth/login, true)", authPath, svc, rew, ok)
+			}
+		}
+	})
+
+	t.Run("Option A blocks GET/POST/WS /license across broker apps", func(t *testing.T) {
+		for _, licPath := range []string{"/license", "/license/status", "/license/generate", "/LICENSE/status", "/manager/license/generate", "/api/manager/license/status"} {
+			for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut} {
+				req := httptest.NewRequest(method, "http://127.0.0.1:18402"+licPath, nil)
+				if svc, rew, ok := classifyBrokerRoute(KindAdmin, req); ok {
+					t.Fatalf("%s %s matched (%q, %q), want false", method, licPath, svc, rew)
+				}
+				rec := httptest.NewRecorder()
+				dc.serveHTTP(rec, req)
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("serveHTTP(%s %s) = %d, want 403", method, licPath, rec.Code)
+				}
+			}
+			wsReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18402"+licPath, nil)
+			wsReq.Header.Set("Upgrade", "websocket")
+			if svc, rew, ok := classifyBrokerRoute(KindManager, wsReq); ok {
+				t.Fatalf("WS %s matched (%q, %q), want false", licPath, svc, rew)
+			}
+		}
+	})
+
+	t.Run("brokers logo split and manager pending orders rewrite", func(t *testing.T) {
+		logoReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18402/api/v1/brokers/alpha/logo", nil)
+		svc, rew, ok := classifyBrokerRoute(KindAdmin, logoReq)
+		if !ok || svc != "gateway" || rew != "/api/v1/brokers/alpha/logo" {
+			t.Fatalf("logo = (%q, %q, %v), want gateway", svc, rew, ok)
+		}
+
+		listReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18402/api/v1/brokers", nil)
+		svcList, rewList, okList := classifyBrokerRoute(KindAdmin, listReq)
+		if !okList || svcList != "manager" || rewList != "/api/v1/brokers" {
+			t.Fatalf("/api/v1/brokers POST = (%q, %q, %v), want (manager, /api/v1/brokers, true)", svcList, rewList, okList)
+		}
+
+		mgrPending := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18402/manager/api/v2/orders/pending?account_login=10001", nil)
+		svcPend, rewPend, okPend := classifyBrokerRoute(KindManager, mgrPending)
+		if !okPend || svcPend != "manager" || rewPend != "/api/v2/orders/pending/10001" {
+			t.Fatalf("manager pending = (%q, %q, %v), want (manager, /api/v2/orders/pending/10001, true)", svcPend, rewPend, okPend)
+		}
+	})
 }

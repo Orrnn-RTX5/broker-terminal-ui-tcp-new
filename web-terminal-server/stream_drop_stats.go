@@ -7,19 +7,27 @@ import (
 	"time"
 )
 
+// paddedAtomicUint64 isolates each hot atomic counter on its own 64-byte L1 cache line
+// to prevent false sharing across cores under heavy fan-out / conflation bursts.
+type paddedAtomicUint64 struct {
+	_ [56]byte
+	atomic.Uint64
+	_ [56]byte
+}
+
 // Frames dropped on full browser stream queues (/__rtx5_binary_stream). A slow browser must not delay every other
 // one, so a full queue drops a frame; these counters make those drops visible instead of silent. They are only
 // touched on the drop path, so a healthy stream pays nothing for them.
 var (
 	// webStreamMarketFramesDropped: tick/candle/depth frames dropped because a browser's queue (ch, 2048) was full.
-	webStreamMarketFramesDropped atomic.Uint64
+	webStreamMarketFramesDropped paddedAtomicUint64
 	// webStreamTradeFramesEvicted: trade events that pushed out the oldest queued one because prioCh (512) was full.
-	webStreamTradeFramesEvicted atomic.Uint64
+	webStreamTradeFramesEvicted paddedAtomicUint64
 	// webStreamTradeFramesDropped: trade events lost because prioCh was still full after that eviction.
-	webStreamTradeFramesDropped atomic.Uint64
+	webStreamTradeFramesDropped paddedAtomicUint64
 	// webStreamTickFramesConflated: 0x21 tick frames that did not fit a backed-up tab's queue and were merged into
 	// its per-symbol pending ticks instead (the newest tick per symbol is still delivered). NOT drops.
-	webStreamTickFramesConflated atomic.Uint64
+	webStreamTickFramesConflated paddedAtomicUint64
 )
 
 const webStreamDropReportInterval = 10 * time.Second

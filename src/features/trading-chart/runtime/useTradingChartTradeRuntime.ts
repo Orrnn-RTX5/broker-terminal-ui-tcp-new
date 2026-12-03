@@ -88,6 +88,7 @@ interface UseTradingChartTradeRuntimeOptions {
   livePriceOverlayColorsRef: RefObject<LivePriceOverlayColors>;
   livePriceRef: RefObject<number | null>;
   overlayRef: RefObject<HTMLDivElement | null>;
+  onOverlayRelayoutRef?: RefObject<() => void>;
   postInteractionCallbacksRef: RefObject<ChartPostInteractionCallbacks>;
   postInteractionCoordinatorRef: RefObject<ChartPostInteractionCoordinator | null>;
   prevSymbolRef: RefObject<string>;
@@ -136,6 +137,7 @@ export const useTradingChartTradeRuntime = ({
   livePriceOverlayColorsRef,
   livePriceRef,
   overlayRef,
+  onOverlayRelayoutRef,
   postInteractionCallbacksRef,
   postInteractionCoordinatorRef,
   prevSymbolRef,
@@ -962,6 +964,8 @@ export const useTradingChartTradeRuntime = ({
     } else if (!chartSettingsRef.current.showBidPriceLine) {
       hideLivePriceOverlay(false);
     }
+
+    onOverlayRelayoutRef?.current();
   }, [
     applyLivePriceHorizontalGeometry,
     candlesRef,
@@ -975,6 +979,7 @@ export const useTradingChartTradeRuntime = ({
     livePriceLineRef,
     livePriceOverlayColorsRef,
     livePriceRef,
+    onOverlayRelayoutRef,
     overlayRef,
     prevTimeframeRef,
     seriesRef,

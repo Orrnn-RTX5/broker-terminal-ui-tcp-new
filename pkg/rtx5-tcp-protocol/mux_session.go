@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,7 +19,56 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const rpcChunkSize = 64 * 1024 // 64 KB streaming chunks inside AES-256-GCM tunnel
+const (
+	rpcChunkSize        = 64 * 1024 // 64 KB streaming chunks inside AES-256-GCM tunnel
+	maxPendingRPCChunks = 512
+)
+
+var (
+	errRPCStreamBackpressure = errors.New("rtx5tcp: RPC stream backpressure limit exceeded")
+
+	sharedLoopbackHTTPDialer = &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 60 * time.Second,
+	}
+
+	// sharedLoopbackHTTPTransport is shared across all resolver-backed MuxSession instances
+	// so session churn never leaks idle transports or wastes loopback TCP handshakes.
+	sharedLoopbackHTTPTransport = &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := sharedLoopbackHTTPDialer.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			if tc, ok := conn.(*net.TCPConn); ok {
+				_ = tc.SetNoDelay(true)
+				_ = tc.SetReadBuffer(256 * 1024)
+				_ = tc.SetWriteBuffer(256 * 1024)
+			}
+			return conn, nil
+		},
+		MaxIdleConns:        1024,
+		MaxIdleConnsPerHost: 256,
+		MaxConnsPerHost:     0,
+		IdleConnTimeout:     90 * time.Second,
+		DisableCompression:  true,
+		WriteBufferSize:     64 * 1024,
+		ReadBufferSize:      64 * 1024,
+		ForceAttemptHTTP2:   false,
+	}
+
+	sharedLoopbackHTTPClient = &http.Client{
+		Timeout:   0, // No fixed global timeout so SSE / long reports stream cleanly
+		Transport: sharedLoopbackHTTPTransport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	// wsWriteBufferPool pools gorilla/websocket write buffers across all bridged WS connections.
+	// Must remain a zero-value sync.Pool (no New func) as required by gorilla/websocket.BufferPool.
+	wsWriteBufferPool sync.Pool
+)
 
 // RPCRequestMeta is serialized inside FrameRPCReq (followed by optional raw body or chunked frames).
 type RPCRequestMeta struct {
@@ -58,9 +108,19 @@ type TargetResolver func(targetService string, pathWithQuery string) (localBaseU
 // ControlFrameHandler handles non-stream control frames (LP ticks, Heartbeat Nonces, Kill commands, Discovery).
 type ControlFrameHandler func(sess *MuxSession, frameType uint8, streamID uint32, flags uint8, payload []byte)
 
+type rpcRespHeaderRaw struct {
+	payload []byte
+	fin     bool
+}
+
 type rpcWaiter struct {
-	hdrCh   chan RPCResponseMeta
-	chunkCh chan rpcChunk
+	hdrCh   chan rpcRespHeaderRaw
+	readyCh chan struct{}
+
+	mu     sync.Mutex
+	chunks []rpcChunk
+	head   int
+	closed bool
 }
 
 type rpcChunk struct {
@@ -69,13 +129,96 @@ type rpcChunk struct {
 	err  error
 }
 
+type inboundRPCEntry struct {
+	cancel context.CancelFunc
+}
+
+func newRPCWaiter() *rpcWaiter {
+	return &rpcWaiter{
+		hdrCh:   make(chan rpcRespHeaderRaw, 1),
+		readyCh: make(chan struct{}, 1),
+	}
+}
+
+func (w *rpcWaiter) signalReadyLocked() {
+	select {
+	case w.readyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (w *rpcWaiter) pushChunk(c rpcChunk) (overflow bool) {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return false
+	}
+	if len(w.chunks)-w.head >= maxPendingRPCChunks {
+		for i := range w.chunks {
+			w.chunks[i] = rpcChunk{}
+		}
+		w.chunks = append(w.chunks[:0], rpcChunk{err: errRPCStreamBackpressure, fin: true})
+		w.head = 0
+		w.closed = true
+		w.signalReadyLocked()
+		w.mu.Unlock()
+		return true
+	}
+	w.chunks = append(w.chunks, c)
+	if c.fin || c.err != nil {
+		w.closed = true
+	}
+	w.signalReadyLocked()
+	w.mu.Unlock()
+	return false
+}
+
+func (w *rpcWaiter) closeWithError(err error) {
+	w.mu.Lock()
+	if !w.closed {
+		w.closed = true
+		w.chunks = append(w.chunks, rpcChunk{err: err, fin: true})
+		w.signalReadyLocked()
+	}
+	w.mu.Unlock()
+}
+
+func (w *rpcWaiter) popChunk() (chunk rpcChunk, ok bool, hasMore bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.head >= len(w.chunks) {
+		return rpcChunk{}, false, false
+	}
+	chunk = w.chunks[w.head]
+	w.chunks[w.head] = rpcChunk{}
+	w.head++
+	if w.head >= len(w.chunks) {
+		w.chunks = w.chunks[:0]
+		w.head = 0
+		return chunk, true, false
+	}
+	if w.head >= 64 && w.head*2 >= len(w.chunks) {
+		n := copy(w.chunks, w.chunks[w.head:])
+		for i := n; i < len(w.chunks); i++ {
+			w.chunks[i] = rpcChunk{}
+		}
+		w.chunks = w.chunks[:n]
+		w.head = 0
+	}
+	w.signalReadyLocked()
+	return chunk, true, true
+}
+
 type wsTunnelStream struct {
 	id        uint32
-	ackCh     chan WSOpenAckMeta
+	ackCh     chan []byte
 	msgCh     chan wsFrameMsg
 	closed    atomic.Bool
 	closeOnce sync.Once
 	doneCh    chan struct{}
+
+	connMu sync.Mutex
+	wsConn *websocket.Conn
 }
 
 type wsFrameMsg struct {
@@ -94,8 +237,14 @@ type MuxSession struct {
 	httpClient    *http.Client
 	restrictedRPC bool
 
+	sessionCtx    context.Context
+	sessionCancel context.CancelFunc
+
 	rpcMu      sync.Mutex
 	rpcWaiters map[uint32]*rpcWaiter
+
+	rpcCancelMu sync.Mutex
+	rpcCancels  map[uint32]*inboundRPCEntry
 
 	wsMu      sync.Mutex
 	wsStreams map[uint32]*wsTunnelStream
@@ -113,46 +262,23 @@ type MuxSession struct {
 }
 
 func NewMuxSession(tunnel *TunnelConn, isServer bool, resolver TargetResolver, onControl ControlFrameHandler) *MuxSession {
-	dialer := &net.Dialer{
-		Timeout:   5 * time.Second,
-		KeepAlive: 60 * time.Second,
-	}
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			if tc, ok := conn.(*net.TCPConn); ok {
-				_ = tc.SetNoDelay(true)
-				_ = tc.SetReadBuffer(256 * 1024)
-				_ = tc.SetWriteBuffer(256 * 1024)
-			}
-			return conn, nil
-		},
-		MaxIdleConns:        1024,
-		MaxIdleConnsPerHost: 256,
-		MaxConnsPerHost:     0,
-		IdleConnTimeout:     180 * time.Second,
-		DisableCompression:  true,
-		WriteBufferSize:     64 * 1024,
-		ReadBufferSize:      64 * 1024,
-		ForceAttemptHTTP2:   false,
+	sessionCtx, sessionCancel := context.WithCancel(context.Background())
+
+	var httpClient *http.Client
+	if resolver != nil {
+		httpClient = sharedLoopbackHTTPClient
 	}
 
 	s := &MuxSession{
-		tunnel:    tunnel,
-		isServer:  isServer,
-		resolver:  resolver,
-		onControl: onControl,
-		httpClient: &http.Client{
-			Timeout:   0, // No fixed global timeout so SSE / long reports stream cleanly
-			Transport: transport,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+		tunnel:          tunnel,
+		isServer:        isServer,
+		resolver:        resolver,
+		onControl:       onControl,
+		httpClient:      httpClient,
+		sessionCtx:      sessionCtx,
+		sessionCancel:   sessionCancel,
 		rpcWaiters:      make(map[uint32]*rpcWaiter),
+		rpcCancels:      make(map[uint32]*inboundRPCEntry),
 		wsStreams:       make(map[uint32]*wsTunnelStream),
 		pingWaiters:     make(map[uint32]chan struct{}),
 		binOrderWaiters: make(map[uint32]chan []byte),
@@ -177,14 +303,25 @@ func (s *MuxSession) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
 		close(s.doneCh)
+		if s.sessionCancel != nil {
+			s.sessionCancel()
+		}
 		err = s.tunnel.Close()
+
+		s.rpcCancelMu.Lock()
+		cancels := make([]context.CancelFunc, 0, len(s.rpcCancels))
+		for id, entry := range s.rpcCancels {
+			cancels = append(cancels, entry.cancel)
+			delete(s.rpcCancels, id)
+		}
+		s.rpcCancelMu.Unlock()
+		for _, cancel := range cancels {
+			cancel()
+		}
 
 		s.rpcMu.Lock()
 		for id, w := range s.rpcWaiters {
-			select {
-			case w.chunkCh <- rpcChunk{err: io.EOF, fin: true}:
-			default:
-			}
+			w.closeWithError(io.EOF)
 			delete(s.rpcWaiters, id)
 		}
 		s.rpcMu.Unlock()
@@ -211,6 +348,59 @@ func (s *MuxSession) Close() error {
 		s.binOrderMu.Unlock()
 	})
 	return err
+}
+
+func (s *MuxSession) sendRPCAbortAsync(sid uint32) {
+	if sid == 0 {
+		return
+	}
+	select {
+	case <-s.doneCh:
+		return
+	default:
+	}
+	go func() {
+		select {
+		case <-s.doneCh:
+			return
+		default:
+		}
+		_ = s.tunnel.WriteMuxFrame(FrameRPCAbort, sid, FlagFIN, nil)
+	}()
+}
+
+func (s *MuxSession) registerInboundRPC(sid uint32) (context.Context, *inboundRPCEntry) {
+	reqCtx, cancel := context.WithCancel(s.sessionCtx)
+	entry := &inboundRPCEntry{cancel: cancel}
+	s.rpcCancelMu.Lock()
+	prev := s.rpcCancels[sid]
+	s.rpcCancels[sid] = entry
+	s.rpcCancelMu.Unlock()
+	if prev != nil {
+		prev.cancel()
+	}
+	return reqCtx, entry
+}
+
+func (s *MuxSession) unregisterInboundRPC(sid uint32, entry *inboundRPCEntry) {
+	s.rpcCancelMu.Lock()
+	if s.rpcCancels[sid] == entry {
+		delete(s.rpcCancels, sid)
+	}
+	s.rpcCancelMu.Unlock()
+	entry.cancel()
+}
+
+func (s *MuxSession) cancelInboundRPC(sid uint32) {
+	s.rpcCancelMu.Lock()
+	entry := s.rpcCancels[sid]
+	if entry != nil {
+		delete(s.rpcCancels, sid)
+	}
+	s.rpcCancelMu.Unlock()
+	if entry != nil {
+		entry.cancel()
+	}
 }
 
 // LastRTTMs returns the most recently measured Binary TCP wire RTT in milliseconds.
@@ -265,10 +455,30 @@ func (s *MuxSession) MeasurePingRTT(timeout time.Duration) (float64, error) {
 	}
 }
 
+func (ws *wsTunnelStream) attachConn(c *websocket.Conn) {
+	ws.connMu.Lock()
+	if ws.closed.Load() {
+		ws.connMu.Unlock()
+		if c != nil {
+			_ = c.Close()
+		}
+		return
+	}
+	ws.wsConn = c
+	ws.connMu.Unlock()
+}
+
 func (ws *wsTunnelStream) closeLocal() {
 	ws.closeOnce.Do(func() {
+		ws.connMu.Lock()
 		ws.closed.Store(true)
+		c := ws.wsConn
+		ws.wsConn = nil
+		ws.connMu.Unlock()
 		close(ws.doneCh)
+		if c != nil {
+			_ = c.Close()
+		}
 	})
 }
 
@@ -289,7 +499,7 @@ func (s *MuxSession) ServeLoop() error {
 		case FramePing:
 			go func(id uint32, p []byte) {
 				_ = s.tunnel.WriteMuxFrame(FramePong, id, FlagNone, p)
-			}(sid, append([]byte(nil), payload...))
+			}(sid, payload)
 
 		case FramePong:
 			if sid != 0 {
@@ -312,90 +522,79 @@ func (s *MuxSession) ServeLoop() error {
 			}
 
 		case FrameRPCReq:
-			reqCopy := append([]byte(nil), payload...)
-			go s.handleInboundRPC(sid, reqCopy)
+			reqCtx, entry := s.registerInboundRPC(sid)
+			go s.handleInboundRPC(reqCtx, sid, entry, payload)
+
+		case FrameRPCAbort:
+			s.cancelInboundRPC(sid)
 
 		case FrameRPCRespHeader:
-			var meta RPCResponseMeta
-			if err := json.Unmarshal(payload, &meta); err == nil {
-				s.rpcMu.Lock()
-				w := s.rpcWaiters[sid]
-				s.rpcMu.Unlock()
-				if w != nil {
-					select {
-					case w.hdrCh <- meta:
-					default:
-					}
-					if (flags & FlagFIN) != 0 {
-						select {
-						case w.chunkCh <- rpcChunk{fin: true}:
-						default:
-						}
-					}
-				}
-			}
-
-		case FrameRPCRespChunk:
-			chunkCopy := append([]byte(nil), payload...)
-			fin := (flags & FlagFIN) != 0
-			var chunkErr error
-			if (flags & FlagERR) != 0 {
-				chunkErr = errors.New(string(chunkCopy))
-			}
 			s.rpcMu.Lock()
 			w := s.rpcWaiters[sid]
 			s.rpcMu.Unlock()
 			if w != nil {
-				chunk := rpcChunk{data: chunkCopy, fin: fin, err: chunkErr}
 				select {
-				case w.chunkCh <- chunk:
+				case w.hdrCh <- rpcRespHeaderRaw{payload: payload, fin: (flags & FlagFIN) != 0}:
 				default:
-					t := time.NewTimer(50 * time.Millisecond)
-					select {
-					case w.chunkCh <- chunk:
-					case <-s.doneCh:
-					case <-t.C:
+				}
+			}
+
+		case FrameRPCRespChunk:
+			s.rpcMu.Lock()
+			w := s.rpcWaiters[sid]
+			s.rpcMu.Unlock()
+			if w != nil {
+				fin := (flags & FlagFIN) != 0
+				var chunkErr error
+				if (flags & FlagERR) != 0 {
+					chunkErr = errors.New(string(payload))
+				}
+				if w.pushChunk(rpcChunk{data: payload, fin: fin, err: chunkErr}) {
+					s.rpcMu.Lock()
+					if s.rpcWaiters[sid] == w {
+						delete(s.rpcWaiters, sid)
 					}
-					t.Stop()
+					s.rpcMu.Unlock()
+					s.sendRPCAbortAsync(sid)
 				}
 			}
 
 		case FrameWSOpen:
-			openCopy := append([]byte(nil), payload...)
-			go s.handleInboundWSOpen(sid, openCopy)
+			go s.handleInboundWSOpen(sid, payload)
 
 		case FrameWSOpenAck:
-			var ack WSOpenAckMeta
-			if err := json.Unmarshal(payload, &ack); err == nil {
-				s.wsMu.Lock()
-				ws := s.wsStreams[sid]
-				s.wsMu.Unlock()
-				if ws != nil {
-					select {
-					case ws.ackCh <- ack:
-					default:
-					}
+			s.wsMu.Lock()
+			ws := s.wsStreams[sid]
+			s.wsMu.Unlock()
+			if ws != nil {
+				select {
+				case ws.ackCh <- payload:
+				default:
 				}
 			}
 
 		case FrameWSMsgText, FrameWSMsgBinary, FrameWSPing, FrameWSPong:
-			msgCopy := append([]byte(nil), payload...)
 			s.wsMu.Lock()
 			ws := s.wsStreams[sid]
 			s.wsMu.Unlock()
 			if ws != nil && !ws.closed.Load() {
-				wsMsg := wsFrameMsg{frameType: ft, data: msgCopy}
+				wsMsg := wsFrameMsg{frameType: ft, data: payload}
 				select {
 				case ws.msgCh <- wsMsg:
 				default:
-					t := time.NewTimer(50 * time.Millisecond)
-					select {
-					case ws.msgCh <- wsMsg:
-					case <-ws.doneCh:
-					case <-s.doneCh:
-					case <-t.C:
+					// Slow WebSocket consumer: evict immediately without blocking ServeLoop.
+					s.wsMu.Lock()
+					removed := s.wsStreams[sid] == ws
+					if removed {
+						delete(s.wsStreams, sid)
 					}
-					t.Stop()
+					s.wsMu.Unlock()
+					ws.closeLocal()
+					if removed {
+						go func(id uint32) {
+							_ = s.tunnel.WriteMuxFrame(FrameWSClose, id, FlagFIN, nil)
+						}(sid)
+					}
 				}
 			}
 
@@ -409,8 +608,8 @@ func (s *MuxSession) ServeLoop() error {
 			}
 
 		case FrameBinaryOrderReq:
-			// ReadMuxFrame already allocates a fresh per-frame backing buffer for payload.
-			go s.handleInboundBinaryOrder(sid, payload[:len(payload):len(payload)])
+			// ReadMuxFrame already allocates a fresh per-frame backing buffer with cap == len.
+			go s.handleInboundBinaryOrder(sid, payload)
 
 		case FrameBinaryOrderResp:
 			s.binOrderMu.Lock()
@@ -421,15 +620,14 @@ func (s *MuxSession) ServeLoop() error {
 			s.binOrderMu.Unlock()
 			if exists && ch != nil {
 				select {
-				case ch <- payload[:len(payload):len(payload)]:
+				case ch <- payload:
 				default:
 				}
 			}
 
 		default:
 			if s.onControl != nil {
-				cp := append([]byte(nil), payload...)
-				s.onControl(s, ft, sid, flags, cp)
+				s.onControl(s, ft, sid, flags, payload)
 			}
 		}
 	}
@@ -478,17 +676,16 @@ func (s *MuxSession) ProxyHTTP(w http.ResponseWriter, r *http.Request, targetSer
 	}
 
 	sid := s.allocStreamID()
-	waiter := &rpcWaiter{
-		hdrCh:   make(chan RPCResponseMeta, 1),
-		chunkCh: make(chan rpcChunk, 128),
-	}
+	waiter := newRPCWaiter()
 	s.rpcMu.Lock()
 	s.rpcWaiters[sid] = waiter
 	s.rpcMu.Unlock()
 
 	defer func() {
 		s.rpcMu.Lock()
-		delete(s.rpcWaiters, sid)
+		if s.rpcWaiters[sid] == waiter {
+			delete(s.rpcWaiters, sid)
+		}
 		s.rpcMu.Unlock()
 	}()
 
@@ -498,25 +695,54 @@ func (s *MuxSession) ProxyHTTP(w http.ResponseWriter, r *http.Request, targetSer
 	}
 
 	// Wait for response header
-	var respMeta RPCResponseMeta
+	hdrTimer := time.NewTimer(90 * time.Second)
+	var hdrRaw rpcRespHeaderRaw
 	select {
-	case respMeta = <-waiter.hdrCh:
+	case hdrRaw = <-waiter.hdrCh:
+		hdrTimer.Stop()
 	case <-r.Context().Done():
-		_ = s.tunnel.WriteMuxFrame(FrameRPCAbort, sid, FlagFIN, nil)
+		hdrTimer.Stop()
+		s.sendRPCAbortAsync(sid)
 		return
 	case <-s.doneCh:
+		hdrTimer.Stop()
 		http.Error(w, "encrypted binary TCP session closed", http.StatusBadGateway)
 		return
-	case <-time.After(90 * time.Second):
+	case <-hdrTimer.C:
+		s.sendRPCAbortAsync(sid)
 		http.Error(w, "upstream service timeout over binary TCP", http.StatusGatewayTimeout)
 		return
 	}
 
+	var respMeta RPCResponseMeta
+	if err := json.Unmarshal(hdrRaw.payload, &respMeta); err != nil {
+		s.sendRPCAbortAsync(sid)
+		http.Error(w, "malformed RPC response header over binary TCP", http.StatusBadGateway)
+		return
+	}
+
+	var contentLength string
+	contentLengthSeen := false
+	contentLengthValid := true
 	for k, vals := range respMeta.Headers {
-		if isHopByHopHeader(k) || strings.EqualFold(k, "Content-Length") {
+		if isHopByHopHeader(k) {
 			continue
 		}
-		if strings.EqualFold(k, "Access-Control-Allow-Origin") {
+		if len(k) == len("Content-Length") && strings.EqualFold(k, "Content-Length") {
+			if len(vals) != 1 || contentLengthSeen {
+				contentLengthValid = false
+				continue
+			}
+			v := strings.TrimSpace(vals[0])
+			if !isValidContentLength(v) {
+				contentLengthValid = false
+				continue
+			}
+			contentLength = v
+			contentLengthSeen = true
+			continue
+		}
+		if len(k) == len("Access-Control-Allow-Origin") && strings.EqualFold(k, "Access-Control-Allow-Origin") {
 			if callerOrig := strings.TrimSpace(r.Header.Get("Origin")); callerOrig != "" {
 				w.Header().Set(k, callerOrig)
 			} else if len(vals) > 0 {
@@ -525,7 +751,7 @@ func (s *MuxSession) ProxyHTTP(w http.ResponseWriter, r *http.Request, targetSer
 			continue
 		}
 		// Rewrite Secure cookie attribute on local 127.0.0.1 loopback UI bridge if needed
-		if strings.EqualFold(k, "Set-Cookie") {
+		if len(k) == len("Set-Cookie") && strings.EqualFold(k, "Set-Cookie") {
 			for _, v := range vals {
 				cleaned := strings.ReplaceAll(v, "; Secure", "")
 				cleaned = strings.ReplaceAll(cleaned, "; SameSite=None", "; SameSite=Lax")
@@ -537,25 +763,40 @@ func (s *MuxSession) ProxyHTTP(w http.ResponseWriter, r *http.Request, targetSer
 			w.Header().Add(k, v)
 		}
 	}
-	if respMeta.StatusCode <= 0 {
-		respMeta.StatusCode = http.StatusOK
+	statusCode := respMeta.StatusCode
+	if statusCode <= 0 {
+		statusCode = http.StatusOK
 	}
-	w.WriteHeader(respMeta.StatusCode)
+	isSSE := isEventStreamContentType(w.Header().Get("Content-Type"))
+	if contentLengthSeen && contentLengthValid && !isSSE && statusCode != http.StatusNoContent && (statusCode < 100 || statusCode >= 200) {
+		w.Header().Set("Content-Length", contentLength)
+	}
+	w.WriteHeader(statusCode)
 
 	flusher, canFlush := w.(http.Flusher)
-	isSSE := strings.Contains(strings.ToLower(w.Header().Get("Content-Type")), "text/event-stream")
+	if hdrRaw.fin {
+		if isSSE && canFlush {
+			flusher.Flush()
+		}
+		return
+	}
 	if isSSE && canFlush {
 		flusher.Flush()
 	}
 
 	for {
 		select {
-		case ch := <-waiter.chunkCh:
+		case <-waiter.readyCh:
+			ch, ok, hasMore := waiter.popChunk()
+			if !ok {
+				continue
+			}
 			if len(ch.data) > 0 && ch.err == nil {
 				if _, werr := w.Write(ch.data); werr != nil {
+					s.sendRPCAbortAsync(sid)
 					return
 				}
-				if canFlush {
+				if canFlush && !ch.fin && (isSSE || !hasMore) {
 					flusher.Flush()
 				}
 			}
@@ -563,7 +804,7 @@ func (s *MuxSession) ProxyHTTP(w http.ResponseWriter, r *http.Request, targetSer
 				return
 			}
 		case <-r.Context().Done():
-			_ = s.tunnel.WriteMuxFrame(FrameRPCAbort, sid, FlagFIN, nil)
+			s.sendRPCAbortAsync(sid)
 			return
 		case <-s.doneCh:
 			return
@@ -588,16 +829,15 @@ func (s *MuxSession) RoundTripRPC(targetService, method, pathWithQuery string, h
 	}
 
 	sid := s.allocStreamID()
-	waiter := &rpcWaiter{
-		hdrCh:   make(chan RPCResponseMeta, 1),
-		chunkCh: make(chan rpcChunk, 64),
-	}
+	waiter := newRPCWaiter()
 	s.rpcMu.Lock()
 	s.rpcWaiters[sid] = waiter
 	s.rpcMu.Unlock()
 	defer func() {
 		s.rpcMu.Lock()
-		delete(s.rpcWaiters, sid)
+		if s.rpcWaiters[sid] == waiter {
+			delete(s.rpcWaiters, sid)
+		}
 		s.rpcMu.Unlock()
 	}()
 
@@ -608,19 +848,33 @@ func (s *MuxSession) RoundTripRPC(targetService, method, pathWithQuery string, h
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
-	var respMeta RPCResponseMeta
+	var hdrRaw rpcRespHeaderRaw
 	select {
-	case respMeta = <-waiter.hdrCh:
+	case hdrRaw = <-waiter.hdrCh:
 	case <-s.doneCh:
 		return 0, nil, nil, io.EOF
 	case <-timer.C:
+		s.sendRPCAbortAsync(sid)
 		return 0, nil, nil, errors.New("RPC timeout over binary TCP")
+	}
+
+	var respMeta RPCResponseMeta
+	if err := json.Unmarshal(hdrRaw.payload, &respMeta); err != nil {
+		s.sendRPCAbortAsync(sid)
+		return 0, nil, nil, fmt.Errorf("malformed RPC response header: %w", err)
+	}
+	if hdrRaw.fin {
+		return respMeta.StatusCode, respMeta.Headers, nil, nil
 	}
 
 	var buf bytes.Buffer
 	for {
 		select {
-		case ch := <-waiter.chunkCh:
+		case <-waiter.readyCh:
+			ch, ok, _ := waiter.popChunk()
+			if !ok {
+				continue
+			}
 			if ch.err != nil {
 				return respMeta.StatusCode, respMeta.Headers, buf.Bytes(), ch.err
 			}
@@ -633,6 +887,7 @@ func (s *MuxSession) RoundTripRPC(targetService, method, pathWithQuery string, h
 		case <-s.doneCh:
 			return respMeta.StatusCode, respMeta.Headers, buf.Bytes(), io.EOF
 		case <-timer.C:
+			s.sendRPCAbortAsync(sid)
 			return respMeta.StatusCode, respMeta.Headers, buf.Bytes(), errors.New("RPC body timeout over binary TCP")
 		}
 	}
@@ -645,35 +900,54 @@ var rpcChunkBufPool = sync.Pool{
 	},
 }
 
-func (s *MuxSession) handleInboundRPC(sid uint32, payload []byte) {
+func (s *MuxSession) handleInboundRPC(ctx context.Context, sid uint32, entry *inboundRPCEntry, payload []byte) {
+	defer s.unregisterInboundRPC(sid, entry)
+	if ctx.Err() != nil {
+		return
+	}
 	if s.resolver == nil {
 		s.sendRPCError(sid, http.StatusBadGateway, "RPC target resolver not configured")
 		return
 	}
 	var reqMeta RPCRequestMeta
 	if err := json.Unmarshal(payload, &reqMeta); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		s.sendRPCError(sid, http.StatusBadRequest, "malformed RPC metadata")
 		return
 	}
-	s.handleResolvedRPC(sid, reqMeta)
+	s.handleResolvedRPC(ctx, sid, reqMeta)
 }
 
-func (s *MuxSession) handleResolvedRPC(sid uint32, reqMeta RPCRequestMeta) {
+func (s *MuxSession) handleResolvedRPC(ctx context.Context, sid uint32, reqMeta RPCRequestMeta) {
+	if ctx == nil {
+		ctx = s.sessionCtx
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	baseURL, trustedOrigin, err := s.resolver(reqMeta.TargetService, reqMeta.PathWithQuery)
 	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		s.sendRPCError(sid, http.StatusBadGateway, err.Error())
 		return
 	}
 
 	fullURL := strings.TrimRight(baseURL, "/") + reqMeta.PathWithQuery
-	outReq, err := http.NewRequest(reqMeta.Method, fullURL, bytes.NewReader(reqMeta.Body))
+	outReq, err := http.NewRequestWithContext(ctx, reqMeta.Method, fullURL, bytes.NewReader(reqMeta.Body))
 	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		s.sendRPCError(sid, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	for k, vals := range reqMeta.Headers {
-		if isHopByHopHeader(k) || strings.EqualFold(k, "Host") || strings.EqualFold(k, "Origin") {
+		if isHopByHopHeader(k) || (len(k) == 4 && strings.EqualFold(k, "Host")) || (len(k) == 6 && strings.EqualFold(k, "Origin")) {
 			continue
 		}
 		for _, v := range vals {
@@ -688,12 +962,23 @@ func (s *MuxSession) handleResolvedRPC(sid uint32, reqMeta RPCRequestMeta) {
 		outReq.Header.Set("X-Real-IP", peerIP)
 	}
 
-	resp, err := s.httpClient.Do(outReq)
+	client := s.httpClient
+	if client == nil {
+		client = sharedLoopbackHTTPClient
+	}
+	resp, err := client.Do(outReq)
 	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		s.sendRPCError(sid, http.StatusBadGateway, fmt.Sprintf("local microservice unreachable: %v", err))
 		return
 	}
 	defer resp.Body.Close()
+
+	if ctx.Err() != nil {
+		return
+	}
 
 	respHdrs := make(map[string][]string, len(resp.Header))
 	for k, vals := range resp.Header {
@@ -713,9 +998,12 @@ func (s *MuxSession) handleResolvedRPC(sid uint32, reqMeta RPCRequestMeta) {
 	buf := *bufPtr
 	defer rpcChunkBufPool.Put(bufPtr)
 
-	isSSE := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	isSSE := isEventStreamContentType(resp.Header.Get("Content-Type"))
 	if !isSSE {
 		n, rerr := io.ReadFull(resp.Body, buf)
+		if ctx.Err() != nil {
+			return
+		}
 		switch {
 		case rerr == io.EOF:
 			// Empty response body: single FIN header frame (1 lock, 1 syscall).
@@ -748,13 +1036,22 @@ func (s *MuxSession) handleResolvedRPC(sid uint32, reqMeta RPCRequestMeta) {
 			return
 		}
 	} else {
+		if ctx.Err() != nil {
+			return
+		}
 		if err := s.tunnel.WriteMuxFrame(FrameRPCRespHeader, sid, FlagNone, hdrBytes); err != nil {
 			return
 		}
 	}
 
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		n, rerr := resp.Body.Read(buf)
+		if ctx.Err() != nil {
+			return
+		}
 		if n > 0 {
 			flags := FlagNone
 			if rerr == io.EOF {
@@ -768,6 +1065,9 @@ func (s *MuxSession) handleResolvedRPC(sid uint32, reqMeta RPCRequestMeta) {
 			}
 		}
 		if rerr != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			_ = s.tunnel.WriteMuxFrame(FrameRPCRespChunk, sid, FlagFIN, nil)
 			return
 		}
@@ -803,7 +1103,7 @@ func (s *MuxSession) proxyWebSocketClient(w http.ResponseWriter, r *http.Request
 	sid := s.allocStreamID()
 	wsStream := &wsTunnelStream{
 		id:     sid,
-		ackCh:  make(chan WSOpenAckMeta, 1),
+		ackCh:  make(chan []byte, 1),
 		msgCh:  make(chan wsFrameMsg, 2048),
 		doneCh: make(chan struct{}),
 	}
@@ -813,8 +1113,10 @@ func (s *MuxSession) proxyWebSocketClient(w http.ResponseWriter, r *http.Request
 
 	cleanup := func() {
 		s.wsMu.Lock()
-		_, existed := s.wsStreams[sid]
-		delete(s.wsStreams, sid)
+		existed := s.wsStreams[sid] == wsStream
+		if existed {
+			delete(s.wsStreams, sid)
+		}
 		s.wsMu.Unlock()
 		wsStream.closeLocal()
 		if existed {
@@ -834,16 +1136,26 @@ func (s *MuxSession) proxyWebSocketClient(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	var ack WSOpenAckMeta
+	ackTimer := time.NewTimer(15 * time.Second)
+	var ackRaw []byte
 	select {
-	case ack = <-wsStream.ackCh:
+	case ackRaw = <-wsStream.ackCh:
+		ackTimer.Stop()
 	case <-r.Context().Done():
+		ackTimer.Stop()
 		return
 	case <-s.doneCh:
+		ackTimer.Stop()
 		http.Error(w, "binary TCP session closed", http.StatusBadGateway)
 		return
-	case <-time.After(15 * time.Second):
+	case <-ackTimer.C:
 		http.Error(w, "upstream WS open timeout", http.StatusGatewayTimeout)
+		return
+	}
+
+	var ack WSOpenAckMeta
+	if err := json.Unmarshal(ackRaw, &ack); err != nil {
+		http.Error(w, "malformed upstream WS open ack", http.StatusBadGateway)
 		return
 	}
 
@@ -859,6 +1171,7 @@ func (s *MuxSession) proxyWebSocketClient(w http.ResponseWriter, r *http.Request
 	upgrader := websocket.Upgrader{
 		ReadBufferSize:  64 * 1024,
 		WriteBufferSize: 64 * 1024,
+		WriteBufferPool: &wsWriteBufferPool,
 		CheckOrigin:     func(req *http.Request) bool { return true },
 	}
 	if ack.Subprotocol != "" {
@@ -917,7 +1230,7 @@ func (s *MuxSession) handleInboundWSOpen(sid uint32, payload []byte) {
 
 	wsStream := &wsTunnelStream{
 		id:     sid,
-		ackCh:  make(chan WSOpenAckMeta, 1),
+		ackCh:  make(chan []byte, 1),
 		msgCh:  make(chan wsFrameMsg, 2048),
 		doneCh: make(chan struct{}),
 	}
@@ -929,12 +1242,15 @@ func (s *MuxSession) handleInboundWSOpen(sid uint32, payload []byte) {
 		HandshakeTimeout: 10 * time.Second,
 		ReadBufferSize:   64 * 1024,
 		WriteBufferSize:  64 * 1024,
+		WriteBufferPool:  &wsWriteBufferPool,
 		Subprotocols:     meta.Subprotocols,
 	}
-	backendConn, resp, err := dialer.Dial(u.String(), dialHdr)
+	backendConn, resp, err := dialer.DialContext(s.sessionCtx, u.String(), dialHdr)
 	if err != nil {
 		s.wsMu.Lock()
-		delete(s.wsStreams, sid)
+		if s.wsStreams[sid] == wsStream {
+			delete(s.wsStreams, sid)
+		}
 		s.wsMu.Unlock()
 		wsStream.closeLocal()
 		status := http.StatusBadGateway
@@ -947,8 +1263,10 @@ func (s *MuxSession) handleInboundWSOpen(sid uint32, payload []byte) {
 	defer func() {
 		backendConn.Close()
 		s.wsMu.Lock()
-		_, existed := s.wsStreams[sid]
-		delete(s.wsStreams, sid)
+		existed := s.wsStreams[sid] == wsStream
+		if existed {
+			delete(s.wsStreams, sid)
+		}
 		s.wsMu.Unlock()
 		wsStream.closeLocal()
 		if existed {
@@ -972,8 +1290,7 @@ func (s *MuxSession) bridgeWebSocketPump(wsConn *websocket.Conn, stream *wsTunne
 	if tc, ok := wsConn.UnderlyingConn().(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
-
-	var wsWriteMu sync.Mutex
+	stream.attachConn(wsConn)
 
 	wsConn.SetPingHandler(func(appData string) error {
 		_ = s.tunnel.WriteMuxFrame(FrameWSPing, stream.id, FlagNone, []byte(appData))
@@ -990,35 +1307,59 @@ func (s *MuxSession) bridgeWebSocketPump(wsConn *websocket.Conn, stream *wsTunne
 	// Tunnel -> Local/Backend WebSocket Writer
 	go func() {
 		defer wg.Done()
+		var lastWriteDeadline time.Time
 		for {
+			// Priority shutdown check: never drain a backlogged msgCh after close.
 			select {
-			case msg := <-stream.msgCh:
-				wsWriteMu.Lock()
-				var werr error
-				switch msg.frameType {
-				case FrameWSMsgText:
-					_ = wsConn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-					werr = wsConn.WriteMessage(websocket.TextMessage, msg.data)
-				case FrameWSMsgBinary:
-					_ = wsConn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-					werr = wsConn.WriteMessage(websocket.BinaryMessage, msg.data)
-				case FrameWSPing:
-					werr = wsConn.WriteControl(websocket.PingMessage, msg.data, time.Now().Add(5*time.Second))
-				case FrameWSPong:
-					werr = wsConn.WriteControl(websocket.PongMessage, msg.data, time.Now().Add(5*time.Second))
-				}
-				wsWriteMu.Unlock()
-				if werr != nil {
-					stream.closeLocal()
-					_ = wsConn.Close()
-					return
-				}
 			case <-stream.doneCh:
 				_ = wsConn.Close()
 				return
 			case <-s.doneCh:
 				_ = wsConn.Close()
 				return
+			default:
+			}
+
+			select {
+			case <-stream.doneCh:
+				_ = wsConn.Close()
+				return
+			case <-s.doneCh:
+				_ = wsConn.Close()
+				return
+			case msg := <-stream.msgCh:
+				if stream.closed.Load() {
+					_ = wsConn.Close()
+					return
+				}
+				var werr error
+				switch msg.frameType {
+				case FrameWSMsgText:
+					now := time.Now()
+					if lastWriteDeadline.IsZero() || now.Sub(lastWriteDeadline) >= 5*time.Second {
+						_ = wsConn.SetWriteDeadline(now.Add(15 * time.Second))
+						lastWriteDeadline = now
+					}
+					werr = wsConn.WriteMessage(websocket.TextMessage, msg.data)
+				case FrameWSMsgBinary:
+					now := time.Now()
+					if lastWriteDeadline.IsZero() || now.Sub(lastWriteDeadline) >= 5*time.Second {
+						_ = wsConn.SetWriteDeadline(now.Add(15 * time.Second))
+						lastWriteDeadline = now
+					}
+					werr = wsConn.WriteMessage(websocket.BinaryMessage, msg.data)
+				case FrameWSPing:
+					werr = wsConn.WriteControl(websocket.PingMessage, msg.data, time.Now().Add(5*time.Second))
+					lastWriteDeadline = time.Time{}
+				case FrameWSPong:
+					werr = wsConn.WriteControl(websocket.PongMessage, msg.data, time.Now().Add(5*time.Second))
+					lastWriteDeadline = time.Time{}
+				}
+				if werr != nil {
+					stream.closeLocal()
+					_ = wsConn.Close()
+					return
+				}
 			}
 		}
 	}()
@@ -1058,12 +1399,53 @@ func (s *MuxSession) bridgeWebSocketPump(wsConn *websocket.Conn, stream *wsTunne
 	wg.Wait()
 }
 
-func isHopByHopHeader(k string) bool {
-	switch strings.ToLower(k) {
-	case "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-		"te", "trailers", "transfer-encoding", "upgrade",
-		"sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions", "sec-websocket-accept":
+func isValidContentLength(s string) bool {
+	if len(s) == 0 || s[0] < '0' || s[0] > '9' {
+		return false
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	return err == nil && n >= 0
+}
+
+func isEventStreamContentType(ct string) bool {
+	const needle = "text/event-stream"
+	if len(ct) < len(needle) {
+		return false
+	}
+	if strings.EqualFold(ct[:len(needle)], needle) {
 		return true
 	}
+	for i := 1; i+len(needle) <= len(ct); i++ {
+		if (ct[i] == 't' || ct[i] == 'T') && strings.EqualFold(ct[i:i+len(needle)], needle) {
+			return true
+		}
+	}
 	return false
+}
+
+func isHopByHopHeader(k string) bool {
+	switch len(k) {
+	case 2:
+		return strings.EqualFold(k, "TE")
+	case 7:
+		return strings.EqualFold(k, "Upgrade")
+	case 8:
+		return strings.EqualFold(k, "Trailers")
+	case 10:
+		return strings.EqualFold(k, "Connection") || strings.EqualFold(k, "Keep-Alive")
+	case 17:
+		return strings.EqualFold(k, "Transfer-Encoding") || strings.EqualFold(k, "Sec-WebSocket-Key")
+	case 18:
+		return strings.EqualFold(k, "Proxy-Authenticate")
+	case 19:
+		return strings.EqualFold(k, "Proxy-Authorization")
+	case 20:
+		return strings.EqualFold(k, "Sec-WebSocket-Accept")
+	case 21:
+		return strings.EqualFold(k, "Sec-WebSocket-Version")
+	case 24:
+		return strings.EqualFold(k, "Sec-WebSocket-Extensions")
+	default:
+		return false
+	}
 }

@@ -131,6 +131,15 @@ type DesktopClient struct {
 	logoCache                map[string]*cachedBrokerLogo
 	orderFastLaneUnsupported atomic.Bool
 	cachedOrderAuthToken     atomic.Value // stores string
+
+	windowTitleMu   sync.RWMutex
+	windowTitle     string
+	startupReadyAt  atomic.Int64
+	bridgeCSRFOnce  sync.Once
+	bridgeCSRFToken string
+	openFolderFn    func(dir string) error
+	openExternalFn  func(rawURL string) error
+	windowControlFn func(action string, arg string) (bool, error)
 }
 
 // tcpNoDelayListener wraps the local 127.0.0.1 loopback net.Listener so every
@@ -206,13 +215,7 @@ func Run(cfg AppConfig) {
 	if err == nil && exePath != "" {
 		exeDir = filepath.Dir(exePath)
 	}
-	dataDir := strings.TrimSpace(os.Getenv("RTX5_MOBILE_DATA_DIR"))
-	if dataDir == "" {
-		dataDir = strings.TrimSpace(cfg.DataDir)
-	}
-	if dataDir == "" {
-		dataDir = exeDir
-	}
+	dataDir := resolveDefaultDataDir(cfg.Kind, cfg.DataDir, exeDir, os.UserConfigDir)
 	if exeDir == "" {
 		exeDir = dataDir
 	}
@@ -1028,7 +1031,22 @@ func (c *DesktopClient) serveFastOrderHTTP(w http.ResponseWriter, r *http.Reques
 }
 
 func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	p := r.URL.Path
+	rawReqPath := requestEscapedPath(r)
+	p, ok := normalizeDesktopRoutePath(rawReqPath)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "invalid request path",
+		})
+		return
+	}
+	if c.cfg.Kind != KindSuperAdmin && isBlockedBrokerLicensePath(strings.ToLower(p)) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "license route is forbidden",
+		})
+		return
+	}
 
 	// 1. Injected Desktop Client Helper Scripts, Native Binary Market Stream & Diagnostics
 	switch p {
@@ -1051,12 +1069,14 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/tcp-security-drawer.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		_, _ = w.Write(securityDrawerJS)
 		return
 
 	case "/rtx5-tcp-toolbar.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		_, _ = w.Write(tcpToolbarJS)
 		return
 
@@ -1110,6 +1130,12 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case "/api/tcp-client/ota-check":
+		if !c.authorizeDesktopBridgeRequest(w, r) {
+			return
+		}
+		if !requireBridgeMethod(w, r, http.MethodPost) {
+			return
+		}
 		err := c.checkAndApplyOTA()
 		snap := c.getOTAStatusSnapshot()
 		if err != nil {
@@ -1120,11 +1146,22 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case "/api/tcp-client/ota-channel":
+		if !c.authorizeDesktopBridgeRequest(w, r) {
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+			return
+		}
 		if r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 			var req struct {
 				Channel string `json:"channel"`
 			}
-			_ = json.NewDecoder(r.Body).Decode(&req)
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid payload"})
+				return
+			}
 			ch := normalizeOTAChannel(req.Channel)
 			c.mu.Lock()
 			c.otaChannel = ch
@@ -1148,6 +1185,12 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case "/api/tcp-client/ota-ack-ui":
+		if !c.authorizeDesktopBridgeRequest(w, r) {
+			return
+		}
+		if !requireBridgeMethod(w, r, http.MethodPost) {
+			return
+		}
 		if c.ota != nil {
 			c.ota.mu.Lock()
 			c.ota.uiReloadReady = false
@@ -1157,50 +1200,70 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case "/api/tcp-client/save-file":
-		if r.Method == http.MethodPost {
-			var req struct {
-				Filename string `json:"filename"`
-				Content  string `json:"content"`
+		if !c.authorizeDesktopBridgeRequest(w, r) {
+			return
+		}
+		if !requireBridgeMethod(w, r, http.MethodPost) {
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		var req struct {
+			Filename string `json:"filename"`
+			Content  string `json:"content"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Content == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid payload"})
+			return
+		}
+		fname, ferr := sanitizeDesktopSaveFilename(req.Filename)
+		if ferr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": ferr.Error()})
+			return
+		}
+		var savedPaths []string
+		if exePath, eerr := os.Executable(); eerr == nil {
+			exeDir := filepath.Dir(exePath)
+			var p1 string
+			if resolved, serr := resolveSafeDataPath(exeDir, fname); serr == nil {
+				if os.WriteFile(resolved, []byte(req.Content), 0644) == nil {
+					p1 = resolved
+					savedPaths = append(savedPaths, p1)
+				}
 			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err == nil && req.Content != "" {
-				fname := filepath.Base(strings.TrimSpace(req.Filename))
-				if fname == "" || fname == "." {
-					fname = "broker.lic"
+			if p2, serr := resolveSafeDataPath(exeDir, "broker.lic"); serr == nil && p2 != p1 {
+				if os.WriteFile(p2, []byte(req.Content), 0644) == nil {
+					savedPaths = append(savedPaths, p2)
 				}
-				var savedPaths []string
-				if exePath, eerr := os.Executable(); eerr == nil {
-					exeDir := filepath.Dir(exePath)
-					p1 := filepath.Join(exeDir, fname)
-					if os.WriteFile(p1, []byte(req.Content), 0644) == nil {
-						savedPaths = append(savedPaths, p1)
-					}
-					p2 := filepath.Join(exeDir, "broker.lic")
-					if p2 != p1 && os.WriteFile(p2, []byte(req.Content), 0644) == nil {
-						savedPaths = append(savedPaths, p2)
-					}
-				}
-				if userHome, herr := os.UserHomeDir(); herr == nil && userHome != "" {
-					dlDir := filepath.Join(userHome, "Downloads")
-					_ = os.MkdirAll(dlDir, 0755)
-					p3 := filepath.Join(dlDir, fname)
-					if os.WriteFile(p3, []byte(req.Content), 0644) == nil {
-						savedPaths = append(savedPaths, p3)
-					}
-					p4 := filepath.Join(dlDir, "broker.lic")
-					if p4 != p3 && os.WriteFile(p4, []byte(req.Content), 0644) == nil {
-						savedPaths = append(savedPaths, p4)
-					}
-				}
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "saved_paths": savedPaths})
-				return
 			}
 		}
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false})
+		if userHome, herr := os.UserHomeDir(); herr == nil && userHome != "" {
+			dlDir := filepath.Join(userHome, "Downloads")
+			_ = os.MkdirAll(dlDir, 0755)
+			var p3 string
+			if resolved, serr := resolveSafeDataPath(dlDir, fname); serr == nil {
+				if os.WriteFile(resolved, []byte(req.Content), 0644) == nil {
+					p3 = resolved
+					savedPaths = append(savedPaths, p3)
+				}
+			}
+			if p4, serr := resolveSafeDataPath(dlDir, "broker.lic"); serr == nil && p4 != p3 {
+				if os.WriteFile(p4, []byte(req.Content), 0644) == nil {
+					savedPaths = append(savedPaths, p4)
+				}
+			}
+		}
+		if len(savedPaths) == 0 {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to write file"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "saved_paths": savedPaths})
 		return
 
 	case "/api/tcp-client/ota-restart":
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		if !c.authorizeDesktopBridgeRequest(w, r) {
+			return
+		}
+		if !requireBridgeMethod(w, r, http.MethodPost) {
 			return
 		}
 		c.acknowledgeOTARestart(w, c.restartIntoUpdatedExe)
@@ -1212,10 +1275,13 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case "/api/tcp-client/switch-broker":
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		if !c.authorizeDesktopBridgeRequest(w, r) {
 			return
 		}
+		if !requireBridgeMethod(w, r, http.MethodPost) {
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var req struct {
 			BrokerID   string `json:"broker_id"`
 			ID         string `json:"id"`
@@ -1226,7 +1292,10 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			TargetTCP  string `json:"target_tcp"`
 			ServerTCP  string `json:"server_tcp"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid payload"})
+			return
+		}
 		bid := strings.TrimSpace(req.BrokerID)
 		if bid == "" {
 			bid = strings.TrimSpace(req.ID)
@@ -1277,8 +1346,10 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case "/api/tcp-client/quit":
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		if !c.authorizeDesktopBridgeRequest(w, r) {
+			return
+		}
+		if !requireBridgeMethod(w, r, http.MethodPost) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -1293,6 +1364,22 @@ func (c *DesktopClient) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			os.Exit(0)
 		}()
 		return
+
+	default:
+		if strings.HasPrefix(p, "/api/tcp-client/window/") ||
+			p == "/api/tcp-client/startup-ready" ||
+			strings.HasPrefix(p, "/api/tcp-client/shell/") {
+			if c.handleDesktopBridgeEndpoint(w, r, p) {
+				return
+			}
+		}
+		if strings.HasPrefix(p, "/api/tcp-client/") {
+			writeJSON(w, http.StatusNotFound, map[string]any{
+				"ok":    false,
+				"error": "unknown desktop bridge endpoint",
+			})
+			return
+		}
 	}
 
 	// 2. Dynamic /runtime-config.js for Broker Desktop Clients (Admin, Manager, Terminal)
@@ -1391,11 +1478,25 @@ func (c *DesktopClient) serveBrokerRuntimeConfigJS(w http.ResponseWriter) {
 	}
 	fastOrderWSURL := c.getFastOrderWSURL()
 
+	otaSnap := c.getOTAStatusSnapshot()
+	appVersion := strings.TrimSpace(otaSnap.Version)
+	if appVersion == "" || strings.EqualFold(appVersion, "dev") {
+		appVersion = "1.0.0"
+	}
+	platform := "linux"
+	switch runtime.GOOS {
+	case "windows":
+		platform = "win32"
+	case "darwin":
+		platform = "darwin"
+	}
+
 	cfgMap := map[string]any{
 		"CONFIG_SOURCE":             "runtime",
 		"BACKEND_TARGET":            "desktop",
 		"BACKEND_MODE":              "desktop",
 		"LOCAL_BACKEND":             "true",
+		"APP_VERSION":               appVersion,
 		"API_HOST":                  c.localOrigin,
 		"API_URL":                   c.localOrigin,
 		"API_HOST_EXT":              c.localOrigin,
@@ -1421,18 +1522,63 @@ func (c *DesktopClient) serveBrokerRuntimeConfigJS(w http.ResponseWriter) {
 		"ENABLE_REPLAY_TRADING":     true,
 	}
 	b, _ := json.Marshal(cfgMap)
+	verJSON, _ := json.Marshal(appVersion)
+	platJSON, _ := json.Marshal(platform)
+	tokJSON, _ := json.Marshal(c.ensureBridgeCSRFToken())
 
 	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	js := fmt.Sprintf(
-		"(function(){var cfg=%s;window.__RTX5_RUNTIME_CONFIG__=cfg;window.__RTX_RUNTIME_CONFIG__=cfg;window.RUNTIME_CONFIG=cfg;window.__RUNTIME_CONFIG__=cfg;"+
-			"var q=function(){try{fetch('/api/tcp-client/quit',{method:'POST',keepalive:true});}catch(_){}try{window.close();}catch(_){}};"+
+		"(function(){var cfg=%s,ver=%s,plat=%s,tok=%s;window.__RTX5_RUNTIME_CONFIG__=cfg;window.__RTX_RUNTIME_CONFIG__=cfg;window.RUNTIME_CONFIG=cfg;window.__RUNTIME_CONFIG__=cfg;"+
+			"if(typeof window.fetch==='function'){var origFetch=window.fetch.bind(window);window.fetch=function(input,init){try{var rawU=typeof input==='string'?input:(input&&input.url)||'';var parsed=new URL(rawU,window.location.origin);if(parsed.origin===window.location.origin&&parsed.pathname.indexOf('/api/tcp-client/')===0){init=Object.assign({},init);var hdrs=new Headers((typeof input!=='string'&&input&&input.headers)?input.headers:undefined);if(init.headers){new Headers(init.headers).forEach(function(v,k){hdrs.set(k,v);});}hdrs.set('X-RTX5-Bridge-Token',tok);if(String(init.method||(input&&input.method)||'GET').toUpperCase()==='POST'&&!hdrs.has('Content-Type')){hdrs.set('Content-Type','application/json');}init.headers=hdrs;}}catch(_){}return origFetch(input,init);};}"+
+			"var q=function(){try{fetch('/api/tcp-client/quit',{method:'POST',headers:{'Content-Type':'application/json','X-RTX5-Bridge-Token':tok},body:'{}',keepalive:true}).catch(function(){});}catch(_){}try{window.close();}catch(_){}};"+
+			"var post=function(u){try{return fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-RTX5-Bridge-Token':tok},body:'{}',keepalive:true}).catch(function(){});}catch(_){return Promise.resolve();}};"+
+			"var postJSON=function(u,d){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-RTX5-Bridge-Token':tok},body:JSON.stringify(d||{})}).then(function(r){return r.json().catch(function(){return {};});});};"+
+			"var maxCbs=new Set(),maxState=null,maxTimer=null;"+
+			"var setMax=function(v){var m=Boolean(v);if(maxState!==m){maxState=m;maxCbs.forEach(function(cb){try{cb(m);}catch(_){}});}};"+
+			"var pollMax=function(){return fetch('/api/tcp-client/window/state',{headers:{'X-RTX5-Bridge-Token':tok}}).then(function(r){return r.json();}).then(function(d){var m=Boolean(d&&d.maximized);setMax(m);return m;}).catch(function(){return false;});};"+
+			"var ipcMap={};"+
+			"var updCbs=new Set();"+
+			"var emitUpd=function(p){updCbs.forEach(function(cb){try{cb(p);}catch(_){}});};"+
+			"var runUpdCheck=function(){emitUpd({status:'checking',percent:0,message:'Checking for updates...'});return fetch('/api/tcp-client/ota-check',{method:'POST',headers:{'Content-Type':'application/json','X-RTX5-Bridge-Token':tok},body:'{}'}).then(function(r){return r.json();}).then(function(d){var ota=d&&d.ota;if(ota&&(ota.exe_restart_ready||ota.ui_reload_ready)){var v=ota.version||ver;emitUpd({status:'downloaded',percent:100,message:'Update ready',version:v});return {ok:true,version:v};}if(!d||!d.ok){var msg=String((d&&d.error)||'Update check failed');emitUpd({status:'error',percent:0,message:msg});return {ok:false,error:msg};}var v=(ota&&ota.version)||ver;emitUpd({status:'not-available',percent:100,message:'Up to date',version:v});return {ok:true,version:v};}).catch(function(e){var msg=String((e&&e.message)||'Update check failed');emitUpd({status:'error',percent:0,message:msg});return {ok:false,error:msg};});};"+
 			"window.rtx5DesktopQuit=q;"+
-			"window.rtx5Electron=Object.assign({},window.rtx5Electron,{isDesktop:true,platform:'win32',quit:q});"+
-			"window.electronAPI=Object.assign({},window.electronAPI,{isDesktop:true,platform:'win32',quit:q});"+
-			"window.electron=Object.assign({},window.electron,{app:{quit:q}});"+
+			"window.rtx5Electron=Object.assign({},window.rtx5Electron,{isDesktop:true,platform:plat,quit:q});"+
+			"window.electronAPI=Object.assign({},window.electronAPI,{isDesktop:true,platform:plat,quit:q});"+
+			"window.electron=Object.assign({},window.electron,{"+
+			"appVersion:ver,isPackaged:true,app:{quit:q},"+
+			"startupReady:function(){post('/api/tcp-client/startup-ready');},"+
+			"window:{"+
+			"minimize:function(){post('/api/tcp-client/window/minimize');},"+
+			"maximize:function(){postJSON('/api/tcp-client/window/maximize',{}).then(function(d){if(d&&typeof d.maximized==='boolean'){setMax(d.maximized);}}).catch(function(){});},"+
+			"close:function(){post('/api/tcp-client/window/close');},"+
+			"isMaximized:pollMax,"+
+			"setTitle:function(t){var s=String(t||'');postJSON('/api/tcp-client/window/title',{title:s}).catch(function(){});try{document.title=s;}catch(_){}},"+
+			"onMaximizeChange:function(cb){if(typeof cb==='function'){maxCbs.add(cb);if(!maxTimer){pollMax();maxTimer=setInterval(pollMax,1000);}}return function(){maxCbs.delete(cb);if(maxCbs.size===0&&maxTimer){clearInterval(maxTimer);maxTimer=null;}};}"+
+			"},"+
+			"shell:{"+
+			"openDataFolder:function(){return postJSON('/api/tcp-client/shell/open-data-folder',{}).then(function(d){return (d&&d.ok)?'':String((d&&d.error)||'Failed to open data folder');}).catch(function(e){return String((e&&e.message)||'Failed to open data folder');});},"+
+			"openPath:function(targetPath){return postJSON('/api/tcp-client/shell/open-path',{path:String(targetPath||'')}).then(function(d){return (d&&d.ok)?'':String((d&&d.error)||'Failed to open path');}).catch(function(e){return String((e&&e.message)||'Failed to open path');});},"+
+			"openExternal:function(u){return fetch('/api/tcp-client/shell/open-external',{method:'POST',headers:{'Content-Type':'application/json','X-RTX5-Bridge-Token':tok},body:JSON.stringify({url:String(u||'')})}).then(function(r){return r.json().catch(function(){return {};}).then(function(d){if(!r.ok||(d&&d.ok===false)){throw new Error((d&&d.error)||'openExternal failed');}});});}"+
+			"},"+
+			"ipcRenderer:{"+
+			"send:function(ch,d){var ls=ipcMap[ch];if(ls)ls.forEach(function(fn){try{fn(d);}catch(_){}});},"+
+			"on:function(ch,fn){if(!ipcMap[ch])ipcMap[ch]=new Set();ipcMap[ch].add(fn);},"+
+			"removeListener:function(ch,fn){if(ipcMap[ch])ipcMap[ch].delete(fn);}"+
+			"},"+
+			"updater:{"+
+			"isSupported:true,"+
+			"onStatus:function(cb){if(typeof cb==='function')updCbs.add(cb);return function(){updCbs.delete(cb);};},"+
+			"checkForUpdates:runUpdCheck,"+
+			"downloadNow:runUpdCheck,"+
+			"installNow:function(){fetch('/api/tcp-client/status').then(function(r){return r.json();}).then(function(d){if(d&&d.ota&&d.ota.exe_restart_ready){return fetch('/api/tcp-client/ota-restart',{method:'POST',headers:{'Content-Type':'application/json','X-RTX5-Bridge-Token':tok},body:'{}',keepalive:true});}return fetch('/api/tcp-client/ota-ack-ui',{method:'POST',headers:{'Content-Type':'application/json','X-RTX5-Bridge-Token':tok},body:'{}'}).then(function(){window.location.reload();});}).catch(function(){});}"+
+			"}"+
+			"});"+
 			"})();\n",
 		string(b),
+		string(verJSON),
+		string(platJSON),
+		string(tokJSON),
 	)
 	_, _ = w.Write([]byte(js))
 }
@@ -1622,6 +1768,7 @@ func (c *DesktopClient) proxyOverBinaryTCP(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	clone.URL.Path = rewrittenPath
+	clone.URL.RawPath = ""
 	clone.RequestURI = ""
 	if c.cfg.DefaultLocalAddr != "" {
 		if orig := clone.Header.Get("Origin"); strings.HasPrefix(orig, "http://127.0.0.1:") || strings.HasPrefix(orig, "http://localhost:") {
@@ -1681,146 +1828,386 @@ func rewriteManagerPrefixPath(sub string) string {
 	return sub
 }
 
+func isDesktopSingleSegmentCandlePath(p, prefix string, disallow ...string) bool {
+	if !strings.HasPrefix(p, prefix) {
+		return false
+	}
+	rest := strings.TrimSuffix(strings.TrimPrefix(p, prefix), "/")
+	if rest == "" || strings.Contains(rest, "/") {
+		return false
+	}
+	for _, d := range disallow {
+		if strings.EqualFold(rest, d) {
+			return false
+		}
+	}
+	return true
+}
+
+var managerSingleWordPascalRPCs = map[string]struct{}{
+	"Accounts":    {},
+	"Connect":     {},
+	"Deposit":     {},
+	"Disconnect":  {},
+	"Guarded":     {},
+	"Health":      {},
+	"Holidays":    {},
+	"News":        {},
+	"Orders":      {},
+	"Ping":        {},
+	"Positions":   {},
+	"Segregated":  {},
+	"Subscribe":   {},
+	"Unsubscribe": {},
+	"Withdraw":    {},
+}
+
+func resolveDefaultDataDir(kind AppKind, cfgDataDir, exeDir string, userConfigDir func() (string, error)) string {
+	if envDir := strings.TrimSpace(os.Getenv("RTX5_MOBILE_DATA_DIR")); envDir != "" {
+		return envDir
+	}
+	if trimmed := strings.TrimSpace(cfgDataDir); trimmed != "" {
+		return trimmed
+	}
+	if userConfigDir != nil {
+		if cfgDir, err := userConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+			return filepath.Join(cfgDir, "RTX5", string(kind))
+		}
+	}
+	if exeDir != "" {
+		return filepath.Join(exeDir, "data")
+	}
+	return ""
+}
+
+func requestEscapedPath(r *http.Request) string {
+	if r == nil || r.URL == nil {
+		return ""
+	}
+	if r.URL.RawPath != "" {
+		return r.URL.RawPath
+	}
+	return r.URL.EscapedPath()
+}
+
+func sanitizeDesktopSaveFilename(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= 2 &&
+		((trimmed[0] >= 'A' && trimmed[0] <= 'Z') || (trimmed[0] >= 'a' && trimmed[0] <= 'z')) &&
+		trimmed[1] == ':' {
+		trimmed = trimmed[2:]
+	}
+	trimmed = strings.ReplaceAll(trimmed, "\\", "/")
+	fname := path.Base(trimmed)
+	if fname == "" || fname == "." || fname == ".." || fname == "/" {
+		return "broker.lic", nil
+	}
+	if containsControlChars(fname) || hasIllegalColonInPath(fname, false) {
+		return "", fmt.Errorf("invalid filename")
+	}
+	cleaned := strings.TrimRight(fname, ". ")
+	if cleaned == "" {
+		return "", fmt.Errorf("invalid filename")
+	}
+	ext := strings.ToLower(filepath.Ext(cleaned))
+	if _, blocked := dangerousDesktopExts[ext]; blocked {
+		return "", fmt.Errorf("saving executable or script file %q is forbidden", ext)
+	}
+	return fname, nil
+}
+
+func isBlockedBrokerLicensePath(lp string) bool {
+	return lp == "/license" ||
+		strings.HasPrefix(lp, "/license/") ||
+		lp == "/manager/license" ||
+		strings.HasPrefix(lp, "/manager/license/") ||
+		lp == "/api/manager/license" ||
+		strings.HasPrefix(lp, "/api/manager/license/")
+}
+
+func isDesktopV1BrokerLogoPath(lp string) bool {
+	trimmed := strings.TrimRight(lp, "/")
+	if !strings.HasPrefix(trimmed, "/api/v1/brokers/") || !strings.HasSuffix(trimmed, "/logo") {
+		return false
+	}
+	middle := strings.TrimSuffix(strings.TrimPrefix(trimmed, "/api/v1/brokers/"), "/logo")
+	return middle != "" && !strings.Contains(middle, "/")
+}
+
+func rewritePendingOrdersPath(target string, r *http.Request) string {
+	if r != nil && r.Method == http.MethodGet && strings.EqualFold(target, "/api/v2/orders/pending") && r.URL != nil {
+		q := r.URL.Query()
+		login := strings.TrimSpace(q.Get("account_login"))
+		if login == "" {
+			login = strings.TrimSpace(q.Get("login"))
+		}
+		if isPositiveASCIIDigits(login) {
+			return "/api/v2/orders/pending/" + login
+		}
+	}
+	return target
+}
+
+func normalizeDesktopRoutePath(raw string) (string, bool) {
+	if raw == "" || raw[0] != '/' {
+		return "", false
+	}
+	if containsControlChars(raw) || strings.Contains(raw, "\\") || strings.HasPrefix(raw, "//") {
+		return "", false
+	}
+	lowRaw := strings.ToLower(raw)
+	if strings.Contains(raw, "@") || strings.Contains(raw, "://") ||
+		strings.Contains(lowRaw, "%3f") || strings.Contains(lowRaw, "%23") || strings.Contains(lowRaw, "%25") {
+		return "", false
+	}
+	p := raw
+	if strings.Contains(raw, "%") {
+		unescaped, err := url.PathUnescape(raw)
+		if err != nil {
+			return "", false
+		}
+		if containsControlChars(unescaped) || strings.Contains(unescaped, "\\") || strings.HasPrefix(unescaped, "//") {
+			return "", false
+		}
+		if strings.Contains(unescaped, "@") || strings.Contains(unescaped, "://") || strings.Contains(unescaped, "%") {
+			return "", false
+		}
+		twice, err2 := url.PathUnescape(unescaped)
+		if err2 != nil || twice != unescaped {
+			return "", false
+		}
+		p = unescaped
+	}
+	if p == "" || p[0] != '/' {
+		return "", false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return "", false
+		}
+	}
+	cleaned := path.Clean(p)
+	if cleaned == "." || cleaned == "" || cleaned[0] != '/' {
+		return "", false
+	}
+	for len(cleaned) >= len("/ext-api/") && strings.EqualFold(cleaned[:len("/ext-api/")], "/ext-api/") {
+		cleaned = cleaned[len("/ext-api"):]
+	}
+	if strings.EqualFold(cleaned, "/ext-api") {
+		cleaned = "/"
+	}
+	return cleaned, true
+}
+
+func isPositiveASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	hasNonZero := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		if c != '0' {
+			hasNonZero = true
+		}
+	}
+	return hasNonZero
+}
+
+func acceptPrefersHTML(accept string) bool {
+	for _, part := range strings.Split(accept, ",") {
+		media := strings.TrimSpace(strings.SplitN(part, ";", 2)[0])
+		if strings.EqualFold(media, "text/html") || strings.EqualFold(media, "application/xhtml+xml") {
+			return true
+		}
+	}
+	return false
+}
+
+func isBrowserDocumentNavigation(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	return strings.EqualFold(r.Header.Get("Sec-Fetch-Mode"), "navigate") ||
+		strings.EqualFold(r.Header.Get("Sec-Fetch-Dest"), "document") ||
+		acceptPrefersHTML(r.Header.Get("Accept"))
+}
+
+func isManagerPascalCaseRPCPath(p string) bool {
+	if len(p) < 2 || p[0] != '/' || strings.Count(p, "/") != 1 {
+		return false
+	}
+	seg := p[1:]
+	if seg[0] < 'A' || seg[0] > 'Z' {
+		return false
+	}
+	upperCount := 0
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		if c >= 'A' && c <= 'Z' {
+			upperCount++
+		} else if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	if _, ok := managerSingleWordPascalRPCs[seg]; ok {
+		return true
+	}
+	return upperCount >= 2
+}
+
 func classifyBrokerRoute(kind AppKind, r *http.Request) (service string, rewrittenPath string, matched bool) {
-	p := r.URL.Path
+	if r == nil || r.URL == nil {
+		return "", "", false
+	}
+	p, ok := normalizeDesktopRoutePath(requestEscapedPath(r))
+	if !ok {
+		return "", "", false
+	}
+	lp := strings.ToLower(p)
+	if isBlockedBrokerLicensePath(lp) {
+		return "", "", false
+	}
 	isWS := strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 
-	// Unwrap /ext-api, /api/manager, /manager, /Manager prefixes cleanly
-	if strings.HasPrefix(p, "/ext-api/") {
-		p = strings.TrimPrefix(p, "/ext-api")
+	// Unwrap /api/manager and /manager prefixes cleanly (case-insensitive prefix, preserving PascalCase suffixes)
+	if strings.HasPrefix(lp, "/api/manager/") {
+		rew := rewritePendingOrdersPath(rewriteManagerPrefixPath(p[len("/api/manager"):]), r)
+		if isBlockedBrokerLicensePath(strings.ToLower(rew)) {
+			return "", "", false
+		}
+		return "manager", rew, true
 	}
-	if strings.HasPrefix(p, "/api/manager/") {
-		return "manager", rewriteManagerPrefixPath(strings.TrimPrefix(p, "/api/manager")), true
-	}
-	if strings.HasPrefix(p, "/manager/") {
-		return "manager", rewriteManagerPrefixPath(strings.TrimPrefix(p, "/manager")), true
-	}
-	if strings.HasPrefix(p, "/Manager/") {
-		return "manager", rewriteManagerPrefixPath(strings.TrimPrefix(p, "/Manager")), true
+	if strings.HasPrefix(lp, "/manager/") {
+		rew := rewritePendingOrdersPath(rewriteManagerPrefixPath(p[len("/manager"):]), r)
+		if isBlockedBrokerLicensePath(strings.ToLower(rew)) {
+			return "", "", false
+		}
+		return "manager", rew, true
 	}
 
 	// Most specific /api/v2/admin/* rules first:
 	// - /api/v2/admin/instruments/bulk-configure is served by gateway (:8090)
 	// - /api/v2/admin/login, /api/v2/admin/instrument-catalogue, /api/v2/admin/instruments{,/*},
 	//   and /api/v2/admin/engine/accounts/* are served by rtx5-manager (:8091)
-	if p == "/api/v2/admin/instruments/bulk-configure" ||
-		strings.HasPrefix(p, "/api/v2/admin/instruments/bulk-configure/") {
+	if lp == "/api/v2/admin/instruments/bulk-configure" ||
+		strings.HasPrefix(lp, "/api/v2/admin/instruments/bulk-configure/") {
 		return "gateway", p, true
 	}
-	if p == "/api/v2/admin/login" ||
-		p == "/api/v2/admin/instrument-catalogue" ||
-		strings.HasPrefix(p, "/api/v2/admin/instrument-catalogue/") ||
-		p == "/api/v2/admin/instruments" ||
-		strings.HasPrefix(p, "/api/v2/admin/instruments/") ||
-		p == "/api/v2/admin/engine/accounts" ||
-		strings.HasPrefix(p, "/api/v2/admin/engine/accounts/") {
+	if lp == "/api/v2/admin/login" ||
+		lp == "/api/v2/admin/instrument-catalogue" ||
+		strings.HasPrefix(lp, "/api/v2/admin/instrument-catalogue/") ||
+		lp == "/api/v2/admin/instruments" ||
+		strings.HasPrefix(lp, "/api/v2/admin/instruments/") ||
+		lp == "/api/v2/admin/subscriptions" ||
+		strings.HasPrefix(lp, "/api/v2/admin/subscriptions/") ||
+		lp == "/api/v2/admin/engine/accounts" ||
+		strings.HasPrefix(lp, "/api/v2/admin/engine/accounts/") {
 		return "manager", p, true
 	}
 
-	// /api/v2/auth/register (public demo signup) is only on gateway (:8090);
-	// other /api/v2/auth/* routes go to manager (:8091) for admin/manager apps and gateway (:8090) for terminal.
-	if p == "/api/v2/auth/register" || strings.HasPrefix(p, "/api/v2/auth/register/") {
-		return "gateway", p, true
-	}
-	if (kind == KindAdmin || kind == KindManager) && strings.HasPrefix(p, "/api/v2/auth/") {
-		return "manager", p, true
+	// /api/v2/auth/*: for Admin/Manager apps, only login, refresh, and me route to manager (:8091);
+	// all other /api/v2/auth/* routes (e.g. register, logout, password changes) go to gateway (:8090).
+	if strings.HasPrefix(lp, "/api/v2/auth/") {
+		if (kind == KindAdmin || kind == KindManager) &&
+			(lp == "/api/v2/auth/login" || lp == "/api/v2/auth/refresh" || lp == "/api/v2/auth/me") {
+			return "manager", lp, true
+		}
+		return "gateway", lp, true
 	}
 
 	// Normalize GET /api/v2/orders/pending?account_login={login} -> /api/v2/orders/pending/{login}
 	// so Manager UI's fetchPendingOrders(accountLogin) hits gateway's GET /api/v2/orders/pending/{login}.
-	if r.Method == http.MethodGet && p == "/api/v2/orders/pending" && r.URL != nil {
-		q := r.URL.Query()
-		login := strings.TrimSpace(q.Get("account_login"))
-		if login == "" {
-			login = strings.TrimSpace(q.Get("login"))
-		}
-		if login != "" && !strings.Contains(login, "/") {
-			p = "/api/v2/orders/pending/" + login
-		}
+	if rewPending := rewritePendingOrdersPath(p, r); rewPending != p {
+		p = rewPending
+		lp = strings.ToLower(p)
 	}
 
 	switch {
-	case p == "/ota" || strings.HasPrefix(p, "/ota/") || strings.HasPrefix(p, "/api/v1/ota/"):
-		return "ota", p, true
+	case lp == "/ota" || strings.HasPrefix(lp, "/ota/"):
+		return "ota", lp, true
 
-	case strings.HasPrefix(p, "/api/v2/binary-candles/"),
-		strings.HasPrefix(p, "/api/v2/candles/"),
-		strings.HasPrefix(p, "/api/v2/market-data/candles/"),
-		strings.HasPrefix(p, "/history/candles/"),
-		p == "/api/v1/candles" || strings.HasPrefix(p, "/api/v1/candles/"):
+	case isDesktopSingleSegmentCandlePath(lp, "/api/v2/binary-candles/"),
+		isDesktopSingleSegmentCandlePath(lp, "/api/v2/candles/"),
+		isDesktopSingleSegmentCandlePath(lp, "/history/candles/", "batch"):
 		return "binary-candles", p, true
 
-	case p == "/ws/feed" || p == "/ws/feed/status" || strings.HasPrefix(p, "/ws/feed/"),
-		p == "/lp/health",
-		strings.HasPrefix(p, "/api/v1/market/"),
-		strings.HasPrefix(p, "/api/v1/central-lp/"),
-		strings.HasPrefix(p, "/api/v1/t4b/"),
-		p == "/api/v1/lps" || strings.HasPrefix(p, "/api/v1/lps/"),
-		p == "/api/v1/fills" || strings.HasPrefix(p, "/api/v1/fills/"),
-		p == "/api/v1/order",
-		strings.HasPrefix(p, "/api/v1/feed/"),
-		strings.HasPrefix(p, "/api/v1/gateway/feed/"),
-		p == "/api/v1/gateway/quote-source" || strings.HasPrefix(p, "/api/v1/gateway/quote-source/"),
-		p == "/api/v1/gateway/lp-connections" || strings.HasPrefix(p, "/api/v1/gateway/lp-connections/"),
-		p == "/api/v1/gateway/lp-feeds" || strings.HasPrefix(p, "/api/v1/gateway/lp-feeds/"),
-		p == "/api/v1/gateway/lp-journal" || strings.HasPrefix(p, "/api/v1/gateway/lp-journal/"),
-		p == "/api/v1/gateway/lp-routing" || strings.HasPrefix(p, "/api/v1/gateway/lp-routing/"),
-		p == "/api/v1/gateway/lp-execution" || strings.HasPrefix(p, "/api/v1/gateway/lp-execution/"),
-		strings.HasPrefix(p, "/api/v1/gateway/runtime/"):
+	case lp == "/ws/feed" || lp == "/ws/feed/status" || strings.HasPrefix(lp, "/ws/feed/"),
+		lp == "/lp/health",
+		lp == "/api/v1/candles" || strings.HasPrefix(lp, "/api/v1/candles/"),
+		strings.HasPrefix(lp, "/api/v1/market/"),
+		strings.HasPrefix(lp, "/api/v1/central-lp/"),
+		strings.HasPrefix(lp, "/api/v1/t4b/"),
+		lp == "/api/v1/lps" || strings.HasPrefix(lp, "/api/v1/lps/"),
+		lp == "/api/v1/fills" || strings.HasPrefix(lp, "/api/v1/fills/"),
+		lp == "/api/v1/order",
+		strings.HasPrefix(lp, "/api/v1/feed/"),
+		strings.HasPrefix(lp, "/api/v1/gateway/feed/"),
+		lp == "/api/v1/gateway/quote-source" || strings.HasPrefix(lp, "/api/v1/gateway/quote-source/"),
+		lp == "/api/v1/gateway/lp-connections" || strings.HasPrefix(lp, "/api/v1/gateway/lp-connections/"),
+		lp == "/api/v1/gateway/lp-feeds" || strings.HasPrefix(lp, "/api/v1/gateway/lp-feeds/"),
+		lp == "/api/v1/gateway/lp-journal" || strings.HasPrefix(lp, "/api/v1/gateway/lp-journal/"),
+		lp == "/api/v1/gateway/lp-routing" || strings.HasPrefix(lp, "/api/v1/gateway/lp-routing/"),
+		lp == "/api/v1/gateway/lp-execution" || strings.HasPrefix(lp, "/api/v1/gateway/lp-execution/"),
+		strings.HasPrefix(lp, "/api/v1/gateway/runtime/"):
 		return "bridge", p, true
 
-	case p == "/health" || p == "/readiness" ||
-		p == "/livez" || p == "/readyz" || p == "/healthz" || p == "/ready" ||
-		p == "/health/live" || p == "/health/ready" ||
-		p == "/ws/v2" || strings.HasPrefix(p, "/ws/v2/") ||
-		p == "/ws/manager-trade" || strings.HasPrefix(p, "/ws/manager-trade/") ||
-		strings.HasPrefix(p, "/api/v2/") ||
-		p == "/api/v1/journal" || strings.HasPrefix(p, "/api/v1/journal/") ||
-		p == "/api/v1/positions" || strings.HasPrefix(p, "/api/v1/positions/") ||
-		p == "/api/v1/admin/positions" || strings.HasPrefix(p, "/api/v1/admin/positions/") ||
-		p == "/api/v1/brokers" || strings.HasPrefix(p, "/api/v1/brokers/") ||
-		p == "/api/v1/broker/servers" ||
-		p == "/fix-ws" || strings.HasPrefix(p, "/fix-ws/"):
+	case p == "/health" || lp == "/readiness" ||
+		lp == "/livez" || lp == "/readyz" || lp == "/healthz" || lp == "/ready" ||
+		lp == "/health/live" || lp == "/health/ready" ||
+		lp == "/ws/v2" || strings.HasPrefix(lp, "/ws/v2/") ||
+		lp == "/ws/manager-trade" || strings.HasPrefix(lp, "/ws/manager-trade/") ||
+		strings.HasPrefix(lp, "/api/v2/") ||
+		lp == "/api/v1/journal" || strings.HasPrefix(lp, "/api/v1/journal/") ||
+		lp == "/api/v1/positions" || strings.HasPrefix(lp, "/api/v1/positions/") ||
+		lp == "/api/v1/admin/positions" || strings.HasPrefix(lp, "/api/v1/admin/positions/") ||
+		isDesktopV1BrokerLogoPath(lp) ||
+		lp == "/api/v1/broker/servers" ||
+		lp == "/fix-ws" || strings.HasPrefix(lp, "/fix-ws/"):
 		return "gateway", p, true
 
-	case p == "/ws/history" || strings.HasPrefix(p, "/ws/history/") ||
-		p == "/history" || strings.HasPrefix(p, "/history/"):
+	case lp == "/ws/history" || strings.HasPrefix(lp, "/ws/history/") ||
+		lp == "/history" || strings.HasPrefix(lp, "/history/"):
 		return "history", p, true
 
-	case p == "/api/v1/exposure" || strings.HasPrefix(p, "/api/v1/exposure/") ||
-		p == "/api/v1/book" || strings.HasPrefix(p, "/api/v1/book/") ||
-		p == "/api/v1/rules" || strings.HasPrefix(p, "/api/v1/rules/") ||
-		p == "/api/v1/alerts" || strings.HasPrefix(p, "/api/v1/alerts/") ||
-		p == "/api/v1/dealing" || strings.HasPrefix(p, "/api/v1/dealing/") ||
-		p == "/risk/health" || strings.HasPrefix(p, "/risk/"):
+	case lp == "/api/v1/exposure" || strings.HasPrefix(lp, "/api/v1/exposure/") ||
+		lp == "/api/v1/book" || strings.HasPrefix(lp, "/api/v1/book/") ||
+		lp == "/api/v1/rules" || strings.HasPrefix(lp, "/api/v1/rules/") ||
+		lp == "/api/v1/alerts" || strings.HasPrefix(lp, "/api/v1/alerts/") ||
+		lp == "/api/v1/dealing" || strings.HasPrefix(lp, "/api/v1/dealing/") ||
+		lp == "/risk/health" || strings.HasPrefix(lp, "/risk/"):
 		return "risk", p, true
 
-	case p == "/api/v1/news" || strings.HasPrefix(p, "/api/v1/news/") ||
-		p == "/api/v1/calendar" || strings.HasPrefix(p, "/api/v1/calendar/") ||
-		p == "/news/health" || strings.HasPrefix(p, "/news/"):
+	case lp == "/api/v1/news" || strings.HasPrefix(lp, "/api/v1/news/") ||
+		lp == "/api/v1/calendar" || strings.HasPrefix(lp, "/api/v1/calendar/") ||
+		lp == "/news/health" || strings.HasPrefix(lp, "/news/"):
 		return "news", p, true
 
-	case p == "/api/v1/audit" || strings.HasPrefix(p, "/api/v1/audit/") ||
-		p == "/api/v1/metrics/latency" || p == "/api/v1/metrics/volume" || strings.HasPrefix(p, "/api/v1/metrics/") ||
-		p == "/logs/health" || strings.HasPrefix(p, "/logs/"):
+	case lp == "/api/v1/audit" || strings.HasPrefix(lp, "/api/v1/audit/") ||
+		lp == "/api/v1/metrics/latency" || lp == "/api/v1/metrics/volume" || strings.HasPrefix(lp, "/api/v1/metrics/") ||
+		lp == "/logs/health" || strings.HasPrefix(lp, "/logs/"):
 		return "logging", p, true
 
-	case p == "/license" || strings.HasPrefix(p, "/license/"):
-		return "license", p, true
-
-	case p == "/reports/health" ||
-		strings.HasPrefix(p, "/api/v1/statement/") ||
-		strings.HasPrefix(p, "/api/v1/equity/") ||
-		p == "/api/v1/daily/all" || strings.HasPrefix(p, "/api/v1/daily/") ||
-		strings.HasPrefix(p, "/api/v1/export/") ||
-		p == "/api/v1/summary/broker" ||
-		p == "/api/v1/eod/recovery":
+	case lp == "/reports/health" ||
+		lp == "/reports/v1/health" ||
+		lp == "/api/v1/standard" ||
+		strings.HasPrefix(lp, "/api/v1/standard/") ||
+		strings.HasPrefix(lp, "/api/v1/statement/") ||
+		strings.HasPrefix(lp, "/api/v1/equity/") ||
+		lp == "/api/v1/daily/all" || strings.HasPrefix(lp, "/api/v1/daily/") ||
+		strings.HasPrefix(lp, "/api/v1/export/") ||
+		lp == "/api/v1/summary/broker" ||
+		lp == "/api/v1/eod/recovery":
 		return "reports", p, true
 
-	case strings.HasPrefix(p, "/api/"),
-		strings.HasPrefix(p, "/reports/"),
-		strings.HasPrefix(p, "/uploads/"),
-		strings.HasPrefix(p, "/workspace/"):
+	case strings.HasPrefix(lp, "/api/"),
+		((lp == "/reports/v1" || strings.HasPrefix(lp, "/reports/v1/") ||
+			lp == "/reports/api/v1" || strings.HasPrefix(lp, "/reports/api/v1/")) &&
+			!(r.Method == http.MethodGet && isBrowserDocumentNavigation(r))),
+		strings.HasPrefix(lp, "/uploads/"),
+		strings.HasPrefix(lp, "/workspace/"):
 		return "manager", p, true
 	}
 
@@ -1829,8 +2216,10 @@ func classifyBrokerRoute(kind AppKind, r *http.Request) (service string, rewritt
 		return "manager", p, true
 	}
 
-	// MT5-style PascalCase Manager REST & RPC endpoints (/Manager*, /Connect, /Account*, /Group*, /Symbol*, /Order*, /Position*, /Deal*, etc.)
-	if len(p) >= 2 && p[0] == '/' && p[1] >= 'A' && p[1] <= 'Z' && !strings.Contains(path.Base(p), ".") {
+	// PascalCase Manager REST & RPC endpoints for Admin/Manager apps only (never browser document navigations or SPA paths)
+	if (kind == KindAdmin || kind == KindManager) &&
+		!(r.Method == http.MethodGet && isBrowserDocumentNavigation(r)) &&
+		isManagerPascalCaseRPCPath(p) {
 		return "manager", p, true
 	}
 

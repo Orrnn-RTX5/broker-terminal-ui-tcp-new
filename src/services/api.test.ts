@@ -795,4 +795,69 @@ describe('order filling / fill_policy pass-through', () => {
       expect.objectContaining({ filling: 'RETURN' }),
     );
   });
+
+  it('normalizes UI fill_policy labels in requestQuote and enforces Bar Replay and Investor Read-Only guards', async () => {
+    vi.resetModules();
+    vi.doUnmock('../api/client');
+    vi.doUnmock('./binaryTcpOrderClient');
+    const { apiClient } = await import('../api/client');
+    const { registerReplayLiveTradingBlock, clearAllReplayLiveTradingBlocks, ReplayLiveOrderBlockedError } = await import('../features/bar-replay/liveOrderGuard');
+    const { useAppStore } = await import('../store/useAppStore');
+    const { ordersApi } = await import('./api');
+
+    useAppStore.setState({ isAuthenticated: true, accountId: '100001', isInvestorSession: false });
+    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValue({ request_id: 'rq-1', state: 'TA_PRICE', bid: 1.1, ask: 1.1002 });
+
+    const cases: Array<[string, string, number]> = [
+      ['Fill or Kill', 'FOK', 1],
+      ['Immediate or Cancel', 'IOC', 2],
+      ['Book or Cancel', 'BOC', 4],
+      ['Return', 'RETURN', 3],
+    ];
+
+    for (const [uiLabel, expectedFillPolicy, expectedCode] of cases) {
+      await ordersApi.requestQuote({
+        login: 100001,
+        symbol: 'EURUSD',
+        side: 'buy',
+        volume: 0.1,
+        fill_policy: uiLabel as never,
+      });
+      expect(postSpy).toHaveBeenLastCalledWith(
+        '/orders/request-quote',
+        expect.objectContaining({
+          fill_policy: expectedFillPolicy,
+          fill_policy_code: expectedCode,
+        }),
+        expect.any(Object),
+      );
+    }
+
+    registerReplayLiveTradingBlock('replay-panel-test');
+    postSpy.mockRestore();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      await expect(
+        ordersApi.requestQuote({ login: 100001, symbol: 'EURUSD', side: 'buy', volume: 0.1, fill_policy: 'Fill or Kill' as never }),
+      ).rejects.toBeInstanceOf(ReplayLiveOrderBlockedError);
+      await expect(
+        ordersApi.confirmRequestQuote('rq-1', { account_login: 100001 }),
+      ).rejects.toBeInstanceOf(ReplayLiveOrderBlockedError);
+      await expect(apiClient.post('/orders/request-quote', {})).rejects.toBeInstanceOf(ReplayLiveOrderBlockedError);
+      await expect(apiClient.post('/orders/request-quote/rq-1/confirm', {})).rejects.toBeInstanceOf(ReplayLiveOrderBlockedError);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+      clearAllReplayLiveTradingBlocks();
+    }
+
+    useAppStore.setState({ isAuthenticated: true, accountId: '100001', isInvestorSession: true });
+    await expect(
+      ordersApi.requestQuote({ login: 100001, symbol: 'EURUSD', side: 'buy', volume: 0.1, fill_policy: 'Fill or Kill' as never }),
+    ).rejects.toThrow(/read-only/i);
+    await expect(
+      ordersApi.confirmRequestQuote('rq-1', { account_login: 100001 }),
+    ).rejects.toThrow(/read-only/i);
+    useAppStore.setState({ isInvestorSession: false });
+  });
 });

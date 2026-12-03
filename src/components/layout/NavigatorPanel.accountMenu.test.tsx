@@ -73,6 +73,10 @@ describe('Navigator account context menu', () => {
             'Login to the community', 'Change Password', 'DeleteDelete', 'Deposit',
             'Withdrawal', 'Add to Favorites',
         ]);
+        expect(within(menu).getAllByRole('menuitem').map(item => item.getAttribute('aria-label') || item.textContent)).toBeTruthy();
+        expect(within(menu).getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+        expect(within(menu).getByRole('menuitem', { name: 'Open an Account' })).toBeInTheDocument();
+        expect(within(menu).getByRole('menuitem', { name: 'Login to Trade Account' })).toBeInTheDocument();
         expect(within(menu).getAllByRole('separator')).toHaveLength(4);
         for (const name of ['Deposit', 'Withdrawal', 'Login to the community']) {
             expect(within(menu).getByRole('menuitem', { name })).toHaveAttribute('aria-disabled', 'true');
@@ -81,19 +85,19 @@ describe('Navigator account context menu', () => {
 
     it('opens the registration dialog from both account and Accounts menus', () => {
         const { unmount } = render(<NavigatorPanel />);
-        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'Open an AccountInsert' }));
+        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'Open an Account' }));
         expect(screen.getByRole('dialog', { name: 'Open an Account' })).toBeInTheDocument();
         expect(screen.queryByRole('menu')).not.toBeInTheDocument();
         unmount();
         render(<NavigatorPanel />);
         fireEvent.contextMenu(screen.getByText('Accounts'));
-        fireEvent.click(screen.getByRole('menuitem', { name: 'Open an AccountInsert' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Open an Account' }));
         expect(screen.getByRole('dialog', { name: 'Open an Account' })).toBeInTheDocument();
     });
 
     it('opens login prefilled for the account that was right-clicked', async () => {
         render(<NavigatorPanel />);
-        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'Login to Trade AccountEnter' }));
+        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'Login to Trade Account' }));
         expect(await screen.findByRole('dialog', { name: 'Account login' })).toHaveTextContent('200003 Orrnn');
     });
 
@@ -169,7 +173,7 @@ describe('Navigator account context menu', () => {
         render(<NavigatorPanel />);
 
         // Clicking Delete in the context menu opens the compact upper popup without native confirm()
-        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'DeleteDelete' }));
+        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'Delete' }));
         expect(confirmSpy).not.toHaveBeenCalled();
 
         const popover = screen.getByRole('alertdialog', { name: 'Remove account 200003 from saved list?' });
@@ -190,18 +194,18 @@ describe('Navigator account context menu', () => {
         expect(mocks.logout).not.toHaveBeenCalled();
 
         // Escape and outside-backdrop click also dismiss without deleting
-        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'DeleteDelete' }));
+        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'Delete' }));
         await user.keyboard('{Escape}');
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
         expect(mocks.removeSavedAccount).not.toHaveBeenCalled();
 
-        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'DeleteDelete' }));
+        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'Delete' }));
         fireEvent.pointerDown(screen.getByTestId('account-delete-backdrop'));
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
         expect(mocks.removeSavedAccount).not.toHaveBeenCalled();
 
         // Confirming Delete removes the saved account and logs out the active session
-        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'DeleteDelete' }));
+        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'Delete' }));
         const confirmPopover = screen.getByRole('alertdialog', { name: 'Remove account 200003 from saved list?' });
         await user.click(within(confirmPopover).getByRole('button', { name: 'Delete' }));
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
@@ -213,7 +217,7 @@ describe('Navigator account context menu', () => {
     it('announces bookmark-only removal and leaves the session signed in', async () => {
         mocks.removeSavedAccount.mockResolvedValueOnce('bookmark-only');
         render(<NavigatorPanel />);
-        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'DeleteDelete' }));
+        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'Delete' }));
         fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
         expect(await screen.findByRole('status')).toHaveTextContent('Bookmark removed.');
         expect(mocks.logout).not.toHaveBeenCalled();
@@ -224,7 +228,7 @@ describe('Navigator account context menu', () => {
         let complete!: (outcome: 'removed') => void;
         mocks.removeSavedAccount.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
         render(<NavigatorPanel />);
-        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'DeleteDelete' }));
+        fireEvent.click(within(rightClickAccount()).getByRole('menuitem', { name: 'Delete' }));
         fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
         expect(mocks.logout).not.toHaveBeenCalled();
         mocks.accountId = '200003';
@@ -249,13 +253,31 @@ describe('Navigator account context menu', () => {
         ];
         const { unmount } = render(<NavigatorPanel />);
         const menu = rightClickAccount('200001: Trader');
-        expect(within(menu).queryByRole('menuitem', { name: 'Open an AccountInsert' })).not.toBeInTheDocument();
-        expect(within(menu).getByRole('menuitem', { name: 'Login to Trade AccountEnter' })).toBeInTheDocument();
+        expect(within(menu).queryByRole('menuitem', { name: 'Open an Account' })).not.toBeInTheDocument();
+        expect(within(menu).getByRole('menuitem', { name: 'Login to Trade Account' })).toBeInTheDocument();
         unmount();
 
         render(<NavigatorPanel />);
         fireEvent.contextMenu(screen.getByText('Accounts'));
-        expect(screen.queryByRole('menuitem', { name: 'Open an AccountInsert' })).not.toBeInTheDocument();
-        expect(screen.getByRole('menuitem', { name: 'Login to Trade AccountEnter' })).toBeInTheDocument();
+        expect(screen.queryByRole('menuitem', { name: 'Open an Account' })).not.toBeInTheDocument();
+        expect(screen.getByRole('menuitem', { name: 'Login to Trade Account' })).toBeInTheDocument();
+    });
+
+    it('opens only the account context menu without bubbling to broker menu and supports Delete key (BUG-0159)', async () => {
+        mocks.savedAccounts = [
+            { login: 999888, name: 'Dummy Saved', server: 'Orrnn', accountType: 'demo', isLive: false },
+        ];
+        render(<NavigatorPanel />);
+
+        fireEvent.contextMenu(screen.getByText('999888: Dummy Saved'));
+        const menus = screen.getAllByRole('menu');
+        expect(menus).toHaveLength(1);
+        expect(screen.queryByRole('menuitem', { name: 'Add another account' })).not.toBeInTheDocument();
+        expect(within(menus[0]).getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+
+        fireEvent.keyDown(document, { key: 'Escape' });
+        const row = screen.getByText('999888: Dummy Saved').closest('.navigator-tree-item__row') as HTMLElement;
+        fireEvent.keyDown(row, { key: 'Delete' });
+        expect(screen.getByRole('alertdialog', { name: 'Remove account 999888 from saved list?' })).toBeInTheDocument();
     });
 });

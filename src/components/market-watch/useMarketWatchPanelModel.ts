@@ -103,6 +103,7 @@ interface UseMarketWatchPanelModelOptions {
   disabledSymbols: readonly string[];
   hiddenSymbols: readonly string[];
   isAuthenticated: boolean;
+  isSymbolsGridHidden?: boolean;
   manualSymbols: ScopedManualSymbols;
   marketInstruments: readonly unknown[];
   popupPricesOpen: boolean;
@@ -129,6 +130,7 @@ export const useMarketWatchPanelModel = ({
   disabledSymbols,
   hiddenSymbols,
   isAuthenticated,
+  isSymbolsGridHidden = false,
   manualSymbols,
   marketInstruments,
   popupPricesOpen,
@@ -210,18 +212,22 @@ export const useMarketWatchPanelModel = ({
   const canIdentifyClosedSymbols = activeSymbolsSettled && activeSymbolsCurrent;
   const sortMetadata = useMemo(() => {
     const metadata = new Map<string, MarketWatchSortMetadata>();
-    for (const instrument of [...marketInstruments, ...allSymbols]) {
-      const symbol = getInstrumentSymbolName(instrument);
-      if (!symbol || !instrument || typeof instrument !== 'object') continue;
-      const record = instrument as Record<string, unknown>;
-      const previous = metadata.get(symbol) ?? {};
-      const industry = String(record.industry ?? '').trim();
-      const sector = String(record.sector ?? record.category ?? record.asset_class ?? record.assetClass ?? '').trim();
-      metadata.set(symbol, {
-        industry: previous.industry || industry || undefined,
-        sector: previous.sector || sector || undefined,
-      });
-    }
+    const collect = (list: readonly unknown[]) => {
+      for (const instrument of list) {
+        const symbol = getInstrumentSymbolName(instrument);
+        if (!symbol || !instrument || typeof instrument !== 'object') continue;
+        const record = instrument as Record<string, unknown>;
+        const previous = metadata.get(symbol);
+        const industry = String(record.industry ?? '').trim();
+        const sector = String(record.sector ?? record.category ?? record.asset_class ?? record.assetClass ?? '').trim();
+        metadata.set(symbol, {
+          industry: previous?.industry || industry || undefined,
+          sector: previous?.sector || sector || undefined,
+        });
+      }
+    };
+    collect(marketInstruments);
+    collect(allSymbols);
     return metadata;
   }, [allSymbols, marketInstruments]);
   const usesClosedDailySort = sortMode === 'gainers' || sortMode === 'losers' || sortMode === 'change-asc' || sortMode === 'change-desc';
@@ -312,7 +318,7 @@ export const useMarketWatchPanelModel = ({
     visibleSymbols: visibleRowSymbols,
     setViewportRef: setMarketWatchViewportRef,
     setRowRef: setVisibleMarketWatchRowRef,
-  } = useVisibleSymbolRows(rows);
+  } = useVisibleSymbolRows(rows, isSymbolsGridHidden);
   const marketWatchRowsKey = rows.join('\u0000');
   const marketWatchSymbolOrder = useMemo(
     () => new Map(rows.map((symbol, index) => [symbol, index] as const)),
@@ -356,11 +362,15 @@ export const useMarketWatchPanelModel = ({
   const searchUniverse = quoteEligibleSymbols;
   const symbolDescriptionByName = useMemo(() => {
     const descriptions = new Map<string, string>();
-    for (const instrument of [...marketInstruments, ...allSymbols]) {
-      const symbol = getInstrumentSymbolName(instrument);
-      const description = readInstrumentDescription(instrument, symbol);
-      if (symbol && description && !descriptions.has(symbol)) descriptions.set(symbol, description);
-    }
+    const collect = (list: readonly unknown[]) => {
+      for (const instrument of list) {
+        const symbol = getInstrumentSymbolName(instrument);
+        const description = readInstrumentDescription(instrument, symbol);
+        if (symbol && description && !descriptions.has(symbol)) descriptions.set(symbol, description);
+      }
+    };
+    collect(marketInstruments);
+    collect(allSymbols);
     return descriptions;
   }, [allSymbols, marketInstruments]);
   const symbolGroups = useMemo(() => buildMarketWatchSymbolGroups(

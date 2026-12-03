@@ -4,6 +4,11 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAccountSpreadMarkupForTests } from '../services/accountSpreadMarkup';
+import { commitBrokerAccountSessionScope } from '../services/brokerSession';
+import {
+  registerDailyChangePriceModes,
+  resetDailyChangePriceModeRegistryForTests,
+} from '../services/dailyChangePriceModeRegistry';
 import { useAppStore } from '../store/useAppStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useOneClickDisclaimerStore } from '../store/useOneClickDisclaimerStore';
@@ -346,6 +351,70 @@ describe('P18S DepthOfMarket consumer isolation', () => {
     } finally {
       useOneClickDisclaimerStore.getState().resetSessionAcceptance();
       useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: false } }));
+    }
+  });
+
+  it('carries DOM Stop Loss and Take Profit points as computed prices into openNewOrder when One-Click Trading is not accepted (T1767)', async () => {
+    commitBrokerAccountSessionScope({ authenticated: true, accountId: '1001', serverUrl: 'https://broker-a.test' });
+    registerDailyChangePriceModes([{ symbol: 'BTCUSD', digits: 2 }]);
+    mocks.fetchMarketDataJson.mockResolvedValue({
+      symbol: 'BTCUSD',
+      digits: 2,
+      bids: [{ price: 81754.9, volume: 1 }],
+      asks: [{ price: 81755.1, volume: 1 }],
+      timestamp: 1_700_000_000_000,
+    });
+    useOneClickDisclaimerStore.getState().resetSessionAcceptance();
+    useSettingsStore.setState((s) => ({ trade: { ...s.trade, oneClickTrading: false } }));
+
+    const dispatched: Array<CustomEvent> = [];
+    const onOpenNewOrder = (ev: Event) => dispatched.push(ev as CustomEvent);
+    window.addEventListener('openNewOrder', onOpenNewOrder);
+    try {
+      const { container } = render(
+        <DepthOfMarket
+          symbol="BTCUSD"
+          onPlaceOrder={vi.fn()}
+          onCloseBulk={vi.fn()}
+        />,
+      );
+      await waitFor(() => expect(container.querySelectorAll('.rtx-dom-level').length).toBeGreaterThan(0));
+
+      fireEvent.change(screen.getByLabelText('Order volume in lots'), { target: { value: '0.02' } });
+      fireEvent.change(screen.getByLabelText('Stop Loss points'), { target: { value: '2000' } });
+      fireEvent.change(screen.getByLabelText('Take Profit points'), { target: { value: '2000' } });
+
+      fireEvent.click(container.querySelector('.rtx-dom-exec-btn--buy') as HTMLButtonElement);
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0].detail).toEqual({
+        symbol: 'BTCUSD',
+        draft: {
+          side: 'BUY',
+          volume: 0.02,
+          sl: 81735.1,
+          tp: 81775.1,
+          slPoints: 2000,
+          tpPoints: 2000,
+        },
+      });
+
+      fireEvent.click(container.querySelector('.rtx-dom-exec-btn--sell') as HTMLButtonElement);
+      expect(dispatched).toHaveLength(2);
+      expect(dispatched[1].detail).toEqual({
+        symbol: 'BTCUSD',
+        draft: {
+          side: 'SELL',
+          volume: 0.02,
+          sl: 81774.9,
+          tp: 81734.9,
+          slPoints: 2000,
+          tpPoints: 2000,
+        },
+      });
+    } finally {
+      window.removeEventListener('openNewOrder', onOpenNewOrder);
+      resetDailyChangePriceModeRegistryForTests();
+      commitBrokerAccountSessionScope({ authenticated: false, accountId: null });
     }
   });
 });

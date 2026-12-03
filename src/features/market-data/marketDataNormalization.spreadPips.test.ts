@@ -5,7 +5,15 @@ import {
   registerDailyChangePriceModes,
   resetDailyChangePriceModeRegistryForTests,
 } from '../../services/dailyChangePriceModeRegistry';
-import { getSpreadPips, normalizeOrderBook, normalizeTick } from './marketDataNormalization';
+import { flushLiveTicks, resetLiveMarketDataSession } from '../../services/liveTickDispatcher';
+import { useAppStore } from '../../store/useAppStore';
+import {
+  getSpreadPips,
+  normalizeInstrument,
+  normalizeOrderBook,
+  normalizeTick,
+  upsertInstrumentTickSnapshots,
+} from './marketDataNormalization';
 import { applySpreadMarkupToOrderBook } from './useLiveOrderBook';
 
 describe('order book spread pips come from broker digits only (TERM-DIGITS-WL)', () => {
@@ -104,5 +112,91 @@ describe('order book spread pips come from broker digits only (TERM-DIGITS-WL)',
     });
     expect(tick?.bidVolume).toBe(125);
     expect(tick?.askVolume).toBe(80);
+  });
+
+  it('preserves REST /api/v2/quotes session open, previous_close, and Bid/Ask extremes through upsertInstrumentTickSnapshots (BUG-0151)', () => {
+    resetLiveMarketDataSession();
+    const instrument = normalizeInstrument({
+      symbol: 'XAUUSD',
+      digits: 2,
+      bid: 4150.16,
+      ask: 4150.46,
+      daily_open: 4274.42,
+      previous_close: 4272.74,
+      session: {
+        high_bid: 4277.01,
+        low_bid: 4140.53,
+        high_ask: 4283.46,
+        low_ask: 4140.87,
+      },
+      timestamp: 1700000000000,
+    });
+    expect(instrument).not.toBeNull();
+    upsertInstrumentTickSnapshots([instrument!]);
+    flushLiveTicks();
+
+    expect(useAppStore.getState().ticks.XAUUSD).toMatchObject({
+      bid: 4150.16,
+      ask: 4150.46,
+      open: 4274.42,
+      close: 4272.74,
+      bidHigh: 4277.01,
+      bidLow: 4140.53,
+      askHigh: 4283.46,
+      askLow: 4140.87,
+    });
+  });
+
+  it('merges timestamp-less catalog session metadata onto an existing websocket tick without overwriting bid, ask, timestamp, or sourceTimestamp', () => {
+    resetLiveMarketDataSession();
+    const wsTimestamp = 1_788_250_050_000;
+    const wsSourceTimestamp = 1_788_250_045_000;
+    useAppStore.getState().setTick('XAUUSD', {
+      symbol: 'XAUUSD',
+      bid: 4199.5,
+      ask: 4199.8,
+      spread: 0.3,
+      timestamp: wsTimestamp,
+      sourceTimestamp: wsSourceTimestamp,
+    });
+
+    const instrument = normalizeInstrument({
+      symbol: 'XAUUSD',
+      digits: 2,
+      bid: 4150.16,
+      ask: 4150.46,
+      daily_open: 4274.42,
+      previous_close: 4272.74,
+      high_24h: 4280.1,
+      low_24h: 4140.0,
+      session: {
+        high_bid: 4277.01,
+        low_bid: 4140.53,
+        high_ask: 4283.46,
+        low_ask: 4140.87,
+      },
+    });
+    expect(instrument).not.toBeNull();
+    upsertInstrumentTickSnapshots([instrument!]);
+    flushLiveTicks();
+
+    const stored = useAppStore.getState().ticks.XAUUSD;
+    expect(stored).toMatchObject({
+      symbol: 'XAUUSD',
+      bid: 4199.5,
+      ask: 4199.8,
+      spread: 0.3,
+      timestamp: wsTimestamp,
+      sourceTimestamp: wsSourceTimestamp,
+      open: 4274.42,
+      close: 4272.74,
+      high24h: 4280.1,
+      low24h: 4140.0,
+      bidHigh: 4277.01,
+      bidLow: 4140.53,
+      askHigh: 4283.46,
+      askLow: 4140.87,
+    });
+    expect(stored.dailyChangeInput?.previousClose).toBe(4272.74);
   });
 });

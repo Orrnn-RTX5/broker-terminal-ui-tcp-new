@@ -394,8 +394,10 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
       return seeded !== null ? roundProtectionLevelToGrid(seeded, specDigits, specTickSize).toFixed(specDigits) : '';
     };
     const fmtExisting = (value: number): string => (specDigits === null ? String(value) : value.toFixed(specDigits));
-    const [sl, setSl] = useState(() => position.sl > 0 ? fmtExisting(position.sl) : seedProtectionLevel('SL'));
-    const [tp, setTp] = useState(() => position.tp > 0 ? fmtExisting(position.tp) : seedProtectionLevel('TP'));
+    const savedSlStr = position.sl > 0 ? fmtExisting(position.sl) : '';
+    const savedTpStr = position.tp > 0 ? fmtExisting(position.tp) : '';
+    const [sl, setSl] = useState(() => savedSlStr || seedProtectionLevel('SL'));
+    const [tp, setTp] = useState(() => savedTpStr || seedProtectionLevel('TP'));
     // Pending-order entry price + expiry (pending kind only; positions keep
     // their fill price and have no expiry).
     const [priceStr, setPriceStr] = useState(() => position.openPrice > 0 ? fmtExisting(position.openPrice) : '');
@@ -423,7 +425,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
     const [dialogMode, setDialogMode] = useState<'modify' | 'close'>(() => (
       kind === 'position' && initialMode === 'close' ? 'close' : 'modify'
     ));
-    const [comment, setComment] = useState(() => position.comment ?? '');
+    const [comment, setComment] = useState(() => (position.comment ?? '').slice(0, 31));
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -434,15 +436,20 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
     const dialogRef = useRef<HTMLDivElement>(null);
     const { dragStyle, dragHandleProps } = useDraggableSheet({ isOpen, elementRef: dialogRef });
     const onCloseRef = useRef(onClose);
-    const initialLevelsRef = useRef({ sl: Number.parseFloat(sl) || 0, tp: Number.parseFloat(tp) || 0 });
+    const initialLevelsRef = useRef({
+        sl: position.sl > 0 ? position.sl : 0,
+        tp: position.tp > 0 ? position.tp : 0,
+    });
     const [initialDialogState] = useState(() => ({
-        sl,
-        tp,
+        sl: savedSlStr,
+        tp: savedTpStr,
+        slLevel: position.sl > 0 ? (specDigits !== null ? roundProtectionLevelToGrid(position.sl, specDigits, specTickSize) : position.sl) : 0,
+        tpLevel: position.tp > 0 ? (specDigits !== null ? roundProtectionLevelToGrid(position.tp, specDigits, specTickSize) : position.tp) : 0,
         priceStr,
         limitPriceStr,
         pendingExpiryMode,
         expiryStr,
-        comment: (position.comment ?? '').trim(),
+        comment: (position.comment ?? '').trim().slice(0, 31),
     }));
     const isDialogVisible = isOpen && position !== null;
     const dialogKey = isDialogVisible && position ? getModifyDialogKey(position, kind) : null;
@@ -788,18 +795,39 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
             side: dialogSide, role: 'TP', price: parseFloat(tp) || 0,
             bid: liveQuote.bid, ask: liveQuote.ask, digits: specDigits, tickSize: specTickSize,
         }) : null));
+    // Shared grid rounding for every submit path (modify + hedge market
+    // order): spec digits only. Unknown precision sends UNROUNDED — the
+    // server validates the grid; the client never guesses by symbol name.
+    const roundProtectionLevel = (value: number): number => (
+        value > 0 ? roundProtectionLevelToGrid(value, specDigits, specTickSize) : 0
+    );
+    const normalizeProtectionInputLevel = (raw: string): number | null => {
+        const trimmed = raw.trim();
+        if (!trimmed) return 0;
+        const parsed = Number(trimmed);
+        if (!Number.isFinite(parsed) || parsed < 0) return null;
+        return roundProtectionLevel(parsed);
+    };
+    const normalizedSlLevel = normalizeProtectionInputLevel(sl);
+    const normalizedTpLevel = normalizeProtectionInputLevel(tp);
+    const slDirty = normalizedSlLevel === null
+        ? sl !== initialDialogState.sl
+        : normalizedSlLevel !== initialDialogState.slLevel;
+    const tpDirty = normalizedTpLevel === null
+        ? tp !== initialDialogState.tp
+        : normalizedTpLevel !== initialDialogState.tpLevel;
     const isDirty = kind === 'pending-order'
         ? (
-            sl !== initialDialogState.sl
-            || tp !== initialDialogState.tp
+            slDirty
+            || tpDirty
             || priceStr !== initialDialogState.priceStr
             || limitPriceStr !== initialDialogState.limitPriceStr
             || pendingExpiryMode !== initialDialogState.pendingExpiryMode
             || (pendingExpiryMode === 'SPECIFIED' && expiryStr !== initialDialogState.expiryStr)
         )
         : (
-            sl !== initialDialogState.sl
-            || tp !== initialDialogState.tp
+            slDirty
+            || tpDirty
             || comment.trim() !== initialDialogState.comment
         );
     const dialogTitleId = `modify-position-${position.id}-title`;
@@ -814,13 +842,6 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
     const priceFieldId = `modify-position-${position.id}-price`;
     const expiryFieldId = `modify-position-${position.id}-expiry`;
     const commentFieldId = `modify-position-${position.id}-comment`;
-
-    // Shared grid rounding for every submit path (modify + hedge market
-    // order): spec digits only. Unknown precision sends UNROUNDED — the
-    // server validates the grid; the client never guesses by symbol name.
-    const roundProtectionLevel = (value: number): number => (
-        value > 0 ? roundProtectionLevelToGrid(value, specDigits, specTickSize) : 0
-    );
 
     const handleSubmit = async () => {
         const mutationContext = getCurrentMutationContext();
@@ -881,7 +902,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
         const slVal = roundLevel(parseFloat(sl) || 0);
         const tpVal = roundLevel(parseFloat(tp) || 0);
         try {
-            const nextComment = comment.trim();
+            const nextComment = comment.trim().slice(0, 31);
             const levelChanges = {
                 ...(slVal !== initialLevelsRef.current.sl ? { price_sl: slVal } : {}),
                 ...(tpVal !== initialLevelsRef.current.tp ? { price_tp: tpVal } : {}),
@@ -957,8 +978,8 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                 let modifyExpiryPayload: { time_in_force?: 'GTC' | 'DAY' | 'GTD'; expiry?: number | null } = {};
                 const trimmedExpiry = expiryStr.trim();
                 if (pendingExpiryMode === 'GTC') {
-                    if (position.expiry && position.expiry > 0) {
-                        modifyExpiryPayload = { time_in_force: 'GTC', expiry: null };
+                    if ((position.expiry && position.expiry > 0) || initialDialogState.pendingExpiryMode !== 'GTC') {
+                        modifyExpiryPayload = { time_in_force: 'GTC', expiry: 0 };
                     }
                 } else if (pendingExpiryMode === 'TODAY') {
                     const end = new Date();
@@ -1230,7 +1251,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                 volume: actionVolume,
                 price_sl: slVal > 0 ? slVal : undefined,
                 price_tp: tpVal > 0 ? tpVal : undefined,
-                comment: comment.trim() || undefined,
+                comment: comment.trim().slice(0, 31) || undefined,
             }, { intentAtMs });
             if (!isCurrentDialogSession(mutationContext)) return;
             import('../utils/audio').then((m) => m.playSystemSound(side === 'SELL' ? 'sell' : 'buy')).catch(() => undefined);
@@ -2045,10 +2066,10 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                             <input
                                 id={commentFieldId}
                                 type="text"
-                                maxLength={64}
+                                maxLength={31}
                                 value={comment}
                                 placeholder="Optional comment"
-                                onChange={(e) => setComment(e.target.value)}
+                                onChange={(e) => setComment(e.target.value.slice(0, 31))}
                                 className="rtx-modify-input"
                             />
                         </div>
@@ -2090,7 +2111,13 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                                     <button
                                         type="button"
                                         onClick={handleSubmit}
-                                        disabled={isSubmitting || !isDirty || (kind === 'position' && !hasProtectionReference)}
+                                        disabled={
+                                            isSubmitting
+                                            || !isDirty
+                                            || (kind === 'position' && !hasProtectionReference)
+                                            || Boolean(slViolation || tpViolation)
+                                            || (kind === 'pending-order' && Boolean(pendingPriceViolation))
+                                        }
                                         className="rtx-modify-btn--submit"
                                     >
                                         {isSubmitting
@@ -2122,9 +2149,9 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                         </div>
 
                         {/* Error / Success */}
-                        {error && (
-                            <div className="rtx-modify-alert rtx-modify-alert--error">
-                                {error}
+                        {(error ?? (kind === 'pending-order' ? pendingPriceViolation : null) ?? slViolation ?? tpViolation) && (
+                            <div className="rtx-modify-alert rtx-modify-alert--error" role="alert">
+                                {error ?? (kind === 'pending-order' ? pendingPriceViolation : null) ?? slViolation ?? tpViolation}
                             </div>
                         )}
                         {successMessage && (

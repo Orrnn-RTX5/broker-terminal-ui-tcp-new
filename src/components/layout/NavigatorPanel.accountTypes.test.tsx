@@ -714,7 +714,7 @@ describe('Navigator account type icons', () => {
     await waitFor(() => expect(tradeMocks.login).toHaveBeenCalledOnce());
     const { signal } = tradeMocks.login.mock.calls[0][1];
     fireEvent.contextMenu(row);
-    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'DeleteDelete' }));
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Delete' }));
     expect(signal.aborted).toBe(false);
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
     expect(signal.aborted).toBe(true);
@@ -759,4 +759,34 @@ describe('Navigator account type icons', () => {
     },
   );
 
+  it('deletes a guest dummy saved account via context menu Delete confirmation without native confirm (BUG-0159)', async () => {
+    localStorage.setItem(SAVED_ACCOUNTS_STORAGE_KEY, JSON.stringify([{
+      login: 999888,
+      name: 'QA Dummy',
+      server: 'Buldak_LTD-Live',
+      brokerId: 'buldak',
+      serverUrl: 'https://buldakwebterminal.orrnn.com',
+      accountType: 'demo',
+      isLive: false,
+      lastUsed: 1_700_000_000_000,
+    }]));
+    const parsed = JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_STORAGE_KEY) || '[]');
+    useAppStore.setState({ isAuthenticated: false, accountId: '', savedAccounts: parsed });
+    render(<NavigatorPanel />);
+
+    const label = await screen.findByText('999888: QA Dummy');
+    const row = label.closest('.navigator-tree-item__row')!;
+    fireEvent.contextMenu(row);
+
+    const menu = screen.getByRole('menu');
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Delete' }));
+
+    const popover = await screen.findByRole('alertdialog', { name: 'Remove account 999888 from saved list?' });
+    fireEvent.click(within(popover).getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(useAppStore.getState().savedAccounts.some(account => account.login === 999888)).toBe(false);
+      expect(JSON.parse(localStorage.getItem(SAVED_ACCOUNTS_STORAGE_KEY) || '[]')).toEqual([]);
+    });
+  });
 });

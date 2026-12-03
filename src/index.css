@@ -427,8 +427,8 @@ html .rtx-history-table[data-grid='false'] :is(thead th, tbody td) {
 }
 
 html .rtx-bottom-dock :is(.rtx-trade-table, .rtx-history-table, .rtx-exposure-tab table, .rtx-pending-orders-table, .rtx-journal-table) :is(thead th, tbody td:not(.rtx-journal-spacer-cell)):last-child,
-html .rtx-bottom-dock .rtx-history-table[data-grid='false'] :is(thead th, tbody td:not(.rtx-journal-spacer-cell)),
-html .rtx-history-table[data-grid='false'] :is(thead th, tbody td) {
+html .rtx-bottom-dock :is(.rtx-trade-table, .rtx-history-table)[data-grid='false'] :is(thead th, tbody td:not(.rtx-journal-spacer-cell), tfoot td),
+html :is(.rtx-trade-table, .rtx-history-table)[data-grid='false'] :is(thead th, tbody tr.rtx-trade-row td, tbody td, tfoot td) {
   border-right: none !important;
 }
 
@@ -441,8 +441,9 @@ html.rtx-skin-untitled-light .rtx-history-table[data-grid='false'] :is(thead th,
 }
 
 html.rtx-skin-untitled-light .rtx-bottom-dock :is(.rtx-trade-table, .rtx-history-table, .rtx-exposure-tab table, .rtx-pending-orders-table, .rtx-journal-table) :is(thead th, tbody td:not(.rtx-journal-spacer-cell)):last-child,
-html.rtx-skin-untitled-light .rtx-bottom-dock .rtx-history-table[data-grid='false'] :is(thead th, tbody td:not(.rtx-journal-spacer-cell)),
-html.rtx-skin-untitled-light .rtx-history-table[data-grid='false'] :is(thead th, tbody td) {
+html.rtx-skin-untitled-light .rtx-bottom-dock :is(.rtx-trade-table, .rtx-history-table)[data-grid='false'] :is(thead th, tbody td:not(.rtx-journal-spacer-cell), tfoot td),
+html.rtx-skin-untitled-light :is(.rtx-trade-table, .rtx-history-table)[data-grid='false'] :is(thead th, tbody td, tfoot td),
+html.rtx-advanced-view.rtx-skin-untitled-light .rtx-trade-table[data-grid='false'] :is(thead th, tbody td, tfoot td) {
   border-right: none !important;
 }
 

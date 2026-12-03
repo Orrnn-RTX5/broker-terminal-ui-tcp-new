@@ -410,7 +410,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
       drawings: countRemovableDrawings(drawings, alwaysRemoveLocked),
       indicators: contextId && !chartObjectState.indicatorsLocked ? indicatorCounts[contextId] ?? 0 : 0,
     };
-  }, [alwaysRemoveLocked, chartObjectState.indicatorsLocked, currentChartSourceId, indicatorCounts, menuOpen, selectedSymbol]);
+  }, [alwaysRemoveLocked, chartObjectState.indicatorsLocked, currentChartSourceId, indicatorCounts, menuOpen]);
 
   useLayoutEffect(() => {
     if (!menuOpen) return;

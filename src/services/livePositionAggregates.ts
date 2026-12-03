@@ -125,9 +125,28 @@ export const computeLiveAccountMetricsFromAggregates = (
   agg: PositionAggregates,
 ): TradeAccountMetricResolution => {
   if (agg.totalCount === 0) {
-    return metrics.floatingPnL === null
-      ? metrics
-      : { ...metrics, floatingPnL: 0, unrealizedPL: 0 };
+    if (metrics.balance === null) {
+      return metrics.floatingPnL === null && (metrics.margin === null || metrics.margin === 0)
+        ? metrics
+        : {
+          ...metrics,
+          margin: metrics.margin === null ? null : 0,
+          floatingPnL: metrics.floatingPnL === null ? null : 0,
+          unrealizedPL: metrics.unrealizedPL === null ? null : 0,
+        };
+    }
+    const flatEquity = metrics.balance + (metrics.credit ?? 0);
+    return {
+      ...metrics,
+      margin: 0,
+      equity: metrics.equity === null ? null : flatEquity,
+      freeMargin: metrics.freeMargin === null ? null : flatEquity,
+      marginLevel: null,
+      floatingPnL: metrics.floatingPnL === null ? null : 0,
+      unrealizedPL: metrics.unrealizedPL === null ? null : 0,
+      ...(metrics.equity !== null ? { equitySource: 'backend' as const } : {}),
+      ...(metrics.freeMargin !== null ? { freeMarginSource: 'backend' as const } : {}),
+    };
   }
 
   let positionsMargin = metrics.marginUnavailable || agg.hasMissingMargin ? null : agg.positionsMargin;

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -84,8 +87,8 @@ func TestLoginAndLogoutOnOpenStreamSwitchSourceWithSnapshot(t *testing.T) {
 	guestConn := e.fb.conn(0)
 	pushTick(t, guestConn, "GUESTSYM")
 	waitFor(t, "guest cache", func() bool {
-		e.link.binHub.mu.RLock()
-		defer e.link.binHub.mu.RUnlock()
+		e.link.binHub.cacheMu.RLock()
+		defer e.link.binHub.cacheMu.RUnlock()
 		return len(e.link.binHub.latestTicks) == 1
 	})
 
@@ -183,9 +186,9 @@ func TestGuestSnapshotBeforeThePongDoesNotCommit(t *testing.T) {
 	tn := e.tun("terminal", 100, "tok")
 	waitFor(t, "barrier passed", func() bool { return tn.hub.armedAt.Load() != 0 })
 	time.Sleep(100 * time.Millisecond)
-	tn.hub.mu.RLock()
+	tn.hub.cacheMu.RLock()
 	cached := len(tn.hub.latestTicks)
-	tn.hub.mu.RUnlock()
+	tn.hub.cacheMu.RUnlock()
 	if tn.hub.committed.Load() || cached != 0 || s.src.Load() != e.link.binHub {
 		t.Fatalf("pre-barrier snapshot committed=%v cached=%d onGuest=%v", tn.hub.committed.Load(), cached, s.src.Load() == e.link.binHub)
 	}
@@ -193,9 +196,9 @@ func TestGuestSnapshotBeforeThePongDoesNotCommit(t *testing.T) {
 		pushTick(t, c, "REAL")
 		return tn.hub.committed.Load()
 	})
-	tn.hub.mu.RLock()
-	_, hasSnap := tn.hub.latestTicks["GUESTSNAP"]
-	tn.hub.mu.RUnlock()
+	tn.hub.cacheMu.RLock()
+	_, hasSnap := tn.hub.latestTicks[binarySymbolKeyOf("GUESTSNAP")]
+	tn.hub.cacheMu.RUnlock()
 	if hasSnap {
 		t.Fatal("the pre-barrier snapshot must not be in the account hub's cache")
 	}
@@ -556,8 +559,8 @@ func TestManagerRESTTunnelDoesNotFeedOrClearGuestHub(t *testing.T) {
 	guestConn := e.fb.conn(0)
 	pushTick(t, guestConn, "GUESTSYM")
 	waitFor(t, "guest cache", func() bool {
-		e.link.binHub.mu.RLock()
-		defer e.link.binHub.mu.RUnlock()
+		e.link.binHub.cacheMu.RLock()
+		defer e.link.binHub.cacheMu.RUnlock()
 		return len(e.link.binHub.latestTicks) == 1
 	})
 	if _, err := e.link.getOrDialManagerSession(); err != nil {
@@ -570,10 +573,10 @@ func TestManagerRESTTunnelDoesNotFeedOrClearGuestHub(t *testing.T) {
 	}
 	pushTick(t, mgrConn, "FROMMGR")
 	time.Sleep(150 * time.Millisecond)
-	e.link.binHub.mu.RLock()
-	_, hasGuest := e.link.binHub.latestTicks["GUESTSYM"]
-	_, hasMgr := e.link.binHub.latestTicks["FROMMGR"]
-	e.link.binHub.mu.RUnlock()
+	e.link.binHub.cacheMu.RLock()
+	_, hasGuest := e.link.binHub.latestTicks[binarySymbolKeyOf("GUESTSYM")]
+	_, hasMgr := e.link.binHub.latestTicks[binarySymbolKeyOf("FROMMGR")]
+	e.link.binHub.cacheMu.RUnlock()
 	if !hasGuest {
 		t.Fatal("dialling the manager tunnel cleared the guest cache")
 	}
@@ -1063,5 +1066,198 @@ func TestRemoteIPParsingAndNormalisation(t *testing.T) {
 	}
 	if _, invalid := parseTrustedProxyCIDRs("10.0.0.0/8, bogus, 192.0.2.300"); len(invalid) != 2 {
 		t.Errorf("invalid entries = %v, want 2", invalid)
+	}
+}
+
+func TestImmediateTradeEventBurstFromFirstFrameDeliversAllInFIFOOrder(t *testing.T) {
+	e := newAcctEnv(t)
+	s := e.newSub("tab-burst", "terminal")
+	// Gateway verify is offline in newAcctEnv, so s.verified == false and s.accountLogin == 0 until the
+	// very first matching 0x3A frame arrives on the account tunnel.
+	e.postSub(t, "tab-burst", "terminal", 100, "tok-burst")
+	c100 := e.fb.connFor(t, 100)
+	if s.effLogin() != 0 {
+		t.Fatalf("expected effLogin=0 before first 0x3A, got %d", s.effLogin())
+	}
+
+	const total = 100
+	for i := 0; i < total; i++ {
+		p := tradeEventPayload(100, byte(i))
+		p[20] = byte(i >> 8)
+		pushEvent(t, c100, p)
+	}
+
+	waitFor(t, "all burst 0x3A events delivered", func() bool {
+		return len(s.prioCh) == total
+	})
+	if s.effLogin() != 100 {
+		t.Fatalf("expected effLogin=100 after first 0x3A, got %d", s.effLogin())
+	}
+
+	for i := 0; i < total; i++ {
+		pkt := <-s.prioCh
+		if len(pkt) != 4+22 || pkt[0] != rtx5tcp.FrameBinaryTradeEvent {
+			t.Fatalf("frame %d unexpected header/len: len=%d type=%#x", i, len(pkt), pkt[0])
+		}
+		payload := pkt[4:]
+		gotSeq := (int(payload[20]) << 8) | int(payload[21])
+		if gotSeq != i {
+			t.Fatalf("out-of-order/dropped 0x3A at index %d: got seq %d, want %d", i, gotSeq, i)
+		}
+	}
+}
+
+func TestTwoTabsSameBrowserSameAccountDoNotEvictPushStream(t *testing.T) {
+	e := newAcctEnv(t)
+	ts := httptest.NewServer(http.HandlerFunc(e.srv.serveHTTP))
+	defer ts.Close()
+
+	const sharedSID = "shared-browser-cookie-sid"
+
+	openStream := func(tabHeader, tabQuery string) (*http.Response, <-chan []byte) {
+		t.Helper()
+		url := ts.URL + "/__rtx5_binary_stream"
+		if tabQuery != "" {
+			url += "?__tab=" + tabQuery
+		}
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: "rtx5_wt_sid", Value: sharedSID})
+		if tabHeader != "" {
+			req.Header.Set("X-RTX5-Tab-Id", tabHeader)
+		}
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			t.Fatalf("stream status = %d", resp.StatusCode)
+		}
+		tradeCh := make(chan []byte, 64)
+		go func() {
+			defer close(tradeCh)
+			var hdr [4]byte
+			for {
+				if _, err := io.ReadFull(resp.Body, hdr[:]); err != nil {
+					return
+				}
+				pLen := int(binary.LittleEndian.Uint16(hdr[2:4]))
+				body := make([]byte, pLen)
+				if pLen > 0 {
+					if _, err := io.ReadFull(resp.Body, body); err != nil {
+						return
+					}
+				}
+				if hdr[0] == rtx5tcp.FrameBinaryTradeEvent {
+					tradeCh <- body
+				}
+			}
+		}()
+		return resp, tradeCh
+	}
+
+	postSubReq := func(tabHeader, tabQuery string, login int64, token string) {
+		t.Helper()
+		url := ts.URL + "/__rtx5_binary_account_sub?__app=terminal"
+		if tabQuery != "" {
+			url += "&__tab=" + tabQuery
+		}
+		body := rtx5tcp.EncodeBinaryAccountSub(rtx5tcp.BinaryAccountSub{AccountLogin: login, AuthToken: token})
+		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: "rtx5_wt_sid", Value: sharedSID})
+		if tabHeader != "" {
+			req.Header.Set("X-RTX5-Tab-Id", tabHeader)
+		}
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("account sub POST = %d", resp.StatusCode)
+		}
+	}
+
+	readTrade := func(ch <-chan []byte, wantMarker byte) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case ev, ok := <-ch:
+				if !ok {
+					t.Fatalf("stream closed before receiving marker %d", wantMarker)
+				}
+				if len(ev) >= 22 && ev[21] == wantMarker {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for 0x3A marker %d", wantMarker)
+			}
+		}
+	}
+
+	// Open Tab 1 stream & subscribe to login 100.
+	resp1, trade1 := openStream("tab-1", "")
+	defer resp1.Body.Close()
+	postSubReq("tab-1", "", 100, "tok-100")
+
+	c100 := e.fb.connFor(t, 100)
+	tn100 := e.tun("terminal", 100, "tok-100")
+	if tn100 == nil {
+		t.Fatal("expected tunnel for login 100")
+	}
+
+	// Verify Tab 1 receives initial 0x3A over its live HTTP stream.
+	pushEvent(t, c100, tradeEventPayload(100, 1))
+	readTrade(trade1, 1)
+
+	// Open Tab 2 in the SAME browser (same rtx5_wt_sid cookie, different X-RTX5-Tab-Id) and send an
+	// unauthenticated logout/guest claim (login=0, empty token).
+	resp2, _ := openStream("tab-2", "")
+	defer resp2.Body.Close()
+	postSubReq("tab-2", "", 0, "")
+
+	if !liveSession(c100.sess) || e.tun("terminal", 100, "tok-100") == nil {
+		t.Fatal("unauthenticated Tab 2 evicted Tab 1's tunnel")
+	}
+	if got := e.srv.getSessionOrderToken(sharedSID + ":tab:tab-1"); got != "tok-100" {
+		t.Fatalf("Tab 1 order token = %q, want tok-100", got)
+	}
+	if got := e.srv.getSessionOrderToken(sharedSID); got != "tok-100" {
+		t.Fatalf("cookie order token = %q, want tok-100", got)
+	}
+
+	// Push another 0x3A after Tab 2's unauthenticated call; Tab 1 must still receive it.
+	pushEvent(t, c100, tradeEventPayload(100, 2))
+	readTrade(trade1, 2)
+
+	// Tab 2 binds to the same account (via __tab query), then switches to account 200, then logs out.
+	postSubReq("", "tab-2", 100, "tok-100")
+	postSubReq("", "tab-2", 200, "tok-200")
+	_ = e.fb.connFor(t, 200)
+	postSubReq("", "tab-2", 0, "")
+
+	if !liveSession(c100.sess) || e.tun("terminal", 100, "tok-100") == nil {
+		t.Fatal("Tab 2 rebind/logout evicted Tab 1's shared tunnel")
+	}
+	pushEvent(t, c100, tradeEventPayload(100, 3))
+	readTrade(trade1, 3)
+
+	// Also confirm bindClientAccount never downgrades s.verified from true to false for the same acctKey.
+	key100 := makeAccountKey(rtx5tcp.RoleTraderTerminalClient, 100, "tok-100")
+	s := e.newSub("verify-keep", "terminal")
+	e.link.bindClientAccount("verify-keep", 100, key100, true, nil, "")
+	e.link.bindClientAccount("verify-keep", 100, key100, false, nil, "")
+	e.link.srcMu.RLock()
+	keptVerified := s.verified
+	e.link.srcMu.RUnlock()
+	if !keptVerified {
+		t.Fatal("bindClientAccount downgraded s.verified from true to false for same acctKey")
 	}
 }

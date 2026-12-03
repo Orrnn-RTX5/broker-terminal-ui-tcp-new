@@ -15,10 +15,14 @@ export function translateUi<T>(source: T, values?: Record<string, unknown>): T {
 
 export function useUiTranslation() {
     const { i18n: instance } = useTranslation(['translation', 'ui']);
+    const activeLanguage = instance?.resolvedLanguage || instance?.language || '';
     // A new translator also invalidates memoized presentation labels. It does
     // not remount components or change their persistent IDs/state.
     return useCallback(
-        <T,>(source: T, values?: Record<string, unknown>): T => translateUi(source, values),
-        [instance?.resolvedLanguage, instance?.language],
+        <T,>(source: T, values?: Record<string, unknown>): T => {
+            void activeLanguage;
+            return translateUi(source, values);
+        },
+        [activeLanguage],
     );
 }

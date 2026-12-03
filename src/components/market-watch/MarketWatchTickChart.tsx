@@ -247,7 +247,10 @@ export function MarketWatchTickChart({
     isAdvancedUntitledLight: isLightSkin,
   });
   const chartColors = useMemo(
-    () => getEffectiveChartColors(chartCandleProperties, { isAdvancedUntitledLight: isLightSkin }),
+    () => {
+      void themeAppearanceSignature;
+      return getEffectiveChartColors(chartCandleProperties, { isAdvancedUntitledLight: isLightSkin });
+    },
     [chartCandleProperties, isLightSkin, themeAppearanceSignature],
   );
   const useEnterpriseLightChartPalette = isLightSkin

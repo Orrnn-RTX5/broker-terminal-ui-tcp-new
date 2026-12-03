@@ -1,3 +1,5 @@
+import { normalizeTradeChannelName } from './tradeStreamMessage';
+
 export type PendingOrderLifecycleStatus =
   | 'filled'
   | 'triggered'
@@ -88,8 +90,8 @@ export function parsePendingOrderLifecycleFrame(
   payload: unknown,
   previousOrders?: ReadonlyArray<Record<string, unknown>>,
 ): PendingOrderLifecycleNotice | null {
-  const channel = String(topic ?? '').trim();
-  if (!channel.startsWith('orders.') && !channel.startsWith('rtx5.pending_orders.')) {
+  const channel = normalizeTradeChannelName(String(topic ?? '').trim());
+  if (!channel.startsWith('orders.')) {
     return null;
   }
   const parts = channel.split('.');

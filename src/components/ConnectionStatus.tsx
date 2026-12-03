@@ -43,6 +43,9 @@ export function ConnectionStatus({ reconnectCallback }: ConnectionStatusProps) {
 
   const state = useWebSocketStore((snapshot) => snapshot.connectionState);
   const isStale = useWebSocketStore((snapshot) => snapshot.isStale);
+  const [browserOffline, setBrowserOffline] = useState<boolean>(() => (
+    typeof navigator !== 'undefined' && navigator.onLine === false
+  ));
   const lastLatency = useWebSocketStore((snapshot) => snapshot.fixConnectionState === 'connected'
     ? snapshot.fixMetrics.lastLatency
     : snapshot.legacyMetrics.lastLatency);
@@ -53,6 +56,17 @@ export function ConnectionStatus({ reconnectCallback }: ConnectionStatusProps) {
   const tradeApiError = useAppStore((snapshot) => showDropdown ? snapshot.tradeApiStatus.error : null);
   const tradeApiLoading = useAppStore((snapshot) => showDropdown && snapshot.tradeApiStatus.loading);
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onOffline = () => setBrowserOffline(true);
+    const onOnline = () => setBrowserOffline(false);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -93,10 +107,12 @@ export function ConnectionStatus({ reconnectCallback }: ConnectionStatusProps) {
     return () => window.removeEventListener('rtx:openLoginDialog', handleOpenLogin);
   }, []);
 
-  const accountStreamConnected = tradeWsConnected || state === 'connected';
+  const effectiveState = browserOffline ? 'offline' : state;
+  const effectiveStale = !browserOffline && isStale;
+  const accountStreamConnected = !browserOffline && (tradeWsConnected || effectiveState === 'connected');
 
   const getStatusDisplay = () => {
-    switch (state) {
+    switch (effectiveState) {
       case 'connected':
         return { color: 'bg-green-500', text: 'Connected', icon: Wifi, iconColor: 'text-green-400 [.rtx-advanced-view_&]:text-green-600' };
       case 'connecting':
@@ -114,7 +130,7 @@ export function ConnectionStatus({ reconnectCallback }: ConnectionStatusProps) {
     }
   };
 
-  const status = isStale
+  const status = effectiveStale
     ? { color: 'bg-orange-500', text: 'Stale Data', icon: AlertTriangle, iconColor: 'text-orange-400 [.rtx-advanced-view_&]:text-orange-600' }
     : getStatusDisplay();
   const StatusIcon = status.icon;
@@ -160,10 +176,10 @@ export function ConnectionStatus({ reconnectCallback }: ConnectionStatusProps) {
     ? tcpStatus.avg_rtt_ms
     : (typeof tcpStatus.rtt_ms === 'number' && tcpStatus.rtt_ms > 0 ? tcpStatus.rtt_ms : null);
 
-  const wsLatencyMs = lastLatency > 0 && latencyMeasuredAt !== null && now - latencyMeasuredAt <= 60_000 && state === 'connected'
+  const wsLatencyMs = lastLatency > 0 && latencyMeasuredAt !== null && now - latencyMeasuredAt <= 60_000 && effectiveState === 'connected'
     ? lastLatency : null;
 
-  const latencyMs = state === 'connected' ? (wireRttMs ?? wsLatencyMs) : null;
+  const latencyMs = effectiveState === 'connected' ? (wireRttMs ?? wsLatencyMs) : null;
 
   const tradeApiLabel = tradeApiError ? 'REST error' : tradeApiLoading ? 'syncing' : 'ready';
   const tradeApiColor = tradeApiError
@@ -176,17 +192,17 @@ export function ConnectionStatus({ reconnectCallback }: ConnectionStatusProps) {
     <div className="relative" ref={dropdownRef}>
       <button
         onClick={() => setShowDropdown(!showDropdown)}
-        data-connection-state={isStale ? 'stale' : state}
+        data-connection-state={effectiveStale ? 'stale' : effectiveState}
         aria-expanded={showDropdown}
         className="rtx-status-bar__connection flex items-center gap-1.5 rounded transition-colors"
         title={tr("Click for connection details")}
       >
         <div className={`rtx-status-bar__status-dot w-2 h-2 rounded-full ${status.color}`} />
         <span className="rtx-status-bar__metric font-normal text-[13px] leading-[19.5px]">
-          {state === 'connected' ? (latencyMs !== null ? `${tr('Connected')} ${formatWireLatency(latencyMs)}` : tr('Connected'))
-            : state === 'reconnecting' && !isStale ? tr("Reconnecting to server…") : tr(status.text)}
+          {effectiveState === 'connected' ? (latencyMs !== null ? `${tr('Connected')} ${formatWireLatency(latencyMs)}` : tr('Connected'))
+            : effectiveState === 'reconnecting' && !effectiveStale ? tr("Reconnecting to server…") : tr(status.text)}
         </span>
-        {isStale && (
+        {effectiveStale && (
           <span className="text-orange-400 text-[12px] font-normal ml-1 [.rtx-advanced-view_&]:text-orange-600">{tr("(Stale)")}</span>
         )}
         <StatusIcon size={12} className={`rtx-status-bar__status-icon ${status.iconColor}`} />

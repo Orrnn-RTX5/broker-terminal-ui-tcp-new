@@ -90,18 +90,18 @@ export const DrawingRailTooltip = forwardRef<DrawingRailTooltipHandle, {
     },
   }));
 
+  const tooltipTrigger = enabled && tooltip ? tooltip.trigger : null;
   useLayoutEffect(() => {
-    if (!enabled || !tooltip) return;
+    if (!tooltipTrigger) return;
     // This controller owns this attribute so describing a button does not
     // require rerendering every button and drawing icon in the rail.
-    const trigger = tooltip.trigger;
-    trigger.setAttribute('aria-describedby', TOOLTIP_ID);
+    tooltipTrigger.setAttribute('aria-describedby', TOOLTIP_ID);
     return () => {
-      if (trigger.getAttribute('aria-describedby') === TOOLTIP_ID) {
-        trigger.removeAttribute('aria-describedby');
+      if (tooltipTrigger.getAttribute('aria-describedby') === TOOLTIP_ID) {
+        tooltipTrigger.removeAttribute('aria-describedby');
       }
     };
-  }, [enabled, tooltip?.trigger]);
+  }, [tooltipTrigger]);
 
   useLayoutEffect(() => {
     if (!enabled || !tooltip || orientation !== 'horizontal' || !tooltipRef.current) return;

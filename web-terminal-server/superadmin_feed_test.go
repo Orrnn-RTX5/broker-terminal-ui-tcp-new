@@ -460,9 +460,9 @@ func TestSuperAdminStreamLeaksNoGoroutines(t *testing.T) {
 	}
 	eventually(t, "no leaked tabs/goroutines", 5*time.Second, func() bool {
 		hub := srv.superAdminHub()
-		hub.mu.RLock()
+		hub.subsMu.RLock()
 		subs := len(hub.subs)
-		hub.mu.RUnlock()
+		hub.subsMu.RUnlock()
 		return subs == 0 && srv.saFeed.rdRunning.Load() == 0 && runtime.NumGoroutine() <= base+2
 	})
 }
@@ -662,9 +662,9 @@ func TestRealSessionFeedsTabsAndEndsThemOnSessionLoss(t *testing.T) {
 		t.Fatalf("reconnect status %d", resp2.StatusCode)
 	}
 	hub := srv.superAdminHub()
-	hub.mu.RLock()
+	hub.cacheMu.RLock()
 	n := len(hub.latestTicks)
-	hub.mu.RUnlock()
+	hub.cacheMu.RUnlock()
 	if n != 0 {
 		t.Fatalf("hub cache after redial = %d, want 0", n)
 	}
@@ -725,8 +725,10 @@ func TestDialHonoursCancelledContext(t *testing.T) {
 		t.Fatal("cancelled dial was not immediate")
 	}
 	// a held dial lock must not block a cancellable caller beyond its context
-	srv.saDialMu.Lock()
-	defer srv.saDialMu.Unlock()
+	if err := srv.lockSuperAdminDial(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.unlockSuperAdminDial()
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel2()
 	start = time.Now()

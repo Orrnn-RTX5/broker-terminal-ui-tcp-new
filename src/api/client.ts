@@ -10,7 +10,7 @@ import { getBackendTarget, getRuntimeBrokerConfiguration, isDesktopBackendTarget
 import { assertLiveOrdersAllowed } from '../features/bar-replay/liveOrderGuard';
 import { readStoredActiveAccountLogin, WEB_TERMINAL_SSO_SESSION_KEY } from '../app/session/sessionIdentity';
 import { debugLog, redactUrlForDebugLog } from '../utils/debugLogging';
-import { commitBrokerAccountSessionScope, emitSessionChange, getAccessToken, getCommittedBrokerAccountSessionGeneration, getCommittedBrokerAccountSessionScope, getCommittedPasswordServerUrl, getRefreshToken as getBoundRefreshToken, invalidateBrokerSessionHotCache } from '../services/brokerSession';
+import { commitBrokerAccountSessionScope, emitSessionChange, getAccessToken, getActiveSessionAbortSignal, getCommittedBrokerAccountSessionGeneration, getCommittedBrokerAccountSessionScope, getCommittedPasswordServerUrl, getRefreshToken as getBoundRefreshToken, invalidateBrokerSessionHotCache } from '../services/brokerSession';
 import { captureBrokerPasswordRoute } from '../services/brokerPasswordRoute';
 import { CONFIGURED_WEB_SESSION_KEY } from '../services/webCredentialDeployment';
 import { clearCachedAccountSessions, getCachedAccountSession, migrateLegacyAccountSessionPasswords, rememberAccountSession } from '../services/accountSessionCache';
@@ -1293,13 +1293,18 @@ const REQUEST_BASE_PROBE_PATH = '/__rtx5_request_base_probe';
 const SAFE_BOUND_ENDPOINT = /^\/(?!\/)(?![^?#]*\/(?:\.{1,2})(?=[/?#]|$))(?!\.{1,2}(?=[/?#]|$))[^\\%\r\n\t]*$/;
 const PROXY_DOT_SEGMENT = /\/(?:\.|%2e){1,2}(?=\/|$)/i;
 
-const ORDER_ENDPOINTS = ['/orders', '/orders/pending', '/orders/oco', '/positions/close-by',
-  '/orders/pending/', '/orders/oco/', '/positions/'] as const;
+const ORDER_ENDPOINTS = ['/orders', '/orders/pending', '/orders/oco', '/orders/request-quote', '/positions/close-by',
+  '/orders/pending/', '/orders/oco/', '/orders/request-quote/', '/positions/'] as const;
 type OrderEndpoint = typeof ORDER_ENDPOINTS[number];
 
 const orderEndpointPrefix = (method: string, endpoint: string): OrderEndpoint | undefined => {
   if (method === 'POST' && (endpoint === '/orders' || endpoint === '/orders/pending'
-    || endpoint === '/orders/oco' || endpoint === '/positions/close-by')) return endpoint;
+    || endpoint === '/orders/oco' || endpoint === '/orders/request-quote'
+    || endpoint === '/positions/close-by')) return endpoint;
+  if (method === 'POST' && endpoint.startsWith('/orders/request-quote/') && endpoint.endsWith('/confirm')) {
+    const reqId = endpoint.slice('/orders/request-quote/'.length, endpoint.length - '/confirm'.length);
+    return reqId && !reqId.includes('/') ? '/orders/request-quote/' : undefined;
+  }
   const prefix = method === 'DELETE' || method === 'PUT'
     ? endpoint.startsWith('/orders/pending/') ? '/orders/pending/'
       : method === 'DELETE' && endpoint.startsWith('/orders/oco/') ? '/orders/oco/'
@@ -1423,22 +1428,35 @@ if (typeof window !== 'undefined') {
   publishAuthenticationRoute();
 }
 
-const createRequestController = (externalSignal?: AbortSignal): {
+const createRequestController = (
+  externalSignal?: AbortSignal,
+  sessionSignal?: AbortSignal,
+): {
   controller: AbortController;
   cleanup: () => void;
 } => {
   const controller = new AbortController();
-  const relayAbort = () => controller.abort(externalSignal?.reason);
+  const relayExternalAbort = () => controller.abort(externalSignal?.reason);
+  const relaySessionAbort = () => controller.abort(sessionSignal?.reason);
 
   if (externalSignal?.aborted) {
-    relayAbort();
+    relayExternalAbort();
   } else {
-    externalSignal?.addEventListener('abort', relayAbort, { once: true });
+    externalSignal?.addEventListener('abort', relayExternalAbort, { once: true });
+  }
+
+  if (sessionSignal?.aborted) {
+    relaySessionAbort();
+  } else {
+    sessionSignal?.addEventListener('abort', relaySessionAbort, { once: true });
   }
 
   return {
     controller,
-    cleanup: () => externalSignal?.removeEventListener('abort', relayAbort),
+    cleanup: () => {
+      externalSignal?.removeEventListener('abort', relayExternalAbort);
+      sessionSignal?.removeEventListener('abort', relaySessionAbort);
+    },
   };
 };
 
@@ -1509,7 +1527,10 @@ const executeRequest = async <T>(
     }
     if (isAuthEndpoint || operation) assertBrokerRequestAllowed(url, carriesCredentials);
   }
-  const { controller, cleanup } = createRequestController(options?.signal);
+  const { controller, cleanup } = createRequestController(
+    options?.signal,
+    shouldSkipAuth ? undefined : getActiveSessionAbortSignal(),
+  );
   const timeoutMs = resolveRequestTimeoutMs(options?.timeoutMs);
   let didTimeOut = false;
   const timeoutId = setTimeout(() => {
@@ -1645,6 +1666,9 @@ const executeRequest = async <T>(
     if (error instanceof ApiError) throw error;
     if (didTimeOut) {
       throw new ApiError(0, requestTimeoutMessage(timeoutMs));
+    }
+    if (controller.signal.aborted) {
+      throw new ApiError(0, 'Session request aborted', { code: 'REQUEST_ABORTED' });
     }
     throw new ApiError(0, operation === 'registration' ? 'Unable to create the demo account. Please try again.'
       : operation === 'master-password' || operation === 'investor-password' ? 'Unable to change the password.'

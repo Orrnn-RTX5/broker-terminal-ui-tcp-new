@@ -192,4 +192,145 @@ describe('resolveOrderPanelSide draft plumbing (ds-16)', () => {
     expect(resolveOrderPanelSide('SIDEWAYS')).toBeUndefined();
     expect(resolveOrderPanelSide(42)).toBeUndefined();
   });
+
+  it('prefills Stop Loss, Take Profit, and Volume from DOM initialSl/initialTp/initialVolume and initialSlPoints fallback (T1767)', () => {
+    const view = render(
+      <OrderPanelDialog
+        isOpen
+        onClose={vi.fn()}
+        symbol="BTCUSD"
+        currentPrice={{ bid: 81754.9, ask: 81755.1 }}
+        initialSide="BUY"
+        initialVolume={0.02}
+        initialSl={81735.1}
+        initialTp={81775.1}
+        instruments={[{ symbol: 'BTCUSD', digits: 2 }]}
+        onSubmitOrder={vi.fn()}
+      />,
+    );
+
+    const slInput = document.getElementById('new-order-BTCUSD-stop-loss') as HTMLInputElement;
+    const tpInput = document.getElementById('new-order-BTCUSD-take-profit') as HTMLInputElement;
+    expect(slInput.value).toBe('81735.10');
+    expect(tpInput.value).toBe('81775.10');
+
+    view.rerender(
+      <OrderPanelDialog
+        isOpen
+        onClose={vi.fn()}
+        symbol="BTCUSD"
+        currentPrice={{ bid: 81754.9, ask: 81755.1 }}
+        initialSide="SELL"
+        initialSlPoints={2000}
+        initialTpPoints={2000}
+        instruments={[{ symbol: 'BTCUSD', digits: 2 }]}
+        onSubmitOrder={vi.fn()}
+      />,
+    );
+    expect(slInput.value).toBe('81774.90');
+    expect(tpInput.value).toBe('81734.90');
+  });
+
+  it('does not overwrite user-edited or cleared Volume, Stop Loss, or Take Profit on live quote ticks and re-seeds on reopen (T1767)', () => {
+    const onSubmit = vi.fn();
+    const view = render(
+      <OrderPanelDialog
+        isOpen
+        onClose={vi.fn()}
+        symbol="BTCUSD"
+        currentPrice={{ bid: 81754.9, ask: 81755.1 }}
+        initialSide="BUY"
+        initialVolume={0.02}
+        initialSlPoints={2000}
+        initialTpPoints={2000}
+        instruments={[{ symbol: 'BTCUSD', digits: 2 }]}
+        onSubmitOrder={onSubmit}
+      />,
+    );
+
+    const volumeInput = document.getElementById('new-order-BTCUSD-volume') as HTMLInputElement;
+    const slInput = document.getElementById('new-order-BTCUSD-stop-loss') as HTMLInputElement;
+    const tpInput = document.getElementById('new-order-BTCUSD-take-profit') as HTMLInputElement;
+    expect(volumeInput.value).toBe('0.02');
+    expect(slInput.value).toBe('81735.10');
+    expect(tpInput.value).toBe('81775.10');
+
+    // Live quote tick before edits must also leave the initial prefill stable.
+    view.rerender(
+      <OrderPanelDialog
+        isOpen
+        onClose={vi.fn()}
+        symbol="BTCUSD"
+        currentPrice={{ bid: 81760.0, ask: 81760.2 }}
+        initialSide="BUY"
+        initialVolume={0.02}
+        initialSlPoints={2000}
+        initialTpPoints={2000}
+        instruments={[{ symbol: 'BTCUSD', digits: 2 }]}
+        onSubmitOrder={onSubmit}
+      />,
+    );
+    expect(slInput.value).toBe('81735.10');
+    expect(tpInput.value).toBe('81775.10');
+
+    // User manually edits Volume & SL and clears TP.
+    fireEvent.change(volumeInput, { target: { value: '0.05' } });
+    fireEvent.change(slInput, { target: { value: '81600.00' } });
+    fireEvent.change(tpInput, { target: { value: '' } });
+
+    // Subsequent live quote ticks must never clobber Volume, SL, or cleared TP.
+    view.rerender(
+      <OrderPanelDialog
+        isOpen
+        onClose={vi.fn()}
+        symbol="BTCUSD"
+        currentPrice={{ bid: 81810.0, ask: 81810.2 }}
+        initialSide="BUY"
+        initialVolume={0.02}
+        initialSlPoints={2000}
+        initialTpPoints={2000}
+        instruments={[{ symbol: 'BTCUSD', digits: 2 }]}
+        onSubmitOrder={onSubmit}
+      />,
+    );
+    expect(volumeInput.value).toBe('0.05');
+    expect(slInput.value).toBe('81600.00');
+    expect(tpInput.value).toBe('');
+
+    // Closing and reopening clears edit guards and applies the new prefill fresh.
+    view.rerender(
+      <OrderPanelDialog
+        isOpen={false}
+        onClose={vi.fn()}
+        symbol="BTCUSD"
+        currentPrice={{ bid: 81810.0, ask: 81810.2 }}
+        initialSide="BUY"
+        initialVolume={0.02}
+        initialSlPoints={2000}
+        initialTpPoints={2000}
+        instruments={[{ symbol: 'BTCUSD', digits: 2 }]}
+        onSubmitOrder={onSubmit}
+      />,
+    );
+    view.rerender(
+      <OrderPanelDialog
+        isOpen
+        onClose={vi.fn()}
+        symbol="BTCUSD"
+        currentPrice={{ bid: 81810.0, ask: 81810.2 }}
+        initialSide="BUY"
+        initialVolume={0.03}
+        initialSlPoints={2000}
+        initialTpPoints={2000}
+        instruments={[{ symbol: 'BTCUSD', digits: 2 }]}
+        onSubmitOrder={onSubmit}
+      />,
+    );
+    const reopenedVolumeInput = document.getElementById('new-order-BTCUSD-volume') as HTMLInputElement;
+    const reopenedSlInput = document.getElementById('new-order-BTCUSD-stop-loss') as HTMLInputElement;
+    const reopenedTpInput = document.getElementById('new-order-BTCUSD-take-profit') as HTMLInputElement;
+    expect(reopenedVolumeInput.value).toBe('0.03');
+    expect(reopenedSlInput.value).toBe('81790.20');
+    expect(reopenedTpInput.value).toBe('81830.20');
+  });
 });

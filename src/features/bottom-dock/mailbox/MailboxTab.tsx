@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Icon } from '../../../components/ui/Icon';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
-import { onCommittedBrokerAccountSessionScopeChange } from '../../../services/brokerSession';
+import { getCommittedBrokerAccountSessionScope, onCommittedBrokerAccountSessionScopeChange } from '../../../services/brokerSession';
+import { useIsReadOnlySession } from '../../../services/readOnlySession';
 import {
   MailServiceError,
   deleteMailMessage,
@@ -42,6 +43,7 @@ interface MailboxTabProps {
 export function MailboxTab({ active = true }: MailboxTabProps) {
   const tr = useUiTranslation();
   const isAuthenticated = useAppStore((state) => state.isAuthenticated);
+  const isReadOnly = useIsReadOnlySession();
 
   const [messages, setMessages] = useState<MailMessage[]>([]);
   const [loading, setLoading] = useState(false);
@@ -59,11 +61,16 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
   const [replySubmitting, setReplySubmitting] = useState(false);
 
   const controllerRef = useRef<AbortController | null>(null);
+  const isLoadingRef = useRef(false);
+  const markingReadIdsRef = useRef<Set<string>>(new Set());
+  const deletingIdsRef = useRef<Set<string>>(new Set());
+  const replySubmittingRef = useRef(false);
 
   const load = useCallback(async () => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated || !getCommittedBrokerAccountSessionScope().authenticated) {
       controllerRef.current?.abort();
       controllerRef.current = null;
+      isLoadingRef.current = false;
       setMessages([]);
       setSelectedId(null);
       setLoaded(false);
@@ -76,7 +83,10 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
+    isLoadingRef.current = true;
     setLoading(true);
+    setErrorKind(null);
+    setErrorMessage(null);
     try {
       const next = await fetchMailMessages({ limit: 200, signal: controller.signal });
       if (controller.signal.aborted) return;
@@ -99,34 +109,67 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
     } finally {
       if (controllerRef.current === controller) {
         controllerRef.current = null;
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted) {
+          isLoadingRef.current = false;
+          setLoading(false);
+        }
       }
     }
   }, [isAuthenticated]);
 
   useEffect(() => {
-    if (!active) return undefined;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- syncs mailbox list when tab mounts or session changes
-    void load();
-    return () => {
+    if (!active || !isAuthenticated) {
       controllerRef.current?.abort();
       controllerRef.current = null;
-      setLoading(false);
+      if (!isLoadingRef.current) return undefined;
+      let disposed = false;
+      void Promise.resolve().then(() => {
+        if (!disposed && isLoadingRef.current) {
+          isLoadingRef.current = false;
+          setLoading(false);
+        }
+      });
+      return () => {
+        disposed = true;
+      };
+    }
+    let disposed = false;
+    void Promise.resolve().then(() => {
+      if (!disposed) void load();
+    });
+    return () => {
+      disposed = true;
+      controllerRef.current?.abort();
+      controllerRef.current = null;
     };
-  }, [active, load]);
+  }, [active, isAuthenticated, load]);
 
   useEffect(() => {
-    if (!active) return undefined;
     return onCommittedBrokerAccountSessionScopeChange(() => {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+      isLoadingRef.current = false;
+      markingReadIdsRef.current.clear();
+      deletingIdsRef.current.clear();
+      replySubmittingRef.current = false;
       setMessages([]);
       setSelectedId(null);
       setLoaded(false);
+      setLoading(false);
       setErrorKind(null);
       setErrorMessage(null);
+      setMarkingReadIds(new Set());
+      setDeletingIds(new Set());
       setReplyOpen(false);
       setReplyBody('');
       setReplyError(null);
-      void load();
+      setReplySubmitting(false);
+      if (!active || !getCommittedBrokerAccountSessionScope().authenticated) return;
+      void Promise.resolve().then(() => {
+        if (getCommittedBrokerAccountSessionScope().authenticated) {
+          void load();
+        }
+      });
     });
   }, [active, load]);
 
@@ -145,8 +188,10 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
   );
 
   const handleMarkRead = useCallback(async (message: MailMessage) => {
-    if (message.read) return;
+    if (message.read || isReadOnly) return;
     const key = String(message.id);
+    if (markingReadIdsRef.current.has(key)) return;
+    markingReadIdsRef.current.add(key);
     setMarkingReadIds((prev) => new Set(prev).add(key));
     try {
       const result = await markMailMessageRead(message.id);
@@ -162,26 +207,30 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
       setErrorKind(mapped.kind);
       setErrorMessage(mapped.message);
     } finally {
+      markingReadIdsRef.current.delete(key);
       setMarkingReadIds((prev) => {
         const next = new Set(prev);
         next.delete(key);
         return next;
       });
     }
-  }, []);
+  }, [isReadOnly]);
 
   const handleSelectMessage = useCallback((message: MailMessage) => {
     setSelectedId(message.id);
     setReplyOpen(false);
     setReplyBody('');
     setReplyError(null);
-    if (!message.read) {
+    if (!message.read && !isReadOnly) {
       void handleMarkRead(message);
     }
-  }, [handleMarkRead]);
+  }, [handleMarkRead, isReadOnly]);
 
   const handleDelete = useCallback(async (id: number | string) => {
+    if (isReadOnly) return;
     const key = String(id);
+    if (deletingIdsRef.current.has(key)) return;
+    deletingIdsRef.current.add(key);
     setDeletingIds((prev) => new Set(prev).add(key));
     try {
       await deleteMailMessage(id);
@@ -196,23 +245,25 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
       setErrorKind(mapped.kind);
       setErrorMessage(mapped.message);
     } finally {
+      deletingIdsRef.current.delete(key);
       setDeletingIds((prev) => {
         const next = new Set(prev);
         next.delete(key);
         return next;
       });
     }
-  }, []);
+  }, [isReadOnly]);
 
   const handleReplySubmit = useCallback(async (event: FormEvent) => {
     event.preventDefault();
-    if (!selectedMessage) return;
+    if (!selectedMessage || isReadOnly || replySubmittingRef.current) return;
     const trimmed = replyBody.trim();
     if (!trimmed) {
       setReplyError(tr('Reply message cannot be empty'));
       return;
     }
 
+    replySubmittingRef.current = true;
     setReplySubmitting(true);
     setReplyError(null);
     try {
@@ -230,9 +281,10 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
     } catch (error) {
       setReplyError(error instanceof Error ? error.message : tr('Failed to send reply'));
     } finally {
+      replySubmittingRef.current = false;
       setReplySubmitting(false);
     }
-  }, [load, replyBody, selectedMessage, tr]);
+  }, [isReadOnly, load, replyBody, selectedMessage, tr]);
 
   if (!isAuthenticated || errorKind === 'unauthenticated') {
     return (
@@ -252,11 +304,16 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
   let stateMessage: string | null = null;
   if (!loaded && loading) stateMessage = tr('Loading mailbox…');
   else if (loaded && errorKind === 'unavailable' && messages.length === 0) stateMessage = tr('Mailbox service is unavailable on this server');
+  else if (loaded && errorKind === 'forbidden' && messages.length === 0) stateMessage = errorMessage || tr('You do not have permission to perform this mailbox action');
   else if (loaded && errorKind === 'failed' && messages.length === 0) stateMessage = errorMessage || tr('Could not load mailbox messages');
   else if (loaded && visibleMessages.length === 0) stateMessage = filter === 'unread' ? tr('No unread messages') : tr('No mailbox messages');
 
   const banner = errorKind && messages.length > 0
-    ? (errorKind === 'unavailable' ? tr('Mailbox service is unavailable on this server') : (errorMessage || tr('Could not load mailbox messages')))
+    ? (errorKind === 'unavailable'
+      ? tr('Mailbox service is unavailable on this server')
+      : errorKind === 'forbidden'
+        ? (errorMessage || tr('You do not have permission to perform this mailbox action'))
+        : (errorMessage || tr('Could not load mailbox messages')))
     : null;
 
   return (
@@ -277,7 +334,13 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
           ))}
         </div>
         <div className="rtx-mailbox-toolbar__meta">
-          {banner ? <span className="rtx-mailbox-banner" role="status">{banner}</span> : null}
+          {banner ? (
+            <span className="rtx-mailbox-banner" role="status">{banner}</span>
+          ) : isReadOnly ? (
+            <span className="rtx-mailbox-banner" role="status" title={tr('Read-only investor session')}>
+              {tr('Read-Only')}
+            </span>
+          ) : null}
           <span className="rtx-mailbox-toolbar__count">
             {visibleMessages.length} {tr('messages')}
           </span>
@@ -333,7 +396,8 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
                           <button
                             type="button"
                             className="rtx-mailbox-btn rtx-mailbox-btn--danger"
-                            disabled={isDeleting}
+                            disabled={isReadOnly || isDeleting}
+                            title={isReadOnly ? tr('Read-only investor session') : undefined}
                             aria-label={`${tr('Delete message')} ${message.subject}`}
                             onClick={(event) => {
                               event.stopPropagation();
@@ -360,7 +424,8 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
                         <button
                           type="button"
                           className="rtx-mailbox-btn"
-                          disabled={markingReadIds.has(String(selectedMessage.id))}
+                          disabled={isReadOnly || markingReadIds.has(String(selectedMessage.id))}
+                          title={isReadOnly ? tr('Read-only investor session') : undefined}
                           onClick={() => void handleMarkRead(selectedMessage)}
                         >
                           {tr('Mark Read')}
@@ -369,6 +434,8 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
                       <button
                         type="button"
                         className="rtx-mailbox-btn"
+                        disabled={isReadOnly}
+                        title={isReadOnly ? tr('Read-only investor session') : undefined}
                         onClick={() => {
                           setReplyOpen((open) => !open);
                           setReplyError(null);
@@ -379,7 +446,8 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
                       <button
                         type="button"
                         className="rtx-mailbox-btn rtx-mailbox-btn--danger"
-                        disabled={deletingIds.has(String(selectedMessage.id))}
+                        disabled={isReadOnly || deletingIds.has(String(selectedMessage.id))}
+                        title={isReadOnly ? tr('Read-only investor session') : undefined}
                         onClick={() => void handleDelete(selectedMessage.id)}
                       >
                         {tr('Delete')}
@@ -403,7 +471,7 @@ export function MailboxTab({ active = true }: MailboxTabProps) {
                 <div className="rtx-mailbox-reader__content">
                   {selectedMessage.body || tr('(Empty message)')}
                 </div>
-                {replyOpen ? (
+                {replyOpen && !isReadOnly ? (
                   <form className="rtx-mailbox-reply-form" onSubmit={(event) => void handleReplySubmit(event)}>
                     <textarea
                       className="rtx-mailbox-reply-textarea"

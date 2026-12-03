@@ -2,7 +2,11 @@ import { useUiTranslation } from '../hooks/useUiTranslation';
 import React, { useState, useEffect, useId, useRef, useCallback, useLayoutEffect, useMemo } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { useLastSymbolStore } from '../store/useLastSymbolStore';
-import { useOneClickDisclaimerStore } from '../store/useOneClickDisclaimerStore';
+import {
+  disableOneClickTrading,
+  useOneClickDisclaimerStore,
+  useOneClickTradingActive,
+} from '../store/useOneClickDisclaimerStore';
 import {
   resolveDefaultTradeDeviation,
   resolveDefaultTradeVolume,
@@ -32,7 +36,8 @@ import {
 import { formatSpreadDisplayWithUnit } from '../utils/spread';
 import { RTX_ADVANCED_VIEW_CHANGE_EVENT } from '../utils/advancedViewRootClasses';
 import { tradeApi } from '../api/trade';
-import api from '../services/api';
+import api, { normalizeHttpFillPolicyName } from '../services/api';
+import { isReplayLiveTradingBlocked, REPLAY_TRADING_DISABLED_TOOLTIP } from '../features/bar-replay/liveOrderGuard';
 import {
   buildBrokerApiV2,
   getAccessToken,
@@ -77,6 +82,9 @@ import { depthExecutionForLevel } from './depthOfMarketModel';
 import { captureTradeOrderIntent } from '../services/orderLatencyTelemetry';
 import { accountMetricProvided } from '../services/accountMetrics';
 import { formatOrderError } from '../utils/orderError';
+import { playSystemSound } from '../utils/audio';
+import { normalizeBinaryOrderFillPolicy } from '../services/binaryTcpOrderClient';
+import { useIsReadOnlySession } from '../services/readOnlySession';
 import { OneClickDisclaimerDialog } from './ui/OneClickDisclaimerDialog';
 import type { OrderPanelSubmission } from '../app/trading/useOrderExecution';
 import '../styles/order-panel-dialog.css';
@@ -232,6 +240,92 @@ export function resolveAllowedFillPolicies(
   return ALL_FILL_POLICIES.filter((policy) => matched.has(policy));
 }
 
+export type SymbolExecutionMode = 'Request' | 'Instant' | 'Market' | 'Exchange';
+
+export type ResolvedSymbolExecutionMode =
+  | { ok: true; mode: SymbolExecutionMode; explicit: boolean }
+  | { ok: false; rawValue: string };
+
+const EXECUTION_MODE_BY_TOKEN = new Map<string, SymbolExecutionMode>([
+  ['0', 'Request'],
+  ['request', 'Request'],
+  ['request execution', 'Request'],
+  ['1', 'Instant'],
+  ['instant', 'Instant'],
+  ['instant execution', 'Instant'],
+  ['2', 'Market'],
+  ['market', 'Market'],
+  ['market execution', 'Market'],
+  ['3', 'Exchange'],
+  ['exchange', 'Exchange'],
+  ['exchange execution', 'Exchange'],
+]);
+
+/**
+ * Resolves a symbol's execution mode from catalog/specification metadata.
+ * Absent/empty metadata defaults to `'Market'`; explicit unknown codes or
+ * strings fail closed (`ok: false`) so unsupported modes never submit blindly.
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- helper exported alongside OrderPanelDialog for callers and tests; kept here to preserve external imports
+export function resolveSymbolExecutionMode(
+  instrument?: Partial<OrderPanelInstrumentRow> | null,
+): ResolvedSymbolExecutionMode {
+  if (!instrument) return { ok: true, mode: 'Market', explicit: false };
+  const brokerSpec = asSpecRecord(instrument.brokerSpecification);
+  const directSpec = asSpecRecord(instrument.specification);
+  const nestedSpec = asSpecRecord(brokerSpec?.specification);
+  const sources = [instrument as Record<string, unknown>, brokerSpec, directSpec, nestedSpec];
+  const keys = [
+    'trade_exemode',
+    'tradeExeMode',
+    'trade_execution',
+    'tradeExecution',
+    'execution_mode',
+    'executionMode',
+  ] as const;
+
+  let rawMode: unknown;
+  for (const src of sources) {
+    if (!src) continue;
+    for (const key of keys) {
+      const candidate = src[key];
+      if (candidate !== undefined && candidate !== null && String(candidate).trim() !== '') {
+        rawMode = candidate;
+        break;
+      }
+    }
+    if (rawMode !== undefined) break;
+  }
+
+  if (rawMode === undefined) {
+    return { ok: true, mode: 'Market', explicit: false };
+  }
+
+  if (typeof rawMode === 'number') {
+    if (Number.isInteger(rawMode)) {
+      const mapped = EXECUTION_MODE_BY_TOKEN.get(String(rawMode));
+      if (mapped) return { ok: true, mode: mapped, explicit: true };
+    }
+    return { ok: false, rawValue: String(rawMode) };
+  }
+
+  if (typeof rawMode === 'string') {
+    const trimmed = rawMode.trim();
+    const normalized = trimmed
+      .replace(/^SYMBOL_/i, '')
+      .replace(/^(?:TRADE_EXECUTION|TRADE_EXEMODE|EXECUTION_MODE|EXECUTION)_/i, '')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+    const mapped = EXECUTION_MODE_BY_TOKEN.get(normalized);
+    if (mapped) return { ok: true, mode: mapped, explicit: true };
+    return { ok: false, rawValue: trimmed };
+  }
+
+  return { ok: false, rawValue: String(rawMode) };
+}
+
 type OrderPanelOrderPayload = OrderPanelSubmission & { deviation?: number };
 
 interface OrderPanelProps {
@@ -248,6 +342,11 @@ interface OrderPanelProps {
   // ('BUY'/'SELL'), the Buy/Sell submit path defaults to it while both
   // buttons stay functional. Invalid values are ignored (default flow).
   initialSide?: 'BUY' | 'SELL';
+  initialVolume?: number;
+  initialSl?: number;
+  initialTp?: number;
+  initialSlPoints?: number;
+  initialTpPoints?: number;
   marketStatus?: NormalizedMarketStatus;
   /**
    * Symbols the logged-in account may trade (its group catalogue). When
@@ -285,6 +384,12 @@ export interface OrderPanelInstrumentRow {
   fillFlags?: number | string | readonly string[];
   trade_fill_flags?: number | string | readonly string[];
   tradeFillFlags?: number | string | readonly string[];
+  trade_exemode?: number | string;
+  tradeExeMode?: number | string;
+  trade_execution?: number | string;
+  tradeExecution?: number | string;
+  execution_mode?: number | string;
+  executionMode?: number | string;
   brokerSpecification?: Readonly<Record<string, unknown>>;
   specification?: Readonly<Record<string, unknown>>;
 }
@@ -498,6 +603,14 @@ export const resolveDialogExpirationTimestamp = (
 function readStoredLotSize(): unknown {
   try {
     return localStorage.getItem('lastLotSize');
+  } catch {
+    return undefined;
+  }
+}
+
+function readStoredDeviationPoints(): unknown {
+  try {
+    return localStorage.getItem('lastDeviationPoints');
   } catch {
     return undefined;
   }
@@ -1223,8 +1336,6 @@ function MiniTickChart({
 
     return items;
   }, [
-    bid,
-    ask,
     digits,
     orderPrice,
     orderType,
@@ -2991,6 +3102,11 @@ export function OrderPanelDialog({
   initialOrderType,
   initialPrice,
   initialSide,
+  initialVolume,
+  initialSl,
+  initialTp,
+  initialSlPoints,
+  initialTpPoints,
   marketStatus,
   symbols: accountSymbols,
   instruments,
@@ -3011,11 +3127,13 @@ export function OrderPanelDialog({
   // prefers the ticket's last lot size. Every fallback derives from the
   // store itself — never a literal.
   const tradeDefaults = useTradeDefaults();
-  const [volumeStr, setVolumeStr] = useState(() =>
-    String(resolveDefaultTradeVolume(tradeDefaults, { lastUsedVolume: readStoredLotSize() })),
-  );
+  const [volumeStr, setVolumeStr] = useState(() => (
+    initialVolume !== undefined && Number.isFinite(initialVolume) && initialVolume > 0
+      ? String(initialVolume)
+      : String(resolveDefaultTradeVolume(tradeDefaults, { lastUsedVolume: readStoredLotSize() }))
+  ));
   const [deviationStr, setDeviationStr] = useState(() =>
-    String(resolveDefaultTradeDeviation(tradeDefaults)),
+    String(resolveDefaultTradeDeviation(tradeDefaults, { lastUsedDeviation: readStoredDeviationPoints() })),
   );
   // Price inputs start blank (never a fake '0.00'): the submit path omits
   // non-positive values, and SL/TP validity depends on the Buy/Sell side
@@ -3032,8 +3150,12 @@ export function OrderPanelDialog({
   const [isStopLimitPriceEdited, setIsStopLimitPriceEdited] = useState(false);
   const [isPriceFocused, setIsPriceFocused] = useState(false);
   const [isStopLimitPriceFocused, setIsStopLimitPriceFocused] = useState(false);
-  const [stopLossStr, setStopLossStr] = useState('');
-  const [takeProfitStr, setTakeProfitStr] = useState('');
+  const [stopLossStr, setStopLossStr] = useState(() => (
+    initialSl !== undefined && Number.isFinite(initialSl) && initialSl > 0 ? String(initialSl) : ''
+  ));
+  const [takeProfitStr, setTakeProfitStr] = useState(() => (
+    initialTp !== undefined && Number.isFinite(initialTp) && initialTp > 0 ? String(initialTp) : ''
+  ));
   const [fillPolicy, setFillPolicy] = useState<FillPolicy>(() => {
     const target = initialSymbol.trim().toUpperCase();
     const initialInstrument = instruments?.find((row) => String(row?.symbol ?? '').trim().toUpperCase() === target) ?? null;
@@ -3043,6 +3165,19 @@ export function OrderPanelDialog({
   const [expirationDateStr, setExpirationDateStr] = useState(formatDefaultExpirationDate);
   const [comment, setComment] = useState('');
   const [isPlacing, setIsPlacing] = useState(false);
+  const [isRequestingQuote, setIsRequestingQuote] = useState(false);
+  const [activeRequestQuote, setActiveRequestQuote] = useState<{
+    requestId: string;
+    symbol: string;
+    volume: number;
+    side: DialogSubmitSide;
+    bid: number;
+    ask: number;
+    price: number;
+    expiresAtMs: number;
+    reTimeoutMs: number;
+  } | null>(null);
+  const [requestQuoteRemainingMs, setRequestQuoteRemainingMs] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const errorTimeoutRef = useRef<number | null>(null);
   const [requiredMargin, setRequiredMargin] = useState<number | null>(null);
@@ -3053,9 +3188,7 @@ export function OrderPanelDialog({
   const [isSidebarExpanded, setIsSidebarExpanded] = useState(false);
   const [isOneClickSectionOpen, setIsOneClickSectionOpen] = useState(false);
   const [showOneClickTrading, setShowOneClickTrading] = useState(true);
-  const oneClickTradingSetting = useSettingsStore((state) => state.trade.oneClickTrading);
-  const acceptedInSession = useOneClickDisclaimerStore((state) => state.acceptedInSession);
-  const oneClickActive = oneClickTradingSetting && acceptedInSession;
+  const oneClickActive = useOneClickTradingActive();
   // Turning One Click Trading on shows the disclaimer sheet on its own: the
   // order ticket closes first, so the sheet is never stacked on top of it.
   // The app-level disclaimer host keeps the sheet on screen after this dialog
@@ -3066,8 +3199,7 @@ export function OrderPanelDialog({
   }, [disclaimerOwnerId, onClose]);
   const handleOneClickToggle = useCallback(() => {
     if (oneClickActive) {
-      useOneClickDisclaimerStore.getState().resetSessionAcceptance();
-      useSettingsStore.getState().updateTradeSettings({ oneClickTrading: false });
+      disableOneClickTrading();
       return;
     }
     showOneClickDisclaimer();
@@ -3099,6 +3231,7 @@ export function OrderPanelDialog({
   const account = useAppStore((s) => s.account);
   const storeAccountId = useAppStore((s) => s.accountId);
   const storeIsAuthenticated = useAppStore((s) => s.isAuthenticated);
+  const isReadOnly = useIsReadOnlySession();
   const [committedScopeKey, setCommittedScopeKey] = useState(() => (
     getCommittedBrokerAccountSessionScopeKey(getCommittedBrokerAccountSessionScope())
   ));
@@ -3168,14 +3301,31 @@ export function OrderPanelDialog({
     currentSymbol: accountSymbols ? symbol : initialSymbol,
   }), [accountSymbols, initialSymbol, symbol, tickSymbolsKey]);
 
+  const instrumentByUpperSymbol = useMemo(() => {
+    const map = new Map<string, NonNullable<typeof instruments>[number]>();
+    if (!instruments) return map;
+    for (let i = 0; i < instruments.length; i += 1) {
+      const row = instruments[i];
+      const key = String(row?.symbol ?? '').trim().toUpperCase();
+      if (key && !map.has(key)) map.set(key, row);
+    }
+    return map;
+  }, [instruments]);
+
   // TERM-DIGITS-WL: every instrument property comes from broker data only
   // (registered catalog, catalog row prop, then tick digits). No name table,
   // no fallback constant. Unknown precision stays null -> raw String(value),
   // no rounding/point math; unknown contract size -> '—'.
-  const catalogInstrument = useMemo(() => {
-    const target = symbol.trim().toUpperCase();
-    return instruments?.find((row) => String(row?.symbol ?? '').trim().toUpperCase() === target) ?? null;
-  }, [instruments, symbol]);
+  const catalogInstrument = useMemo(() => (
+    instrumentByUpperSymbol.get(symbol.trim().toUpperCase()) ?? null
+  ), [instrumentByUpperSymbol, symbol]);
+  const resolvedExecutionMode = useMemo(
+    () => resolveSymbolExecutionMode(catalogInstrument),
+    [catalogInstrument],
+  );
+  const isExecutionModeInstant = resolvedExecutionMode.ok && resolvedExecutionMode.mode === 'Instant';
+  const isExecutionModeRequest = resolvedExecutionMode.ok && resolvedExecutionMode.mode === 'Request';
+  const isExecutionModeExchange = resolvedExecutionMode.ok && resolvedExecutionMode.mode === 'Exchange';
   const allowedFillPolicies = useMemo(
     () => resolveAllowedFillPolicies(catalogInstrument),
     [catalogInstrument],
@@ -3232,6 +3382,13 @@ export function OrderPanelDialog({
   const prevOpenRef = useRef(isOpen);
   const prevScopeKeyRef = useRef(accountSessionScopeKey);
   const prevInitialSymbolRef = useRef(initialSymbol);
+  const prevPrefillKeyRef = useRef<string | null>(null);
+  const isVolumeEditedRef = useRef(false);
+  const isSlEditedRef = useRef(false);
+  const isTpEditedRef = useRef(false);
+  const hasAppliedVolumePrefillRef = useRef(false);
+  const hasAppliedSlPrefillRef = useRef(false);
+  const hasAppliedTpPrefillRef = useRef(false);
 
   useEffect(() => {
     const wasOpen = prevOpenRef.current;
@@ -3247,6 +3404,9 @@ export function OrderPanelDialog({
         setIsOneClickSectionOpen(false);
         setError(null);
         setIsPlacing(false);
+        setIsRequestingQuote(false);
+        setActiveRequestQuote(null);
+        setRequestQuoteRemainingMs(0);
         setStopLossStr('');
         setTakeProfitStr('');
         setComment('');
@@ -3272,7 +3432,7 @@ export function OrderPanelDialog({
         ? accountSymbols[0]
         : initialSymbol;
       const targetUpper = targetSymbol.trim().toUpperCase();
-      const targetInstrument = instruments?.find((row) => String(row?.symbol ?? '').trim().toUpperCase() === targetUpper) ?? null;
+      const targetInstrument = instrumentByUpperSymbol.get(targetUpper) ?? null;
       const targetFillPolicies = resolveAllowedFillPolicies(targetInstrument);
       const latestTrade = useSettingsStore.getState().trade;
 
@@ -3283,8 +3443,19 @@ export function OrderPanelDialog({
       setFillPolicy(targetFillPolicies[0]);
       setError(null);
       setIsPlacing(false);
-      setStopLossStr('');
-      setTakeProfitStr('');
+      setIsRequestingQuote(false);
+      setActiveRequestQuote(null);
+      setRequestQuoteRemainingMs(0);
+      setStopLossStr(
+        initialSl !== undefined && Number.isFinite(initialSl) && initialSl > 0
+          ? (specDigits === null ? String(initialSl) : initialSl.toFixed(specDigits))
+          : '',
+      );
+      setTakeProfitStr(
+        initialTp !== undefined && Number.isFinite(initialTp) && initialTp > 0
+          ? (specDigits === null ? String(initialTp) : initialTp.toFixed(specDigits))
+          : '',
+      );
       setComment('');
       setStopLimitPriceStr('');
       setIsStopLimitPriceEdited(false);
@@ -3304,8 +3475,14 @@ export function OrderPanelDialog({
         setPriceStr('');
       }
       // SUI-T8: re-seed ticket defaults from Options on every open / account switch.
-      setVolumeStr(String(resolveDefaultTradeVolume(latestTrade, { lastUsedVolume: readStoredLotSize() })));
-      setDeviationStr(String(resolveDefaultTradeDeviation(latestTrade)));
+      setVolumeStr(
+        initialVolume !== undefined && Number.isFinite(initialVolume) && initialVolume > 0
+          ? String(initialVolume)
+          : String(resolveDefaultTradeVolume(latestTrade, { lastUsedVolume: readStoredLotSize() })),
+      );
+      setDeviationStr(
+        String(resolveDefaultTradeDeviation(latestTrade, { lastUsedDeviation: readStoredDeviationPoints() })),
+      );
     }
   }, [
     accountSessionScopeKey,
@@ -3314,8 +3491,11 @@ export function OrderPanelDialog({
     initialOrderType,
     initialPrice,
     initialSide,
+    initialSl,
     initialSymbol,
-    instruments,
+    initialTp,
+    initialVolume,
+    instrumentByUpperSymbol,
     isOpen,
     specDigits,
   ]);
@@ -3327,6 +3507,8 @@ export function OrderPanelDialog({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- drops stale symbol if account symbol universe changes while dialog is open
     setSymbol(fallbackSymbol);
     setError(null);
+    setActiveRequestQuote(null);
+    setRequestQuoteRemainingMs(0);
     setIsPriceEdited(false);
     setIsStopLimitPriceEdited(false);
     setPriceStr('');
@@ -3363,6 +3545,84 @@ export function OrderPanelDialog({
       setIsStopLimitPriceEdited(false);
     }
   }, [isOpen, initialPrice, specDigits]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      prevPrefillKeyRef.current = null;
+      isVolumeEditedRef.current = false;
+      isSlEditedRef.current = false;
+      isTpEditedRef.current = false;
+      hasAppliedVolumePrefillRef.current = false;
+      hasAppliedSlPrefillRef.current = false;
+      hasAppliedTpPrefillRef.current = false;
+      return;
+    }
+
+    const prefillKey = JSON.stringify([
+      accountSessionScopeKey,
+      initialSymbol,
+      initialSide ?? '',
+      initialOrderType ?? '',
+      initialPrice ?? '',
+      initialVolume ?? '',
+      initialSl ?? '',
+      initialTp ?? '',
+      initialSlPoints ?? '',
+      initialTpPoints ?? '',
+    ]);
+    if (prevPrefillKeyRef.current !== prefillKey) {
+      prevPrefillKeyRef.current = prefillKey;
+      isVolumeEditedRef.current = false;
+      isSlEditedRef.current = false;
+      isTpEditedRef.current = false;
+      hasAppliedVolumePrefillRef.current = false;
+      hasAppliedSlPrefillRef.current = false;
+      hasAppliedTpPrefillRef.current = false;
+    }
+
+    if (
+      !isVolumeEditedRef.current
+      && !hasAppliedVolumePrefillRef.current
+      && initialVolume !== undefined
+      && Number.isFinite(initialVolume)
+      && initialVolume > 0
+    ) {
+      setVolumeStr(String(initialVolume));
+      hasAppliedVolumePrefillRef.current = true;
+    }
+
+    const effectiveSide = normalizeInitialDialogSide(initialSide) ?? resolveSideForOrderType(initialOrderType);
+    const refPrice = initialPrice !== undefined && Number.isFinite(initialPrice) && initialPrice > 0
+      ? initialPrice
+      : (effectiveSide === 'sell' ? (bid || ask) : (ask || bid));
+    const point = specDigits !== null ? 10 ** -Math.max(0, specDigits) : 0;
+    const formatLevel = (explicit: number | undefined, fallbackPoints: number | undefined, role: 'SL' | 'TP'): string => {
+      if (explicit !== undefined && Number.isFinite(explicit) && explicit > 0) {
+        return specDigits === null ? String(explicit) : explicit.toFixed(specDigits);
+      }
+      if (fallbackPoints !== undefined && Number.isFinite(fallbackPoints) && fallbackPoints > 0 && specDigits !== null && refPrice > 0) {
+        const delta = fallbackPoints * point * (role === 'SL' ? (effectiveSide === 'sell' ? 1 : -1) : (effectiveSide === 'sell' ? -1 : 1));
+        const computed = Number((refPrice + delta).toFixed(Math.max(0, specDigits)));
+        return computed > 0 ? computed.toFixed(specDigits) : '';
+      }
+      return '';
+    };
+    if (!isSlEditedRef.current && !hasAppliedSlPrefillRef.current) {
+      const nextSl = formatLevel(initialSl, initialSlPoints, 'SL');
+      if (nextSl) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- applies caller SL prefill at most once per open/prefill cycle
+        setStopLossStr(nextSl);
+        hasAppliedSlPrefillRef.current = true;
+      }
+    }
+    if (!isTpEditedRef.current && !hasAppliedTpPrefillRef.current) {
+      const nextTp = formatLevel(initialTp, initialTpPoints, 'TP');
+      if (nextTp) {
+        setTakeProfitStr(nextTp);
+        hasAppliedTpPrefillRef.current = true;
+      }
+    }
+  }, [accountSessionScopeKey, ask, bid, initialOrderType, initialPrice, initialSide, initialSl, initialSlPoints, initialSymbol, initialTp, initialTpPoints, initialVolume, isOpen, specDigits]);
 
   // While a pending order mode (Limit, Stop, Stop-Limit) is active and the user
   // has not manually edited or focused the Price / Stop Limit price field, keep
@@ -3502,6 +3762,9 @@ export function OrderPanelDialog({
   }), [catalogInstrument, registeredVolumeSpec.minVolume, registeredVolumeSpec.maxVolume, registeredVolumeSpec.volumeStep]);
 
   const adjustVolume = (direction: 1 | -1) => {
+    isVolumeEditedRef.current = true;
+    setActiveRequestQuote(null);
+    setRequestQuoteRemainingMs(0);
     const current = parseTradeVolumeDraft(volumeStr);
     const seed = current !== null && current > 0 ? current : volumeConstraints.min;
     const rawNext = current !== null && current > 0 ? seed + direction * volumeConstraints.step : seed;
@@ -3544,6 +3807,17 @@ export function OrderPanelDialog({
   const parsedTakeProfit = Number.parseFloat(takeProfitStr);
   const parsedDeviation = Number.parseInt(deviationStr, 10);
   const parsedVol = Number.parseFloat(volumeStr);
+  const parsedInputVolume = parseTradeVolumeDraft(volumeStr);
+  const marketVolumeError = parsedInputVolume === null || parsedInputVolume <= 0
+    ? tr('Enter a valid volume greater than 0.')
+    : parsedInputVolume < volumeConstraints.min
+      ? tr('Volume must be at least {{value0}} lots.', { value0: volumeConstraints.min })
+      : volumeConstraints.max !== undefined && parsedInputVolume > volumeConstraints.max
+        ? tr('Volume cannot exceed {{value0}} lots.', { value0: volumeConstraints.max })
+        : !isTradeVolumeValid(parsedInputVolume, volumeConstraints)
+          ? tr('Volume must match step size {{value0}}.', { value0: volumeConstraints.step })
+          : null;
+  const isMarketVolumeValid = marketVolumeError === null;
 
   const isPendingSideValid = useCallback((side: 'buy' | 'sell'): boolean => {
     if (orderType === 'Market Execution') return true;
@@ -3614,6 +3888,8 @@ export function OrderPanelDialog({
   const handleOrderTypeChange = useCallback((nextType: OrderType) => {
     const crossingMarketPending = (orderType === 'Market Execution') !== (nextType === 'Market Execution');
     setOrderType(nextType);
+    setActiveRequestQuote(null);
+    setRequestQuoteRemainingMs(0);
     setError(null);
     const impliedSide = resolveSideForOrderType(nextType);
     if (impliedSide) {
@@ -3652,12 +3928,192 @@ export function OrderPanelDialog({
     }
   }, [ask, bid, isPriceEdited, isStopLimitPriceEdited, orderType, priceStr, selectedSide, specDigits, stopLimitPriceStr]);
 
+  useEffect(() => {
+    if (!activeRequestQuote || !isOpen || !isExecutionModeRequest || orderType !== 'Market Execution') {
+      return;
+    }
+    const tickRemaining = () => {
+      const remaining = Math.max(0, activeRequestQuote.expiresAtMs - Date.now());
+      setRequestQuoteRemainingMs(remaining);
+      if (remaining <= 0) {
+        setActiveRequestQuote(null);
+      }
+    };
+    const intervalId = window.setInterval(tickRemaining, 100);
+    const timeoutDelay = Math.max(0, activeRequestQuote.expiresAtMs - Date.now());
+    const expireTimerId = window.setTimeout(tickRemaining, timeoutDelay);
+    return () => {
+      window.clearInterval(intervalId);
+      window.clearTimeout(expireTimerId);
+    };
+  }, [activeRequestQuote, isExecutionModeRequest, isOpen, orderType]);
+
+  const resolveDialogTradingLogin = useCallback((): number | null => {
+    const parsedStoreLogin = Number.parseInt(String(storeAccountId ?? ''), 10);
+    return (Number.isFinite(parsedStoreLogin) && parsedStoreLogin > 0 ? parsedStoreLogin : null)
+      ?? (storeIsAuthenticated ? getStoredAccountLogin() : null);
+  }, [storeAccountId, storeIsAuthenticated]);
+
+  const handleRequestQuote = useCallback(async () => {
+    if (isReplayLiveTradingBlocked()) {
+      setError(tr(REPLAY_TRADING_DISABLED_TOOLTIP));
+      return;
+    }
+    if (isReadOnly) {
+      setError(tr('Investor read-only session — trading is disabled.'));
+      return;
+    }
+    if (!resolvedExecutionMode.ok) {
+      setError(tr('Unsupported execution mode ({{value0}}). Trading is disabled.', {
+        value0: resolvedExecutionMode.rawValue,
+      }));
+      return;
+    }
+    if (!isExecutionModeRequest || orderType !== 'Market Execution' || isRequestingQuote || isPlacing) {
+      return;
+    }
+    if (shouldBlockSymbolTrading(effectiveMarketStatus, symbol)) {
+      setError(marketBlockedMessage || tr('Market is closed for {{value0}}.', { value0: symbol }));
+      return;
+    }
+    const parsedInputVol = parseTradeVolumeDraft(volumeStr);
+    if (parsedInputVol === null || parsedInputVol <= 0) {
+      setError(tr('Enter a valid volume greater than 0.'));
+      return;
+    }
+    if (parsedInputVol < volumeConstraints.min) {
+      setError(tr('Volume must be at least {{value0}} lots.', { value0: volumeConstraints.min }));
+      return;
+    }
+    if (volumeConstraints.max !== undefined && parsedInputVol > volumeConstraints.max) {
+      setError(tr('Volume cannot exceed {{value0}} lots.', { value0: volumeConstraints.max }));
+      return;
+    }
+    if (!isTradeVolumeValid(parsedInputVol, volumeConstraints)) {
+      setError(tr('Volume must match step size {{value0}}.', { value0: volumeConstraints.step }));
+      return;
+    }
+
+    const requestScopeKey = accountSessionScopeKeyRef.current;
+    clearErrorTimeout();
+    setIsRequestingQuote(true);
+    setError(null);
+
+    try {
+      const login = resolveDialogTradingLogin();
+      const requestSide: DialogSubmitSide = selectedSide ?? 'buy';
+      const slVal = Number.isFinite(parsedStopLoss) && parsedStopLoss > 0 ? parsedStopLoss : undefined;
+      const tpVal = Number.isFinite(parsedTakeProfit) && parsedTakeProfit > 0 ? parsedTakeProfit : undefined;
+      const fillCode = normalizeBinaryOrderFillPolicy(effectiveFillPolicy);
+      const canonicalFillPolicy = normalizeHttpFillPolicyName(effectiveFillPolicy);
+      const trimmedComment = comment.trim().slice(0, 31) || undefined;
+      const quoted = await api.orders.requestQuote({
+        ...(login ? { account_login: login } : {}),
+        symbol,
+        side: requestSide,
+        volume: parsedInputVol,
+        ...(slVal ? { sl: slVal } : {}),
+        ...(tpVal ? { tp: tpVal } : {}),
+        ...(canonicalFillPolicy ? { fill_policy: canonicalFillPolicy } : {}),
+        ...(fillCode !== null ? { fill_policy_code: fillCode } : {}),
+        ...(trimmedComment ? { comment: trimmedComment } : {}),
+      });
+      if (accountSessionScopeKeyRef.current !== requestScopeKey) {
+        return;
+      }
+      const stateUpper = String(quoted?.state ?? '').trim().toUpperCase();
+      if (stateUpper === 'TA_REQUEST') {
+        setActiveRequestQuote(null);
+        setRequestQuoteRemainingMs(0);
+        setError(tr('Quote request submitted; awaiting dealer price.'));
+        return;
+      }
+      const qBid = Number(quoted?.bid);
+      const qAsk = Number(quoted?.ask);
+      if (!quoted?.request_id || (stateUpper && stateUpper !== 'TA_PRICE') || !(qBid > 0) || !(qAsk > 0)) {
+        setActiveRequestQuote(null);
+        setRequestQuoteRemainingMs(0);
+        setError(tr('Unable to obtain a firm quote. Please try again.'));
+        return;
+      }
+      const reTimeoutMs = Number.isFinite(quoted.re_timeout_ms) && quoted.re_timeout_ms > 0
+        ? quoted.re_timeout_ms
+        : 5000;
+      const expiresAtMs = typeof quoted.expires_at_ms === 'number' && Number.isFinite(quoted.expires_at_ms) && quoted.expires_at_ms > 0
+        ? quoted.expires_at_ms
+        : Date.now() + reTimeoutMs;
+      const remaining = Math.max(0, expiresAtMs - Date.now());
+      if (remaining <= 0) {
+        setActiveRequestQuote(null);
+        setRequestQuoteRemainingMs(0);
+        setError(tr('Quote expired. Please request a new quote.'));
+        return;
+      }
+      const quotedSide: DialogSubmitSide = String(quoted.side ?? requestSide).trim().toLowerCase() === 'sell'
+        ? 'sell'
+        : 'buy';
+      setActiveRequestQuote({
+        requestId: quoted.request_id,
+        symbol,
+        volume: parsedInputVol,
+        side: quotedSide,
+        bid: qBid,
+        ask: qAsk,
+        price: Number.isFinite(quoted.price) && quoted.price > 0 ? quoted.price : (quotedSide === 'sell' ? qBid : qAsk),
+        expiresAtMs,
+        reTimeoutMs,
+      });
+      setRequestQuoteRemainingMs(remaining);
+    } catch (err: unknown) {
+      if (accountSessionScopeKeyRef.current !== requestScopeKey) {
+        return;
+      }
+      setActiveRequestQuote(null);
+      setRequestQuoteRemainingMs(0);
+      setError(formatOrderError(err) || 'Failed to request quote');
+    } finally {
+      if (accountSessionScopeKeyRef.current === requestScopeKey) {
+        setIsRequestingQuote(false);
+      }
+    }
+  }, [
+    clearErrorTimeout,
+    comment,
+    effectiveFillPolicy,
+    effectiveMarketStatus,
+    isExecutionModeRequest,
+    isPlacing,
+    isReadOnly,
+    isRequestingQuote,
+    marketBlockedMessage,
+    orderType,
+    parsedStopLoss,
+    parsedTakeProfit,
+    resolveDialogTradingLogin,
+    resolvedExecutionMode,
+    selectedSide,
+    symbol,
+    tr,
+    volumeConstraints,
+    volumeStr,
+  ]);
+
   const handleSubmit = useCallback(async (
     side: 'buy' | 'sell',
     overrideProtection?: { priceSl?: number; priceTp?: number; forceMarket?: boolean },
   ) => {
     const intentAtMs = captureTradeOrderIntent();
     if (isPlacing) return;
+    if (isReadOnly) {
+      setError(tr('Investor read-only session — trading is disabled.'));
+      return;
+    }
+    if (!resolvedExecutionMode.ok) {
+      setError(tr('Unsupported execution mode ({{value0}}). Trading is disabled.', {
+        value0: resolvedExecutionMode.rawValue,
+      }));
+      return;
+    }
     const effectiveOrderType = overrideProtection?.forceMarket
       ? 'Market Execution'
       : alignOrderTypeToSide(orderType, side);
@@ -3780,15 +4236,91 @@ export function OrderPanelDialog({
           return;
         }
       }
+      if (effectiveOrderType === 'Market Execution' && isExecutionModeRequest) {
+        if (!activeRequestQuote || activeRequestQuote.symbol !== symbol || activeRequestQuote.volume !== volume) {
+          setError(tr('Request a live quote before placing a Request Execution order.'));
+          setIsPlacing(false);
+          return;
+        }
+        const nowCheck = Date.now();
+        if (activeRequestQuote.expiresAtMs <= nowCheck) {
+          setActiveRequestQuote(null);
+          setRequestQuoteRemainingMs(0);
+          setError(tr('Quote expired. Please request a new quote.'));
+          setIsPlacing(false);
+          return;
+        }
+        const login = resolveDialogTradingLogin();
+        let confirmRequestId = activeRequestQuote.requestId;
+        if (activeRequestQuote.side !== side) {
+          const fillCode = normalizeBinaryOrderFillPolicy(effectiveFillPolicy);
+          const canonicalFillPolicy = normalizeHttpFillPolicyName(effectiveFillPolicy);
+          const trimmedComment = comment.trim().slice(0, 31) || undefined;
+          const refreshed = await api.orders.requestQuote({
+            ...(login ? { account_login: login } : {}),
+            symbol,
+            side,
+            volume,
+            ...(slVal ? { sl: slVal } : {}),
+            ...(tpVal ? { tp: tpVal } : {}),
+            ...(canonicalFillPolicy ? { fill_policy: canonicalFillPolicy } : {}),
+            ...(fillCode !== null ? { fill_policy_code: fillCode } : {}),
+            ...(trimmedComment ? { comment: trimmedComment } : {}),
+          });
+          if (accountSessionScopeKeyRef.current !== submitScopeKey) {
+            return;
+          }
+          const refreshedState = String(refreshed?.state ?? '').trim().toUpperCase();
+          if (!refreshed?.request_id || (refreshedState && refreshedState !== 'TA_PRICE') || !(refreshed.bid > 0) || !(refreshed.ask > 0)) {
+            setError(tr('Unable to obtain a firm quote. Please try again.'));
+            setIsPlacing(false);
+            return;
+          }
+          confirmRequestId = refreshed.request_id;
+        }
+        await api.orders.confirmRequestQuote(confirmRequestId, {
+          request_id: confirmRequestId,
+          ...(login ? { account_login: login } : {}),
+        });
+        if (accountSessionScopeKeyRef.current !== submitScopeKey) {
+          return;
+        }
+        setActiveRequestQuote(null);
+        setRequestQuoteRemainingMs(0);
+        localStorage.setItem('lastLotSize', volume.toString());
+        useLastSymbolStore.getState().setLastSymbol(symbol, side.toUpperCase() as 'BUY' | 'SELL');
+        playSystemSound(side);
+        if (typeof window !== 'undefined' && login) {
+          window.dispatchEvent(new CustomEvent('rtx:force-refresh-positions', { detail: { login } }));
+          window.dispatchEvent(new CustomEvent('rtx:refresh-trade-history-requested', { detail: { login } }));
+        }
+        onClose();
+        return;
+      }
+
+      let instantQuotePrice: number | undefined;
+      if (effectiveOrderType === 'Market Execution' && isExecutionModeInstant) {
+        instantQuotePrice = side === 'buy' ? ask : bid;
+        if (!Number.isFinite(instantQuotePrice) || instantQuotePrice <= 0) {
+          setError(tr('Live quote price is unavailable for Instant execution.'));
+          setIsPlacing(false);
+          return;
+        }
+      }
+
       await onSubmitOrder({
         type: side,
         volume,
         symbol,
         ...(effectiveOrderType === 'Market Execution' ? {
           fillPolicy: effectiveFillPolicy,
-          ...(Number.isFinite(parsedDeviation) && parsedDeviation >= 0
+          executionMode: resolvedExecutionMode.mode,
+          ...(isExecutionModeInstant && instantQuotePrice !== undefined ? {
+            price: instantQuotePrice,
+            deviation: Number.isFinite(parsedDeviation) && parsedDeviation >= 0 ? parsedDeviation : 0,
+          } : (!isExecutionModeExchange && Number.isFinite(parsedDeviation) && parsedDeviation >= 0
             ? { deviation: parsedDeviation }
-            : {}),
+            : {})),
         } : {}),
         ...(effectiveOrderType !== 'Market Execution' ? {
           orderType: effectiveOrderType,
@@ -3801,7 +4333,7 @@ export function OrderPanelDialog({
         } : {}),
         ...(slVal ? { priceSl: slVal } : {}),
         ...(tpVal ? { priceTp: tpVal } : {}),
-        comment: comment.trim() || undefined,
+        comment: comment.trim().slice(0, 31) || undefined,
         intentAtMs,
       });
 
@@ -3809,6 +4341,15 @@ export function OrderPanelDialog({
         return;
       }
       localStorage.setItem('lastLotSize', volume.toString());
+      if (
+        effectiveOrderType === 'Market Execution'
+        && !isExecutionModeExchange
+        && !isExecutionModeRequest
+        && Number.isFinite(parsedDeviation)
+        && parsedDeviation >= 0
+      ) {
+        localStorage.setItem('lastDeviationPoints', String(parsedDeviation));
+      }
       useLastSymbolStore.getState().setLastSymbol(symbol, side.toUpperCase() as 'BUY' | 'SELL');
       onClose();
     } catch (err: unknown) {
@@ -3832,13 +4373,20 @@ export function OrderPanelDialog({
       }
     }
   }, [
+    activeRequestQuote,
+    ask,
+    bid,
     clearErrorTimeout,
     comment,
     effectiveFillPolicy,
     effectiveMarketStatus,
     expiration,
     expirationDateStr,
+    isExecutionModeExchange,
+    isExecutionModeInstant,
+    isExecutionModeRequest,
     isPlacing,
+    isReadOnly,
     marketBlockedMessage,
     onClose,
     onSubmitOrder,
@@ -3848,8 +4396,8 @@ export function OrderPanelDialog({
     parsedStopLimitPrice,
     parsedStopLoss,
     parsedTakeProfit,
-    ask,
-    bid,
+    resolveDialogTradingLogin,
+    resolvedExecutionMode,
     specDigits,
     specStopsLevel,
     symbol,
@@ -3911,8 +4459,31 @@ export function OrderPanelDialog({
       emphasis: formatted.slice(splitIdx),
     };
   };
-  const bidQuoteParts = splitQuoteParts(bid);
-  const askQuoteParts = splitQuoteParts(ask);
+  const isRequestQuoteActive = Boolean(
+    isExecutionModeRequest
+    && orderType === 'Market Execution'
+    && activeRequestQuote
+    && requestQuoteRemainingMs > 0
+    && activeRequestQuote.symbol === symbol
+    && activeRequestQuote.volume === parsedInputVolume,
+  );
+  const effectiveQuoteBid = isRequestQuoteActive && activeRequestQuote ? activeRequestQuote.bid : bid;
+  const effectiveQuoteAsk = isRequestQuoteActive && activeRequestQuote ? activeRequestQuote.ask : ask;
+  const bidQuoteParts = splitQuoteParts(effectiveQuoteBid);
+  const askQuoteParts = splitQuoteParts(effectiveQuoteAsk);
+
+  const executionModeLabel = !resolvedExecutionMode.ok
+    ? tr("Unsupported Execution")
+    : resolvedExecutionMode.mode === 'Instant'
+      ? tr("Instant Execution")
+      : resolvedExecutionMode.mode === 'Request'
+        ? tr("Request Execution")
+        : resolvedExecutionMode.mode === 'Exchange'
+          ? tr("Exchange Execution")
+          : tr("Market Execution");
+  const showDeviationField = orderType === 'Market Execution'
+    && (!resolvedExecutionMode.ok || resolvedExecutionMode.mode === 'Market' || resolvedExecutionMode.mode === 'Instant');
+  const isExecutionBlockedFailClosed = isReadOnly || !resolvedExecutionMode.ok;
 
   const orderHeadingTitle = orderType === 'Market Execution'
     ? tr("New market order")
@@ -3973,6 +4544,8 @@ export function OrderPanelDialog({
         aria-modal="true"
         aria-label={`${tr("New Order · ")}${symbol}`}
         data-order-mode={orderType}
+        data-execution-mode={resolvedExecutionMode.ok ? resolvedExecutionMode.mode : 'unsupported'}
+        data-readonly={isReadOnly ? 'true' : 'false'}
         data-side={selectedSide ?? undefined}
         data-sidebar-expanded={isSidebarExpanded ? 'true' : 'false'}
         data-show-tick-chart={showTickChart ? 'true' : 'false'}
@@ -4015,7 +4588,11 @@ export function OrderPanelDialog({
                 }}
               >
                 <span className="rtx-order-dialog__mode-text">{tr("Market order")}</span>
-                {isSidebarExpanded && <span className="rtx-order-dialog__mode-label">{tr("Market Execution")}</span>}
+                {isSidebarExpanded && (
+                  <span className="rtx-order-dialog__mode-label">
+                    {resolvedExecutionMode.ok ? executionModeLabel : tr("Market Execution")}
+                  </span>
+                )}
               </button>
 
               <button
@@ -4159,9 +4736,19 @@ export function OrderPanelDialog({
           <div className="rtx-order-dialog__form">
             {/* Hero Title Bar */}
             <div className="rtx-order-dialog__hero-bar">
-              <span className="rtx-order-dialog__hero-title">
-                {isOneClickSectionOpen ? tr("One Click Trading") : orderHeadingTitle}
-              </span>
+              <div className="rtx-order-dialog__hero-heading">
+                <span className="rtx-order-dialog__hero-title">
+                  {isOneClickSectionOpen ? tr("One Click Trading") : orderHeadingTitle}
+                </span>
+                {!isOneClickSectionOpen && (
+                  <span
+                    className={`rtx-order-dialog__exec-mode-badge ${!resolvedExecutionMode.ok ? 'rtx-order-dialog__exec-mode-badge--unsupported' : ''}`}
+                    data-testid="order-execution-mode-label"
+                  >
+                    {tr("Execution")}: {executionModeLabel}
+                  </span>
+                )}
+              </div>
               <div className="rtx-order-dialog__hero-actions">
                 <button
                   type="button"
@@ -4281,9 +4868,14 @@ export function OrderPanelDialog({
                     onChange={(e) => {
                       clearErrorTimeout();
                       setSymbol(e.target.value);
+                      setActiveRequestQuote(null);
+                      setRequestQuoteRemainingMs(0);
                       setError(null);
                       setIsPriceEdited(false);
                       setIsStopLimitPriceEdited(false);
+                      hasAppliedVolumePrefillRef.current = true;
+                      hasAppliedSlPrefillRef.current = true;
+                      hasAppliedTpPrefillRef.current = true;
                       setPriceStr('');
                       setStopLimitPriceStr('');
                       setStopLossStr('');
@@ -4348,6 +4940,9 @@ export function OrderPanelDialog({
                       onChange={(e) => {
                         const val = e.target.value;
                         if (val === '' || /^\d*\.?\d*$/.test(val)) {
+                          isVolumeEditedRef.current = true;
+                          setActiveRequestQuote(null);
+                          setRequestQuoteRemainingMs(0);
                           setVolumeStr(val);
                         }
                       }}
@@ -4387,7 +4982,7 @@ export function OrderPanelDialog({
                 </div>
               </div>
 
-              {orderType === 'Market Execution' && (
+              {showDeviationField && (
                 <div className="rtx-order-dialog__field">
                   <label className="rtx-order-dialog__label" htmlFor={deviationFieldId}>{tr("Deviation")}</label>
                   <div className="rtx-order-dialog__volume-row">
@@ -4408,7 +5003,9 @@ export function OrderPanelDialog({
                           setDeviationStr(
                             Number.isFinite(parsed) && parsed >= 0
                               ? String(parsed)
-                              : String(resolveDefaultTradeDeviation(useSettingsStore.getState().trade)),
+                              : String(resolveDefaultTradeDeviation(useSettingsStore.getState().trade, {
+                                lastUsedDeviation: readStoredDeviationPoints(),
+                              })),
                           );
                         }}
                         className="rtx-order-dialog__volume-input"
@@ -4548,7 +5145,10 @@ export function OrderPanelDialog({
                       value={stopLossStr}
                       onChange={(e) => {
                         const val = e.target.value;
-                        if (val === '' || /^\d*\.?\d*$/.test(val)) setStopLossStr(val);
+                        if (val === '' || /^\d*\.?\d*$/.test(val)) {
+                          isSlEditedRef.current = true;
+                          setStopLossStr(val);
+                        }
                       }}
                       onBlur={() => {
                         const parsed = Number.parseFloat(stopLossStr);
@@ -4560,13 +5160,19 @@ export function OrderPanelDialog({
                       <button
                         type="button"
                         aria-label={tr("Increase stop loss")}
-                        onClick={() => stepPriceField(stopLossStr, setStopLossStr, 1, bid || ask)}
+                        onClick={() => {
+                          isSlEditedRef.current = true;
+                          stepPriceField(stopLossStr, setStopLossStr, 1, bid || ask);
+                        }}
                         className="rtx-order-dialog__spinner-button"
                       >▲</button>
                       <button
                         type="button"
                         aria-label={tr("Decrease stop loss")}
-                        onClick={() => stepPriceField(stopLossStr, setStopLossStr, -1, bid || ask)}
+                        onClick={() => {
+                          isSlEditedRef.current = true;
+                          stepPriceField(stopLossStr, setStopLossStr, -1, bid || ask);
+                        }}
                         className="rtx-order-dialog__spinner-button"
                       >▼</button>
                     </div>
@@ -4585,7 +5191,10 @@ export function OrderPanelDialog({
                       value={takeProfitStr}
                       onChange={(e) => {
                         const val = e.target.value;
-                        if (val === '' || /^\d*\.?\d*$/.test(val)) setTakeProfitStr(val);
+                        if (val === '' || /^\d*\.?\d*$/.test(val)) {
+                          isTpEditedRef.current = true;
+                          setTakeProfitStr(val);
+                        }
                       }}
                       onBlur={() => {
                         const parsed = Number.parseFloat(takeProfitStr);
@@ -4597,13 +5206,19 @@ export function OrderPanelDialog({
                       <button
                         type="button"
                         aria-label={tr("Increase take profit")}
-                        onClick={() => stepPriceField(takeProfitStr, setTakeProfitStr, 1, ask || bid)}
+                        onClick={() => {
+                          isTpEditedRef.current = true;
+                          stepPriceField(takeProfitStr, setTakeProfitStr, 1, ask || bid);
+                        }}
                         className="rtx-order-dialog__spinner-button"
                       >▲</button>
                       <button
                         type="button"
                         aria-label={tr("Decrease take profit")}
-                        onClick={() => stepPriceField(takeProfitStr, setTakeProfitStr, -1, ask || bid)}
+                        onClick={() => {
+                          isTpEditedRef.current = true;
+                          stepPriceField(takeProfitStr, setTakeProfitStr, -1, ask || bid);
+                        }}
                         className="rtx-order-dialog__spinner-button"
                       >▼</button>
                     </div>
@@ -4711,9 +5326,9 @@ export function OrderPanelDialog({
                   <input
                     id={commentFieldId}
                     type="text"
-                    maxLength={64}
+                    maxLength={31}
                     value={comment}
-                    onChange={(e) => setComment(e.target.value)}
+                    onChange={(e) => setComment(e.target.value.slice(0, 31))}
                     className="rtx-order-dialog__control rtx-order-dialog__comment-input"
                   />
                   <span className="rtx-order-dialog__comment-chevron" aria-hidden="true">⌄</span>
@@ -4723,10 +5338,37 @@ export function OrderPanelDialog({
 
             <div
               className="rtx-order-dialog__message-slot"
-              data-has-message={Boolean(error || isMarketExecutionBlocked || insufficientMarginNotice)}
+              data-has-message={Boolean(
+                !resolvedExecutionMode.ok
+                || isReadOnly
+                || error
+                || marketVolumeError
+                || isMarketExecutionBlocked
+                || insufficientMarginNotice,
+              )}
             >
-              {error ? (
+              {!resolvedExecutionMode.ok ? (
+                <div
+                  className="rtx-order-dialog__message rtx-order-dialog__message--error"
+                  data-testid="order-unsupported-exec-mode-banner"
+                  role="alert"
+                >
+                  {tr('Unsupported execution mode ({{value0}}). Trading is disabled.', {
+                    value0: resolvedExecutionMode.rawValue,
+                  })}
+                </div>
+              ) : isReadOnly ? (
+                <div
+                  className="rtx-order-dialog__message rtx-order-dialog__message--warning"
+                  data-testid="order-readonly-notice"
+                  role="status"
+                >
+                  {tr('Investor read-only session — trading is disabled.')}
+                </div>
+              ) : error ? (
                 <div className="rtx-order-dialog__message rtx-order-dialog__message--error" role="alert">{tr(error)}</div>
+              ) : marketVolumeError ? (
+                <div className="rtx-order-dialog__message rtx-order-dialog__message--error" role="alert">{marketVolumeError}</div>
               ) : isMarketExecutionBlocked ? (
                 <div className="rtx-order-dialog__message rtx-order-dialog__message--warning" role="status">
                   {marketBlockedMessage || tr('Market is closed for {{value0}}.', { value0: symbol })}
@@ -4745,56 +5387,122 @@ export function OrderPanelDialog({
             {/* Bottom Action Footer: Sell / Buy Buttons, Sentiment Bar & Spread Summary */}
             <div className="rtx-order-dialog__bottom-actions">
               {orderType === 'Market Execution' ? (
-                <div className="rtx-order-dialog__actions">
-                  <button
-                    type="button"
-                    onClick={() => { setSelectedSide('sell'); void handleSubmit('sell'); }}
-                    disabled={isPlacing || bid <= 0 || isMarketExecutionBlocked}
-                    className="rtx-order-dialog__action rtx-order-dialog__action--sell"
-                    aria-pressed={selectedSide === 'sell'}
-                  >
-                    <span className="rtx-order-dialog__sr-only">
-                      {isPlacing ? tr("Placing...") : tr("Sell by Market")}
-                    </span>
-                    <span className="rtx-order-dialog__action-card-top" aria-hidden="true">
-                      <span className="rtx-order-dialog__action-card-label">{tr("Sell")}</span>
-                      <span className="rtx-order-dialog__action-card-side-tag">BID</span>
-                    </span>
-                    <span className="rtx-order-dialog__action-card-price" aria-hidden="true">
-                      <span className="rtx-order-dialog__action-card-prefix">{bidQuoteParts.prefix}</span>
-                      {bidQuoteParts.emphasis && (
-                        <span className="rtx-order-dialog__action-card-pips">{bidQuoteParts.emphasis}</span>
+                <>
+                  {isExecutionModeRequest && (
+                    <div className="rtx-order-dialog__request-quote-bar">
+                      <button
+                        type="button"
+                        data-testid="order-request-quote-btn"
+                        disabled={
+                          isExecutionBlockedFailClosed
+                          || isRequestingQuote
+                          || isPlacing
+                          || !isMarketVolumeValid
+                          || isMarketExecutionBlocked
+                        }
+                        onClick={() => { void handleRequestQuote(); }}
+                        className="rtx-order-dialog__request-quote-btn"
+                      >
+                        {isRequestingQuote
+                          ? tr('Requesting quote...')
+                          : isRequestQuoteActive
+                            ? tr('Refresh Quote')
+                            : tr('Request Quote')}
+                      </button>
+                      {isRequestQuoteActive && activeRequestQuote && (
+                        <div
+                          className="rtx-order-dialog__request-quote-panel"
+                          data-testid="order-request-quote-panel"
+                          aria-live="polite"
+                        >
+                          <span className="rtx-order-dialog__request-quote-prices">
+                            {formatDialogPrice(activeRequestQuote.bid, specDigits)} / {formatDialogPrice(activeRequestQuote.ask, specDigits)}
+                          </span>
+                          <span
+                            className="rtx-order-dialog__request-quote-countdown"
+                            data-testid="order-request-quote-countdown"
+                          >
+                            {Math.ceil(requestQuoteRemainingMs / 1000)}s
+                          </span>
+                        </div>
                       )}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setSelectedSide('buy'); void handleSubmit('buy'); }}
-                    disabled={isPlacing || ask <= 0 || isMarketExecutionBlocked}
-                    className="rtx-order-dialog__action rtx-order-dialog__action--buy"
-                    aria-pressed={selectedSide === 'buy'}
-                  >
-                    <span className="rtx-order-dialog__sr-only">
-                      {isPlacing ? tr("Placing...") : tr("Buy by Market")}
-                    </span>
-                    <span className="rtx-order-dialog__action-card-top" aria-hidden="true">
-                      <span className="rtx-order-dialog__action-card-label">{tr("Buy")}</span>
-                      <span className="rtx-order-dialog__action-card-side-tag">ASK</span>
-                    </span>
-                    <span className="rtx-order-dialog__action-card-price" aria-hidden="true">
-                      <span className="rtx-order-dialog__action-card-prefix">{askQuoteParts.prefix}</span>
-                      {askQuoteParts.emphasis && (
-                        <span className="rtx-order-dialog__action-card-pips">{askQuoteParts.emphasis}</span>
-                      )}
-                    </span>
-                  </button>
-                </div>
+                    </div>
+                  )}
+                  <div className="rtx-order-dialog__actions">
+                    <button
+                      type="button"
+                      onClick={() => { setSelectedSide('sell'); void handleSubmit('sell'); }}
+                      disabled={
+                        isExecutionBlockedFailClosed
+                        || isPlacing
+                        || isRequestingQuote
+                        || (isExecutionModeRequest ? !isRequestQuoteActive : false)
+                        || effectiveQuoteBid <= 0
+                        || !isMarketVolumeValid
+                        || isMarketExecutionBlocked
+                      }
+                      className="rtx-order-dialog__action rtx-order-dialog__action--sell"
+                      aria-pressed={selectedSide === 'sell'}
+                    >
+                      <span className="rtx-order-dialog__sr-only">
+                        {isPlacing
+                          ? tr("Placing...")
+                          : (resolvedExecutionMode.ok && resolvedExecutionMode.mode === 'Market'
+                              ? tr("Sell by Market")
+                              : tr("Sell"))}
+                      </span>
+                      <span className="rtx-order-dialog__action-card-top" aria-hidden="true">
+                        <span className="rtx-order-dialog__action-card-label">{tr("Sell")}</span>
+                        <span className="rtx-order-dialog__action-card-side-tag">BID</span>
+                      </span>
+                      <span className="rtx-order-dialog__action-card-price" aria-hidden="true">
+                        <span className="rtx-order-dialog__action-card-prefix">{bidQuoteParts.prefix}</span>
+                        {bidQuoteParts.emphasis && (
+                          <span className="rtx-order-dialog__action-card-pips">{bidQuoteParts.emphasis}</span>
+                        )}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setSelectedSide('buy'); void handleSubmit('buy'); }}
+                      disabled={
+                        isExecutionBlockedFailClosed
+                        || isPlacing
+                        || isRequestingQuote
+                        || (isExecutionModeRequest ? !isRequestQuoteActive : false)
+                        || effectiveQuoteAsk <= 0
+                        || !isMarketVolumeValid
+                        || isMarketExecutionBlocked
+                      }
+                      className="rtx-order-dialog__action rtx-order-dialog__action--buy"
+                      aria-pressed={selectedSide === 'buy'}
+                    >
+                      <span className="rtx-order-dialog__sr-only">
+                        {isPlacing
+                          ? tr("Placing...")
+                          : (resolvedExecutionMode.ok && resolvedExecutionMode.mode === 'Market'
+                              ? tr("Buy by Market")
+                              : tr("Buy"))}
+                      </span>
+                      <span className="rtx-order-dialog__action-card-top" aria-hidden="true">
+                        <span className="rtx-order-dialog__action-card-label">{tr("Buy")}</span>
+                        <span className="rtx-order-dialog__action-card-side-tag">ASK</span>
+                      </span>
+                      <span className="rtx-order-dialog__action-card-price" aria-hidden="true">
+                        <span className="rtx-order-dialog__action-card-prefix">{askQuoteParts.prefix}</span>
+                        {askQuoteParts.emphasis && (
+                          <span className="rtx-order-dialog__action-card-pips">{askQuoteParts.emphasis}</span>
+                        )}
+                      </span>
+                    </button>
+                  </div>
+                </>
               ) : (
                 <div className="rtx-order-dialog__actions">
                   <button
                     type="button"
                     onClick={() => { setSelectedSide('sell'); void handleSubmit('sell'); }}
-                    disabled={isPlacing || !isPendingSideValid('sell')}
+                    disabled={isExecutionBlockedFailClosed || isPlacing || !isPendingSideValid('sell')}
                     className="rtx-order-dialog__action rtx-order-dialog__action--sell"
                     aria-pressed={selectedSide === 'sell'}
                   >
@@ -4815,7 +5523,7 @@ export function OrderPanelDialog({
                   <button
                     type="button"
                     onClick={() => { setSelectedSide('buy'); void handleSubmit('buy'); }}
-                    disabled={isPlacing || !isPendingSideValid('buy')}
+                    disabled={isExecutionBlockedFailClosed || isPlacing || !isPendingSideValid('buy')}
                     className="rtx-order-dialog__action rtx-order-dialog__action--buy"
                     aria-pressed={selectedSide === 'buy'}
                   >

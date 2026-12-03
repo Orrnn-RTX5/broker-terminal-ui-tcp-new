@@ -11,6 +11,7 @@ import { RetainedLazyFeature } from '../../startup/RetainedLazyFeature';
 import { MarketWatchTickChart, PopupPricesDialog } from './index';
 import { MarketWatchSaveSetDialog } from './MarketWatchSaveSetDialog';
 import { useMarketWatchExport } from './useMarketWatchExport';
+import { getInstrumentSymbolName } from '../../utils/symbolEligibility';
 import { useMarketWatchContextMenu, useMarketWatchDetailsContextMenu } from './useMarketWatchContextMenu';
 import { useMarketWatchPanelModel } from './useMarketWatchPanelModel';
 import { useServerReconnect } from '../../hooks/useServerReconnect';
@@ -303,6 +304,7 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
     useEffect(() => saveMarketWatchOptions(marketWatchOptions), [marketWatchOptions]);
     useEffect(() => saveMarketWatchColumns(columns), [columns]);
 
+    const isSymbolsGridHidden = !showSymbolsPanel && marketWatchView !== 'symbols';
     const displayedColumns = useMemo(() => MARKET_WATCH_COLUMN_IDS.filter(column => columns.includes(column)), [columns]);
 
     const {
@@ -348,6 +350,7 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
       disabledSymbols,
       hiddenSymbols,
       isAuthenticated,
+      isSymbolsGridHidden,
       manualSymbols,
       marketInstruments,
       popupPricesOpen,
@@ -580,11 +583,33 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
       });
     }, []);
 
+    const instrumentSourcesBySymbol = useMemo(() => {
+      const bySymbol = new Map<string, unknown[]>();
+      const appendCatalog = (catalog: readonly unknown[]) => {
+        const picked = new Map<string, unknown>();
+        for (const entry of catalog) {
+          const symbol = getInstrumentSymbolName(entry);
+          if (!symbol) continue;
+          const prev = picked.get(symbol);
+          if (prev === undefined || (typeof prev !== 'object' && entry !== null && typeof entry === 'object')) {
+            picked.set(symbol, entry);
+          }
+        }
+        picked.forEach((entry, symbol) => {
+          const list = bySymbol.get(symbol);
+          if (list) list.push(entry);
+          else bySymbol.set(symbol, [entry]);
+        });
+      };
+      appendCatalog(authenticatedMarketInstruments);
+      appendCatalog(marketInstruments);
+      appendCatalog(allSymbols);
+      return bySymbol;
+    }, [allSymbols, authenticatedMarketInstruments, marketInstruments]);
+
     const getInstrumentSourcesForSymbol = useCallback((symbol: string): readonly unknown[] => (
-      [authenticatedMarketInstruments, marketInstruments, allSymbols]
-        .map((catalog) => findInstrumentBySymbol(catalog, symbol))
-        .filter((entry) => entry !== undefined)
-    ), [allSymbols, authenticatedMarketInstruments, marketInstruments]);
+      instrumentSourcesBySymbol.get(symbol) ?? []
+    ), [instrumentSourcesBySymbol]);
 
     // Broker-published price digits per symbol (account catalog first). Rows
     // and exports re-render when the catalog arrives; no name-based guesses.
@@ -868,31 +893,66 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
       reloadActiveMarketSymbols(),
       reloadWatchlist(),
     ]));
+    const handleGridContextSelect = useCallback((symbol: string) => {
+      setContextSelection({
+        activeSymbol: normalizedSelectedSymbol,
+        symbol,
+      });
+    }, [normalizedSelectedSymbol]);
+
+    const handleGridSymbolSelect = useCallback((symbol: string) => {
+      setContextSelection(null);
+      onSymbolSelect(symbol);
+    }, [onSymbolSelect]);
+
+    const symbolExplorerFooter = useMemo(() => (
+      <MarketWatchSymbolExplorer
+        filteredSymbols={filteredSymbols}
+        highlightIndex={highlightIndex}
+        inputRef={inputRef}
+        isSymbolListLoading={isSymbolListLoading}
+        marketWatchSymbolSet={marketWatchSymbolSet}
+        symbolCount={rows.length}
+        onClose={handleSearchBarClose}
+        onSearchChange={handleSearchChange}
+        onSearchKeyDown={handleSearchKeyDown}
+        onSelectSymbol={handleSelectSymbol}
+        search={search}
+        searchListboxId={searchListboxId}
+        searchUniverse={searchUniverse}
+        selectedSymbolGroup={selectedSymbolGroup}
+        setHighlightIndex={setHighlightIndex}
+        setSelectedSymbolGroupKey={setSelectedSymbolGroupKey}
+        setShowSymbolsPanel={setShowSymbolsPanel}
+        showSymbolsPanel={showSymbolsPanel}
+        showingSymbolGroups={showingSymbolGroups}
+        symbolDescriptionByName={symbolDescriptionByName}
+        symbolGroups={symbolGroups}
+        translate={tr}
+      />
+    ), [
+      filteredSymbols,
+      handleSearchBarClose,
+      handleSearchChange,
+      handleSearchKeyDown,
+      handleSelectSymbol,
+      highlightIndex,
+      isSymbolListLoading,
+      marketWatchSymbolSet,
+      rows.length,
+      search,
+      searchListboxId,
+      searchUniverse,
+      selectedSymbolGroup,
+      showSymbolsPanel,
+      showingSymbolGroups,
+      symbolDescriptionByName,
+      symbolGroups,
+      tr,
+    ]);
+
     return (
       <>
-        {/* Shared Market Watch interaction styles for browser and Electron. */}
-        <style>{`
-        .rtx-market-watch .mw-row { transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1); }
-        .rtx-market-watch .rtx-market-watch__price .price-big { font-size: inherit !important; font-weight: inherit !important; }
-        .rtx-market-watch .rtx-market-watch__column-heading--symbol { color: var(--text-primary) !important; }
-        .rtx-market-watch .mw-input::placeholder { color: var(--text-secondary); opacity: 1; }
-        .rtx-market-watch .mw-input,
-        .rtx-market-watch .mw-input:is(:hover, :focus, :focus-visible) { border: 0 !important; border-color: transparent !important; box-shadow: none !important; background: transparent !important; outline: none !important; }
-        .rtx-market-watch .rtx-market-watch__search--open .rtx-market-watch__search-bar { background: var(--bg-tertiary); border: 1px solid var(--border-primary); border-radius: 6px; transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease; }
-        .rtx-market-watch .rtx-market-watch__search--open .rtx-market-watch__search-bar:hover { border-color: var(--border-secondary); }
-        .rtx-market-watch .rtx-market-watch__search--open .rtx-market-watch__search-bar:focus-within { border-color: var(--color-primary, #3b82f6); box-shadow: 0 1px 4px rgba(59, 130, 246, 0.16); }
-        .rtx-market-watch .rtx-market-watch__search--open .rtx-market-watch__search-bar:focus-within > svg { color: var(--color-primary, #3b82f6) !important; }
-        .rtx-market-watch .rtx-market-watch__close:hover { background: var(--bg-quaternary) !important; color: var(--text-primary) !important; }
-        .rtx-market-watch .rtx-market-watch__explorer-option:hover { background: var(--bg-quaternary) !important; }
-        .rtx-market-watch .mw-scrollbar::-webkit-scrollbar { width: 4px; height: 4px; }
-        .rtx-market-watch .mw-scrollbar::-webkit-scrollbar-track { background: transparent; }
-        .rtx-market-watch .mw-scrollbar::-webkit-scrollbar-corner { background: transparent; }
-        .rtx-market-watch .mw-scrollbar::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 4px; }
-        .rtx-market-watch .mw-scrollbar::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.2); }
-        .rtx-market-watch .rtx-market-watch__symbol-explorer .mw-scrollbar::-webkit-scrollbar-thumb { background: var(--border-tertiary); }
-        .rtx-market-watch .rtx-market-watch__symbol-explorer .mw-scrollbar::-webkit-scrollbar-thumb:hover { background: var(--text-tertiary); }
-      `}</style>
-
         <div
           ref={containerRef}
           onKeyDown={(event) => {
@@ -944,33 +1004,8 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
 
           <MarketWatchGrid
             hidden={showSymbolsPanel || marketWatchView !== 'symbols'}
-            panelHidden={!showSymbolsPanel && marketWatchView !== 'symbols'}
-            footer={
-              <MarketWatchSymbolExplorer
-                filteredSymbols={filteredSymbols}
-                highlightIndex={highlightIndex}
-                inputRef={inputRef}
-                isSymbolListLoading={isSymbolListLoading}
-                marketWatchSymbolSet={marketWatchSymbolSet}
-                symbolCount={rows.length}
-                onClose={handleSearchBarClose}
-                onSearchChange={handleSearchChange}
-                onSearchKeyDown={handleSearchKeyDown}
-                onSelectSymbol={handleSelectSymbol}
-                search={search}
-                searchListboxId={searchListboxId}
-                searchUniverse={searchUniverse}
-                selectedSymbolGroup={selectedSymbolGroup}
-                setHighlightIndex={setHighlightIndex}
-                setSelectedSymbolGroupKey={setSelectedSymbolGroupKey}
-                setShowSymbolsPanel={setShowSymbolsPanel}
-                showSymbolsPanel={showSymbolsPanel}
-                showingSymbolGroups={showingSymbolGroups}
-                symbolDescriptionByName={symbolDescriptionByName}
-                symbolGroups={symbolGroups}
-                translate={tr}
-              />
-            }
+            panelHidden={isSymbolsGridHidden}
+            footer={symbolExplorerFooter}
             actionableSymbolSet={actionableSymbolSet}
             chartOpenableSymbolSet={chartOpenableSymbolSet}
             catalogPriceDigits={catalogPriceDigits}
@@ -984,15 +1019,9 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
             marketWatchOptions={marketWatchOptions}
             marketWatchRowRefCallbacks={marketWatchRowRefCallbacks}
             marketWatchSelectionSymbol={marketWatchSelectionSymbol}
-            onContextSelect={(symbol) => setContextSelection({
-              activeSymbol: normalizedSelectedSymbol,
-              symbol,
-            })}
+            onContextSelect={handleGridContextSelect}
             onShowAll={handleShowAll}
-            onSymbolSelect={(symbol) => {
-              setContextSelection(null);
-              onSymbolSelect(symbol);
-            }}
+            onSymbolSelect={handleGridSymbolSelect}
             quoteEligibleSymbols={quoteEligibleSymbols}
             rows={rows}
             setMarketWatchViewportRef={handleMarketWatchViewportRef}

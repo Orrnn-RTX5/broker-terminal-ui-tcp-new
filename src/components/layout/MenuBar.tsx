@@ -14,6 +14,7 @@ import { isChartBackgroundLogoVisible, toggleChartBackgroundLogoInStore } from '
 import { drawingManager } from '../../services/drawingManager';
 import { useDockLayoutStore } from '../../store/useDockLayoutStore';
 import { useAppStore } from '../../store/useAppStore';
+import { useIsReadOnlySession } from '../../services/readOnlySession';
 import type { PayloadFor } from '../../types/commands';
 import { STAMP_OPTIONS } from './stampOptions';
 import { openWebTrader } from '../../services/webTrader';
@@ -32,11 +33,15 @@ import { BrokerLogoImage } from '../BrokerLogoImage';
 import { toPublicAssetPath } from '../welcomeHeroAssets';
 import { useActiveBrokerBrand } from '../../hooks/useActiveBrokerBrand';
 import { useThemeAppearanceStore } from '../../store/useThemeAppearanceStore';
-import { useSettingsStore } from '../../store/useSettingsStore';
-import { syncOneClickChartPanelVisibility, useOneClickDisclaimerStore } from '../../store/useOneClickDisclaimerStore';
+import {
+    disableOneClickTrading,
+    useOneClickDisclaimerStore,
+    useOneClickTradingActive,
+} from '../../store/useOneClickDisclaimerStore';
 import { DARK_THEME_PRESETS, LIGHT_THEME_PRESETS } from '../../utils/themePresets';
 import { OPEN_THEME_SETTINGS_EVENT, ThemeSettingsDialog } from '../settings/ThemeAppearanceSettings';
 import { OneClickDisclaimerDialog } from '../ui/OneClickDisclaimerDialog';
+import { TwoFactorAuthDialog } from '../dialogs/TwoFactorAuthDialog';
 
 import { optionsFeature, symbolsFeature, loginFeature, chartPropertiesFeature, chartObjectsFeature, depthOfMarketFeature } from '../../startup/terminalFeatures';
 const OptionsDialog = optionsFeature.Component;
@@ -155,6 +160,8 @@ export const MenuBar = ({
     const [isThemeSettingsOpen, setIsThemeSettingsOpen] = useState(false);
     const [isSymbolsOpen, setIsSymbolsOpen] = useState(false);
     const [isLoginDialogOpen, setIsLoginDialogOpen] = useState(false);
+    const [isTwoFactorDialogOpen, setIsTwoFactorDialogOpen] = useState(false);
+    const isReadOnly = useIsReadOnlySession();
     const [tradeLoginRequested, setTradeLoginRequested] = useState(false);
     useEffect(() => {
         const openLogin = () => {
@@ -166,6 +173,11 @@ export const MenuBar = ({
         return () => window.removeEventListener('rtx:requestTradeLogin', openLogin);
     }, []);
     const [isFileDialogOpen, setIsFileDialogOpen] = useState(false);
+    const isFileDialogOpenRef = useRef(false);
+    const handleFileDialogOpenChange = useCallback((open: boolean) => {
+        isFileDialogOpenRef.current = open;
+        setIsFileDialogOpen(open);
+    }, []);
     const menuRef = useRef<HTMLDivElement>(null);
     const menuButtonRef = useRef<HTMLButtonElement>(null);
     const menuPopupRef = useRef<HTMLDivElement>(null);
@@ -203,6 +215,7 @@ export const MenuBar = ({
     const closeMenu = useCallback(() => {
         cancelHoverClose();
         isClickPinnedRef.current = false;
+        isFileDialogOpenRef.current = false;
         hoverOpenedSubmenuRef.current = null;
         setIsMenuOpen(false);
         setActiveMenu(null);
@@ -211,7 +224,7 @@ export const MenuBar = ({
 
     const handleLauncherItemHover = (item: ApplicationLauncherItem, hasSubmenu: boolean) => {
         cancelHoverClose();
-        if (item.disabled) return;
+        if (item.disabled || isFileDialogOpenRef.current) return;
         if (hasSubmenu) {
             if (activeMenu !== item.id) hoverOpenedSubmenuRef.current = item.id;
             setActiveMenu(item.id);
@@ -238,11 +251,11 @@ export const MenuBar = ({
     };
 
     const scheduleHoverClose = useCallback(() => {
-        if (isFileDialogOpen || isClickPinnedRef.current) return;
+        if (isFileDialogOpenRef.current || isFileDialogOpen || isClickPinnedRef.current) return;
         cancelHoverClose();
         hoverCloseTimerRef.current = window.setTimeout(() => {
             hoverCloseTimerRef.current = null;
-            if (isClickPinnedRef.current || isPointerInsideMenu()) return;
+            if (isFileDialogOpenRef.current || isClickPinnedRef.current || isPointerInsideMenu()) return;
             closeMenu();
         }, 220);
     }, [cancelHoverClose, closeMenu, isFileDialogOpen, isPointerInsideMenu]);
@@ -310,7 +323,7 @@ export const MenuBar = ({
     // Close the launcher when clicking outside either the trigger or its portal.
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
-            if (isFileDialogOpen) return;
+            if (isFileDialogOpenRef.current || isFileDialogOpen) return;
             const target = event.target as Node;
             if (target instanceof Element && (target.closest('[data-rtx-desktop-submenu]') || target.closest('[data-rtx-universal-search]'))) return;
             if (!menuRef.current?.contains(target) && !menuPopupRef.current?.contains(target)) {
@@ -385,7 +398,7 @@ export const MenuBar = ({
         };
         const handleKeyDown = (event: KeyboardEvent) => {
             if (event.key !== 'Escape') return;
-            if (isFileDialogOpen) return;
+            if (isFileDialogOpenRef.current || isFileDialogOpen) return;
             event.preventDefault();
             closeMenu();
             (menuButtonRef.current || desktopMenuButtonRef.current)?.focus();
@@ -470,15 +483,11 @@ export const MenuBar = ({
                 : 'candlestick';
 
     const oneClickDisclaimerOwnerId = useId();
-    const oneClickTradingSetting = useSettingsStore((state) => state.trade.oneClickTrading);
-    const oneClickAcceptedInSession = useOneClickDisclaimerStore((state) => state.acceptedInSession);
-    const oneClickActive = oneClickTradingSetting && oneClickAcceptedInSession;
+    const oneClickActive = useOneClickTradingActive();
 
     const toggleOneClickTrading = () => {
         if (oneClickActive) {
-            useOneClickDisclaimerStore.getState().resetSessionAcceptance();
-            useSettingsStore.getState().updateTradeSettings({ oneClickTrading: false });
-            syncOneClickChartPanelVisibility(false);
+            disableOneClickTrading();
             return;
         }
         void useOneClickDisclaimerStore.getState().requestOneClickAcceptance(oneClickDisclaimerOwnerId);
@@ -690,6 +699,15 @@ export const MenuBar = ({
         { divider: true, label: '' },
 
         // Settings
+        {
+            label: 'Two-Factor Authentication (2FA)...',
+            icon: <Icon name="shield" size="sm" className="text-sky-400" />,
+            disabled: !accountId || isReadOnly,
+            action: () => {
+                closeMenu();
+                setIsTwoFactorDialogOpen(true);
+            },
+        },
         {
             label: 'Access Server...',
             translateLabel: false,
@@ -1021,7 +1039,7 @@ export const MenuBar = ({
             brokerServerUrl={activeBrand.serverUrl}
             profileSymbols={profileSymbols}
             profileShortcutsEnabled={false}
-            onDialogOpenChange={setIsFileDialogOpen}
+            onDialogOpenChange={handleFileDialogOpenChange}
             onInteractPin={pinMenu}
             onLogout={onLogout ? () => {
                 onLogout();
@@ -1317,7 +1335,7 @@ export const MenuBar = ({
                                             desktopMenuButtonRef.current = event.currentTarget;
                                         }}
                                         onMouseEnter={(event) => {
-                                            if (!isMenuOpen) return;
+                                            if (!isMenuOpen || isFileDialogOpenRef.current) return;
                                             desktopMenuButtonRef.current = event.currentTarget;
                                             setActiveMenu(menuKey);
                                         }}
@@ -1525,6 +1543,12 @@ export const MenuBar = ({
             </RetainedLazyFeature>
 
             <OneClickDisclaimerDialog ownerId={oneClickDisclaimerOwnerId} />
+
+            <TwoFactorAuthDialog
+                isOpen={isTwoFactorDialogOpen}
+                onClose={() => setIsTwoFactorDialogOpen(false)}
+                accountLogin={accountId}
+            />
         </>
     );
 };

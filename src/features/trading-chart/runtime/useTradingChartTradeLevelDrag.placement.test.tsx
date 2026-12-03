@@ -14,8 +14,11 @@ import {
   resetDailyChangePriceModeRegistryForTests,
 } from '../../../services/dailyChangePriceModeRegistry';
 
-const { modifyPosition } = vi.hoisted(() => ({ modifyPosition: vi.fn(() => new Promise(() => undefined)) }));
-vi.mock('../../../services/api', () => ({ default: { positions: { modifyPosition } } }));
+const { modifyPosition, modifyPendingOrder } = vi.hoisted(() => ({
+  modifyPosition: vi.fn(() => new Promise(() => undefined)),
+  modifyPendingOrder: vi.fn(() => new Promise(() => undefined)),
+}));
+vi.mock('../../../services/api', () => ({ default: { positions: { modifyPosition }, orders: { modifyPendingOrder } } }));
 // Fresh two-sided quote (the Market Watch tick the drag validates against). Bid 900 is the
 // BUY close, so entry-line roles match the entry-based fixtures below.
 const quote = vi.hoisted(() => ({ bid: 900, ask: 900.5, ageMs: 0 }));
@@ -1049,5 +1052,37 @@ describe('trade-level tooltip removal and click/drag dismissal', () => {
 
     tp.hitArea.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
     expect(tp.handle.style.display).toBe('block');
+  });
+
+  it('cancels an active SL drag on Escape and does not commit on subsequent pointerup (T1812)', () => {
+    const h = harness('SL', 0);
+    h.send('pointerdown', 150, h.target);
+    h.send('pointermove', 165);
+    expect(h.bar.style.visibility).toBe('hidden');
+    expect(h.overlay.children.length).toBeGreaterThan(0);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(h.overlay.children).toHaveLength(0);
+    expect(h.bar.style.visibility).not.toBe('hidden');
+
+    h.send('pointerup', 165);
+    expect(modifyPosition).not.toHaveBeenCalled();
+  });
+
+  it('cancels an active pending order ENTRY drag on Escape and does not commit on subsequent pointerup (T1813)', () => {
+    modifyPendingOrder.mockClear();
+    const h = harness('ENTRY', 0);
+    h.trade.kind = 'pending';
+    h.trade.orderType = 'buy_limit';
+
+    h.send('pointerdown', 100, h.target);
+    h.send('pointermove', 120);
+    expect(h.overlay.children.length).toBeGreaterThan(0);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(h.overlay.children).toHaveLength(0);
+
+    h.send('pointerup', 120);
+    expect(modifyPendingOrder).not.toHaveBeenCalled();
   });
 });

@@ -88,7 +88,12 @@ func isLoopbackHost(host string) bool {
 	return h == "127.0.0.1" || h == "::1" || h == "localhost" || (strings.HasSuffix(h, ".localhost") && len(h) > len(".localhost"))
 }
 
-func (l *brokerLink) touch() { l.lastUsed.Store(time.Now().UnixNano()) }
+func (l *brokerLink) touch() {
+	now := time.Now().UnixNano()
+	if prev := l.lastUsed.Load(); prev == 0 || now-prev >= int64(time.Second) || now < prev {
+		l.lastUsed.Store(now)
+	}
+}
 
 func (l *brokerLink) displayName() string {
 	l.mu.RLock()
@@ -238,6 +243,26 @@ func (c *WebTerminalServer) ensureLink(brokerID, brokerName, target string) *bro
 	}
 	key := linkKey(brokerID, target)
 
+	// RLock fast-path: avoid global write-lock contention and link write-lock when the
+	// link already exists for this target and its display name is unchanged.
+	c.linksMu.RLock()
+	existing := c.links[key]
+	c.linksMu.RUnlock()
+	if existing != nil && strings.EqualFold(existing.target, target) {
+		if brokerName != "" {
+			existing.mu.RLock()
+			sameName := existing.name == brokerName
+			existing.mu.RUnlock()
+			if !sameName {
+				existing.mu.Lock()
+				existing.name = brokerName
+				existing.mu.Unlock()
+			}
+		}
+		existing.touch()
+		return existing
+	}
+
 	c.linksMu.Lock()
 	if c.links == nil {
 		c.links = make(map[string]*brokerLink)
@@ -245,9 +270,14 @@ func (c *WebTerminalServer) ensureLink(brokerID, brokerName, target string) *bro
 	if l := c.links[key]; l != nil && strings.EqualFold(l.target, target) {
 		c.linksMu.Unlock()
 		if brokerName != "" {
-			l.mu.Lock()
-			l.name = brokerName
-			l.mu.Unlock()
+			l.mu.RLock()
+			sameName := l.name == brokerName
+			l.mu.RUnlock()
+			if !sameName {
+				l.mu.Lock()
+				l.name = brokerName
+				l.mu.Unlock()
+			}
 		}
 		l.touch()
 		return l
@@ -332,6 +362,8 @@ func (c *WebTerminalServer) linkForSession(sessionKey string) *brokerLink {
 
 func (c *WebTerminalServer) linkForRequest(r *http.Request) *brokerLink {
 	sid := requestSessionKey(r)
+	var defLink *brokerLink
+	hasDef := false
 	if sid != "" {
 		c.linksMu.RLock()
 		b, ok := c.sessionBrokers[sid]
@@ -339,9 +371,21 @@ func (c *WebTerminalServer) linkForRequest(r *http.Request) *brokerLink {
 		if ok {
 			chosen = c.links[b.key]
 		}
+		if !ok || chosen == nil {
+			defLink = c.links[c.defaultLinkKey]
+			hasDef = true
+		}
 		c.linksMu.RUnlock()
 		if ok && chosen != nil {
-			return c.linkForSession(sid)
+			if time.Since(b.at) > sessionBindingTouchGap {
+				c.linksMu.Lock()
+				if cur, still := c.sessionBrokers[sid]; still && cur.key == b.key {
+					c.sessionBrokers[sid] = sessionBinding{key: b.key, at: time.Now()}
+				}
+				c.linksMu.Unlock()
+			}
+			chosen.touch()
+			return chosen
 		}
 	}
 	if r != nil {
@@ -432,7 +476,13 @@ func (c *WebTerminalServer) linkForRequest(r *http.Request) *brokerLink {
 			}
 		}
 	}
-	return c.linkForSession(sid)
+	if hasDef {
+		if defLink != nil {
+			defLink.touch()
+		}
+		return defLink
+	}
+	return c.defaultLink()
 }
 
 func (c *WebTerminalServer) canonicalBrokerIDForLink(link *brokerLink) string {
@@ -589,6 +639,9 @@ func withSessionKey(r *http.Request, sessionKey string) *http.Request {
 	if r == nil || sessionKey == "" {
 		return r
 	}
+	if v, ok := r.Context().Value(sessionKeyCtx{}).(string); ok && v == sessionKey {
+		return r
+	}
 	return r.WithContext(context.WithValue(r.Context(), sessionKeyCtx{}, sessionKey))
 }
 
@@ -647,6 +700,7 @@ func (c *WebTerminalServer) pruneIdle(now time.Time) {
 		l.pruneAccountTunnels(now)
 		l.pruneBindings(now)
 	}
+	c.pruneSessionTokens(now)
 }
 
 // isIdle reports whether the link had no use for linkIdleTimeout (the keep-alive loop skips it).

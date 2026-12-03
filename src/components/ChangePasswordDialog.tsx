@@ -67,7 +67,7 @@ function PasswordField({
                 <input
                     id={id}
                     ref={inputRef}
-                    type="text"
+                    type={visible ? 'text' : 'password'}
                     autoComplete="off"
                     spellCheck={false}
                     autoCorrect="off"
