@@ -11,6 +11,7 @@ import {
   isTradeVolumeValid,
   normalizeTradeVolume,
   parseTradeVolumeDraft,
+  resolveLotInputChars,
   resolveTradeVolumeConstraints,
 } from '../../../utils/tradeVolume';
 import { isReplayTradingEnabled, REPLAY_ALLOW_TRADING_WHILE_PAUSED } from '../flags';
@@ -149,7 +150,7 @@ export const ReplayQuickTradeOverlay: React.FC<ReplayQuickTradeOverlayProps> = (
     const parent = panelRef.current?.parentElement;
     if (!parent || !isVisible) return;
     const update = (width: number) => {
-      if (width > 0) setCompact(width < 290);
+      if (width > 0) setCompact(width < 320);
     };
     update(parent.getBoundingClientRect().width);
     if (typeof ResizeObserver === 'undefined') {
@@ -313,6 +314,7 @@ export const ReplayQuickTradeOverlay: React.FC<ReplayQuickTradeOverlayProps> = (
   const btnWidth = isAdvancedMode ? 110 : 104;
   const btnHeight = 34;
   const centerWidth = isAdvancedMode ? 114 : 110;
+  const lotDisplayChars = resolveLotInputChars(volumeDraft);
 
   const sharedButtonStyle: React.CSSProperties = {
     display: 'flex',
@@ -455,15 +457,17 @@ export const ReplayQuickTradeOverlay: React.FC<ReplayQuickTradeOverlayProps> = (
           className="rtx-oct-volume-control"
           data-testid="one-click-volume-control"
           style={{
+            '--rtx-oct-lot-ch': String(lotDisplayChars),
             display: 'flex',
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'center',
             gap: 3,
             padding: 3,
-            width: centerWidth,
+            width: 'auto',
             minWidth: centerWidth,
-            maxWidth: centerWidth,
+            maxWidth: 'none',
+            flexShrink: 0,
             height: btnHeight,
             minHeight: btnHeight,
             maxHeight: btnHeight,
@@ -471,7 +475,7 @@ export const ReplayQuickTradeOverlay: React.FC<ReplayQuickTradeOverlayProps> = (
             borderLeft: '1px solid rgba(255,255,255,0.22)',
             borderRight: '1px solid rgba(255,255,255,0.22)',
             boxSizing: 'border-box',
-          }}
+          } as React.CSSProperties}
         >
           <button
             type="button"
@@ -487,6 +491,7 @@ export const ReplayQuickTradeOverlay: React.FC<ReplayQuickTradeOverlayProps> = (
               width: 24,
               height: 28,
               minWidth: 24,
+              flexShrink: 0,
               display: 'grid',
               placeItems: 'center',
               padding: 0,
@@ -528,8 +533,11 @@ export const ReplayQuickTradeOverlay: React.FC<ReplayQuickTradeOverlayProps> = (
               }
             }}
             style={{
-              width: 48,
+              width: 'calc(var(--rtx-oct-lot-ch, 4) * 1ch + 10px)',
+              minWidth: 48,
               height: 24,
+              flex: '1 0 auto',
+              boxSizing: 'border-box',
               background: 'transparent',
               border: 'none',
               borderRadius: '0px',
@@ -540,9 +548,10 @@ export const ReplayQuickTradeOverlay: React.FC<ReplayQuickTradeOverlayProps> = (
               fontSize: 12,
               fontFamily: 'monospace',
               fontWeight: 700,
+              fontVariantNumeric: 'tabular-nums',
               textAlign: 'center',
               outline: 'none',
-              padding: 0,
+              padding: '0 2px',
             }}
           />
           <button
@@ -558,6 +567,7 @@ export const ReplayQuickTradeOverlay: React.FC<ReplayQuickTradeOverlayProps> = (
               width: 24,
               height: 28,
               minWidth: 24,
+              flexShrink: 0,
               display: 'grid',
               placeItems: 'center',
               padding: 0,

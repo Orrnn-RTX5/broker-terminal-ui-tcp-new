@@ -397,8 +397,6 @@ export function LoginDialog({
         }
         const normalizedBroker = normalizeBrokerInfoForTarget(item) as BrokerServerItem;
         const normalizedServerUrl = isDesktop ? getDirectoryBrokerServerUrl(item) : resolveBrokerBackendUrl(normalizedBroker);
-        const previousBroker = selectedBrokerRef.current;
-        if (isDesktop && previousBroker && (previousBroker.broker_id !== item.broker_id || getDirectoryBrokerServerUrl(previousBroker) !== normalizedServerUrl)) setPassword('');
         const displayServer = formatBrokerDisplayServer(item) || normalizedBroker.display_server || item.broker_name;
         const nextBroker: BrokerServerItem = {
             ...item,

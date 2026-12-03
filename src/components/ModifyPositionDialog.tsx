@@ -342,6 +342,10 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
         ?? readKnownPriceDigits((position as { digits?: unknown })?.digits);
     const specTickSize = (registeredPriceSpec.digits === null ? null : registeredPriceSpec.tickSize)
         ?? readPositiveContractNumber((position as { tickSize?: unknown; tick_size?: unknown })?.tickSize ?? (position as { tick_size?: unknown })?.tick_size);
+    const [dialogMode, setDialogMode] = useState<'modify' | 'close'>(() => (
+      kind === 'position' && initialMode === 'close' ? 'close' : 'modify'
+    ));
+    const isCloseMode = kind === 'position' && dialogMode === 'close';
     const registeredVolumeSpec = readRegisteredSymbolVolumeSpec(position.symbol);
     const resolvedVolumeStep = readPositiveContractNumber(
         (position as { volumeStep?: unknown; volume_step?: unknown; stepVolume?: unknown }).volumeStep
@@ -350,7 +354,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
     ) ?? registeredVolumeSpec?.volumeStep ?? 0.01;
     const dialogVolumeConstraints = resolveTradeVolumeConstraints({
         minVolume: registeredVolumeSpec?.minVolume ?? resolvedVolumeStep,
-        maxVolume: kind === 'position' && initialMode === 'close' ? position.volume : registeredVolumeSpec?.maxVolume,
+        maxVolume: isCloseMode ? position.volume : registeredVolumeSpec?.maxVolume,
         volumeStep: resolvedVolumeStep,
     });
     const formatPositionVolume = (value: number): string => value.toFixed(dialogVolumeConstraints.precision);
@@ -394,10 +398,10 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
       return seeded !== null ? roundProtectionLevelToGrid(seeded, specDigits, specTickSize).toFixed(specDigits) : '';
     };
     const fmtExisting = (value: number): string => (specDigits === null ? String(value) : value.toFixed(specDigits));
-    const savedSlStr = position.sl > 0 ? fmtExisting(position.sl) : '';
-    const savedTpStr = position.tp > 0 ? fmtExisting(position.tp) : '';
-    const [sl, setSl] = useState(() => savedSlStr || seedProtectionLevel('SL'));
-    const [tp, setTp] = useState(() => savedTpStr || seedProtectionLevel('TP'));
+    const existingSlStr = position.sl > 0 ? fmtExisting(position.sl) : '';
+    const existingTpStr = position.tp > 0 ? fmtExisting(position.tp) : '';
+    const [sl, setSl] = useState(() => position.sl > 0 ? existingSlStr : seedProtectionLevel('SL'));
+    const [tp, setTp] = useState(() => position.tp > 0 ? existingTpStr : seedProtectionLevel('TP'));
     // Pending-order entry price + expiry (pending kind only; positions keep
     // their fill price and have no expiry).
     const [priceStr, setPriceStr] = useState(() => position.openPrice > 0 ? fmtExisting(position.openPrice) : '');
@@ -422,9 +426,6 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
       return '';
     });
     const [volumeStr, setVolumeStr] = useState(() => formatPositionVolume(position.volume));
-    const [dialogMode, setDialogMode] = useState<'modify' | 'close'>(() => (
-      kind === 'position' && initialMode === 'close' ? 'close' : 'modify'
-    ));
     const [comment, setComment] = useState(() => (position.comment ?? '').slice(0, 31));
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -436,13 +437,21 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
     const dialogRef = useRef<HTMLDivElement>(null);
     const { dragStyle, dragHandleProps } = useDraggableSheet({ isOpen, elementRef: dialogRef });
     const onCloseRef = useRef(onClose);
+    const existingSlNum = position.sl > 0
+        ? roundProtectionLevelToGrid(Number.parseFloat(existingSlStr) || position.sl, specDigits, specTickSize)
+        : 0;
+    const existingTpNum = position.tp > 0
+        ? roundProtectionLevelToGrid(Number.parseFloat(existingTpStr) || position.tp, specDigits, specTickSize)
+        : 0;
     const initialLevelsRef = useRef({
-        sl: position.sl > 0 ? position.sl : 0,
-        tp: position.tp > 0 ? position.tp : 0,
+        sl: existingSlNum,
+        tp: existingTpNum,
     });
     const [initialDialogState] = useState(() => ({
-        sl: savedSlStr,
-        tp: savedTpStr,
+        sl: existingSlStr,
+        tp: existingTpStr,
+        slNum: existingSlNum,
+        tpNum: existingTpNum,
         slLevel: position.sl > 0 ? (specDigits !== null ? roundProtectionLevelToGrid(position.sl, specDigits, specTickSize) : position.sl) : 0,
         tpLevel: position.tp > 0 ? (specDigits !== null ? roundProtectionLevelToGrid(position.tp, specDigits, specTickSize) : position.tp) : 0,
         priceStr,
@@ -620,6 +629,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
         const focusDialog = () => {
             const dialog = dialogRef.current;
             if (!dialog) return;
+            if (document.activeElement && dialog.contains(document.activeElement)) return;
             dialog.focus({ preventScroll: true });
         };
 
@@ -816,6 +826,10 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
     const tpDirty = normalizedTpLevel === null
         ? tp !== initialDialogState.tp
         : normalizedTpLevel !== initialDialogState.tpLevel;
+    const hasPositionSlChange = slNegativeError !== null
+        || (sl !== initialDialogState.sl && roundProtectionLevel(parseFloat(sl) || 0) !== initialDialogState.slNum);
+    const hasPositionTpChange = tpNegativeError !== null
+        || (tp !== initialDialogState.tp && roundProtectionLevel(parseFloat(tp) || 0) !== initialDialogState.tpNum);
     const isDirty = kind === 'pending-order'
         ? (
             slDirty
@@ -828,6 +842,8 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
         : (
             slDirty
             || tpDirty
+            || hasPositionSlChange
+            || hasPositionTpChange
             || comment.trim() !== initialDialogState.comment
         );
     const dialogTitleId = `modify-position-${position.id}-title`;
@@ -1067,8 +1083,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
         }
     };
 
-    const isCloseMode = kind === 'position' && dialogMode === 'close';
-    const isVolumeReadOnly = !isCloseMode;
+    const isVolumeReadOnly = kind === 'pending-order';
     const displayedVolumeStr = isVolumeReadOnly ? formatPositionVolume(position.volume) : volumeStr;
     const parsedVolume = Number.parseFloat(displayedVolumeStr);
     const actionVolume = Number.isFinite(parsedVolume) && parsedVolume > 0 ? parsedVolume : 0;
@@ -1111,7 +1126,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
     };
 
     const adjustVolume = (delta: number) => {
-        if (!isCloseMode) return;
+        if (isVolumeReadOnly) return;
         const parsed = Number.parseFloat(volumeStr);
         const hasPositiveCurrent = Number.isFinite(parsed) && parsed > 0;
         const base = hasPositiveCurrent
@@ -1122,6 +1137,18 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
         const stepped = normalizeTradeVolume(candidate, dialogVolumeConstraints);
         const next = isCloseMode ? Math.min(position.volume, stepped) : stepped;
         setVolumeStr(formatPositionVolume(next));
+    };
+
+    const switchDialogMode = (nextMode: 'modify' | 'close') => {
+        setDialogMode(nextMode);
+        const parsed = Number.parseFloat(volumeStr);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+            setVolumeStr(formatPositionVolume(position.volume));
+        } else if (nextMode === 'close' && parsed > position.volume + 1e-8) {
+            setVolumeStr(formatPositionVolume(position.volume));
+        }
+        setError(null);
+        setSuccessMessage(null);
     };
 
     const handleCloseSubmit = async () => {
@@ -1151,7 +1178,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                   ? (closeResult as { status?: string; closed_volume?: number; volume?: number })
                   : undefined;
                 const closedVol = Number(resultObj?.closed_volume ?? resultObj?.volume ?? partialVolume ?? 0);
-                const existingVol = Number(position.volume ?? position.quantity ?? 0);
+                const existingVol = Number(position.volume ?? (position as { quantity?: number }).quantity ?? 0);
                 const isPartialClosed = resultObj?.status === 'partial_closed'
                   || (partialVolume !== undefined && existingVol > 0 && existingVol - (closedVol > 0 ? closedVol : partialVolume) > 1e-8);
                 if (isPartialClosed && existingVol > 0) {
@@ -1193,7 +1220,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
             setError(`Volume must be at least ${formatPositionVolume(dialogVolumeConstraints.min)}`);
             return;
         }
-        if (dialogVolumeConstraints.max > 0 && actionVolume > dialogVolumeConstraints.max + 1e-8) {
+        if (dialogVolumeConstraints.max !== undefined && dialogVolumeConstraints.max > 0 && actionVolume > dialogVolumeConstraints.max + 1e-8) {
             setError(`Volume cannot exceed ${formatPositionVolume(dialogVolumeConstraints.max)}`);
             return;
         }
@@ -1837,10 +1864,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                                     value={dialogMode}
                                     onChange={(e) => {
                                         const nextMode = e.target.value === 'close' ? 'close' : 'modify';
-                                        setDialogMode(nextMode);
-                                        setVolumeStr(formatPositionVolume(position.volume));
-                                        setError(null);
-                                        setSuccessMessage(null);
+                                        switchDialogMode(nextMode);
                                     }}
                                     className="rtx-modify-input"
                                 >
@@ -1862,7 +1886,6 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                                         value={displayedVolumeStr}
                                         readOnly={isVolumeReadOnly}
                                         aria-readonly={isVolumeReadOnly ? true : undefined}
-                                        title={isVolumeReadOnly && kind === 'position' ? tr("Switch to Partial Close") : undefined}
                                         onChange={(e) => {
                                             if (isVolumeReadOnly) return;
                                             const value = e.target.value;
@@ -1901,12 +1924,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                                 {kind === 'position' && !isCloseMode && (
                                     <button
                                         type="button"
-                                        onClick={() => {
-                                            setDialogMode('close');
-                                            setVolumeStr(formatPositionVolume(position.volume));
-                                            setError(null);
-                                            setSuccessMessage(null);
-                                        }}
+                                        onClick={() => switchDialogMode('close')}
                                         className="rtx-modify-partial-close-btn"
                                     >
                                         {tr("Switch to Partial Close")}

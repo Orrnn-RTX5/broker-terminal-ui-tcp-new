@@ -733,11 +733,11 @@
 /* Close by Market (Warm Amber / Gold Outline) */
 .rtx-modify-btn--close {
   align-items: center;
-  background: #262014;
+  background: transparent;
   border: 1px solid #825d1d;
   border-radius: 6px;
   box-shadow: none !important;
-  color: #fde047;
+  color: #ffffff;
   cursor: pointer;
   display: flex;
   font-family: inherit;
@@ -752,13 +752,13 @@
 }
 
 .rtx-modify-btn--close:hover:not(:disabled) {
-  background: #332a18;
+  background: transparent;
   border-color: #a17222;
-  color: #fef08a;
+  color: #ffffff;
 }
 
 .rtx-modify-btn--close:active:not(:disabled) {
-  background: #1c180e;
+  background: transparent;
   border-color: #7c581b;
   transform: translateY(0.5px);
 }
@@ -809,15 +809,15 @@
 }
 
 .rtx-modify-alert--error {
-  background: rgba(239, 68, 68, 0.12);
+  background: transparent;
   border: 1px solid rgba(239, 68, 68, 0.3);
-  color: #fca5a5;
+  color: #ffffff;
 }
 
 .rtx-modify-alert--success {
-  background: rgba(16, 197, 152, 0.12);
+  background: transparent;
   border: 1px solid rgba(16, 197, 152, 0.3);
-  color: #6ee7b7;
+  color: #ffffff;
 }
 
 /* Use the same light surfaces and execution colors as New Order. Keep these
@@ -1024,19 +1024,19 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modi
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-btn--close:not(:disabled) {
-  background: var(--rtx-light-field, #ffffff) !important;
+  background: transparent !important;
   border-color: var(--color-warning, #78350f) !important;
   color: var(--color-warning, #78350f) !important;
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-btn--close:hover:not(:disabled) {
-  background: var(--rtx-light-hover, #e8eef6) !important;
+  background: transparent !important;
   border-color: var(--color-warning, #78350f) !important;
   color: var(--color-warning, #78350f) !important;
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-btn--close:active:not(:disabled) {
-  background: var(--rtx-light-pressed, #d6e3f3) !important;
+  background: transparent !important;
   border-color: var(--color-warning, #78350f) !important;
   color: var(--color-warning, #78350f) !important;
 }
@@ -1070,13 +1070,13 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modi
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-alert--error {
-  background: var(--color-loss-dimmer);
+  background: transparent;
   border-color: var(--color-loss);
   color: var(--color-loss);
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-alert--success {
-  background: var(--color-profit-dimmer);
+  background: transparent;
   border-color: var(--color-profit);
   color: var(--color-profit);
 }
@@ -1398,7 +1398,7 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modi
 }
 
 .rtx-modify-partial-close-btn {
-  background: rgba(59, 130, 246, 0.14);
+  background: transparent;
   border: 1px solid rgba(96, 165, 250, 0.42);
   border-radius: 5px;
   color: #93c5fd;
@@ -1412,7 +1412,7 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modi
 }
 
 .rtx-modify-partial-close-btn:hover {
-  background: rgba(59, 130, 246, 0.24);
+  background: transparent;
   border-color: rgba(147, 197, 253, 0.7);
   color: #dbeafe;
 }
@@ -1427,11 +1427,11 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modi
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-partial-close-btn {
-  background: var(--rtx-light-panel);
+  background: transparent;
   border-color: var(--rtx-light-accent, #2457a7);
   color: var(--rtx-light-accent, #2457a7);
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-partial-close-btn:hover {
-  background: var(--rtx-light-hover);
+  background: transparent;
 }

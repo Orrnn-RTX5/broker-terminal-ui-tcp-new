@@ -36,21 +36,6 @@
     padding: 4px 5px 5px !important;
   }
 
-  html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__controls .rtx-oct .rtx-oct-volume-control {
-    width: 60px !important;
-    min-width: 60px !important;
-    max-width: 60px !important;
-  }
-
-  html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__controls .rtx-oct .rtx-oct-volume-control button {
-    width: 15px !important;
-    min-width: 15px !important;
-  }
-
-  html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__controls .rtx-oct .rtx-oct-volume-control input {
-    width: 28px !important;
-  }
-
   .rtx-market-watch-trading__stats > div {
     padding: 2px 2px;
   }
@@ -192,9 +177,9 @@ html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__contro
   transform: translateX(-50%);
   grid-area: auto !important;
   z-index: 1;
-  width: 74px !important;
+  width: auto !important;
   min-width: 74px !important;
-  max-width: 74px !important;
+  max-width: calc(100% - 12px) !important;
   height: 18px !important;
   min-height: 18px !important;
   max-height: 18px !important;
@@ -210,6 +195,7 @@ html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__contro
 html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__controls .rtx-oct .rtx-oct-volume-control button {
   width: 18px !important;
   min-width: 18px !important;
+  flex: 0 0 auto !important;
   height: 17px !important;
   min-height: 17px !important;
   max-height: 17px !important;
@@ -225,7 +211,13 @@ html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__contro
 html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__controls .rtx-oct .rtx-oct-volume-control input {
   --rtx-type-size: 10px;
   --rtx-type-weight: 600;
-  width: 34px !important;
+  box-sizing: border-box !important;
+  font-variant-numeric: tabular-nums !important;
+  flex: 1 1 auto !important;
+  width: calc(var(--rtx-oct-lot-ch, 4) * 1ch + 8px) !important;
+  min-width: 36px !important;
+  max-width: calc(100% - 36px) !important;
+  padding: 0 2px !important;
   height: 17px !important;
   min-height: 17px !important;
   max-height: 17px !important;
@@ -233,6 +225,26 @@ html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__contro
   font-weight: 600 !important;
   font-family: inherit !important;
   color: var(--text-primary, #e2e2e8) !important;
+}
+
+@container (max-width: 215px) {
+  html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__controls .rtx-oct .rtx-oct-volume-control {
+    width: auto !important;
+    min-width: 64px !important;
+    max-width: calc(100% - 8px) !important;
+  }
+
+  html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__controls .rtx-oct .rtx-oct-volume-control button {
+    width: 15px !important;
+    min-width: 15px !important;
+    flex: 0 0 auto !important;
+  }
+
+  html:root body .rtx-market-watch-trading__card .rtx-market-watch-trading__controls .rtx-oct .rtx-oct-volume-control input {
+    width: calc(var(--rtx-oct-lot-ch, 4) * 1ch + 8px) !important;
+    min-width: 32px !important;
+    max-width: calc(100% - 30px) !important;
+  }
 }
 
 /* The quote engine has no price yet: show availability, not a zero quote. */

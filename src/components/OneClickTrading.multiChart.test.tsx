@@ -285,4 +285,29 @@ describe('independent one-click chart trading', { timeout: 30000 }, () => {
       /\.theme-light \.rtx-oct \.rtx-oct-trade-button \.rtx-oct-side-label\s*\{[^}]*min-width: 0;[^}]*padding: 0;/,
     );
   });
+
+  it('prevents lot amount clipping across desktop, laptop, compact multi-chart, and Market Watch trading cards', () => {
+    const octCss = readFileSync(resolve(process.cwd(), 'src/components/OneClickTrading.css'), 'utf8');
+    const mwTradingCss = readFileSync(resolve(process.cwd(), 'src/components/market-watch/market-watch-trading.css'), 'utf8');
+
+    expect(octCss).toMatch(
+      /html:root body \.rtx-oct \.rtx-oct-volume-control\s*\{[^}]*width: auto !important;[^}]*max-width: none !important;[^}]*flex: 0 0 auto !important;/,
+    );
+    expect(octCss).toMatch(
+      /\.rtx-oct\[data-compact='false'\] \.rtx-oct-volume-control\s*\{[^}]*width: auto !important;[^}]*min-width: 84px !important;[^}]*max-width: none !important;/,
+    );
+    expect(octCss).toMatch(
+      /\.rtx-oct\[data-compact='true'\] \.rtx-oct-volume-control\s*\{[^}]*width: auto !important;[^}]*min-width: 72px !important;[^}]*max-width: none !important;/,
+    );
+    expect(octCss).toMatch(/var\(--rtx-oct-lot-ch,\s*4\)\s*\*\s*1ch/);
+    expect(octCss).not.toMatch(/\.rtx-oct-volume-control\s*\{[^}]*max-width:\s*(?:72|66)px !important;/);
+    expect(octCss).not.toMatch(/\.rtx-oct-lot-input\s*\{[^}]*width:\s*(?:34|28)px !important;/);
+
+    expect(mwTradingCss).toMatch(
+      /\.rtx-market-watch-trading__controls \.rtx-oct \.rtx-oct-volume-control\s*\{[^}]*width: auto !important;[^}]*min-width: 74px !important;[^}]*max-width: calc\(100% - 12px\) !important;/,
+    );
+    expect(mwTradingCss).toMatch(/var\(--rtx-oct-lot-ch,\s*4\)\s*\*\s*1ch/);
+    expect(mwTradingCss).not.toMatch(/\.rtx-oct-volume-control\s*\{[^}]*max-width:\s*(?:74|60)px !important;/);
+    expect(mwTradingCss).not.toMatch(/\.rtx-oct-volume-control input\s*\{[^}]*width:\s*(?:34|28)px !important;/);
+  });
 });

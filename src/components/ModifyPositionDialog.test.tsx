@@ -546,11 +546,11 @@ describe('ModifyPositionDialog chart toolbar', () => {
         await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     });
 
-    it('locks Volume read-only in Modify Position mode and switches cleanly via Switch to Partial Close', async () => {
+    it('allows editing Volume in Modify Position mode, preserves valid volume into Switch to Partial Close, and clamps over-volume on switch', async () => {
         const user = userEvent.setup();
         const onClose = vi.fn();
         const onClosePosition = vi.fn().mockResolvedValue(true);
-        const position = { ...makePosition(176), volume: 0.10 };
+        const position = { ...makePosition(176), volume: 0.10, sl: 1.31, tp: 1.37 };
         mocks.positions = [position];
 
         render(
@@ -568,33 +568,131 @@ describe('ModifyPositionDialog chart toolbar', () => {
         const decBtn = screen.getByRole('button', { name: 'Decrease volume' });
 
         expect(typeSelect.value).toBe('modify');
-        expect(volInput).toHaveAttribute('readonly');
-        expect(volInput.value).toBe('0.10');
-        expect(incBtn).toBeDisabled();
-        expect(decBtn).toBeDisabled();
-
-        // Click Switch to Partial Close -> enters Close Position mode & unlocks volume
-        await user.click(screen.getByRole('button', { name: 'Switch to Partial Close' }));
-        expect(typeSelect.value).toBe('close');
         expect(volInput).not.toHaveAttribute('readonly');
+        expect(volInput.value).toBe('0.10');
         expect(incBtn).toBeEnabled();
         expect(decBtn).toBeEnabled();
 
-        // Switch back to Modify Position -> volume locks back to position.volume
-        await user.clear(volInput);
-        await user.type(volInput, '0.05');
-        await user.selectOptions(typeSelect, 'modify');
-        expect(volInput).toHaveAttribute('readonly');
+        // Stepper works in Modify Position mode (even above position.volume for market orders)
+        await user.click(incBtn);
+        expect(volInput.value).toBe('0.11');
+        // Changing only volume does not enable Modify # (SL/TP/Comment only)
+        expect(screen.getByRole('button', { name: /modify #176/i })).toBeDisabled();
+
+        // Switching to Partial Close when edited volume > position.volume clamps to position.volume
+        await user.click(screen.getByRole('button', { name: 'Switch to Partial Close' }));
+        expect(typeSelect.value).toBe('close');
         expect(volInput.value).toBe('0.10');
 
-        // Re-enter Close Position and execute 0.05 partial close
-        await user.click(screen.getByRole('button', { name: 'Switch to Partial Close' }));
+        // Switch back to Modify Position, type 0.05, and click Switch to Partial Close -> preserves 0.05
+        await user.selectOptions(typeSelect, 'modify');
+        expect(volInput).not.toHaveAttribute('readonly');
         await user.clear(volInput);
         await user.type(volInput, '0.05');
-        await user.click(screen.getByRole('button', { name: /Close #176 buy 0\.05 GBPUSD/i }));
+        await user.click(screen.getByRole('button', { name: 'Switch to Partial Close' }));
+        expect(typeSelect.value).toBe('close');
+        expect(volInput.value).toBe('0.05');
 
+        await user.click(screen.getByRole('button', { name: /Close #176 buy 0\.05 GBPUSD/i }));
         await waitFor(() => expect(onClosePosition).toHaveBeenCalledWith(176, 0.05));
         await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    });
+
+    it('submits the edited Volume from Modify Position mode on Sell/Buy by Market and keeps Volume read-only for pending orders', async () => {
+        const user = userEvent.setup();
+        const position = { ...makePosition(177), volume: 0.10 };
+        mocks.positions = [position];
+
+        const { rerender } = render(
+            <ModifyPositionDialog
+                isOpen
+                onClose={vi.fn()}
+                position={position}
+            />
+        );
+
+        const volInput = screen.getByLabelText(/Volume:/i) as HTMLInputElement;
+        await user.clear(volInput);
+        await user.type(volInput, '0.25');
+        await user.click(screen.getByRole('button', { name: 'Buy by Market' }));
+
+        await waitFor(() => {
+            expect(mocks.placeMarketOrder).toHaveBeenCalledWith(
+                expect.objectContaining({ symbol: 'GBPUSD', side: 'BUY', volume: 0.25 }),
+                expect.anything(),
+            );
+        });
+
+        rerender(
+            <ModifyPositionDialog
+                isOpen
+                kind="pending-order"
+                onClose={vi.fn()}
+                position={position}
+            />
+        );
+
+        const pendingVolInput = screen.getByLabelText(/Volume:/i) as HTMLInputElement;
+        expect(pendingVolInput).toHaveAttribute('readonly');
+        expect(screen.getByRole('button', { name: 'Increase volume' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Decrease volume' })).toBeDisabled();
+    });
+
+    it('enables Modify # immediately when opening a position with unset SL/TP and submits seeded levels accurately', async () => {
+        const user = userEvent.setup();
+        const position = { ...makePosition(178), sl: 0, tp: 0, comment: '' };
+        mocks.positions = [position];
+
+        render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={position} />);
+
+        const modifyBtn = screen.getByRole('button', { name: /modify #178/i });
+        const slInput = screen.getByLabelText(/stop loss:$/i) as HTMLInputElement;
+        const tpInput = screen.getByLabelText(/take profit:$/i) as HTMLInputElement;
+
+        // Seeded SL (1.33976) and TP (1.33986) differ from position's actual 0/0, so Modify # is enabled
+        expect(slInput.value).toBe('1.33976');
+        expect(tpInput.value).toBe('1.33986');
+        expect(modifyBtn).toBeEnabled();
+
+        // Clearing both back to empty (matching actual 0/0) disables Modify #
+        await user.clear(slInput);
+        await user.clear(tpInput);
+        expect(modifyBtn).toBeDisabled();
+
+        // Setting only SL enables Modify # and sends only price_sl (not price_tp)
+        await user.type(slInput, '1.33900');
+        expect(modifyBtn).toBeEnabled();
+        await user.click(modifyBtn);
+
+        await waitFor(() => {
+            expect(mocks.modifyPosition).toHaveBeenCalledWith(178, {
+                price_sl: 1.339,
+                comment: '',
+            });
+        });
+    });
+
+    it('submits both seeded SL and TP directly when clicking Modify # without extra edits', async () => {
+        const user = userEvent.setup();
+        const position = { ...makePosition(179), sl: 0, tp: 0, comment: '' };
+        mocks.positions = [position];
+
+        render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={position} />);
+
+        const modifyBtn = screen.getByRole('button', { name: /modify #179/i });
+        expect(modifyBtn).toBeEnabled();
+
+        await user.click(modifyBtn);
+
+        await waitFor(() => {
+            expect(mocks.modifyPosition).toHaveBeenCalledWith(179, {
+                price_sl: 1.33976,
+                price_tp: 1.33986,
+                comment: '',
+            });
+        });
+        expect(mocks.setPositions).toHaveBeenCalled();
+        await waitFor(() => expect(screen.getByText('Position modified successfully')).toBeInTheDocument());
     });
 
     it('rejects negative SL/TP inputs instead of coercing -1.05 to 0 and clamps points away from negative prices', async () => {

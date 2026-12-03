@@ -127,6 +127,27 @@ html:root body .rtx-oct[data-compact='false'] .rtx-oct-volume-control :is(input,
   max-height: 34px !important;
 }
 
+/* Let the lot control expand smoothly with the typed/formatted lot size on all screens. */
+html:root body .rtx-oct .rtx-oct-volume-control {
+  width: auto !important;
+  max-width: none !important;
+  flex: 0 0 auto !important;
+}
+
+html:root body .rtx-oct .rtx-oct-volume-control button {
+  flex: 0 0 auto !important;
+}
+
+html:root body .rtx-oct .rtx-oct-volume-control .rtx-oct-lot-input {
+  --rtx-type-weight: 700;
+  box-sizing: border-box !important;
+  font-variant-numeric: tabular-nums !important;
+  flex: 1 0 auto !important;
+  width: calc(var(--rtx-oct-lot-ch, 4) * 1ch + 10px) !important;
+  min-width: 48px !important;
+  padding: 0 2px !important;
+}
+
 @media (max-width: 1720px), (max-height: 920px) {
   html:root body .rtx-oct {
     top: 30px !important;
@@ -151,9 +172,10 @@ html:root body .rtx-oct[data-compact='false'] .rtx-oct-volume-control :is(input,
   }
 
   html:root body .rtx-oct[data-compact='false'] .rtx-oct-volume-control {
-    width: 72px !important;
-    min-width: 72px !important;
-    max-width: 72px !important;
+    width: auto !important;
+    min-width: 84px !important;
+    max-width: none !important;
+    flex: 0 0 auto !important;
     padding: 1px 2px !important;
     gap: 1px !important;
   }
@@ -167,6 +189,7 @@ html:root body .rtx-oct[data-compact='false'] .rtx-oct-volume-control :is(input,
   html:root body .rtx-oct[data-compact='false'] .rtx-oct-volume-control button {
     width: 18px !important;
     min-width: 18px !important;
+    flex: 0 0 auto !important;
   }
 
   html:root body .rtx-oct .rtx-oct-side-label {
@@ -200,13 +223,15 @@ html:root body .rtx-oct[data-compact='false'] .rtx-oct-volume-control :is(input,
     text-align: left !important;
   }
 
-  html:root body .rtx-oct .rtx-oct-lot-input {
+  html:root body .rtx-oct .rtx-oct-volume-control .rtx-oct-lot-input {
     --rtx-type-size: 10.5px;
     --rtx-type-weight: 700;
     font-size: 10.5px !important;
     font-weight: 700 !important;
     line-height: 1 !important;
-    width: 34px !important;
+    width: calc(var(--rtx-oct-lot-ch, 4) * 1ch + 10px) !important;
+    min-width: 44px !important;
+    padding: 0 2px !important;
   }
 }
 
@@ -271,9 +296,9 @@ html:root body .rtx-oct[data-compact='true'] .rtx-oct-trade-button[data-side='se
 }
 
 html:root body .rtx-oct[data-compact='true'] .rtx-oct-volume-control {
-  width: 62px !important;
-  min-width: 58px !important;
-  max-width: 66px !important;
+  width: auto !important;
+  min-width: 72px !important;
+  max-width: none !important;
   flex: 0 0 auto !important;
   padding: 1px 2px !important;
   gap: 1px !important;
@@ -288,13 +313,16 @@ html:root body .rtx-oct[data-compact='true'] .rtx-oct-volume-control :is(input, 
 html:root body .rtx-oct[data-compact='true'] .rtx-oct-volume-control button {
   width: 16px !important;
   min-width: 16px !important;
+  flex: 0 0 auto !important;
 }
 
-html:root body .rtx-oct[data-compact='true'] .rtx-oct-lot-input {
+html:root body .rtx-oct[data-compact='true'] .rtx-oct-volume-control .rtx-oct-lot-input {
   --rtx-type-size: 10px;
   --rtx-type-weight: 700;
   font-size: 10px !important;
   font-weight: 700 !important;
   line-height: 1 !important;
-  width: 28px !important;
+  width: calc(var(--rtx-oct-lot-ch, 4) * 1ch + 8px) !important;
+  min-width: 36px !important;
+  padding: 0 2px !important;
 }

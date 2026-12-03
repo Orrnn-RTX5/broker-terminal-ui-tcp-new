@@ -856,9 +856,6 @@ export function WelcomeTerminal({
             server_url: serverUrl,
             ...(isDesktopBrokerSelection ? { backend_url: serverUrl, market_api_url: serverUrl } : {}),
         };
-        if (ssoStateRef.current !== 'pending' && isDesktopBrokerSelection && selectedBrokerRef.current?.server_url && (selectedBrokerRef.current?.broker_id !== broker.broker_id || selectedBrokerRef.current?.server_url !== serverUrl)) {
-            setPassword('');
-        }
         selectedBrokerRef.current = nextBroker;
         setSelectedBroker(nextBroker);
         setSearchQuery(getBrokerInputLabel(nextBroker));
@@ -868,7 +865,7 @@ export function WelcomeTerminal({
         if (serverUrl) {
             void hydrateBrokerPresentation(nextBroker, serverUrl);
         }
-    }, [hydrateBrokerPresentation, isDesktopBrokerSelection, runHealthCheck, setPassword]);
+    }, [hydrateBrokerPresentation, isDesktopBrokerSelection, runHealthCheck]);
 
     const handleSelectBroker = (broker: BrokerServerItem) => {
         if (!isDesktopBrokerSelection || submittingRef.current || !isDirectoryBrokerSelectable(broker)) return;

@@ -88,3 +88,9 @@ export const formatTradeVolume = (
   value: number,
   constraints: TradeVolumeConstraints,
 ): string => normalizeTradeVolume(value, constraints).toFixed(constraints.precision);
+
+export const resolveLotInputChars = (
+  draft: string,
+  minChars = 4,
+  maxChars = 12,
+): number => Math.max(minChars, Math.min(maxChars, draft.trim().length));

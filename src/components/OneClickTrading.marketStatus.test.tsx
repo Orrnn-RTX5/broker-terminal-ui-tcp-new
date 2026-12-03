@@ -114,11 +114,18 @@ describe('OneClickTrading market status', () => {
     expect((rowChildren[2] as HTMLElement).style.background).not.toContain('rgba');
     expect((volumeControl as HTMLElement).style.background).not.toContain('rgba');
     expect((volumeControl as HTMLElement).style.background).toContain('linear-gradient');
-    expect(volumeControl).toHaveStyle({ width: '110px', height: '34px' });
-    expect(volumeInput).toHaveStyle({ width: '48px', height: '24px' });
+    expect(volumeControl).toHaveStyle({ width: 'auto', minWidth: '110px', maxWidth: 'none', height: '34px' });
+    expect((volumeControl as HTMLElement).style.getPropertyValue('--rtx-oct-lot-ch')).toBe('4');
+    expect(volumeInput).toHaveStyle({ minWidth: '48px', height: '24px' });
     expect(volumeInput.style.background).not.toContain('rgba');
 
     expect(volumeInput).toHaveValue('0.01');
+    fireEvent.change(volumeInput, { target: { value: '20.00' } });
+    expect((volumeControl as HTMLElement).style.getPropertyValue('--rtx-oct-lot-ch')).toBe('5');
+    fireEvent.change(volumeInput, { target: { value: '1000.00' } });
+    expect((volumeControl as HTMLElement).style.getPropertyValue('--rtx-oct-lot-ch')).toBe('7');
+    fireEvent.change(volumeInput, { target: { value: '0.01' } });
+    expect((volumeControl as HTMLElement).style.getPropertyValue('--rtx-oct-lot-ch')).toBe('4');
     fireEvent.click(increaseButton);
     expect(volumeInput).toHaveValue('0.02');
     fireEvent.click(decreaseButton);
@@ -255,7 +262,7 @@ describe('OneClickTrading market status', () => {
     const rowChildren = Array.from(row.children);
 
     expect(rowChildren[0]).toHaveStyle({ width: 'auto', minWidth: '110px', height: '34px' });
-    expect(volumeControl).toHaveStyle({ width: '114px', height: '34px' });
+    expect(volumeControl).toHaveStyle({ width: 'auto', minWidth: '114px', maxWidth: 'none', height: '34px' });
     expect(rowChildren[2]).toHaveStyle({ width: 'auto', minWidth: '110px', height: '34px' });
   });
 
