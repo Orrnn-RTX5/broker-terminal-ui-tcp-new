@@ -2,6 +2,8 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { ReplayDatePickerModal } from '../components/ReplayDatePickerModal';
+import { ReplayResumeModal } from '../components/ReplayResumeModal';
 import { ReplaySessionSummaryModal } from '../components/ReplaySessionSummaryModal';
 import type { ReplaySessionSummary } from '../types';
 
@@ -157,5 +159,51 @@ describe('ReplaySessionSummaryModal', () => {
 
     fireEvent.click(dialog.parentElement as HTMLElement);
     expect(onClose).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps Resume and Date Picker replay action sheets on a transparent, unblurred backdrop', () => {
+    const cssPath = resolve(
+      process.cwd(),
+      'src/features/bar-replay/components/replay-trading-tab.css',
+    );
+    const css = readFileSync(cssPath, 'utf8');
+    expect(css).toMatch(/\.rtx-replay-modal-backdrop\s*\{[^}]*background:\s*transparent;/);
+    expect(css).toMatch(/\.rtx-replay-modal-backdrop\s*\{[^}]*backdrop-filter:\s*none;/);
+    expect(css).not.toMatch(/backdrop-filter:\s*blur\(/);
+
+    render(
+      <>
+        <ReplayResumeModal
+          session={{
+            version: 1,
+            symbol: 'XAUUSD',
+            timeframe: 'M1',
+            cursorSec: 1_700_000_400,
+            status: 'paused',
+            speed: 1,
+            updateInterval: 'auto',
+            autoSelectInterval: true,
+            savedAtMs: Date.now(),
+          }}
+          onContinue={vi.fn()}
+          onStartNew={vi.fn()}
+          onCancel={vi.fn()}
+        />
+        <ReplayDatePickerModal
+          open
+          initialTimeSec={1_700_000_400}
+          onSelectDate={vi.fn()}
+          onSelectFirstAvailable={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </>,
+    );
+
+    for (const testId of ['bar-replay-resume-modal', 'bar-replay-date-picker-modal']) {
+      const backdrop = screen.getByTestId(testId).parentElement;
+      expect(backdrop).toHaveClass('rtx-replay-modal-backdrop');
+      expect(backdrop?.style.backgroundColor ?? '').toBe('');
+      expect(backdrop?.style.backdropFilter ?? '').toBe('');
+    }
   });
 });

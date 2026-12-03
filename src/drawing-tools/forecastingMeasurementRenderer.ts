@@ -1,5 +1,5 @@
 import type { ForecastingMeasurementToolId } from './forecastingMeasurementToolCatalog';
-import { calculatePositionPnl, calculatePositionSizing, positionQuantityText } from './positionDrawingValues';
+import { calculatePositionSizing, evaluatePositionPnl, positionQuantityText } from './positionDrawingValues';
 import type { ForecastingBar, PositionSizing } from './model/drawing';
 
 export type { ForecastingBar } from './model/drawing';
@@ -29,6 +29,8 @@ export interface ForecastingMeasurementRendererInput {
   selected?: boolean;
   timeToCoordinate: (time: number) => number | null | undefined;
   logicalToCoordinate?: (logicalIndex: number) => number | null | undefined;
+  coordinateToLogical?: (x: number) => number | null | undefined;
+  timeframeSeconds?: number;
   priceToCoordinate: (price: number) => number | null | undefined;
   formatPrice?: (price: number) => string;
   formatTime?: (time: number) => string;
@@ -253,10 +255,10 @@ function renderPosition(input: ForecastingMeasurementRendererInput, long: boolea
   const endByTime = finite(input.positionEndTime)
     ? input.timeToCoordinate(input.positionEndTime)
     : null;
-  const endByLogical = finite(input.positionEndLogicalIndex)
-    ? (() => {
+  const endByLogical = (() => {
+    const anchorLogical = input.points[0].logicalIndex;
+    if (finite(input.positionEndLogicalIndex)) {
       const rawEnd = input.logicalToCoordinate?.(input.positionEndLogicalIndex);
-      const anchorLogical = input.points[0].logicalIndex;
       const rawAnchor = finite(anchorLogical)
         ? input.logicalToCoordinate?.(anchorLogical)
         : null;
@@ -264,11 +266,38 @@ function renderPosition(input: ForecastingMeasurementRendererInput, long: boolea
       // remains the exact requested duration, so apply that delta to the
       // durable, time-resolved entry coordinate instead of treating the saved
       // end index as an absolute screen anchor.
-      return finite(rawEnd) && finite(rawAnchor)
-        ? anchor.x + (rawEnd - rawAnchor)
-        : rawEnd;
-    })()
-    : null;
+      if (finite(rawEnd) && finite(rawAnchor)) {
+        return anchor.x + (rawEnd - rawAnchor);
+      }
+      if (finite(anchorLogical) && input.coordinateToLogical && input.logicalToCoordinate) {
+        const currentAnchorLogical = input.coordinateToLogical(anchor.x);
+        if (finite(currentAnchorLogical)) {
+          const barDelta = input.positionEndLogicalIndex - anchorLogical;
+          const projected = input.logicalToCoordinate(currentAnchorLogical + barDelta);
+          if (finite(projected)) return projected;
+        }
+      }
+      if (finite(rawEnd)) return rawEnd;
+    }
+    // During Bar Replay, `positionEndTime` frequently extends into future whitespace
+    // beyond the rightmost replayed candle. Project its exact bar span from the anchor.
+    if (
+      finite(input.positionEndTime)
+      && finite(input.timeframeSeconds)
+      && input.timeframeSeconds > 0
+      && input.logicalToCoordinate
+    ) {
+      const currentAnchorLogical = finite(anchorLogical)
+        ? anchorLogical
+        : input.coordinateToLogical?.(anchor.x);
+      if (finite(currentAnchorLogical)) {
+        const barDelta = Math.max(1, (input.positionEndTime - input.points[0].time) / input.timeframeSeconds);
+        const projected = input.logicalToCoordinate(currentAnchorLogical + barDelta);
+        if (finite(projected)) return projected;
+      }
+    }
+    return null;
+  })();
   const requestedRight = finite(endByTime)
     ? endByTime
     : finite(endByLogical)
@@ -279,11 +308,13 @@ function renderPosition(input: ForecastingMeasurementRendererInput, long: boolea
     number(input.plot.left),
     number(input.plot.left) + input.plot.width,
   );
-  node(input.group, 'rect', `${prefix}-profit-zone`, { x: anchor.x, y: Math.min(anchor.y, targetY), width: Math.max(1, right - anchor.x), height: Math.max(1, Math.abs(anchor.y - targetY)), fill: 'var(--color-profit, #4597ff)', stroke: 'var(--color-profit, #4597ff)', 'stroke-width': 1, opacity: .22 });
-  node(input.group, 'rect', `${prefix}-loss-zone`, { x: anchor.x, y: Math.min(anchor.y, stopY), width: Math.max(1, right - anchor.x), height: Math.max(1, Math.abs(anchor.y - stopY)), fill: 'var(--color-loss, #ff4d4f)', stroke: 'var(--color-loss, #ff4d4f)', 'stroke-width': 1, opacity: .22 });
+  const profitColor = 'var(--color-profit, #089981)';
+  const lossColor = 'var(--color-loss, #ff4d4f)';
+  node(input.group, 'rect', `${prefix}-profit-zone`, { x: anchor.x, y: Math.min(anchor.y, targetY), width: Math.max(1, right - anchor.x), height: Math.max(1, Math.abs(anchor.y - targetY)), fill: profitColor, stroke: profitColor, 'stroke-width': 1, opacity: .22 });
+  node(input.group, 'rect', `${prefix}-loss-zone`, { x: anchor.x, y: Math.min(anchor.y, stopY), width: Math.max(1, right - anchor.x), height: Math.max(1, Math.abs(anchor.y - stopY)), fill: lossColor, stroke: lossColor, 'stroke-width': 1, opacity: .22 });
   node(input.group, 'line', `${prefix}-entry`, { x1: anchor.x, y1: anchor.y, x2: right, y2: anchor.y, stroke: input.color ?? '#2962ff', 'stroke-width': 1.5 });
-  node(input.group, 'line', `${prefix}-target`, { x1: anchor.x, y1: targetY, x2: right, y2: targetY, stroke: 'var(--color-profit, #4597ff)', 'stroke-width': 1 });
-  node(input.group, 'line', `${prefix}-stop`, { x1: anchor.x, y1: stopY, x2: right, y2: stopY, stroke: 'var(--color-loss, #ff4d4f)', 'stroke-width': 1 });
+  node(input.group, 'line', `${prefix}-target`, { x1: anchor.x, y1: targetY, x2: right, y2: targetY, stroke: profitColor, 'stroke-width': 1 });
+  node(input.group, 'line', `${prefix}-stop`, { x1: anchor.x, y1: stopY, x2: right, y2: stopY, stroke: lossColor, 'stroke-width': 1 });
   const riskAmount = Math.max(Math.abs(entry - stop), Number.EPSILON);
   const rewardAmount = Math.abs(target - entry);
   const ratio = rewardAmount / riskAmount;
@@ -291,21 +322,48 @@ function renderPosition(input: ForecastingMeasurementRendererInput, long: boolea
   const targetPercent = entry ? (rewardAmount / Math.abs(entry)) * 100 : 0;
   const stopPercent = entry ? (riskAmount / Math.abs(entry)) * 100 : 0;
   const sizing = calculatePositionSizing(entry, target, stop, input.positionSizing);
-  const pnl = calculatePositionPnl({ long, entry, target, stop, startTime: input.points[0].time,
+  const pnl = evaluatePositionPnl({ long, entry, target, stop, startTime: input.points[0].time,
     endTime: input.positionEndTime, series: input.series, latestPrice: input.currentPrice ?? input.latestPrice });
+  if (
+    pnl.status === 'closed'
+    && finite(pnl.exitTime)
+    && finite(pnl.exitPrice)
+  ) {
+    const rawEntryFillX = finite(pnl.entryTime) ? input.timeToCoordinate(pnl.entryTime) : anchor.x;
+    const entryFillX = finite(rawEntryFillX) ? clamp(rawEntryFillX, anchor.x, right) : anchor.x;
+    const rawExitX = input.timeToCoordinate(pnl.exitTime);
+    const exitY = computedY(input, pnl.exitPrice);
+    if (finite(rawExitX) && finite(exitY)) {
+      const exitX = clamp(rawExitX, anchor.x, right);
+      node(input.group, 'line', `${prefix}-exit-line`, {
+        x1: entryFillX,
+        y1: anchor.y,
+        x2: exitX,
+        y2: exitY,
+        stroke: 'rgba(255, 255, 255, 0.78)',
+        'stroke-width': 1.25,
+        'stroke-dasharray': '4 4',
+        'data-exit-reason': pnl.exitReason,
+        'pointer-events': 'none',
+      });
+    }
+  }
   const amountText = (amount: number | null) => amount === null ? '—' : amount.toLocaleString(undefined, { maximumFractionDigits: 2 });
   const targetTicks = rewardAmount / tickSize;
   const stopTicks = riskAmount / tickSize;
   const targetLabel = `Target: ${priceText(input, rewardAmount)} (${targetPercent.toFixed(2)}%) ${targetTicks.toLocaleString(undefined, { maximumFractionDigits: 1 })}, Amount: ${amountText(sizing.targetAmount)}`;
   const stopLabel = `Stop: ${priceText(input, riskAmount)} (${stopPercent.toFixed(2)}%) ${stopTicks.toLocaleString(undefined, { maximumFractionDigits: 1 })}, Amount: ${amountText(sizing.stopAmount)}`;
-  callout(input, `${prefix}-target-label`, anchor.x, targetY - 22, [targetLabel], { fill: 'var(--color-profit, #4597ff)' });
-  callout(input, `${prefix}-stop-label`, anchor.x, stopY + 2, [stopLabel], { fill: 'var(--color-loss, #ff4d4f)' });
+  // Place Target and Stop pills outside their respective outer edges for both Long and Short orientations.
+  const targetLabelY = long ? targetY - 22 : targetY + 2;
+  const stopLabelY = long ? stopY + 2 : stopY - 22;
+  callout(input, `${prefix}-target-label`, anchor.x, targetLabelY, [targetLabel], { fill: profitColor });
+  callout(input, `${prefix}-stop-label`, anchor.x, stopLabelY, [stopLabel], { fill: lossColor });
   callout(input, `${prefix}-stats`, (anchor.x + right) / 2, anchor.y + (long ? 8 : -38), [
     `${pnl.status === 'closed' ? 'Closed' : 'Open'} PnL: ${pnl.value === null ? '—' : priceText(input, pnl.value)}, Qty: ${positionQuantityText(sizing.quantity, input.positionSizing?.quantityPrecision)}`,
     `Risk/reward ratio: ${ratio.toFixed(2).replace(/\.00$/, '')}`,
     ...(pnl.status === 'ambiguous' ? ['Target and stop touched in one candle'] : []),
     ...(sizing.quantity === null ? ['Set position sizing inputs'] : []),
-  ], { fill: pnl.value === null ? '#787b86' : pnl.value >= 0 ? 'var(--color-profit, #4597ff)' : 'var(--color-loss, #ff4d4f)', anchor: 'middle' });
+  ], { fill: pnl.value === null ? '#787b86' : pnl.value >= 0 ? profitColor : lossColor, anchor: 'middle' });
   if (input.selected) {
     for (const [role, y] of [[`${prefix}-target-handle`, targetY], [`${prefix}-stop-handle`, stopY]] as const) {
       node(input.group, 'circle', role, {

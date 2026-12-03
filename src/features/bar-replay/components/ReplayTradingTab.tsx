@@ -1,15 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Minus,
-  Pause,
   Pencil,
-  Play,
   Plus,
   Rewind,
   RotateCcw,
   Settings,
-  Trash2,
   X,
 } from 'lucide-react';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
@@ -27,7 +24,7 @@ import {
   resolveTradeVolumeConstraints,
 } from '../../../utils/tradeVolume';
 import { getReplayUnsupportedReason } from '../aggregation';
-import { REPLAY_ALLOW_TRADING_WHILE_PAUSED } from '../flags';
+import { isReplayTradingWhilePausedAllowed } from '../flags';
 import type {
   ReplayBrokerOverrides,
   SimulatedClosedTrade,
@@ -67,10 +64,10 @@ interface EditingPendingOrder {
 const PAUSED_TRADING_TOOLTIP = 'Simulated trading is only available while replay is playing';
 
 const PENDING_TYPE_LABELS: Record<SimulatedPendingOrderType, string> = {
-  BUY_LIMIT: 'Buy Limit',
-  SELL_LIMIT: 'Sell Limit',
-  BUY_STOP: 'Buy Stop',
-  SELL_STOP: 'Sell Stop',
+  BUY_LIMIT: 'buy limit',
+  SELL_LIMIT: 'sell limit',
+  BUY_STOP: 'buy stop',
+  SELL_STOP: 'sell stop',
 };
 
 const CLOSE_REASON_LABELS: Record<SimulatedClosedTrade['closeReason'], string> = {
@@ -78,6 +75,80 @@ const CLOSE_REASON_LABELS: Record<SimulatedClosedTrade['closeReason'], string> =
   sl: 'SL',
   tp: 'TP',
   session_end: 'Session End',
+};
+
+const REPLAY_POSITIONS_COLS = {
+  symbol: 92,
+  time: 144,
+  type: 68,
+  volume: 72,
+  priceOpen: 94,
+  sl: 90,
+  tp: 90,
+  priceCurrent: 102,
+  commission: 84,
+  profit: 94,
+  actions: 124,
+} as const;
+
+const REPLAY_POSITIONS_TABLE_WIDTH = Object.values(REPLAY_POSITIONS_COLS).reduce((sum, w) => sum + w, 0);
+const REPLAY_FOOTER_PROFIT_WIDTH = `${(REPLAY_POSITIONS_COLS.profit / REPLAY_POSITIONS_TABLE_WIDTH) * 100}%`;
+const REPLAY_FOOTER_ACTIONS_WIDTH = `${(REPLAY_POSITIONS_COLS.actions / REPLAY_POSITIONS_TABLE_WIDTH) * 100}%`;
+
+const REPLAY_PENDING_COLS = {
+  symbol: 96,
+  time: 148,
+  type: 96,
+  volume: 76,
+  price: 98,
+  priceCurrent: 104,
+  sl: 94,
+  tp: 94,
+  actions: 94,
+} as const;
+
+const REPLAY_PENDING_TABLE_WIDTH = Object.values(REPLAY_PENDING_COLS).reduce((sum, w) => sum + w, 0);
+
+const REPLAY_CLOSED_COLS = {
+  symbol: 92,
+  openTime: 142,
+  type: 68,
+  volume: 72,
+  priceOpen: 94,
+  closeTime: 142,
+  priceClose: 94,
+  reason: 92,
+  commission: 92,
+  profit: 126,
+} as const;
+
+const REPLAY_CLOSED_TABLE_WIDTH = Object.values(REPLAY_CLOSED_COLS).reduce((sum, w) => sum + w, 0);
+
+const toColPercent = (width: number, total: number): string => `${(width / total) * 100}%`;
+
+const formatReplayTradeTime = (valueSec?: number | null): string => {
+  if (typeof valueSec !== 'number' || !Number.isFinite(valueSec) || valueSec <= 0) return '-';
+  const date = new Date(valueSec > 1_000_000_000_000 ? valueSec : valueSec * 1000);
+  if (Number.isNaN(date.getTime())) return '-';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getUTCFullYear()}.${pad(date.getUTCMonth() + 1)}.${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
+};
+
+const formatTradeLevel = (price: number | null | undefined, digits: number): string => {
+  if (price === null || price === undefined || !Number.isFinite(price) || price <= 0) return '0.00';
+  const safeDigits = Math.max(0, Math.min(8, Math.trunc(digits)));
+  return price.toFixed(safeDigits);
+};
+
+const formatSimulatedTicket = (rawId: string): string => {
+  const match = /(\d+)$/.exec(rawId.trim());
+  if (match) {
+    const numeric = Number.parseInt(match[1], 10);
+    if (Number.isSafeInteger(numeric) && numeric > 0) {
+      return String(numeric);
+    }
+  }
+  return rawId;
 };
 
 const extractActionError = (result: unknown): string | null => {
@@ -117,13 +188,6 @@ const parseOptionalNonNegativeNumber = (draft: string): { valid: boolean; value:
   const parsed = Number(trimmed);
   if (!Number.isFinite(parsed) || parsed < 0) return { valid: false, value: null };
   return { valid: true, value: parsed };
-};
-
-const formatSignedMoney = (amount: number, currency: string, digits: number): string => {
-  const safe = Number.isFinite(amount) ? amount : 0;
-  const formatted = formatAccountAmount(Math.abs(safe), digits);
-  const sign = safe > 0 ? '+' : safe < 0 ? '-' : '';
-  return `${sign}${formatted} ${currency}`;
 };
 
 const formatMoney = (amount: number, currency: string, digits: number): string => {
@@ -375,7 +439,6 @@ export const ReplayTradingTab: React.FC = () => {
 
   const activePanelId = useReplayStore((s) => s.activePanelId);
   const symbol = useReplayStore((s) => s.symbol);
-  const timeframe = useReplayStore((s) => s.timeframe);
   const status = useReplayStore((s) => s.status);
   const settingsOpen = useReplayStore((s) => s.settingsOpen);
   const simQuote = useReplayStore((s) => s.simQuote);
@@ -387,8 +450,7 @@ export const ReplayTradingTab: React.FC = () => {
   const simClosedTrades = useReplayStore((s) => s.simClosedTrades);
 
   const openReplay = useReplayStore((s) => s.openReplay);
-  const play = useReplayStore((s) => s.play);
-  const pause = useReplayStore((s) => s.pause);
+  const simPlaceMarketOrder = useReplayStore((s) => s.simPlaceMarketOrder);
   const simPlacePendingOrder = useReplayStore((s) => s.simPlacePendingOrder);
   const simModifyPosition = useReplayStore((s) => s.simModifyPosition);
   const simClosePosition = useReplayStore((s) => s.simClosePosition);
@@ -401,10 +463,10 @@ export const ReplayTradingTab: React.FC = () => {
 
   const isReplayActive = Boolean(activePanelId) && status !== 'idle';
   const isPlaying = status === 'playing';
-  const tradingAllowed = isPlaying || REPLAY_ALLOW_TRADING_WHILE_PAUSED;
+  const isPausedOrReady = status === 'paused' || status === 'ready';
+  const tradingAllowed = isPlaying || (isReplayTradingWhilePausedAllowed() && isPausedOrReady);
   const pausedTooltip = tr(PAUSED_TRADING_TOOLTIP);
 
-  const activeSymbol = simSymbolSnapshot?.symbol ?? symbol ?? '';
   const digits = simSymbolSnapshot?.digits ?? 5;
   const currency = simMetrics?.currency ?? simSymbolSnapshot?.accountCurrency ?? 'USD';
   const currencyDigits = useMemo(() => resolveAccountCurrencyDigits({ currency }), [currency]);
@@ -425,6 +487,35 @@ export const ReplayTradingTab: React.FC = () => {
 
   // Inner tab state
   const [innerTab, setInnerTab] = useState<ReplayInnerTab>('positions');
+  const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  const footerScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const syncFooterHorizontalScroll = useCallback(() => {
+    const scroller = scrollContainerRef.current;
+    const footer = footerScrollRef.current;
+    if (!scroller || !footer) return;
+    footer.scrollLeft = scroller.scrollLeft;
+  }, []);
+
+  useLayoutEffect(() => {
+    const scroller = scrollContainerRef.current;
+    const footer = footerScrollRef.current;
+    if (!scroller || !footer) return undefined;
+
+    const syncFooterLayout = () => {
+      const scrollbarGutter = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
+      footer.style.paddingRight = scrollbarGutter > 0 ? `${scrollbarGutter}px` : '';
+      footer.scrollLeft = scroller.scrollLeft;
+    };
+
+    syncFooterLayout();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncFooterLayout) : null;
+    observer?.observe(scroller);
+    if (tableRef.current) observer?.observe(tableRef.current);
+    return () => observer?.disconnect();
+  }, [innerTab, isReplayActive]);
 
   // Quick pending order entry state keyed by symbol/volume constraints so switching symbol resets drafts cleanly.
   const snapshotKey = `${simSymbolSnapshot?.symbol ?? symbol ?? ''}|${volumeConstraints.min}|${volumeConstraints.step}|${volumeConstraints.max ?? ''}`;
@@ -709,6 +800,39 @@ export const ReplayTradingTab: React.FC = () => {
     if (err) showFeedback('error', tr(err));
   };
 
+  const handleReversePosition = (pos: SimulatedPosition) => {
+    if (!tradingAllowed) {
+      showFeedback('error', pausedTooltip);
+      return;
+    }
+    const closeResult: unknown = simClosePosition(pos.id);
+    const closeErr = extractActionError(closeResult);
+    if (closeErr) {
+      showFeedback('error', tr(closeErr));
+      return;
+    }
+    const oppositeSide = pos.side === 'BUY' ? 'SELL' : 'BUY';
+    const openResult: unknown = simPlaceMarketOrder({
+      side: oppositeSide,
+      volume: pos.volume,
+    });
+    const openErr = extractActionError(openResult);
+    if (openErr) showFeedback('error', tr(openErr));
+  };
+
+  const handleDoublePosition = (pos: SimulatedPosition) => {
+    if (!tradingAllowed) {
+      showFeedback('error', pausedTooltip);
+      return;
+    }
+    const result: unknown = simPlaceMarketOrder({
+      side: pos.side,
+      volume: pos.volume,
+    });
+    const err = extractActionError(result);
+    if (err) showFeedback('error', tr(err));
+  };
+
   const handleCloseAll = () => {
     if (!tradingAllowed) {
       showFeedback('error', pausedTooltip);
@@ -892,7 +1016,6 @@ export const ReplayTradingTab: React.FC = () => {
     border: '1px solid var(--border-secondary)',
   };
 
-  const canTogglePlayback = status === 'playing' || status === 'paused';
   const statusLabel = status === 'selecting'
     ? tr('Select bar')
     : status === 'buffering'
@@ -901,9 +1024,7 @@ export const ReplayTradingTab: React.FC = () => {
         ? tr('Ended')
         : status === 'error'
           ? tr('Error')
-          : isPlaying
-            ? tr('Playing')
-            : tr('Paused');
+          : null;
 
   return (
     <div
@@ -960,46 +1081,17 @@ export const ReplayTradingTab: React.FC = () => {
           );
         })}
 
-        {/* Compact inline instrument + quick Play/Pause */}
-        <div className="ml-2.5 flex items-center gap-2 min-w-0 pt-0.5">
-          {activeSymbol && (
-            <span
-              className="text-[11px] font-mono font-medium truncate"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              {activeSymbol}{timeframe ? ` · ${timeframe}` : ''}
-            </span>
-          )}
-
-          {canTogglePlayback ? (
-            <button
-              type="button"
-              data-testid="replay-tab-play-btn"
-              onClick={() => (isPlaying ? pause() : play())}
-              title={isPlaying ? tr('Pause') : tr('Resume replay playback')}
-              className="inline-flex h-[18px] items-center gap-1 px-1 text-[10.5px] font-medium shrink-0 cursor-pointer transition-opacity hover:opacity-85"
-              style={{
-                backgroundColor: 'transparent',
-                color: isPlaying ? 'var(--color-profit)' : 'var(--drawing-tool-accent)',
-                border: '1px solid transparent',
-              }}
-            >
-              {isPlaying ? (
-                <Pause className="h-2.5 w-2.5" aria-hidden="true" />
-              ) : (
-                <Play className="h-2.5 w-2.5" aria-hidden="true" />
-              )}
-              <span>{isPlaying ? tr('Playing') : tr('Play')}</span>
-            </button>
-          ) : (
+        {/* Compact inline replay status (selecting / buffering / ended / error) */}
+        {statusLabel && (
+          <div className="ml-2.5 flex items-center gap-2 min-w-0 pt-0.5">
             <span
               className="text-[10.5px] font-medium shrink-0"
               style={{ color: 'var(--text-secondary)' }}
             >
               {statusLabel}
             </span>
-          )}
-        </div>
+          </div>
+        )}
 
         {/* Right utility actions — toolbar padding cleanly clears BottomDock top-right close button */}
         <div className="ml-auto flex items-center gap-1 pr-1 shrink-0">
@@ -1050,15 +1142,11 @@ export const ReplayTradingTab: React.FC = () => {
                 ? tr('No open simulated positions')
                 : tr('Close all open simulated positions')}
             onClick={handleCloseAll}
-            className="inline-flex h-[20px] items-center gap-1 rounded-[3px] px-1.5 text-[11px] font-medium transition-opacity disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            className="inline-flex h-[20px] items-center gap-1 rounded-[3px] px-1.5 text-[11px] font-medium transition-colors hover:bg-[var(--bg-secondary)] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
             style={{
-              backgroundColor: tradingAllowed && simPositions.length > 0
-                ? 'color-mix(in srgb, var(--color-loss) 16%, transparent)'
-                : 'transparent',
+              backgroundColor: 'transparent',
               color: tradingAllowed && simPositions.length > 0 ? 'var(--color-loss)' : 'var(--text-secondary)',
-              border: tradingAllowed && simPositions.length > 0
-                ? '1px solid color-mix(in srgb, var(--color-loss) 35%, transparent)'
-                : '1px solid transparent',
+              border: '1px solid transparent',
             }}
           >
             <X className="h-3 w-3" aria-hidden="true" />
@@ -1255,564 +1343,741 @@ export const ReplayTradingTab: React.FC = () => {
         ) : null}
       </div>
 
-      {/* Main Scrollable Table Area */}
-      <div className="flex-1 min-h-0 overflow-auto">
-        {innerTab === 'positions' && (
-          <table className="w-full border-collapse text-[11.5px]">
-            <thead>
-              <tr
-                className="sticky top-0 z-10"
+      {/* Main Scrollable Table Area (RTX5 TradeTable parity) */}
+      <div className="rtx-trade-table-panel flex flex-1 min-h-0 flex-col overflow-hidden">
+        <div
+          ref={scrollContainerRef}
+          onScroll={syncFooterHorizontalScroll}
+          className={`rtx-trade-scroll flex flex-1 min-h-0 flex-col ${
+            (innerTab === 'positions' && simPositions.length === 0)
+            || (innerTab === 'pending' && simPendingOrders.length === 0)
+            || (innerTab === 'closed' && simClosedTrades.length === 0)
+              ? 'overflow-x-auto overflow-y-hidden'
+              : 'overflow-auto'
+          } scrollbar-thin scrollbar-thumb-zinc-700`}
+        >
+          {innerTab === 'positions' && (
+            <>
+              <table
+                ref={tableRef}
+                className="rtx-trade-table w-full shrink-0 text-center border-collapse table-fixed"
                 style={{
-                  backgroundColor: 'var(--bg-tertiary)',
-                  color: 'var(--text-secondary)',
-                  borderBottom: '1px solid var(--border-primary)',
+                  minWidth: REPLAY_POSITIONS_TABLE_WIDTH,
+                  fontFamily: '"Segoe UI", Tahoma, Arial, sans-serif',
+                  fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                <th className="px-2.5 py-1 text-left font-normal">{tr('Ticket')}</th>
-                <th className="px-2 py-1 text-left font-normal">{tr('Symbol')}</th>
-                <th className="px-2 py-1 text-center font-normal">{tr('Side')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('Volume')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('Open Price')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('Current Price')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('SL')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('TP')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('Commission')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('Floating P&L')}</th>
-                <th className="px-2.5 py-1 text-right font-normal">{tr('Action')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {simPositions.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={11}
-                    className="py-5 text-center text-[11.5px]"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    {tr('No open simulated positions')}
-                  </td>
-                </tr>
-              ) : (
-                simPositions.map((pos) => {
-                  const pnlColor = pos.unrealizedPnL >= 0 ? 'var(--color-profit)' : 'var(--color-loss)';
-                  const sideColor = pos.side === 'BUY' ? 'var(--color-profit)' : 'var(--color-loss)';
-                  const isEditingSl = editingLevel?.positionId === pos.id && editingLevel.field === 'sl';
-                  const isEditingTp = editingLevel?.positionId === pos.id && editingLevel.field === 'tp';
+                <colgroup>
+                  <col style={{ width: toColPercent(REPLAY_POSITIONS_COLS.symbol, REPLAY_POSITIONS_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_POSITIONS_COLS.time, REPLAY_POSITIONS_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_POSITIONS_COLS.type, REPLAY_POSITIONS_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_POSITIONS_COLS.volume, REPLAY_POSITIONS_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_POSITIONS_COLS.priceOpen, REPLAY_POSITIONS_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_POSITIONS_COLS.sl, REPLAY_POSITIONS_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_POSITIONS_COLS.tp, REPLAY_POSITIONS_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_POSITIONS_COLS.priceCurrent, REPLAY_POSITIONS_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_POSITIONS_COLS.commission, REPLAY_POSITIONS_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_POSITIONS_COLS.profit, REPLAY_POSITIONS_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_POSITIONS_COLS.actions, REPLAY_POSITIONS_TABLE_WIDTH) }} />
+                </colgroup>
+                <thead className="rtx-trade-table__head sticky top-0 bg-[#17181c] text-[#c9cfdb] z-10 font-normal text-[12px] leading-[18px] uppercase border-y border-zinc-700/70 select-none shadow-[0_1px_0_0_rgba(255,255,255,0.04)]">
+                  <tr className="h-[30px]">
+                    <th className="pl-4 pr-1.5 py-[3px] text-left font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Symbol')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Time')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Type')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Volume')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Price Open')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('S / L')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('T / P')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Current Price')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Commission')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap">{tr('Profit')}</th>
+                    <th className="pl-2.5 pr-4 py-[3px] text-center font-normal whitespace-nowrap">{tr('Actions')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/90 text-[#d8dde8] text-[13px] leading-[19.5px] font-normal">
+                  {simPositions.map((pos, index) => {
+                    const rowKey = `pos:${pos.id}`;
+                    const isSelected = selectedRowKey === rowKey;
+                    const ticketLabel = formatSimulatedTicket(pos.id);
+                    const sideLabel = pos.side.toLowerCase();
+                    const volumeLabel = formatVolumeDisplay(pos.volume);
+                    const timeLabel = formatReplayTradeTime(pos.openTimeSec);
+                    const openPriceLabel = formatPrice(pos.openPrice, pos.digits);
+                    const currentPriceLabel = formatPrice(pos.currentPrice, pos.digits);
+                    const stopLossLabel = formatTradeLevel(pos.sl, pos.digits);
+                    const takeProfitLabel = formatTradeLevel(pos.tp, pos.digits);
+                    const commissionVal = -Math.abs(pos.commission);
+                    const commissionLabel = formatAccountAmount(commissionVal, currencyDigits);
+                    const profitLabel = formatAccountAmount(pos.unrealizedPnL, currencyDigits);
+                    const profitIsPositive = pos.unrealizedPnL >= 0;
+                    const isEditingSl = editingLevel?.positionId === pos.id && editingLevel.field === 'sl';
+                    const isEditingTp = editingLevel?.positionId === pos.id && editingLevel.field === 'tp';
+                    const sameSideDirection = pos.side === 'SELL' ? tr('Sell') : tr('Buy');
+                    const oppositeSideDirection = pos.side === 'SELL' ? tr('Buy') : tr('Sell');
+                    const reverseTitle = tradingAllowed
+                      ? `${tr('Reverse position')} (${tr('Trade')} ${volumeLabel} ${tr('Lots')} ${oppositeSideDirection})`
+                      : pausedTooltip;
+                    const doubleTitle = tradingAllowed
+                      ? `${tr('Double position')} (${tr('Trade')} ${volumeLabel} ${tr('Lots')} ${sameSideDirection})`
+                      : pausedTooltip;
+                    const closeTitle = tradingAllowed
+                      ? tr('Close position {{value0}}', { value0: ticketLabel })
+                      : pausedTooltip;
 
-                  return (
-                    <tr
-                      key={pos.id}
-                      data-testid={`replay-pos-row-${pos.id}`}
-                      className="transition-colors hover:bg-[var(--bg-tertiary)]"
-                      style={{ borderBottom: '1px solid var(--border-primary)' }}
-                    >
-                      <td className="px-2.5 py-1 font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {pos.id}
-                      </td>
-                      <td className="px-2 py-1 font-semibold">{pos.symbol}</td>
-                      <td className="px-2 py-1 text-center font-bold" style={{ color: sideColor }}>
-                        {tr(pos.side)}
-                      </td>
-                      <td className="px-2 py-1 text-right font-mono tabular-nums">
-                        {formatVolumeDisplay(pos.volume)}
-                      </td>
-                      <td className="px-2 py-1 text-right font-mono tabular-nums">
-                        {formatPrice(pos.openPrice, pos.digits)}
-                      </td>
-                      <td className="px-2 py-1 text-right font-mono tabular-nums">
-                        {formatPrice(pos.currentPrice, pos.digits)}
-                      </td>
+                    return (
+                      <tr
+                        key={pos.id}
+                        data-testid={`replay-pos-row-${pos.id}`}
+                        data-row-parity={index % 2 === 0 ? 'odd' : 'even'}
+                        aria-selected={isSelected}
+                        onClick={() => setSelectedRowKey(rowKey)}
+                        className={`rtx-trade-row h-[30px] ${isSelected ? 'rtx-trade-row--selected' : ''} transition-colors group cursor-default`}
+                      >
+                        <td className="pl-4 pr-1.5 py-[2px] border-r border-zinc-800 text-left font-normal text-zinc-100 whitespace-nowrap" title={tr('Symbol: {{value0}}', { value0: pos.symbol })}>
+                          <span>{pos.symbol}</span>
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 whitespace-nowrap tabular-nums" title={tr('Open time: {{value0}}', { value0: timeLabel })}>
+                          {timeLabel}
+                        </td>
+                        <td className="rtx-trade-side-cell px-1.5 py-[2px] border-r border-zinc-800 text-center font-normal text-[13px] text-zinc-100" title={tr('Type: {{value0}}', { value0: tr(sideLabel) })}>
+                          <div className="flex items-center justify-center">
+                            <span>{tr(sideLabel)}</span>
+                          </div>
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center font-normal text-zinc-100 tabular-nums" title={tr('Volume: {{value0}} lots', { value0: volumeLabel })}>
+                          {volumeLabel}
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 tabular-nums" title={tr('Open price: {{value0}}', { value0: openPriceLabel })}>
+                          {openPriceLabel}
+                        </td>
 
-                      {/* Inline Editable SL */}
-                      <td className="px-2 py-1 text-right font-mono tabular-nums">
-                        {isEditingSl && editingLevel ? (
-                          <div className="inline-flex items-center gap-1">
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              autoFocus
-                              value={editingLevel.draft}
-                              onChange={(event) => setEditingLevel({ ...editingLevel, draft: event.currentTarget.value })}
-                              onKeyDown={(event) => {
-                                if (event.key === 'Enter') handleCommitLevel(pos);
-                                if (event.key === 'Escape') setEditingLevel(null);
-                              }}
-                              className="w-20 h-5 px-1 rounded text-right font-mono text-[11px] outline-none"
-                              style={inputStyle}
-                            />
-                            <button
-                              type="button"
-                              aria-label={tr('Save SL')}
-                              onClick={() => handleCommitLevel(pos)}
-                              className="p-0.5 rounded cursor-pointer"
-                              style={{ color: 'var(--color-profit)', backgroundColor: 'transparent', border: 'none' }}
-                            >
-                              <Check className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={tr('Cancel edit')}
-                              onClick={() => setEditingLevel(null)}
-                              className="p-0.5 rounded cursor-pointer"
-                              style={{ color: 'var(--text-tertiary)', backgroundColor: 'transparent', border: 'none' }}
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="inline-flex items-center justify-end gap-1">
-                            <button
-                              type="button"
-                              disabled={!tradingAllowed}
-                              title={tradingAllowed ? tr('Edit simulated SL') : pausedTooltip}
-                              onClick={() => handleStartEditLevel(pos, 'sl')}
-                              className="font-mono tabular-nums hover:underline disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
-                              style={{
-                                color: pos.sl !== null ? 'var(--color-loss)' : 'var(--text-tertiary)',
-                                backgroundColor: 'transparent',
-                                border: 'none',
-                              }}
-                            >
-                              {formatPrice(pos.sl, pos.digits)}
-                            </button>
-                            {pos.sl !== null && (
-                              <button
-                                type="button"
-                                disabled={!tradingAllowed}
-                                title={tradingAllowed ? tr('Clear SL') : pausedTooltip}
-                                aria-label={tr('Clear SL')}
-                                onClick={() => handleClearPositionLevel(pos, 'sl')}
-                                className="p-0.5 rounded opacity-70 hover:opacity-100 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                                style={{ color: 'var(--text-tertiary)', backgroundColor: 'transparent', border: 'none' }}
-                              >
-                                <X className="w-2.5 h-2.5" />
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      {/* Inline Editable TP */}
-                      <td className="px-2 py-1 text-right font-mono tabular-nums">
-                        {isEditingTp && editingLevel ? (
-                          <div className="inline-flex items-center gap-1">
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              autoFocus
-                              value={editingLevel.draft}
-                              onChange={(event) => setEditingLevel({ ...editingLevel, draft: event.currentTarget.value })}
-                              onKeyDown={(event) => {
-                                if (event.key === 'Enter') handleCommitLevel(pos);
-                                if (event.key === 'Escape') setEditingLevel(null);
-                              }}
-                              className="w-20 h-5 px-1 rounded text-right font-mono text-[11px] outline-none"
-                              style={inputStyle}
-                            />
-                            <button
-                              type="button"
-                              aria-label={tr('Save TP')}
-                              onClick={() => handleCommitLevel(pos)}
-                              className="p-0.5 rounded cursor-pointer"
-                              style={{ color: 'var(--color-profit)', backgroundColor: 'transparent', border: 'none' }}
-                            >
-                              <Check className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={tr('Cancel edit')}
-                              onClick={() => setEditingLevel(null)}
-                              className="p-0.5 rounded cursor-pointer"
-                              style={{ color: 'var(--text-tertiary)', backgroundColor: 'transparent', border: 'none' }}
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="inline-flex items-center justify-end gap-1">
-                            <button
-                              type="button"
-                              disabled={!tradingAllowed}
-                              title={tradingAllowed ? tr('Edit simulated TP') : pausedTooltip}
-                              onClick={() => handleStartEditLevel(pos, 'tp')}
-                              className="font-mono tabular-nums hover:underline disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
-                              style={{
-                                color: pos.tp !== null ? 'var(--color-profit)' : 'var(--text-tertiary)',
-                                backgroundColor: 'transparent',
-                                border: 'none',
-                              }}
-                            >
-                              {formatPrice(pos.tp, pos.digits)}
-                            </button>
-                            {pos.tp !== null && (
-                              <button
-                                type="button"
-                                disabled={!tradingAllowed}
-                                title={tradingAllowed ? tr('Clear TP') : pausedTooltip}
-                                aria-label={tr('Clear TP')}
-                                onClick={() => handleClearPositionLevel(pos, 'tp')}
-                                className="p-0.5 rounded opacity-70 hover:opacity-100 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                                style={{ color: 'var(--text-tertiary)', backgroundColor: 'transparent', border: 'none' }}
-                              >
-                                <X className="w-2.5 h-2.5" />
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="px-2 py-1 text-right font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {formatMoney(-Math.abs(pos.commission), currency, currencyDigits)}
-                      </td>
-                      <td className="px-2 py-1 text-right font-mono tabular-nums font-bold" style={{ color: pnlColor }}>
-                        {formatSignedMoney(pos.unrealizedPnL, currency, currencyDigits)}
-                      </td>
-                      <td className="px-2.5 py-1 text-right">
-                        <button
-                          type="button"
-                          data-testid={`replay-close-pos-${pos.id}`}
-                          disabled={!tradingAllowed}
-                          title={tradingAllowed ? tr('Close simulated position') : pausedTooltip}
-                          onClick={() => handleClosePosition(pos.id)}
-                          className="px-2 py-0.5 rounded text-[10px] font-semibold transition-opacity disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                          style={{
-                            backgroundColor: 'var(--bg-tertiary)',
-                            color: 'var(--color-loss)',
-                            border: '1px solid var(--border-secondary)',
-                          }}
+                        {/* Inline Editable SL */}
+                        <td
+                          className="rtx-trade-sl-cell px-0 py-[2px] border-r border-zinc-800 text-center tabular-nums"
+                          title={tradingAllowed ? `${tr('Stop Loss: {{value0}}', { value0: stopLossLabel })} · ${tr('Edit simulated SL')}` : pausedTooltip}
                         >
-                          {tr('Close')}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        )}
-
-        {innerTab === 'pending' && (
-          <table className="w-full border-collapse text-[11.5px]">
-            <thead>
-              <tr
-                className="sticky top-0 z-10"
-                style={{
-                  backgroundColor: 'var(--bg-tertiary)',
-                  color: 'var(--text-secondary)',
-                  borderBottom: '1px solid var(--border-primary)',
-                }}
-              >
-                <th className="px-2.5 py-1 text-left font-normal">{tr('Ticket')}</th>
-                <th className="px-2 py-1 text-left font-normal">{tr('Symbol')}</th>
-                <th className="px-2 py-1 text-center font-normal">{tr('Type')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('Volume')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('Entry Price')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('SL')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('TP')}</th>
-                <th className="px-2.5 py-1 text-right font-normal">{tr('Action')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {simPendingOrders.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={8}
-                    className="py-5 text-center text-[11.5px]"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    {tr('No simulated pending orders')}
-                  </td>
-                </tr>
-              ) : (
-                simPendingOrders.map((order) => {
-                  const isEditing = editingOrder?.orderId === order.id;
-                  const sideColor = order.side === 'BUY' ? 'var(--color-profit)' : 'var(--color-loss)';
-
-                  return (
-                    <tr
-                      key={order.id}
-                      data-testid={`replay-order-row-${order.id}`}
-                      className="transition-colors hover:bg-[var(--bg-tertiary)]"
-                      style={{ borderBottom: '1px solid var(--border-primary)' }}
-                    >
-                      <td className="px-2.5 py-1 font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {order.id}
-                      </td>
-                      <td className="px-2 py-1 font-semibold">{order.symbol}</td>
-                      <td className="px-2 py-1 text-center font-semibold" style={{ color: sideColor }}>
-                        {tr(PENDING_TYPE_LABELS[order.type])}
-                      </td>
-                      <td className="px-2 py-1 text-right font-mono tabular-nums">
-                        {formatVolumeDisplay(order.volume)}
-                      </td>
-                      <td className="px-2 py-1 text-right font-mono tabular-nums">
-                        {isEditing && editingOrder ? (
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={editingOrder.priceDraft}
-                            onChange={(event) => setEditingOrder({ ...editingOrder, priceDraft: event.currentTarget.value })}
-                            className="w-20 h-5 px-1 rounded text-right font-mono text-[11px] outline-none"
-                            style={inputStyle}
-                          />
-                        ) : (
-                          formatPrice(order.price, order.digits)
-                        )}
-                      </td>
-                      <td className="px-2 py-1 text-right font-mono tabular-nums">
-                        {isEditing && editingOrder ? (
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={editingOrder.slDraft}
-                            onChange={(event) => setEditingOrder({ ...editingOrder, slDraft: event.currentTarget.value })}
-                            className="w-20 h-5 px-1 rounded text-right font-mono text-[11px] outline-none"
-                            style={inputStyle}
-                          />
-                        ) : (
-                          <span style={{ color: order.sl !== null ? 'var(--color-loss)' : 'var(--text-tertiary)' }}>
-                            {formatPrice(order.sl, order.digits)}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-2 py-1 text-right font-mono tabular-nums">
-                        {isEditing && editingOrder ? (
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={editingOrder.tpDraft}
-                            onChange={(event) => setEditingOrder({ ...editingOrder, tpDraft: event.currentTarget.value })}
-                            className="w-20 h-5 px-1 rounded text-right font-mono text-[11px] outline-none"
-                            style={inputStyle}
-                          />
-                        ) : (
-                          <span style={{ color: order.tp !== null ? 'var(--color-profit)' : 'var(--text-tertiary)' }}>
-                            {formatPrice(order.tp, order.digits)}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-2.5 py-1 text-right">
-                        <div className="inline-flex items-center justify-end gap-1">
-                          {isEditing ? (
-                            <>
+                          {isEditingSl && editingLevel ? (
+                            <div className="inline-flex items-center justify-center gap-0.5 px-1" onClick={(event) => event.stopPropagation()}>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                autoFocus
+                                value={editingLevel.draft}
+                                onChange={(event) => setEditingLevel({ ...editingLevel, draft: event.currentTarget.value })}
+                                onKeyDown={(event) => {
+                                  if (event.key === 'Enter') handleCommitLevel(pos);
+                                  if (event.key === 'Escape') setEditingLevel(null);
+                                }}
+                                className="w-16 h-5 px-1 rounded text-center font-mono text-[11px] outline-none"
+                                style={inputStyle}
+                              />
                               <button
                                 type="button"
-                                aria-label={tr('Save pending order')}
-                                onClick={() => handleCommitPendingOrder(order)}
-                                className="p-1 rounded cursor-pointer"
-                                style={{ color: 'var(--color-profit)', backgroundColor: 'var(--bg-tertiary)', border: '1px solid var(--border-secondary)' }}
+                                aria-label={tr('Save SL')}
+                                onClick={() => handleCommitLevel(pos)}
+                                className="p-0.5 rounded cursor-pointer"
+                                style={{ color: 'var(--color-profit)', backgroundColor: 'transparent', border: 'none' }}
                               >
                                 <Check className="w-3 h-3" />
                               </button>
                               <button
                                 type="button"
                                 aria-label={tr('Cancel edit')}
-                                onClick={() => setEditingOrder(null)}
-                                className="p-1 rounded cursor-pointer"
-                                style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-tertiary)', border: '1px solid var(--border-secondary)' }}
+                                onClick={() => setEditingLevel(null)}
+                                className="p-0.5 rounded cursor-pointer"
+                                style={{ color: 'var(--text-tertiary)', backgroundColor: 'transparent', border: 'none' }}
                               >
                                 <X className="w-3 h-3" />
                               </button>
-                            </>
+                            </div>
                           ) : (
-                            <>
+                            <div className="inline-flex w-full items-center justify-center gap-0.5">
                               <button
                                 type="button"
                                 disabled={!tradingAllowed}
-                                title={tradingAllowed ? tr('Modify pending order') : pausedTooltip}
-                                aria-label={tr('Modify pending order')}
-                                onClick={() => handleStartEditPendingOrder(order)}
-                                className="p-1 rounded disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                                style={{
-                                  backgroundColor: 'var(--bg-tertiary)',
-                                  color: 'var(--text-secondary)',
-                                  border: '1px solid var(--border-secondary)',
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setSelectedRowKey(rowKey);
+                                  handleStartEditLevel(pos, 'sl');
                                 }}
+                                className={`rtx-trade-sl-value cursor-pointer bg-transparent px-1 text-center font-normal disabled:cursor-not-allowed disabled:opacity-60 ${pos.sl !== null && pos.sl > 0 ? 'text-[#ff7676]' : 'text-zinc-100'}`}
                               >
-                                <Pencil className="w-3 h-3" />
+                                {stopLossLabel}
                               </button>
-                              <button
-                                type="button"
-                                data-testid={`replay-cancel-order-${order.id}`}
-                                disabled={!tradingAllowed}
-                                title={tradingAllowed ? tr('Cancel simulated pending order') : pausedTooltip}
-                                onClick={() => handleCancelOrder(order.id)}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                                style={{
-                                  backgroundColor: 'var(--bg-tertiary)',
-                                  color: 'var(--color-loss)',
-                                  border: '1px solid var(--border-secondary)',
-                                }}
-                              >
-                                <Trash2 className="w-2.5 h-2.5" aria-hidden="true" />
-                                {tr('Cancel')}
-                              </button>
-                            </>
+                              {pos.sl !== null && (
+                                <button
+                                  type="button"
+                                  disabled={!tradingAllowed}
+                                  title={tradingAllowed ? tr('Clear SL') : pausedTooltip}
+                                  aria-label={tr('Clear SL')}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    handleClearPositionLevel(pos, 'sl');
+                                  }}
+                                  className="p-0.5 rounded opacity-65 hover:opacity-100 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                                  style={{ color: 'var(--text-tertiary)', backgroundColor: 'transparent', border: 'none' }}
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
                           )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        )}
+                        </td>
 
-        {innerTab === 'closed' && (
-          <table className="w-full border-collapse text-[11.5px]">
-            <thead>
-              <tr
-                className="sticky top-0 z-10"
+                        {/* Inline Editable TP */}
+                        <td
+                          className="rtx-trade-tp-cell px-0 py-[2px] border-r border-zinc-800 text-center tabular-nums"
+                          title={tradingAllowed ? `${tr('Take Profit: {{value0}}', { value0: takeProfitLabel })} · ${tr('Edit simulated TP')}` : pausedTooltip}
+                        >
+                          {isEditingTp && editingLevel ? (
+                            <div className="inline-flex items-center justify-center gap-0.5 px-1" onClick={(event) => event.stopPropagation()}>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                autoFocus
+                                value={editingLevel.draft}
+                                onChange={(event) => setEditingLevel({ ...editingLevel, draft: event.currentTarget.value })}
+                                onKeyDown={(event) => {
+                                  if (event.key === 'Enter') handleCommitLevel(pos);
+                                  if (event.key === 'Escape') setEditingLevel(null);
+                                }}
+                                className="w-16 h-5 px-1 rounded text-center font-mono text-[11px] outline-none"
+                                style={inputStyle}
+                              />
+                              <button
+                                type="button"
+                                aria-label={tr('Save TP')}
+                                onClick={() => handleCommitLevel(pos)}
+                                className="p-0.5 rounded cursor-pointer"
+                                style={{ color: 'var(--color-profit)', backgroundColor: 'transparent', border: 'none' }}
+                              >
+                                <Check className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={tr('Cancel edit')}
+                                onClick={() => setEditingLevel(null)}
+                                className="p-0.5 rounded cursor-pointer"
+                                style={{ color: 'var(--text-tertiary)', backgroundColor: 'transparent', border: 'none' }}
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="inline-flex w-full items-center justify-center gap-0.5">
+                              <button
+                                type="button"
+                                disabled={!tradingAllowed}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setSelectedRowKey(rowKey);
+                                  handleStartEditLevel(pos, 'tp');
+                                }}
+                                className={`rtx-trade-tp-value cursor-pointer bg-transparent px-1 text-center font-normal disabled:cursor-not-allowed disabled:opacity-60 ${pos.tp !== null && pos.tp > 0 ? 'text-profit' : 'text-zinc-100'}`}
+                              >
+                                {takeProfitLabel}
+                              </button>
+                              {pos.tp !== null && (
+                                <button
+                                  type="button"
+                                  disabled={!tradingAllowed}
+                                  title={tradingAllowed ? tr('Clear TP') : pausedTooltip}
+                                  aria-label={tr('Clear TP')}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    handleClearPositionLevel(pos, 'tp');
+                                  }}
+                                  className="p-0.5 rounded opacity-65 hover:opacity-100 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                                  style={{ color: 'var(--text-tertiary)', backgroundColor: 'transparent', border: 'none' }}
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 font-normal tabular-nums" title={tr('Current price: {{value0}}', { value0: currentPriceLabel })}>
+                          {currentPriceLabel}
+                        </td>
+                        <td
+                          className={`px-1.5 py-[2px] border-r border-zinc-800 text-center tabular-nums ${commissionVal < 0 ? 'text-[#f87171]' : 'text-zinc-100'}`}
+                          title={tr('Commission: {{value0}}', { value0: commissionLabel })}
+                        >
+                          {commissionLabel}
+                        </td>
+                        <td
+                          className={`px-1.5 py-[2px] text-center font-normal tabular-nums ${profitIsPositive ? 'rtx-trade-profit-value--positive text-profit' : 'rtx-trade-profit-value--negative text-loss'}`}
+                          title={`${tr('Profit')}: ${profitLabel}`}
+                        >
+                          {profitLabel}
+                        </td>
+                        <td
+                          className="pl-2.5 pr-4 py-[2px] text-center whitespace-nowrap"
+                          onDoubleClick={(event) => event.stopPropagation()}
+                        >
+                          <div className="rtx-trade-row-actions flex items-center justify-center gap-[7px]">
+                            <button
+                              type="button"
+                              data-testid={`replay-reverse-pos-${pos.id}`}
+                              aria-label={reverseTitle}
+                              title={reverseTitle}
+                              disabled={!tradingAllowed}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleReversePosition(pos);
+                              }}
+                              className="rtx-trade-action-button rtx-trade-reverse-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-zinc-100 transition-colors hover:border-zinc-500/70 hover:bg-[#4b5262] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 disabled:cursor-default disabled:opacity-45"
+                            >
+                              <svg width="16" height="16" viewBox="0 0 16 16" shapeRendering="geometricPrecision" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M4.5 12.5V7a3.5 3.5 0 0 1 7 0v4.5" />
+                                <path d="M9.25 9.5 11.5 11.75 13.75 9.5" />
+                              </svg>
+                            </button>
+
+                            <button
+                              type="button"
+                              data-testid={`replay-double-pos-${pos.id}`}
+                              aria-label={doubleTitle}
+                              title={doubleTitle}
+                              disabled={!tradingAllowed}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleDoublePosition(pos);
+                              }}
+                              className="rtx-trade-action-button rtx-trade-double-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-zinc-100 transition-colors hover:border-zinc-500/70 hover:bg-[#4b5262] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 disabled:cursor-default disabled:opacity-45"
+                            >
+                              <svg width="16" height="16" viewBox="0 0 16 16" shapeRendering="geometricPrecision" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M5.5 12.5V3.5" />
+                                <path d="M3.5 5.5 5.5 3.5 7.5 5.5" />
+                                <path d="M11.5 12.5V3.5" />
+                                <path d="M9.5 5.5 11.5 3.5 13.5 5.5" />
+                              </svg>
+                            </button>
+
+                            <button
+                              type="button"
+                              data-testid={`replay-close-pos-${pos.id}`}
+                              aria-label={closeTitle}
+                              title={closeTitle}
+                              disabled={!tradingAllowed}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleClosePosition(pos.id);
+                              }}
+                              className="rtx-trade-action-button rtx-trade-close-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-[13px] font-normal leading-none text-zinc-100 transition-colors hover:border-red-500/70 hover:bg-[#dc2626] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-red-400 disabled:cursor-default disabled:opacity-45"
+                            >
+                              <svg width="16" height="16" viewBox="0 0 16 16" shapeRendering="geometricPrecision" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round">
+                                <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+                              </svg>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              {simPositions.length === 0 && (
+                <div
+                  className="rtx-trade-empty-state flex flex-1 min-h-0 w-max min-w-full items-center justify-center text-center text-xs italic text-zinc-400"
+                  style={{ minWidth: `max(100%, ${REPLAY_POSITIONS_TABLE_WIDTH}px)` }}
+                >
+                  {tr('No open simulated positions')}
+                </div>
+              )}
+            </>
+          )}
+
+          {innerTab === 'pending' && (
+            <>
+              <table
+                ref={tableRef}
+                className="rtx-trade-table w-full shrink-0 text-center border-collapse table-fixed"
                 style={{
-                  backgroundColor: 'var(--bg-tertiary)',
-                  color: 'var(--text-secondary)',
-                  borderBottom: '1px solid var(--border-primary)',
+                  minWidth: REPLAY_PENDING_TABLE_WIDTH,
+                  fontFamily: '"Segoe UI", Tahoma, Arial, sans-serif',
+                  fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                <th className="px-2.5 py-1 text-left font-normal">{tr('Ticket')}</th>
-                <th className="px-2 py-1 text-left font-normal">{tr('Symbol')}</th>
-                <th className="px-2 py-1 text-center font-normal">{tr('Side')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('Volume')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('Open Price')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('Close Price')}</th>
-                <th className="px-2 py-1 text-center font-normal">{tr('Reason')}</th>
-                <th className="px-2 py-1 text-right font-normal">{tr('Commission')}</th>
-                <th className="px-2.5 py-1 text-right font-normal">{tr('Realized P&L')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {simClosedTrades.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={9}
-                    className="py-5 text-center text-[11.5px]"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    {tr('No closed simulated trades yet')}
-                  </td>
-                </tr>
-              ) : (
-                simClosedTrades.map((trade) => {
-                  const pnlColor = trade.realizedPnL >= 0 ? 'var(--color-profit)' : 'var(--color-loss)';
-                  const sideColor = trade.side === 'BUY' ? 'var(--color-profit)' : 'var(--color-loss)';
-                  const reasonColor = trade.closeReason === 'tp'
-                    ? 'var(--color-profit)'
-                    : trade.closeReason === 'sl'
-                      ? 'var(--color-loss)'
-                      : 'var(--text-secondary)';
+                <colgroup>
+                  <col style={{ width: toColPercent(REPLAY_PENDING_COLS.symbol, REPLAY_PENDING_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_PENDING_COLS.time, REPLAY_PENDING_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_PENDING_COLS.type, REPLAY_PENDING_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_PENDING_COLS.volume, REPLAY_PENDING_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_PENDING_COLS.price, REPLAY_PENDING_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_PENDING_COLS.priceCurrent, REPLAY_PENDING_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_PENDING_COLS.sl, REPLAY_PENDING_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_PENDING_COLS.tp, REPLAY_PENDING_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_PENDING_COLS.actions, REPLAY_PENDING_TABLE_WIDTH) }} />
+                </colgroup>
+                <thead className="rtx-trade-table__head sticky top-0 bg-[#17181c] text-[#c9cfdb] z-10 font-normal text-[12px] leading-[18px] uppercase border-y border-zinc-700/70 select-none shadow-[0_1px_0_0_rgba(255,255,255,0.04)]">
+                  <tr className="h-[30px]">
+                    <th className="pl-4 pr-1.5 py-[3px] text-left font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Symbol')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Time')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Type')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Volume')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Price')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Current Price')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('S / L')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('T / P')}</th>
+                    <th className="pl-2.5 pr-4 py-[3px] text-center font-normal whitespace-nowrap">{tr('Actions')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/90 text-[#d8dde8] text-[13px] leading-[19.5px] font-normal">
+                  {simPendingOrders.map((order, index) => {
+                    const rowKey = `order:${order.id}`;
+                    const isSelected = selectedRowKey === rowKey;
+                    const isEditing = editingOrder?.orderId === order.id;
+                    const currentMarket = simQuote
+                      ? (order.side === 'BUY' ? simQuote.ask : simQuote.bid)
+                      : null;
 
-                  return (
-                    <tr
-                      key={trade.id}
-                      data-testid={`replay-closed-row-${trade.id}`}
-                      className="transition-colors hover:bg-[var(--bg-tertiary)]"
-                      style={{ borderBottom: '1px solid var(--border-primary)' }}
-                    >
-                      <td className="px-2.5 py-1 font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {trade.id}
-                      </td>
-                      <td className="px-2 py-1 font-semibold">{trade.symbol}</td>
-                      <td className="px-2 py-1 text-center font-bold" style={{ color: sideColor }}>
-                        {tr(trade.side)}
-                      </td>
-                      <td className="px-2 py-1 text-right font-mono tabular-nums">
-                        {formatVolumeDisplay(trade.volume)}
-                      </td>
-                      <td className="px-2 py-1 text-right font-mono tabular-nums">
-                        {formatPrice(trade.openPrice, trade.digits)}
-                      </td>
-                      <td className="px-2 py-1 text-right font-mono tabular-nums">
-                        {formatPrice(trade.closePrice, trade.digits)}
-                      </td>
-                      <td className="px-2 py-1 text-center">
-                        <span
-                          className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold"
-                          style={{
-                            backgroundColor: 'var(--bg-tertiary)',
-                            color: reasonColor,
-                            border: '1px solid var(--border-primary)',
-                          }}
-                        >
-                          {tr(CLOSE_REASON_LABELS[trade.closeReason])}
-                        </span>
-                      </td>
-                      <td className="px-2 py-1 text-right font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {formatMoney(-Math.abs(trade.commission), currency, currencyDigits)}
-                      </td>
-                      <td className="px-2.5 py-1 text-right font-mono tabular-nums font-bold" style={{ color: pnlColor }}>
-                        {formatSignedMoney(trade.realizedPnL, currency, currencyDigits)}
-                      </td>
-                    </tr>
-                  );
-                })
+                    return (
+                      <tr
+                        key={order.id}
+                        data-testid={`replay-order-row-${order.id}`}
+                        data-row-parity={index % 2 === 0 ? 'odd' : 'even'}
+                        aria-selected={isSelected}
+                        onClick={() => setSelectedRowKey(rowKey)}
+                        className={`rtx-trade-row h-[30px] ${isSelected ? 'rtx-trade-row--selected' : ''} transition-colors group cursor-default`}
+                      >
+                        <td className="pl-4 pr-1.5 py-[2px] border-r border-zinc-800 text-left font-normal text-zinc-100 whitespace-nowrap">
+                          <span>{order.symbol}</span>
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 whitespace-nowrap tabular-nums">
+                          {formatReplayTradeTime(order.createdTimeSec)}
+                        </td>
+                        <td className="rtx-trade-side-cell px-1.5 py-[2px] border-r border-zinc-800 text-center font-normal text-[13px] text-zinc-100 whitespace-nowrap">
+                          {tr(PENDING_TYPE_LABELS[order.type])}
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center font-normal text-zinc-100 tabular-nums">
+                          {formatVolumeDisplay(order.volume)}
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 tabular-nums">
+                          {isEditing && editingOrder ? (
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={editingOrder.priceDraft}
+                              onClick={(event) => event.stopPropagation()}
+                              onChange={(event) => setEditingOrder({ ...editingOrder, priceDraft: event.currentTarget.value })}
+                              className="w-20 h-5 px-1 rounded text-center font-mono text-[11px] outline-none"
+                              style={inputStyle}
+                            />
+                          ) : (
+                            formatPrice(order.price, order.digits)
+                          )}
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 tabular-nums">
+                          {formatPrice(currentMarket, order.digits)}
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center tabular-nums">
+                          {isEditing && editingOrder ? (
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={editingOrder.slDraft}
+                              onClick={(event) => event.stopPropagation()}
+                              onChange={(event) => setEditingOrder({ ...editingOrder, slDraft: event.currentTarget.value })}
+                              className="w-20 h-5 px-1 rounded text-center font-mono text-[11px] outline-none"
+                              style={inputStyle}
+                            />
+                          ) : (
+                            <span className={order.sl !== null && order.sl > 0 ? 'text-[#ff7676]' : 'text-zinc-100'}>
+                              {formatTradeLevel(order.sl, order.digits)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center tabular-nums">
+                          {isEditing && editingOrder ? (
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={editingOrder.tpDraft}
+                              onClick={(event) => event.stopPropagation()}
+                              onChange={(event) => setEditingOrder({ ...editingOrder, tpDraft: event.currentTarget.value })}
+                              className="w-20 h-5 px-1 rounded text-center font-mono text-[11px] outline-none"
+                              style={inputStyle}
+                            />
+                          ) : (
+                            <span className={order.tp !== null && order.tp > 0 ? 'text-profit' : 'text-zinc-100'}>
+                              {formatTradeLevel(order.tp, order.digits)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="pl-2.5 pr-4 py-[2px] text-center whitespace-nowrap">
+                          <div className="rtx-trade-row-actions flex items-center justify-center gap-[7px]">
+                            {isEditing ? (
+                              <>
+                                <button
+                                  type="button"
+                                  aria-label={tr('Save pending order')}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    handleCommitPendingOrder(order);
+                                  }}
+                                  className="rtx-trade-action-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-profit transition-colors hover:border-zinc-500/70 hover:bg-[#4b5262]"
+                                >
+                                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={tr('Cancel edit')}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setEditingOrder(null);
+                                  }}
+                                  className="rtx-trade-action-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-zinc-100 transition-colors hover:border-zinc-500/70 hover:bg-[#4b5262]"
+                                >
+                                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={!tradingAllowed}
+                                  title={tradingAllowed ? tr('Modify pending order') : pausedTooltip}
+                                  aria-label={tr('Modify pending order')}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    handleStartEditPendingOrder(order);
+                                  }}
+                                  className="rtx-trade-action-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-zinc-100 transition-colors hover:border-zinc-500/70 hover:bg-[#4b5262] hover:text-white disabled:cursor-default disabled:opacity-45"
+                                >
+                                  <Pencil className="w-3 h-3" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`replay-cancel-order-${order.id}`}
+                                  disabled={!tradingAllowed}
+                                  aria-label={tradingAllowed ? tr('Cancel simulated pending order') : pausedTooltip}
+                                  title={tradingAllowed ? tr('Cancel simulated pending order') : pausedTooltip}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    handleCancelOrder(order.id);
+                                  }}
+                                  className="rtx-trade-action-button rtx-trade-close-button flex h-[24px] w-[24px] shrink-0 cursor-default items-center justify-center rounded-[3px] border border-zinc-600/50 bg-[#383d48] text-[13px] font-normal leading-none text-zinc-100 transition-colors hover:border-red-500/70 hover:bg-[#dc2626] hover:text-white disabled:cursor-default disabled:opacity-45"
+                                >
+                                  <svg width="16" height="16" viewBox="0 0 16 16" shapeRendering="geometricPrecision" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round">
+                                    <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+                                  </svg>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              {simPendingOrders.length === 0 && (
+                <div
+                  className="rtx-trade-empty-state flex flex-1 min-h-0 w-max min-w-full items-center justify-center text-center text-xs italic text-zinc-400"
+                  style={{ minWidth: `max(100%, ${REPLAY_PENDING_TABLE_WIDTH}px)` }}
+                >
+                  {tr('No simulated pending orders')}
+                </div>
               )}
-            </tbody>
-          </table>
-        )}
-      </div>
+            </>
+          )}
 
-      {/* Bottom Simulated Account Metrics Footer (RTX5 TradeTab rhythm) */}
-      <div
-        data-testid="replay-account-metrics-footer"
-        className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-2.5 py-1 shrink-0 text-[11.5px] tabular-nums"
-        style={{
-          backgroundColor: 'var(--bg-tertiary)',
-          borderTop: '1px solid var(--border-primary)',
-        }}
-      >
-        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5">
-          <span className="inline-flex items-center gap-1">
-            <span style={{ color: 'var(--text-secondary)' }}>{tr('SIM Balance')}:</span>
-            <span className="font-mono font-medium" style={{ color: 'var(--text-primary)' }}>
-              {formatMoney(balanceVal, currency, currencyDigits)}
-            </span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span style={{ color: 'var(--text-secondary)' }}>{tr('Equity')}:</span>
-            <span className="font-mono font-medium" style={{ color: 'var(--text-primary)' }}>
-              {formatMoney(equityVal, currency, currencyDigits)}
-            </span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span style={{ color: 'var(--text-secondary)' }}>{tr('Margin')}:</span>
-            <span className="font-mono font-medium" style={{ color: 'var(--text-primary)' }}>
-              {formatMoney(marginVal, currency, currencyDigits)}
-            </span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span style={{ color: 'var(--text-secondary)' }}>{tr('Free Margin')}:</span>
-            <span className="font-mono font-medium" style={{ color: 'var(--text-primary)' }}>
-              {formatMoney(freeMarginVal, currency, currencyDigits)}
-            </span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span style={{ color: 'var(--text-secondary)' }}>{tr('Margin Level')}:</span>
-            <span className="font-mono font-medium" style={{ color: 'var(--text-primary)' }}>
-              {marginLevelVal !== null ? `${marginLevelVal.toFixed(2)}%` : '—'}
-            </span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span style={{ color: 'var(--text-secondary)' }}>{tr('Max DD')}:</span>
-            <span
-              className="font-mono font-medium"
-              style={{ color: maxDdVal > 0 ? 'var(--color-loss)' : 'var(--text-secondary)' }}
-            >
-              {maxDdVal > 0 ? '-' : ''}{formatMoney(maxDdVal, currency, currencyDigits)} ({maxDdPctVal.toFixed(2)}%)
-            </span>
-          </span>
+          {innerTab === 'closed' && (
+            <>
+              <table
+                ref={tableRef}
+                className="rtx-trade-table w-full shrink-0 text-center border-collapse table-fixed"
+                style={{
+                  minWidth: REPLAY_CLOSED_TABLE_WIDTH,
+                  fontFamily: '"Segoe UI", Tahoma, Arial, sans-serif',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                <colgroup>
+                  <col style={{ width: toColPercent(REPLAY_CLOSED_COLS.symbol, REPLAY_CLOSED_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_CLOSED_COLS.openTime, REPLAY_CLOSED_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_CLOSED_COLS.type, REPLAY_CLOSED_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_CLOSED_COLS.volume, REPLAY_CLOSED_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_CLOSED_COLS.priceOpen, REPLAY_CLOSED_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_CLOSED_COLS.closeTime, REPLAY_CLOSED_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_CLOSED_COLS.priceClose, REPLAY_CLOSED_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_CLOSED_COLS.reason, REPLAY_CLOSED_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_CLOSED_COLS.commission, REPLAY_CLOSED_TABLE_WIDTH) }} />
+                  <col style={{ width: toColPercent(REPLAY_CLOSED_COLS.profit, REPLAY_CLOSED_TABLE_WIDTH) }} />
+                </colgroup>
+                <thead className="rtx-trade-table__head sticky top-0 bg-[#17181c] text-[#c9cfdb] z-10 font-normal text-[12px] leading-[18px] uppercase border-y border-zinc-700/70 select-none shadow-[0_1px_0_0_rgba(255,255,255,0.04)]">
+                  <tr className="h-[30px]">
+                    <th className="pl-4 pr-1.5 py-[3px] text-left font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Symbol')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Open Time')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Type')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Volume')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Price Open')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Close Time')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Price Close')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Reason')}</th>
+                    <th className="px-1.5 py-[3px] text-center font-normal whitespace-nowrap border-r border-zinc-700/70">{tr('Commission')}</th>
+                    <th className="pl-1.5 pr-4 py-[3px] text-center font-normal whitespace-nowrap">{tr('Profit')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/90 text-[#d8dde8] text-[13px] leading-[19.5px] font-normal">
+                  {simClosedTrades.map((trade, index) => {
+                    const rowKey = `closed:${trade.id}`;
+                    const isSelected = selectedRowKey === rowKey;
+                    const sideLabel = trade.side.toLowerCase();
+                    const commissionVal = -Math.abs(trade.commission);
+                    const profitIsPositive = trade.realizedPnL >= 0;
+
+                    return (
+                      <tr
+                        key={trade.id}
+                        data-testid={`replay-closed-row-${trade.id}`}
+                        data-row-parity={index % 2 === 0 ? 'odd' : 'even'}
+                        aria-selected={isSelected}
+                        onClick={() => setSelectedRowKey(rowKey)}
+                        className={`rtx-trade-row h-[30px] ${isSelected ? 'rtx-trade-row--selected' : ''} transition-colors group cursor-default`}
+                      >
+                        <td className="pl-4 pr-1.5 py-[2px] border-r border-zinc-800 text-left font-normal text-zinc-100 whitespace-nowrap">
+                          <span>{trade.symbol}</span>
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 whitespace-nowrap tabular-nums">
+                          {formatReplayTradeTime(trade.openTimeSec)}
+                        </td>
+                        <td className="rtx-trade-side-cell px-1.5 py-[2px] border-r border-zinc-800 text-center font-normal text-[13px] text-zinc-100">
+                          <div className="flex items-center justify-center">
+                            <span>{tr(sideLabel)}</span>
+                          </div>
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center font-normal text-zinc-100 tabular-nums">
+                          {formatVolumeDisplay(trade.volume)}
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 tabular-nums">
+                          {formatPrice(trade.openPrice, trade.digits)}
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 whitespace-nowrap tabular-nums">
+                          {formatReplayTradeTime(trade.closeTimeSec)}
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 tabular-nums">
+                          {formatPrice(trade.closePrice, trade.digits)}
+                        </td>
+                        <td className="px-1.5 py-[2px] border-r border-zinc-800 text-center text-zinc-100 whitespace-nowrap">
+                          {tr(CLOSE_REASON_LABELS[trade.closeReason])}
+                        </td>
+                        <td className={`px-1.5 py-[2px] border-r border-zinc-800 text-center tabular-nums ${commissionVal < 0 ? 'text-[#f87171]' : 'text-zinc-100'}`}>
+                          {formatAccountAmount(commissionVal, currencyDigits)}
+                        </td>
+                        <td className={`pl-1.5 pr-4 py-[2px] text-center font-normal tabular-nums ${profitIsPositive ? 'rtx-trade-profit-value--positive text-profit' : 'rtx-trade-profit-value--negative text-loss'}`}>
+                          {formatAccountAmount(trade.realizedPnL, currencyDigits)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              {simClosedTrades.length === 0 && (
+                <div
+                  className="rtx-trade-empty-state flex flex-1 min-h-0 w-max min-w-full items-center justify-center text-center text-xs italic text-zinc-400"
+                  style={{ minWidth: `max(100%, ${REPLAY_CLOSED_TABLE_WIDTH}px)` }}
+                >
+                  {tr('No closed simulated trades yet')}
+                </div>
+              )}
+            </>
+          )}
         </div>
 
-        <span className="inline-flex items-center gap-1.5 ml-auto">
-          <span style={{ color: 'var(--text-secondary)' }}>{tr('Floating P&L')}:</span>
-          <strong
-            className="font-mono font-semibold"
-            style={{ color: floatingPnLVal >= 0 ? 'var(--color-profit)' : 'var(--color-loss)' }}
+        {/* Bottom Simulated Account Metrics Footer (exact RTX5 TradeTableFooter parity) */}
+        <div
+          ref={footerScrollRef}
+          data-testid="replay-account-metrics-footer"
+          className="rtx-trade-footer z-10 shrink-0 overflow-hidden bg-[#191a1e] border-t border-zinc-700 w-full text-[13px] font-normal text-zinc-300 tabular-nums"
+        >
+          <div
+            className="rtx-trade-footer-inner flex w-max min-w-full items-center py-1"
+            style={{
+              minWidth: innerTab === 'positions'
+                ? `max(100%, ${REPLAY_POSITIONS_TABLE_WIDTH}px)`
+                : '100%',
+            }}
           >
-            {formatSignedMoney(floatingPnLVal, currency, currencyDigits)}
-          </strong>
-        </span>
+            <div className="rtx-trade-footer-metrics flex min-w-0 items-center gap-3 px-1.5">
+              <span
+                className="rtx-trade-footer-metric"
+                title={`${tr('Balance')}: ${formatAccountAmount(balanceVal, currencyDigits)} ${currency}`}
+              >
+                <span className="rtx-trade-metric-label text-zinc-500">{tr('Balance')}</span>
+                <span>{formatAccountAmount(balanceVal, currencyDigits)}</span>
+              </span>
+              <span
+                className="rtx-trade-footer-metric"
+                title={`${tr('Equity')}: ${formatAccountAmount(equityVal, currencyDigits)} ${currency}`}
+              >
+                <span className="rtx-trade-metric-label text-zinc-500">{tr('Equity')}</span>
+                <span>{formatAccountAmount(equityVal, currencyDigits)}</span>
+              </span>
+              <span
+                className="rtx-trade-footer-metric"
+                title={`${tr('Margin')}: ${formatAccountAmount(marginVal, currencyDigits)} ${currency}`}
+              >
+                <span className="rtx-trade-metric-label text-zinc-500">{tr('Margin')}</span>
+                <span>{formatAccountAmount(marginVal, currencyDigits)}</span>
+              </span>
+              <span
+                className="rtx-trade-footer-metric"
+                title={`${tr('Free margin')}: ${formatAccountAmount(freeMarginVal, currencyDigits)} ${currency}`}
+              >
+                <span className="rtx-trade-metric-label text-zinc-500">{tr('Free margin')}</span>
+                <span>{formatAccountAmount(freeMarginVal, currencyDigits)}</span>
+              </span>
+              <span
+                className="rtx-trade-footer-metric"
+                title={`${tr('Level')}: ${marginLevelVal !== null ? `${marginLevelVal.toFixed(2)}%` : '0.00%'}`}
+              >
+                <span className="rtx-trade-metric-label text-zinc-500">{tr('Level')}</span>
+                <span>{marginLevelVal !== null ? `${marginLevelVal.toFixed(2)}%` : '0.00%'}</span>
+              </span>
+              {maxDdVal > 0 && (
+                <span
+                  className="rtx-trade-footer-metric"
+                  title={`${tr('Max DD')}: -${formatAccountAmount(maxDdVal, currencyDigits)} ${currency} (${maxDdPctVal.toFixed(2)}%)`}
+                >
+                  <span className="rtx-trade-metric-label text-zinc-500">{tr('Max DD')}</span>
+                  <span className="text-loss">
+                    -{formatAccountAmount(maxDdVal, currencyDigits)} ({maxDdPctVal.toFixed(2)}%)
+                  </span>
+                </span>
+              )}
+            </div>
+            <div className="min-w-2 flex-1" />
+            <span
+              className={`rtx-trade-footer-floating ${innerTab === 'positions' ? 'rtx-trade-footer-floating--profit justify-center' : 'justify-end pr-3'} inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-center font-normal leading-none ${
+                floatingPnLVal > 0 ? 'text-profit' : floatingPnLVal < 0 ? 'text-loss' : 'text-zinc-100'
+              }`}
+              style={innerTab === 'positions'
+                ? { width: REPLAY_FOOTER_PROFIT_WIDTH, flex: `0 0 ${REPLAY_FOOTER_PROFIT_WIDTH}` }
+                : undefined}
+              title={tr('Floating P/L: {{value0}} {{value1}}', {
+                value0: formatAccountAmount(floatingPnLVal, currencyDigits),
+                value1: currency,
+              })}
+            >
+              <span>{formatAccountAmount(floatingPnLVal, currencyDigits)}</span>
+              <span className="rtx-trade-footer-currency">{currency}</span>
+            </span>
+            {innerTab === 'positions' && (
+              <span
+                className="rtx-trade-footer-close-spacer shrink-0"
+                style={{ width: REPLAY_FOOTER_ACTIONS_WIDTH, flex: `0 0 ${REPLAY_FOOTER_ACTIONS_WIDTH}` }}
+                aria-hidden="true"
+              />
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );

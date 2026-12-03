@@ -78,6 +78,7 @@ interface ChartContextMenuState {
   x: number;
   y: number;
   clickPrice?: number;
+  clickTime?: number;
   livePrice?: number;
 }
 
@@ -114,6 +115,7 @@ interface TradingChartViewProps {
   handleCtxOpenProperties: () => void;
   handleCtxRefresh: () => void;
   handleCtxRemoveIndicator?: (id: string) => void;
+  handleCtxReplayFromHere?: (timeSec?: number) => void;
   handleCtxSaveAsPicture: () => void;
   handleCtxTimeframeChange: (timeframe: Timeframe) => void;
   handleCtxToggleAutoScroll: () => void;
@@ -176,6 +178,7 @@ interface TradingChartViewProps {
   seriesRef?: RefObject<ISeriesApi<SeriesType> | null>;
   replayPanelId?: string;
   isReplayActiveOnPanel?: boolean;
+  isReplayToolbarDocked?: boolean;
   getCandlesForSelection?: () => readonly Candle[];
 }
 
@@ -190,7 +193,7 @@ export const TradingChartView = (props: TradingChartViewProps) => {
     handleCtxGridTypeChange, handleCtxGridLineStyleChange,
     handleCtxDeleteIndicators, handleCtxModifyIndicator, handleCtxOpenBackgroundImage, handleCtxOpenDOM,
     handleCtxOpenIndicatorList, handleCtxOpenNewOrder, handleCtxOpenProperties,
-    handleCtxRefresh, handleCtxRemoveIndicator, handleCtxSaveAsPicture, handleCtxTimeframeChange,
+    handleCtxRefresh, handleCtxRemoveIndicator, handleCtxReplayFromHere, handleCtxSaveAsPicture, handleCtxTimeframeChange,
     handleCtxToggleAutoScroll, handleCtxToggleBackgroundLogo, handleCtxToggleGrid, handleCtxToggleIndicator,
     handleCtxToggleOHLC, handleCtxToggleTradeHistory, handleCtxToggleTradeHistoryLine,
     handleCtxToggleTradeLevels, handleCtxToggleVolumes, handleCtxZoomIn, handleCtxZoomOut,
@@ -203,8 +206,11 @@ export const TradingChartView = (props: TradingChartViewProps) => {
     templateDialogOpen, textInputOverlay, textInputValue, timeframe, timeLabelRef,
     toggleOneClickTrading, tradeAllowed, tr, useEnterpriseLightChartPalette, vertLineRef,
     volumeStep, chartRef, seriesRef, replayPanelId, isReplayActiveOnPanel = false,
+    isReplayToolbarDocked = isReplayActiveOnPanel,
     getCandlesForSelection,
   } = props;
+
+  const replayBottomOffsetPx = isReplayToolbarDocked ? 36 : 0;
 
   const [zoomControlsOpen, setZoomControlsOpen] = useState(false);
   const [indicatorPillMenu, setIndicatorPillMenu] = useState<{ indicatorId: string; x: number; y: number } | null>(null);
@@ -782,8 +788,8 @@ export const TradingChartView = (props: TradingChartViewProps) => {
         tabIndex={-1}
         className="absolute inset-x-0 top-0 w-full"
         style={{
-          bottom: isReplayActiveOnPanel ? 36 : 0,
-          height: isReplayActiveOnPanel ? 'calc(100% - 36px)' : '100%',
+          bottom: replayBottomOffsetPx,
+          height: replayBottomOffsetPx > 0 ? `calc(100% - ${replayBottomOffsetPx}px)` : '100%',
           zIndex: chartSettings.chartOnForeground ? 11 : 0,
         }}
       />
@@ -852,7 +858,7 @@ export const TradingChartView = (props: TradingChartViewProps) => {
           top: 0,
           left: 0,
           right: 0,
-          bottom: isReplayActiveOnPanel ? 36 : 0,
+          bottom: replayBottomOffsetPx,
           pointerEvents: 'none',
           zIndex: chartSettings.chartOnForeground ? 5 : 10,
         }}
@@ -867,7 +873,7 @@ export const TradingChartView = (props: TradingChartViewProps) => {
           top: 0,
           left: 0,
           right: 0,
-          bottom: isReplayActiveOnPanel ? 36 : 0,
+          bottom: replayBottomOffsetPx,
           pointerEvents: 'none',
           overflow: 'hidden',
           zIndex: chartSettings.chartOnForeground ? 12 : 10,
@@ -1007,6 +1013,7 @@ export const TradingChartView = (props: TradingChartViewProps) => {
       {chartRef && seriesRef && replayPanelId && getCandlesForSelection && (
         <ChartBarReplayHost
           panelId={replayPanelId}
+          symbol={symbol}
           timeframe={activeTimeframe}
           chartRef={chartRef}
           seriesRef={seriesRef}
@@ -1029,12 +1036,15 @@ export const TradingChartView = (props: TradingChartViewProps) => {
         x={ctxMenu.x}
         y={ctxMenu.y}
         clickPrice={ctxMenu.clickPrice}
+        clickTime={ctxMenu.clickTime}
         livePrice={ctxMenu.livePrice}
         priceDigits={priceDigits}
         symbol={symbol}
         targetContextId={activeChartSourceId}
         currentChartType={localChartType}
         currentTimeframe={activeTimeframe}
+        isReplayActiveOnPanel={isReplayActiveOnPanel}
+        onReplayFromHere={handleCtxReplayFromHere}
         oneClickTrading={showOneClick}
         showGrid={chartSettings.showGrid}
         gridType={chartSettings.gridType}

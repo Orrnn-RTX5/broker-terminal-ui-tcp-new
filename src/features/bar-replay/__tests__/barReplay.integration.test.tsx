@@ -179,7 +179,12 @@ describe('Bar Replay end-to-end integration (mocked datafeed & chart)', () => {
     );
 
     // 1. Open Replay via header button -> selecting mode + live trading hard-blocked
-    fireEvent.click(screen.getByTestId('bar-replay-header-button'));
+    const headerBtn = screen.getByTestId('bar-replay-header-button');
+    expect(headerBtn).toHaveTextContent('Replay');
+    expect(headerBtn).toHaveClass('rtx-toolbar-action');
+    expect(headerBtn).not.toHaveClass('rtx-toolbar-icon-button');
+    expect(headerBtn.style.backgroundColor).toBe('');
+    fireEvent.click(headerBtn);
     expect(useReplayStore.getState().status).toBe('selecting');
     expect(isReplayLiveTradingBlocked()).toBe(true);
     expect(() => assertLiveOrdersAllowed('binary-tcp-order')).toThrow(ReplayLiveOrderBlockedError);
@@ -198,17 +203,34 @@ describe('Bar Replay end-to-end integration (mocked datafeed & chart)', () => {
     expect(screen.getByTestId('bar-replay-toolbar')).toBeInTheDocument();
     expect(screen.getByTestId('bar-replay-status-badge')).toBeInTheDocument();
 
-    // 3. Simulated trading MUST be blocked while paused
-    const pausedOrder = useReplayStore.getState().simPlaceMarketOrder({ side: 'BUY', volume: 0.01 });
-    expect(pausedOrder.ok).toBe(false);
+    // 3. Simulated trading while paused works bar-by-bar like modern TradingView
+    let pausedPosId = '';
+    act(() => {
+      const pausedOrder = useReplayStore.getState().simPlaceMarketOrder({ side: 'SELL', volume: 0.01 });
+      expect(pausedOrder.ok).toBe(true);
+      if (pausedOrder.ok) pausedPosId = pausedOrder.data.id;
+    });
+    expect(useReplayStore.getState().simPositions).toHaveLength(1);
+    act(() => {
+      const closedPaused = useReplayStore.getState().simClosePosition(pausedPosId);
+      expect(closedPaused.ok).toBe(true);
+    });
+    expect(useReplayStore.getState().simPositions).toHaveLength(0);
 
-    // 4. Hotkey Shift+ArrowRight steps forward by 1 update interval (M5)
+    // 4. Hotkey Shift+ArrowRight steps forward by 1 update interval (M5) and Shift+ArrowLeft steps back
     const cursorBeforeStep = useReplayStore.getState().cursorSec!;
     await act(async () => {
       fireEvent.keyDown(window, { key: 'ArrowRight', shiftKey: true });
       await Promise.resolve();
     });
-    expect(useReplayStore.getState().cursorSec!).toBeGreaterThan(cursorBeforeStep);
+    const cursorAfterForward = useReplayStore.getState().cursorSec!;
+    expect(cursorAfterForward).toBeGreaterThan(cursorBeforeStep);
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowLeft', shiftKey: true });
+      await Promise.resolve();
+    });
+    expect(useReplayStore.getState().cursorSec!).toBeLessThan(cursorAfterForward);
 
     // 5. Hotkey Shift+ArrowDown toggles Play -> Simulated Buy order now fills!
     // Use 0.5x during the interactive UI assertion so real timers don't fire between act() blocks,
@@ -243,7 +265,7 @@ describe('Bar Replay end-to-end integration (mocked datafeed & chart)', () => {
       expect(closeRes.ok).toBe(true);
     });
     expect(useReplayStore.getState().simPositions).toHaveLength(0);
-    expect(useReplayStore.getState().simClosedTrades).toHaveLength(1);
+    expect(useReplayStore.getState().simClosedTrades).toHaveLength(2);
 
     // Pause via Shift+ArrowDown and verify speed 10x setting persists
     act(() => {
@@ -461,7 +483,7 @@ describe('Bar Replay end-to-end integration (mocked datafeed & chart)', () => {
     expect(useReplayStore.getState().cursorSec).not.toBeNull();
   });
 
-  it('starts Bar Replay directly from ReplayTradingTab CTA and toggles Play/Pause inline', async () => {
+  it('starts Bar Replay directly from ReplayTradingTab CTA without duplicating Play/Pause controls', async () => {
     render(<ReplayTradingTab />);
 
     const startBtn = screen.getByTestId('replay-tab-start-btn');
@@ -471,7 +493,7 @@ describe('Bar Replay end-to-end integration (mocked datafeed & chart)', () => {
     expect(useReplayStore.getState().status).toBe('selecting');
     expect(isReplayLiveTradingBlocked()).toBe(true);
 
-    // Load a mocked session at paused state and verify inline Play/Pause toggle works
+    // Load a mocked session at paused state and verify the redundant inline Play/Pause control is omitted
     const fetcher = createMockFetcher(allM1Bars);
     useReplayStore.getState().exitReplay({ saveSession: false, showSummary: false });
     act(() => {
@@ -489,11 +511,81 @@ describe('Bar Replay end-to-end integration (mocked datafeed & chart)', () => {
     });
 
     expect(useReplayStore.getState().status).toBe('paused');
-    const playToggle = screen.getByTestId('replay-tab-play-btn');
-    fireEvent.click(playToggle);
-    expect(useReplayStore.getState().status).toBe('playing');
+    expect(screen.queryByTestId('replay-tab-play-btn')).not.toBeInTheDocument();
+  });
 
-    fireEvent.click(screen.getByTestId('replay-tab-play-btn'));
-    expect(useReplayStore.getState().status).toBe('paused');
+  it('renders ReplayTradingTab positions in Trade-tab format with working Double, Reverse, and Close actions', async () => {
+    const fetcher = createMockFetcher(allM1Bars);
+    render(<ReplayTradingTab />);
+
+    act(() => {
+      useReplayStore.getState().openReplay({
+        panelId: PANEL_ID,
+        symbol: 'EURUSD',
+        timeframe: 'M5',
+        chartType: 'candlestick',
+        accountScopeKey: ACCOUNT_SCOPE,
+        fetcher,
+      });
+    });
+    await act(async () => {
+      await useReplayStore.getState().selectBarTime(allM1Bars[180].time);
+    });
+
+    let initialPosId = '';
+    act(() => {
+      const order = useReplayStore.getState().simPlaceMarketOrder({ side: 'BUY', volume: 0.01 });
+      expect(order.ok).toBe(true);
+      if (order.ok) initialPosId = order.data.id;
+    });
+
+    // Verify Trade-tab header order & styling classes (Ticket column removed)
+    const headers = screen.getAllByRole('columnheader').map((cell) => cell.textContent?.trim());
+    expect(headers).toEqual([
+      'Symbol',
+      'Time',
+      'Type',
+      'Volume',
+      'Price Open',
+      'S / L',
+      'T / P',
+      'Current Price',
+      'Commission',
+      'Profit',
+      'Actions',
+    ]);
+
+    const row = screen.getByTestId(`replay-pos-row-${initialPosId}`);
+    expect(row).toHaveClass('rtx-trade-row');
+    const cells = Array.from(row.querySelectorAll('td')).map((cell) => cell.textContent?.trim() ?? '');
+    expect(cells[0]).toBe('EURUSD');
+    expect(cells[2]).toBe('buy');
+    expect(cells[8]).not.toContain('USD');
+    expect(cells[9]).not.toContain('USD');
+
+    const footer = screen.getByTestId('replay-account-metrics-footer');
+    expect(footer).toHaveClass('rtx-trade-footer');
+    expect(footer).toHaveTextContent('Balance');
+    expect(footer).toHaveTextContent('Free margin');
+    expect(footer).toHaveTextContent('Level');
+
+    // Double adds another BUY 0.01 position
+    fireEvent.click(screen.getByTestId(`replay-double-pos-${initialPosId}`));
+    expect(useReplayStore.getState().simPositions).toHaveLength(2);
+    expect(useReplayStore.getState().simPositions.every((p) => p.side === 'BUY')).toBe(true);
+
+    // Reverse closes the target BUY position and opens an opposite SELL 0.01 position
+    fireEvent.click(screen.getByTestId(`replay-reverse-pos-${initialPosId}`));
+    const afterReverse = useReplayStore.getState().simPositions;
+    expect(afterReverse).toHaveLength(2);
+    expect(afterReverse.some((p) => p.id === initialPosId)).toBe(false);
+    expect(afterReverse.some((p) => p.side === 'SELL' && p.volume === 0.01)).toBe(true);
+    expect(useReplayStore.getState().simClosedTrades).toHaveLength(1);
+
+    // Close icon button closes remaining position
+    const reversedSell = afterReverse.find((p) => p.side === 'SELL')!;
+    fireEvent.click(screen.getByTestId(`replay-close-pos-${reversedSell.id}`));
+    expect(useReplayStore.getState().simPositions).toHaveLength(1);
+    expect(useReplayStore.getState().simClosedTrades).toHaveLength(2);
   });
 });

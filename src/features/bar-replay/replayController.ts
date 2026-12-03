@@ -198,6 +198,14 @@ export class ReplayController {
     return this.candles.slice();
   }
 
+  getBaseTimeframe(): ReplayBaseTimeframe {
+    return this.buffer?.baseTimeframe ?? getReplayBaseTimeframe(this.timeframe);
+  }
+
+  getBaseBarsSnapshot(): Candle[] {
+    return this.buffer ? this.buffer.getAllBufferedBarsSnapshot() : [];
+  }
+
   getCursorSec(): number | null {
     return this.cursorSec;
   }
@@ -446,6 +454,7 @@ export class ReplayController {
         .filter((bar) => bar && Number.isFinite(bar.time) && bar.time <= nowSec)
         .sort((a, b) => a.time - b.time);
 
+      const previousCursorSec = this.cursorSec;
       const latestTimeSec = tail.length > 0 ? tail[tail.length - 1].time : nowSec;
       const rand = Math.min(0.999999999, Math.max(0, this.randomProvider()));
 
@@ -457,20 +466,44 @@ export class ReplayController {
         if (tail.length > RANDOM_BAR_MIN_WARMUP_BARS + RANDOM_BAR_MIN_LOOKAHEAD_BARS) {
           const minIdx = RANDOM_BAR_MIN_WARMUP_BARS;
           const maxIdx = tail.length - 1 - RANDOM_BAR_MIN_LOOKAHEAD_BARS;
-          const pickedIdx = minIdx + Math.floor(rand * (maxIdx - minIdx + 1));
+          let pickedIdx = minIdx + Math.floor(rand * (maxIdx - minIdx + 1));
+          if (previousCursorSec !== null && tail[pickedIdx].time === previousCursorSec && maxIdx > minIdx) {
+            pickedIdx = pickedIdx < maxIdx ? pickedIdx + 1 : pickedIdx - 1;
+          }
           selectedTimeSec = tail[pickedIdx].time;
         } else {
           const minIdx = Math.min(tail.length - 1, Math.floor(tail.length * 0.5));
           const maxIdx = Math.max(minIdx, tail.length - 1 - Math.floor(tail.length * 0.25));
-          const pickedIdx = minIdx + Math.floor(rand * (maxIdx - minIdx + 1));
+          let pickedIdx = minIdx + Math.floor(rand * (maxIdx - minIdx + 1));
+          if (previousCursorSec !== null && tail[pickedIdx].time === previousCursorSec && maxIdx > minIdx) {
+            pickedIdx = pickedIdx < maxIdx ? pickedIdx + 1 : pickedIdx - 1;
+          }
           selectedTimeSec = tail[pickedIdx].time;
         }
       } else {
-        const minTarget = earliest + RANDOM_BAR_MIN_WARMUP_BARS * baseStepSec;
-        const maxTarget = latestTimeSec - RANDOM_BAR_MIN_LOOKAHEAD_BARS * baseStepSec;
+        const chartStepSec = resolveUpdateIntervalSeconds('auto', this.timeframe);
+        const totalSpanSec = Math.max(0, latestTimeSec - earliest);
+        const desiredWarmupSec = Math.max(
+          RANDOM_BAR_MIN_WARMUP_BARS * baseStepSec,
+          Math.min(chartStepSec * 15, Math.floor(totalSpanSec * 0.2)),
+        );
+        const desiredLookaheadSec = Math.max(
+          RANDOM_BAR_MIN_LOOKAHEAD_BARS * baseStepSec,
+          Math.min(chartStepSec * 10, Math.floor(totalSpanSec * 0.15)),
+        );
+        const minTarget = earliest + desiredWarmupSec;
+        const maxTarget = latestTimeSec - desiredLookaheadSec;
 
         if (minTarget <= maxTarget) {
-          const rawTarget = Math.floor(minTarget + rand * (maxTarget - minTarget));
+          let rawTarget = Math.floor(minTarget + rand * (maxTarget - minTarget));
+          if (
+            previousCursorSec !== null
+            && Math.abs(rawTarget - previousCursorSec) < Math.max(baseStepSec, chartStepSec)
+            && maxTarget - minTarget >= chartStepSec * 2
+          ) {
+            const shifted = rawTarget + chartStepSec;
+            rawTarget = shifted <= maxTarget ? shifted : Math.max(minTarget, rawTarget - chartStepSec);
+          }
           selectedTimeSec = await this.snapTimestampToBar(
             baseTimeframe,
             rawTarget,
@@ -619,6 +652,7 @@ export class ReplayController {
 
     if (this.status === 'playing') {
       this.stopTimer();
+      this.prefetchAhead();
       const stepMs = this.getStepDelayMs();
       this.nextTickDueMs = this.nowMsProvider() + stepMs;
       this.scheduleTimerFor(Math.max(0, Math.round(stepMs)));
@@ -1012,7 +1046,15 @@ export class ReplayController {
 
   private prefetchAhead(): void {
     if (this.disposed || !this.buffer || this.cursorSec === null) return;
-    this.buffer.prefetchForwardIfNeeded(this.cursorSec);
+    const stepSeconds = resolveUpdateIntervalSeconds(this.updateInterval, this.timeframe);
+    const baseStepSec = this.buffer.baseTimeframe === 'D1' ? 86_400 : 60;
+    const baseBarsPerStep = Math.max(1, Math.round(stepSeconds / baseStepSec));
+    // Scale lookahead proactively for high-speed playback (up to 30x) and higher
+    // timeframes so fast replay stays fluid without repeated buffering stalls.
+    const desiredAheadBars = this.speed >= 5
+      ? Math.ceil(this.speed * 4 * baseBarsPerStep)
+      : undefined;
+    this.buffer.prefetchForwardIfNeeded(this.cursorSec, undefined, desiredAheadBars);
   }
 
   private restoreAfterFailedTimeframeSwitch(prevStatus: ReplayStatus, wasPlaying: boolean): void {

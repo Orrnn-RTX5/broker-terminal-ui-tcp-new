@@ -4,7 +4,7 @@ import {
   resolveTradeVolumeConstraints,
   type TradeVolumeConstraints,
 } from '../../utils/tradeVolume';
-import { REPLAY_ALLOW_TRADING_WHILE_PAUSED } from './flags';
+import { isReplayTradingWhilePausedAllowed } from './flags';
 import type {
   ReplayBrokerOverrides,
   ReplayPriceQuote,
@@ -828,7 +828,7 @@ export class SimulatedReplayBroker {
   }
 
   private assertTradingAllowed(isPlaying: boolean): void {
-    if (!REPLAY_ALLOW_TRADING_WHILE_PAUSED && !isPlaying) {
+    if (!isReplayTradingWhilePausedAllowed() && !isPlaying) {
       throw new Error(TRADING_PAUSED_ERROR_MESSAGE);
     }
   }

@@ -219,15 +219,34 @@ export class DrawingGeometryRuntime {
       const byTime = timeScale.timeToCoordinate(drawing.positionEndTime as Time);
       if (byTime !== null && Number.isFinite(Number(byTime))) return Number(byTime);
     }
-    if (drawing.positionEndLogicalIndex === undefined) return null;
-    const rawEnd = drawingLogicalToCoordinate(timeScale, drawing.positionEndLogicalIndex);
-    if (rawEnd === null || !Number.isFinite(Number(rawEnd))) return null;
     const anchorX = this.pointX(anchor);
-    if (anchorX === null || anchor.logicalIndex === undefined) return Number(rawEnd);
-    const rawAnchor = drawingLogicalToCoordinate(timeScale, anchor.logicalIndex);
-    return rawAnchor !== null && Number.isFinite(Number(rawAnchor))
-      ? anchorX + Number(rawEnd) - Number(rawAnchor)
-      : Number(rawEnd);
+    if (drawing.positionEndLogicalIndex !== undefined) {
+      const rawEnd = drawingLogicalToCoordinate(timeScale, drawing.positionEndLogicalIndex);
+      if (rawEnd !== null && Number.isFinite(Number(rawEnd))) {
+        if (anchorX === null || anchor.logicalIndex === undefined) return Number(rawEnd);
+        const rawAnchor = drawingLogicalToCoordinate(timeScale, anchor.logicalIndex);
+        if (rawAnchor !== null && Number.isFinite(Number(rawAnchor))) {
+          return anchorX + Number(rawEnd) - Number(rawAnchor);
+        }
+        const currentAnchorLogical = timeScale.coordinateToLogical(anchorX);
+        if (currentAnchorLogical !== null) {
+          const barDelta = drawing.positionEndLogicalIndex - anchor.logicalIndex;
+          const projected = drawingLogicalToCoordinate(timeScale, Number(currentAnchorLogical) + barDelta);
+          if (projected !== null && Number.isFinite(Number(projected))) return Number(projected);
+        }
+        return Number(rawEnd);
+      }
+    }
+    if (drawing.positionEndTime !== undefined && anchorX !== null) {
+      const tfSec = Math.max(1, this.timeframeSeconds());
+      const barDelta = Math.max(1, (drawing.positionEndTime - anchor.time) / tfSec);
+      const currentAnchorLogical = timeScale.coordinateToLogical(anchorX);
+      if (currentAnchorLogical !== null) {
+        const projected = drawingLogicalToCoordinate(timeScale, Number(currentAnchorLogical) + barDelta);
+        if (projected !== null && Number.isFinite(Number(projected))) return Number(projected);
+      }
+    }
+    return null;
   }
 
   offsetCoordinateByLogicalBars(x: number, bars: number): number {
@@ -293,12 +312,23 @@ export class DrawingGeometryRuntime {
     ) return {};
     const risk = this.defaultPositionRisk(anchor.price);
     const direction = drawing.subtype === 'long_position' ? 1 : -1;
+    let resolvedAnchorLogical = anchor.logicalIndex;
+    if (resolvedAnchorLogical === undefined) {
+      const chart = this.options.getChart();
+      const anchorX = this.pointX(anchor);
+      if (chart && anchorX !== null) {
+        const logical = chart.timeScale().coordinateToLogical(anchorX);
+        if (logical !== null && Number.isFinite(Number(logical))) {
+          resolvedAnchorLogical = Number(logical);
+        }
+      }
+    }
     return {
       positionTargetPrice: drawing.positionTargetPrice ?? anchor.price + direction * risk,
       positionStopPrice: drawing.positionStopPrice ?? anchor.price - direction * risk,
       positionEndTime: drawing.positionEndTime ?? anchor.time + 40 * this.timeframeSeconds(),
       positionEndLogicalIndex: drawing.positionEndLogicalIndex
-        ?? (anchor.logicalIndex === undefined ? undefined : anchor.logicalIndex + 40),
+        ?? (resolvedAnchorLogical === undefined ? undefined : resolvedAnchorLogical + 40),
     };
   }
 

@@ -6,6 +6,7 @@ import { isBarReplayEnabled, isReplayTradingEnabled } from '../flags';
 import { useReplayStore } from '../useReplayStore';
 import { ReplayBarSelectorOverlay } from './ReplayBarSelectorOverlay';
 import { ReplayDatePickerModal } from './ReplayDatePickerModal';
+import { ReplayExitConfirmModal } from './ReplayExitConfirmModal';
 import { ReplayQuickTradeOverlay } from './ReplayQuickTradeOverlay';
 import { ReplayResumeModal } from './ReplayResumeModal';
 import { ReplaySessionSummaryModal } from './ReplaySessionSummaryModal';
@@ -15,6 +16,7 @@ import { ReplayTradeOverlays } from './ReplayTradeOverlays';
 
 export interface ChartBarReplayHostProps {
   panelId: string;
+  symbol?: string;
   timeframe: Timeframe;
   chartRef: RefObject<IChartApi | null>;
   seriesRef: RefObject<ISeriesApi<SeriesType> | null>;
@@ -30,6 +32,7 @@ export interface ChartBarReplayHostProps {
 
 const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
   panelId,
+  symbol,
   timeframe,
   chartRef,
   seriesRef,
@@ -46,10 +49,15 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
   const status = useReplayStore((state) => state.status);
   const cursorSec = useReplayStore((state) => state.cursorSec);
   const speed = useReplayStore((state) => state.speed);
+  const replaySymbol = useReplayStore((state) => state.symbol);
   const replayTimeframe = useReplayStore((state) => state.timeframe);
+  const toolbarMode = useReplayStore((state) => state.toolbarMode);
+  const toolbarHidden = useReplayStore((state) => state.toolbarHidden);
+  const syncAllPanels = useReplayStore((state) => state.syncAllPanels);
   const dataRevision = useReplayStore((state) => state.dataRevision);
   const notice = useReplayStore((state) => state.notice);
   const datePickerOpen = useReplayStore((state) => state.datePickerOpen);
+  const exitConfirmOpen = useReplayStore((state) => state.exitConfirmOpen);
   const resumePromptSession = useReplayStore((state) => state.resumePromptSession);
   const summaryModal = useReplayStore((state) => state.summaryModal);
 
@@ -59,6 +67,8 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
   const continueSavedSession = useReplayStore((state) => state.continueSavedSession);
   const startNewSession = useReplayStore((state) => state.startNewSession);
   const pause = useReplayStore((state) => state.pause);
+  const cancelExitReplay = useReplayStore((state) => state.cancelExitReplay);
+  const confirmExitReplay = useReplayStore((state) => state.confirmExitReplay);
   const exitReplay = useReplayStore((state) => state.exitReplay);
   const setDatePickerOpen = useReplayStore((state) => state.setDatePickerOpen);
   const setSettingsOpen = useReplayStore((state) => state.setSettingsOpen);
@@ -66,15 +76,30 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
   const dismissSummaryModal = useReplayStore((state) => state.dismissSummaryModal);
 
   const isForThisPanel = activePanelId === panelId && status !== 'idle';
+  const isSyncedSecondaryPanel = (
+    syncAllPanels
+    && status !== 'idle'
+    && status !== 'selecting'
+    && activePanelId !== null
+    && activePanelId !== panelId
+    && cursorSec !== null
+  );
+  const isSyncedSameSymbol = Boolean(
+    isSyncedSecondaryPanel
+    && symbol
+    && replaySymbol
+    && symbol.trim().toUpperCase() === replaySymbol.trim().toUpperCase(),
+  );
+  const needsChartInstances = isForThisPanel || isSyncedSecondaryPanel;
   const tradingEnabled = isReplayTradingEnabled();
-  const effectiveTimeframe = replayTimeframe ?? timeframe;
+  const effectiveTimeframe = isForThisPanel ? (replayTimeframe ?? timeframe) : timeframe;
 
   const [chartInstance, setChartInstance] = useState<IChartApi | null>(null);
   const [seriesInstance, setSeriesInstance] = useState<ISeriesApi<SeriesType> | null>(null);
 
   useEffect(() => {
     const syncInstances = () => {
-      if (!isForThisPanel) {
+      if (!needsChartInstances) {
         setChartInstance((prev) => (prev === null ? prev : null));
         setSeriesInstance((prev) => (prev === null ? prev : null));
         return;
@@ -92,7 +117,7 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
       return () => clearTimeout(timerId);
     }
     return () => window.cancelAnimationFrame(frameId);
-  }, [chartRef, dataRevision, isForThisPanel, seriesRef, status]);
+  }, [chartRef, dataRevision, needsChartInstances, seriesRef, status]);
 
   const handleOpenSettings = () => {
     setSettingsOpen(true);
@@ -116,14 +141,17 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
           />
 
           <ReplayBarSelectorOverlay
-            active={status === 'selecting' && !resumePromptSession && !datePickerOpen}
+            active={status === 'selecting' && !resumePromptSession && !datePickerOpen && !exitConfirmOpen}
             chart={chartInstance}
             containerRef={containerRef}
             timeframe={effectiveTimeframe}
             candles={getCandlesForSelection()}
+            toolbarMode={toolbarMode}
+            toolbarHidden={toolbarHidden}
             onSelectBarTime={(timeSec) => {
               void selectBarTime(timeSec, getCandlesForSelection());
             }}
+            onOpenDatePicker={() => setDatePickerOpen(true)}
             onCancel={() => {
               if (cursorSec !== null) {
                 pause();
@@ -165,6 +193,12 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
             onCancel={() => exitReplay({ saveSession: false, showSummary: false })}
           />
 
+          <ReplayExitConfirmModal
+            open={exitConfirmOpen}
+            onCancel={cancelExitReplay}
+            onConfirm={confirmExitReplay}
+          />
+
           {tradingEnabled && status !== 'selecting' && !resumePromptSession && (
             <>
               <ReplayQuickTradeOverlay
@@ -177,6 +211,8 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
               />
               <ReplayTradeOverlays
                 panelId={panelId}
+                symbol={symbol}
+                timeframe={effectiveTimeframe}
                 chart={chartInstance}
                 series={seriesInstance}
                 containerRef={containerRef}
@@ -184,6 +220,34 @@ const ChartBarReplayHostInner: React.FC<ChartBarReplayHostProps> = ({
                 dataRevision={dataRevision}
               />
             </>
+          )}
+        </>
+      )}
+
+      {/* Synced secondary chart panel indicator + shared symbol trade overlays */}
+      {isSyncedSecondaryPanel && (
+        <>
+          <ReplayStatusBadge
+            status={status}
+            cursorSec={cursorSec}
+            timeframe={effectiveTimeframe}
+            speed={speed}
+            notice={null}
+            isSimulatedTradingActive={tradingEnabled && isSyncedSameSymbol}
+            isSyncedPanel
+            onDismissNotice={dismissNotice}
+          />
+          {tradingEnabled && isSyncedSameSymbol && (
+            <ReplayTradeOverlays
+              panelId={panelId}
+              symbol={symbol}
+              timeframe={effectiveTimeframe}
+              chart={chartInstance}
+              series={seriesInstance}
+              containerRef={containerRef}
+              chartBackground={chartBackground}
+              dataRevision={dataRevision}
+            />
           )}
         </>
       )}

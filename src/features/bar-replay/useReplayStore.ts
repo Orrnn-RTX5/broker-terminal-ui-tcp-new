@@ -23,7 +23,7 @@ import {
   type ReplayControllerNotice,
   type ReplayControllerState,
 } from './replayController';
-import { loadReplaySession, saveReplaySession } from './sessionStorage';
+import { clearReplaySession, loadReplaySession, saveReplaySession } from './sessionStorage';
 import {
   DEFAULT_REPLAY_INITIAL_BALANCE,
   SimulatedReplayBroker,
@@ -43,8 +43,10 @@ import type {
   ReplaySavedSession,
   ReplaySessionSummary,
   ReplaySpeed,
+  ReplayStartMode,
   ReplayStatus,
   ReplaySymbolSnapshot,
+  ReplayToolbarMode,
   ReplayUpdateInterval,
   SimulatedAccountMetrics,
   SimulatedClosedTrade,
@@ -66,6 +68,10 @@ export interface OpenReplayOptions {
   isSymbolAvailable?: (symbol: string) => boolean;
   fetcher?: ReplayHistoryFetcher;
   boundaryOffsetSeconds?: number;
+  /** Optional bar timestamp to immediately cut & start replay at (e.g. right-click "Replay from here"). */
+  initialStartTimeSec?: number;
+  /** Optional rendered chart candles matching the active timeframe for instant zero-latency cut hydration. */
+  initialCandlesHint?: readonly Candle[];
 }
 
 export interface ExitReplayOptions {
@@ -111,6 +117,7 @@ export interface ReplayStoreState {
   symbol: string | null;
   timeframe: Timeframe | null;
   status: ReplayStatus;
+  startMode: ReplayStartMode;
   cursorSec: number | null;
   speed: ReplaySpeed;
   updateInterval: ReplayUpdateInterval;
@@ -122,10 +129,15 @@ export interface ReplayStoreState {
   lastUpdateIncremental: boolean;
   notice: ReplayNotice | null;
   datePickerOpen: boolean;
+  exitConfirmOpen: boolean;
   resumePromptSession: ReplaySavedSession | null;
   summaryModal: ReplaySessionSummary | null;
   settingsOpen: boolean;
   canStepBack: boolean;
+  toolbarMode: ReplayToolbarMode;
+  toolbarHidden: boolean;
+  syncAllPanels: boolean;
+  mountedPanelCount: number;
   originalSnapshot: ReplayChartSnapshot | null;
 
   simQuote: ReplayPriceQuote | null;
@@ -156,9 +168,21 @@ export interface ReplayStoreState {
   switchTimeframe: (nextTimeframe: Timeframe) => Promise<boolean>;
   handleSymbolChanged: (nextSymbol: string) => void;
   jumpToRealtime: () => void;
+  requestExitReplay: () => void;
+  cancelExitReplay: () => void;
+  confirmExitReplay: (saveReplay: boolean) => void;
   exitReplay: (options?: ExitReplayOptions) => void;
   setDatePickerOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
+  setToolbarMode: (mode: ReplayToolbarMode) => void;
+  toggleToolbarMode: () => void;
+  setToolbarHidden: (hidden: boolean) => void;
+  toggleToolbarHidden: () => void;
+  setSyncAllPanels: (sync: boolean) => void;
+  toggleSyncAllPanels: () => void;
+  registerChartPanel: (panelId: string) => void;
+  unregisterChartPanel: (panelId: string) => void;
+  showNotice: (notice: Omit<ReplayNotice, 'id'>) => void;
   dismissNotice: () => void;
   dismissSummaryModal: () => void;
   loadEarlierReplayHistory: (beforeSec: number) => Promise<Candle[]>;
@@ -215,6 +239,28 @@ export const createDefaultReplayHistoryFetcher = (): ReplayHistoryFetcher => ({
 
 const defaultReplayHistoryFetcher = createDefaultReplayHistoryFetcher();
 
+const TOOLBAR_MODE_STORAGE_KEY = 'rtx5.barReplay.toolbarMode';
+
+const readSavedToolbarMode = (): ReplayToolbarMode => {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return 'docked';
+    const raw = window.localStorage.getItem(TOOLBAR_MODE_STORAGE_KEY);
+    return raw === 'floating' ? 'floating' : 'docked';
+  } catch {
+    return 'docked';
+  }
+};
+
+const persistToolbarMode = (mode: ReplayToolbarMode): void => {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(TOOLBAR_MODE_STORAGE_KEY, mode);
+    }
+  } catch {
+    // Ignore storage quota/privacy failures safely.
+  }
+};
+
 // Isolated non-reactive runtime instances (discarded completely on replay exit).
 let activeController: ReplayController | null = null;
 let activeBroker: SimulatedReplayBroker | null = null;
@@ -223,6 +269,20 @@ let activeFetcher: ReplayHistoryFetcher = defaultReplayHistoryFetcher;
 let activeUseProductionWarmCache = true;
 let activeBoundaryOffsetSeconds = 0;
 let nextNoticeId = 1;
+const mountedChartPanels = new Set<string>();
+
+/** Read-only snapshot of primary controller's buffered base bars for zero-fetch multi-chart sync. */
+export const getActiveReplayBaseBarsSnapshot = (): Candle[] => (
+  activeController ? activeController.getBaseBarsSnapshot() : []
+);
+
+export const getActiveReplayBaseTimeframe = (): ReplayBaseTimeframe | null => (
+  activeController ? activeController.getBaseTimeframe() : null
+);
+
+export const getActiveReplayFetcher = (): ReplayHistoryFetcher => activeFetcher;
+
+export const getActiveReplayBoundaryOffsetSeconds = (): number => activeBoundaryOffsetSeconds;
 
 interface ReplayPrewarmSlot {
   symbol: string;
@@ -485,13 +545,22 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
     return new SimulatedReplayBroker(snapshot, overrides);
   };
 
-  const runSimMutation = <T>(fn: (broker: SimulatedReplayBroker, isPlaying: boolean) => T): SimActionResult<T> => {
+  const runSimMutation = <T>(
+    fn: (broker: SimulatedReplayBroker, isPlaying: boolean) => T,
+    options?: { allowWhileNotFrozen?: boolean },
+  ): SimActionResult<T> => {
     if (!isReplayTradingEnabled()) {
       return { ok: false, error: 'Simulated replay trading is disabled' };
     }
     const state = get();
     if (!activeBroker || state.status === 'idle') {
       return { ok: false, error: 'Simulated replay broker is not active' };
+    }
+    if (
+      !options?.allowWhileNotFrozen
+      && (state.status === 'selecting' || state.status === 'buffering' || state.status === 'error' || state.status === 'ended')
+    ) {
+      return { ok: false, error: 'Select a replay start bar before trading' };
     }
     try {
       const data = fn(activeBroker, state.status === 'playing');
@@ -508,6 +577,7 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
     symbol: null,
     timeframe: null,
     status: 'idle',
+    startMode: 'bar',
     cursorSec: null,
     speed: 1,
     updateInterval: 'auto',
@@ -519,10 +589,15 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
     lastUpdateIncremental: false,
     notice: null,
     datePickerOpen: false,
+    exitConfirmOpen: false,
     resumePromptSession: null,
     summaryModal: null,
     settingsOpen: false,
     canStepBack: false,
+    toolbarMode: readSavedToolbarMode(),
+    toolbarHidden: false,
+    syncAllPanels: true,
+    mountedPanelCount: 0,
     originalSnapshot: null,
 
     ...createIdleBrokerFields(),
@@ -566,9 +641,17 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
       });
       activeController = controller;
 
-      const savedSession = loadReplaySession(activeAccountScopeKey, {
-        isSymbolAvailable: options.isSymbolAvailable,
-      });
+      const hasExplicitStart = (
+        typeof options.initialStartTimeSec === 'number'
+        && Number.isFinite(options.initialStartTimeSec)
+        && options.initialStartTimeSec > 0
+      );
+
+      const savedSession = hasExplicitStart
+        ? null
+        : loadReplaySession(activeAccountScopeKey, {
+            isSymbolAvailable: options.isSymbolAvailable,
+          });
 
       const controllerState = controller.getState();
       const snapshot: ReplayChartSnapshot = {
@@ -584,6 +667,7 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
         symbol: controllerState.symbol,
         timeframe: controllerState.timeframe,
         status: 'selecting',
+        startMode: 'bar',
         cursorSec: null,
         speed: controllerState.speed,
         updateInterval: controllerState.updateInterval,
@@ -595,15 +679,19 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
         lastUpdateIncremental: false,
         notice: null,
         datePickerOpen: false,
+        exitConfirmOpen: false,
         resumePromptSession: savedSession,
         summaryModal: null,
         settingsOpen: false,
+        toolbarHidden: false,
         canStepBack: false,
         originalSnapshot: snapshot,
         ...readBrokerSnapshot(activeBroker, prev.simRevision),
       }));
 
-      if (!savedSession) {
+      if (hasExplicitStart && options.initialStartTimeSec !== undefined) {
+        void get().selectBarTime(options.initialStartTimeSec, options.initialCandlesHint);
+      } else if (!savedSession) {
         controller.enterSelectionMode();
         prewarmBaseHistoryForSelection(options.symbol, options.timeframe);
       }
@@ -649,7 +737,7 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
     },
 
     startNewSession: () => {
-      set({ resumePromptSession: null, datePickerOpen: false, notice: null });
+      set({ resumePromptSession: null, datePickerOpen: false, notice: null, startMode: 'bar' });
       activeController?.enterSelectionMode();
       const state = get();
       if (state.symbol && state.timeframe) {
@@ -658,7 +746,7 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
     },
 
     enterSelectionMode: () => {
-      set({ resumePromptSession: null, datePickerOpen: false });
+      set({ resumePromptSession: null, datePickerOpen: false, startMode: 'bar' });
       activeController?.enterSelectionMode();
       const state = get();
       if (state.symbol && state.timeframe) {
@@ -669,7 +757,7 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
     selectBarTime: async (timeSec, chartCandlesHint) => {
       const controller = activeController;
       if (!controller) return;
-      set({ datePickerOpen: false, resumePromptSession: null });
+      set({ datePickerOpen: false, resumePromptSession: null, startMode: 'bar' });
 
       const state = get();
       const baseTf = state.timeframe ? getReplayBaseTimeframe(state.timeframe) : null;
@@ -720,7 +808,7 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
     selectDateTime: async (timeSec) => {
       const controller = activeController;
       if (!controller) return;
-      set({ datePickerOpen: false, resumePromptSession: null });
+      set({ datePickerOpen: false, resumePromptSession: null, startMode: 'date' });
       try {
         await controller.startAtTime(timeSec);
       } catch {
@@ -731,14 +819,14 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
     selectFirstAvailableDay: async () => {
       const controller = activeController;
       if (!controller) return;
-      set({ datePickerOpen: false, resumePromptSession: null });
+      set({ datePickerOpen: false, resumePromptSession: null, startMode: 'first-available' });
       await controller.startAtFirstAvailable();
     },
 
     selectRandomBar: async () => {
       const controller = activeController;
       if (!controller) return;
-      set({ datePickerOpen: false, resumePromptSession: null });
+      set({ datePickerOpen: false, resumePromptSession: null, startMode: 'random' });
       await controller.startAtRandomBar();
     },
 
@@ -803,6 +891,34 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
       get().exitReplay({ saveSession: true, showSummary: true });
     },
 
+    requestExitReplay: () => {
+      const state = get();
+      if (state.status === 'idle') return;
+      if (state.resumePromptSession) {
+        get().exitReplay({ saveSession: false, showSummary: false });
+        return;
+      }
+      if (state.status === 'playing') {
+        activeController?.pause();
+      }
+      set({
+        exitConfirmOpen: true,
+        datePickerOpen: false,
+      });
+    },
+
+    cancelExitReplay: () => {
+      if (!get().exitConfirmOpen) return;
+      set({ exitConfirmOpen: false });
+    },
+
+    confirmExitReplay: (saveReplay) => {
+      if (!saveReplay) {
+        clearReplaySession(activeAccountScopeKey);
+      }
+      get().exitReplay({ saveSession: saveReplay, showSummary: true });
+    },
+
     exitReplay: (options) => {
       const state = get();
       const panelId = state.activePanelId;
@@ -862,6 +978,7 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
         symbol: null,
         timeframe: null,
         status: 'idle',
+        startMode: 'bar',
         cursorSec: null,
         speed: 1,
         updateInterval: 'auto',
@@ -873,9 +990,11 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
         lastUpdateIncremental: false,
         notice: nextNotice,
         datePickerOpen: false,
+        exitConfirmOpen: false,
         resumePromptSession: null,
         summaryModal: summary ?? (state.status === 'idle' ? prev.summaryModal : null),
         settingsOpen: false,
+        toolbarHidden: false,
         canStepBack: false,
         originalSnapshot: null,
         ...createIdleBrokerFields(),
@@ -888,6 +1007,49 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
 
     setSettingsOpen: (open) => {
       set({ settingsOpen: open });
+    },
+
+    setToolbarMode: (mode) => {
+      persistToolbarMode(mode);
+      set({ toolbarMode: mode });
+    },
+
+    toggleToolbarMode: () => {
+      const next: ReplayToolbarMode = get().toolbarMode === 'floating' ? 'docked' : 'floating';
+      persistToolbarMode(next);
+      set({ toolbarMode: next });
+    },
+
+    setToolbarHidden: (hidden) => {
+      set({ toolbarHidden: hidden });
+    },
+
+    toggleToolbarHidden: () => {
+      set((prev) => ({ toolbarHidden: !prev.toolbarHidden }));
+    },
+
+    setSyncAllPanels: (sync) => {
+      set({ syncAllPanels: sync });
+    },
+
+    toggleSyncAllPanels: () => {
+      set((prev) => ({ syncAllPanels: !prev.syncAllPanels }));
+    },
+
+    registerChartPanel: (panelId) => {
+      if (!panelId) return;
+      if (mountedChartPanels.has(panelId)) return;
+      mountedChartPanels.add(panelId);
+      set({ mountedPanelCount: mountedChartPanels.size });
+    },
+
+    unregisterChartPanel: (panelId) => {
+      if (!panelId || !mountedChartPanels.delete(panelId)) return;
+      set({ mountedPanelCount: mountedChartPanels.size });
+    },
+
+    showNotice: (notice) => {
+      set({ notice: createNotice(notice) });
     },
 
     dismissNotice: () => {
@@ -968,14 +1130,20 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
       }));
     },
 
-    simUpdateOverrides: (overrides) => runSimMutation((broker) => {
-      broker.updateOverrides(overrides);
-      return broker.getOverrides();
-    }),
+    simUpdateOverrides: (overrides) => runSimMutation(
+      (broker) => {
+        broker.updateOverrides(overrides);
+        return broker.getOverrides();
+      },
+      { allowWhileNotFrozen: true },
+    ),
 
-    simResetAccount: (overrides) => runSimMutation((broker) => {
-      broker.resetAccount(overrides);
-      return broker.getMetrics();
-    }),
+    simResetAccount: (overrides) => runSimMutation(
+      (broker) => {
+        broker.resetAccount(overrides);
+        return broker.getMetrics();
+      },
+      { allowWhileNotFrozen: true },
+    ),
   };
 });

@@ -73,6 +73,7 @@ export interface DrawingSvgRendererOptions {
   appendInfoLinePanel: DrawingTrendChannelRenderer['appendInfoLinePanel'];
   renderTrendChannelVariant: DrawingTrendChannelRenderer['renderTrendChannelVariant'];
   getSeriesDataForActiveContext: () => DrawingSeriesDataPoint[];
+  timeframeSeconds?: () => number;
   resolvePositionDefaults: (drawing: Drawing) => Pick<
     Drawing,
     'positionTargetPrice' | 'positionStopPrice' | 'positionEndTime' | 'positionEndLogicalIndex'
@@ -661,6 +662,8 @@ export class DrawingSvgRenderer {
             selected: Boolean(d.selected) && !isPreview,
             timeToCoordinate: (time) => this.options.getChart()!.timeScale().timeToCoordinate(time as Time),
             logicalToCoordinate: (logical) => drawingLogicalToCoordinate(this.options.getChart()!.timeScale(), logical),
+            coordinateToLogical: (x) => this.options.getChart()!.timeScale().coordinateToLogical(x),
+            timeframeSeconds: this.options.timeframeSeconds?.(),
             priceToCoordinate: (price) => this.options.getSeries()!.priceToCoordinate(price),
             formatPrice: (price) => this.options.formatPrice(price),
             formatTime: (time) => this.options.formatTimeScaleValue(time),
@@ -691,6 +694,7 @@ export class DrawingSvgRenderer {
               const role = geometry.getAttribute('data-geometry-role');
               if (
                 tagName === 'text'
+                || role?.endsWith('-exit-line')
                 || role?.startsWith('bars-pattern-candle')
                 || role?.startsWith('ghost-feed-candle')
               ) return;

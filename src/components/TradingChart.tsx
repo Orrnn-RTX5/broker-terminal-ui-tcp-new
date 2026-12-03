@@ -288,10 +288,34 @@ export const TradingChart = React.memo(function TradingChart({
   const marketClosedForPresentation = marketStatus.status === 'closed'
     && !isLikelyAlwaysOpenCryptoSymbol(symbol);
   const replayPanelKey = panelId || 'main-chart';
-  const replayStatusForPanel = useReplayStore((state) => (
-    isBarReplayEnabled() && state.activePanelId === replayPanelKey ? state.status : 'idle'
+  const isPrimaryReplayPanel = useReplayStore((state) => (
+    isBarReplayEnabled() && state.status !== 'idle' && state.activePanelId === replayPanelKey
   ));
-  const isReplayActiveOnPanel = replayStatusForPanel !== 'idle';
+  const isSyncedReplayPanel = useReplayStore((state) => (
+    isBarReplayEnabled()
+    && state.syncAllPanels
+    && state.status !== 'idle'
+    && state.status !== 'selecting'
+    && state.activePanelId !== null
+    && state.activePanelId !== replayPanelKey
+  ));
+  const isReplayToolbarDocked = useReplayStore((state) => (
+    isBarReplayEnabled()
+    && state.status !== 'idle'
+    && state.activePanelId === replayPanelKey
+    && state.toolbarMode === 'docked'
+    && !state.toolbarHidden
+  ));
+  const replayStatusForPanel = useReplayStore((state) => (
+    isBarReplayEnabled()
+    && (
+      state.activePanelId === replayPanelKey
+      || (state.syncAllPanels && state.activePanelId !== null && state.status !== 'idle' && state.status !== 'selecting')
+    )
+      ? state.status
+      : 'idle'
+  ));
+  const isReplayActiveOnPanel = isPrimaryReplayPanel || isSyncedReplayPanel;
   const liveMarketDataFrozen = isReplayActiveOnPanel && replayStatusForPanel !== 'selecting';
   // Keep quote demand even when trading is blocked. Weekend/forex-closed status
   // must not hide a live crypto chart (BTCUSD) that the feed is still streaming.
@@ -3278,6 +3302,7 @@ useTradingChartInitialization({
 
   useChartBarReplayBinding({
     panelId: replayPanelKey,
+    chartContextId: activeChartSourceId,
     symbol,
     timeframe: activeTimeframe,
     chartType: localChartType,
@@ -3285,6 +3310,7 @@ useTradingChartInitialization({
     chartRef,
     seriesRef,
     volumeRef,
+    overlayRef,
     askPriceLineRef,
     lastPriceLineRef,
     candlesRef,
@@ -3932,6 +3958,7 @@ useTradingChartTradeRuntime({
     handleCtxOpenProperties,
     handleCtxRefresh,
     handleCtxRemoveIndicator,
+    handleCtxReplayFromHere,
     handleCtxSaveAsPicture,
     handleCtxTimeframeChange,
     handleCtxToggleAutoScroll,
@@ -3952,12 +3979,14 @@ useTradingChartTradeRuntime({
     activeTimeframe,
     addLocalIndicator,
     applyChartTypeInPlace,
+    chartRef,
     chartSettingsRef,
     clearLocalIndicators,
     containerRef,
     currentCandleRef,
     lastRenderedCandlesRef,
     livePriceRef,
+    localChartType,
     seriesRef,
     loadHistory,
     localIndicatorManager,
@@ -4016,6 +4045,7 @@ return (
       handleCtxOpenProperties={handleCtxOpenProperties}
       handleCtxRefresh={handleCtxRefresh}
       handleCtxRemoveIndicator={handleCtxRemoveIndicator}
+      handleCtxReplayFromHere={handleCtxReplayFromHere}
       handleCtxSaveAsPicture={handleCtxSaveAsPicture}
       handleCtxTimeframeChange={handleCtxTimeframeChange}
       handleCtxToggleAutoScroll={handleCtxToggleAutoScroll}
@@ -4078,6 +4108,7 @@ return (
       seriesRef={seriesRef}
       replayPanelId={replayPanelKey}
       isReplayActiveOnPanel={isReplayActiveOnPanel}
+      isReplayToolbarDocked={isReplayToolbarDocked}
       getCandlesForSelection={getDrawingSeriesData}
     />
   );

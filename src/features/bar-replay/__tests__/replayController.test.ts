@@ -587,16 +587,12 @@ describe('useReplayStore orchestration', () => {
     expect(useReplayStore.getState().status).toBe('paused');
     expect(useReplayStore.getState().simQuote).not.toBeNull();
 
-    // Trading while paused is rejected cleanly without throwing
+    // Trading while paused succeeds by default for bar-by-bar backtesting
     const pausedOrder = useReplayStore.getState().simPlaceMarketOrder({ side: 'BUY', volume: 0.1 });
-    expect(pausedOrder.ok).toBe(false);
-
-    // Trading while playing succeeds
-    useReplayStore.getState().play();
-    const orderRes = useReplayStore.getState().simPlaceMarketOrder({ side: 'BUY', volume: 0.1 });
-    expect(orderRes.ok).toBe(true);
+    expect(pausedOrder.ok).toBe(true);
     expect(useReplayStore.getState().simPositions).toHaveLength(1);
 
+    // Step forward evaluates open position while paused
     await useReplayStore.getState().stepForward();
     const cursorBeforeExit = useReplayStore.getState().cursorSec;
     expect(cursorBeforeExit).not.toBeNull();

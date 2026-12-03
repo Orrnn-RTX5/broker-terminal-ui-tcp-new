@@ -2,6 +2,7 @@ import React from 'react';
 import { Rewind } from 'lucide-react';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
 import { useReplayStore } from '../useReplayStore';
+import './replay-trading-tab.css';
 
 export interface ReplayHeaderButtonProps {
   active: boolean;
@@ -31,13 +32,6 @@ export const ReplayHeaderButton: React.FC<ReplayHeaderButtonProps> = ({
   const buttonStyle: DesktopAppRegionStyle = {
     WebkitAppRegion: 'no-drag',
     position: 'relative',
-    ...(active
-      ? {
-          backgroundColor: 'color-mix(in srgb, var(--drawing-tool-accent) 16%, transparent)',
-          borderColor: 'color-mix(in srgb, var(--drawing-tool-accent) 55%, transparent)',
-          color: 'var(--drawing-tool-accent)',
-        }
-      : undefined),
   };
 
   return (
@@ -55,7 +49,9 @@ export const ReplayHeaderButton: React.FC<ReplayHeaderButtonProps> = ({
         }
       }}
       className={[
-        'rtx-toolbar-icon-button',
+        'rtx-toolbar-action',
+        'rtx-replay-header-button',
+        'text-[13px] font-normal font-segoe',
         disabled ? 'cursor-not-allowed opacity-45' : '',
         className,
       ]
@@ -63,11 +59,12 @@ export const ReplayHeaderButton: React.FC<ReplayHeaderButtonProps> = ({
         .join(' ')}
       style={buttonStyle}
     >
-      <Rewind size={16} strokeWidth={1.75} aria-hidden="true" />
+      <Rewind size={17} strokeWidth={1.5} aria-hidden="true" />
+      <span className="rtx-toolbar-action__label">{tr('Replay')}</span>
       {isPlaying && (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute top-1 right-1 h-1.5 w-1.5 animate-pulse rounded-full"
+          className="pointer-events-none absolute top-[3px] right-[3px] h-1.5 w-1.5 animate-pulse rounded-full"
           style={{ backgroundColor: 'var(--drawing-tool-accent)' }}
         />
       )}

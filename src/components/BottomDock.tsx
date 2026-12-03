@@ -37,6 +37,7 @@ import { resolveTradeAccountMetrics } from './BottomDock.trade';
 import { formatAccountAmount, resolveAccountCurrencyDigits } from '../utils/accountCurrency';
 import { isReplayTradingEnabled } from '../features/bar-replay/flags';
 import { ReplayTradingTab } from '../features/bar-replay/components/ReplayTradingTab';
+import { useReplayStore } from '../features/bar-replay/useReplayStore';
 
 const findTerminalPanelId = (node: unknown): string | null => {
   if (!node || typeof node !== 'object') return null;
@@ -113,13 +114,22 @@ const TABS: { id: TabType; locked?: boolean }[] = [
   { id: 'Journal' },
 ];
 
-const getVisibleBottomDockTabs = (): { id: TabType; locked?: boolean }[] => (
-  isReplayTradingEnabled() ? [...TABS, { id: 'Replay' }] : TABS
+const isReplaySessionActive = (): boolean => {
+  const { activePanelId, status } = useReplayStore.getState();
+  return Boolean(activePanelId) && status !== 'idle';
+};
+
+const isReplayTabVisible = (replayActive: boolean): boolean => (
+  isReplayTradingEnabled() && replayActive
 );
 
-const isAvailableTab = (tab: string | null | undefined): tab is TabType => (
+const getVisibleBottomDockTabs = (replayActive: boolean): { id: TabType; locked?: boolean }[] => (
+  isReplayTabVisible(replayActive) ? [...TABS, { id: 'Replay' }] : TABS
+);
+
+const isAvailableTab = (tab: string | null | undefined, replayActive = isReplaySessionActive()): tab is TabType => (
   Boolean(tab)
-  && getVisibleBottomDockTabs().some((candidate) => candidate.id === tab)
+  && getVisibleBottomDockTabs(replayActive).some((candidate) => candidate.id === tab)
   && (tab === 'Replay' || !isUnavailableDockSection(tab as Exclude<TabType, 'Replay'>))
 );
 
@@ -157,20 +167,40 @@ export function BottomDock({
     const toolboxTrade = useToolboxTradeData();
     const bulkCloseCounts = useLiveBulkCloseCounts(toolboxTrade.positions);
 
-    const [activeTab, setActiveTab] = useState<TabType>(() => {
-        const requested = getRequestedBottomDockTab();
-        if (isAvailableTab(requested)) return requested;
+    const isReplayActive = useReplayStore((state) => Boolean(state.activePanelId) && state.status !== 'idle');
+    const showReplayTab = isReplayTabVisible(isReplayActive);
+
+    const [tabState, setTabState] = useState<{
+        selected: TabType;
+        fallback: Exclude<TabType, 'Replay'>;
+    }>(() => {
         const stored = readSessionString(
             SESSION_VIEW_KEYS.bottomDockTab,
             TABS.map((candidate) => candidate.id),
             'Trade',
         );
-        return isAvailableTab(stored) ? stored : 'Trade';
+        const fallback: Exclude<TabType, 'Replay'> = stored !== 'Replay' && isAvailableTab(stored, false)
+            ? stored
+            : 'Trade';
+        const requested = getRequestedBottomDockTab();
+        if (isAvailableTab(requested)) {
+            return {
+                selected: requested,
+                fallback: requested !== 'Replay' ? requested : fallback,
+            };
+        }
+        return { selected: fallback, fallback };
     });
+    const activeTab: TabType = tabState.selected === 'Replay' && !showReplayTab
+        ? tabState.fallback
+        : tabState.selected;
     const [historyMounted, setHistoryMounted] = useState(activeTab === 'History');
     // History stays mounted after the first activation so its loaded rows stay warm.
     const selectTab = useCallback((nextTab: TabType) => {
-        setActiveTab(nextTab);
+        setTabState((prev) => ({
+            selected: nextTab,
+            fallback: nextTab !== 'Replay' ? nextTab : prev.fallback,
+        }));
         if (nextTab === 'History') setHistoryMounted(true);
     }, []);
     const historyAccountId = useAppStore(state => state.accountId);
@@ -197,12 +227,25 @@ export function BottomDock({
 
     // Persist active tab selection across refreshes (cleared on fresh app launch / Reset Layout)
     useEffect(() => {
+        if (activeTab === 'Replay') return;
         writeSessionString(SESSION_VIEW_KEYS.bottomDockTab, activeTab);
         localStorage.setItem('bottomdock-active-tab', activeTab);
     }, [activeTab]);
 
     useEffect(() => subscribeWorkspaceViewReset(() => {
-        setActiveTab('Trade');
+        setTabState({ selected: 'Trade', fallback: 'Trade' });
+    }), []);
+
+    useEffect(() => useReplayStore.subscribe((state, prevState) => {
+        const wasActive = Boolean(prevState.activePanelId) && prevState.status !== 'idle';
+        const isNowActive = Boolean(state.activePanelId) && state.status !== 'idle';
+        if (wasActive && !isNowActive) {
+            setTabState((prev) => (
+                prev.selected === 'Replay'
+                    ? { selected: prev.fallback, fallback: prev.fallback }
+                    : prev
+            ));
+        }
     }), []);
 
     useEffect(() => {
@@ -272,7 +315,7 @@ export function BottomDock({
         // If equity drops to 0 or below from a previously positive state, switch instantly
         if (eq <= 0 && prevEquityRef.current !== null && prevEquityRef.current > 0) {
             // The Journal transition deliberately mirrors this externally supplied account state.
-            setActiveTab('Journal');
+            setTabState({ selected: 'Journal', fallback: 'Journal' });
         }
 
         prevEquityRef.current = eq;
@@ -452,7 +495,7 @@ export function BottomDock({
                     <RetainedLazyFeature active={activeTab === 'Alerts'}><MemoAlertsTab active={activeTab === 'Alerts'} /></RetainedLazyFeature>
                 </div>
 
-                {isReplayTradingEnabled() && (
+                {showReplayTab && (
                     <div
                         className="h-full min-h-0"
                         hidden={activeTab !== 'Replay'}
@@ -482,7 +525,7 @@ export function BottomDock({
             >
                 <div className="rtx-bottom-dock__tab-content flex h-full w-full flex-1 min-w-0 items-stretch overflow-hidden">
                 <div className="rtx-dock-tab-scroller flex h-full flex-1 min-w-0 flex-nowrap items-stretch overflow-x-auto overflow-y-hidden">
-                    {getVisibleBottomDockTabs().map((tab) => {
+                    {getVisibleBottomDockTabs(isReplayActive).map((tab) => {
                         const unavailableReason = tab.locked && tab.id !== 'Replay' && isUnavailableDockSection(tab.id)
                             ? unavailableDockSections[tab.id]
                             : undefined;

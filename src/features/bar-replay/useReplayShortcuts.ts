@@ -9,12 +9,22 @@ import { useReplayStore } from './useReplayStore';
 
 /**
  * Keyboard shortcuts active strictly while Bar Replay is open:
- * - `Shift+ArrowDown`: toggle Play / Pause
+ * - `Shift+ArrowDown` or `Space`: toggle Play / Pause
  * - `Shift+ArrowRight`: step forward one update interval
+ * - `Shift+ArrowLeft`: step back one update interval
  * - `Escape`: cancel bar-selection mode (falls through to modals/drawings otherwise)
  *
  * Zero listeners attached when `isBarReplayEnabled()` is false or replay is idle.
  */
+const isInteractiveButtonOrMenuTarget = (target: EventTarget | null): boolean => {
+  if (!(target instanceof HTMLElement)) return false;
+  return Boolean(
+    target.closest(
+      'button, a[href], [role="button"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="tab"], [role="slider"]',
+    ),
+  );
+};
+
 export const useReplayShortcuts = (enabled: boolean): void => {
   useEffect(() => {
     if (!enabled || !isBarReplayEnabled()) return;
@@ -27,6 +37,11 @@ export const useReplayShortcuts = (enabled: boolean): void => {
       if (state.status === 'idle') return;
 
       if (event.key === 'Escape') {
+        if (state.exitConfirmOpen) {
+          event.preventDefault();
+          state.cancelExitReplay();
+          return;
+        }
         if (state.datePickerOpen) {
           event.preventDefault();
           state.setDatePickerOpen(false);
@@ -51,6 +66,22 @@ export const useReplayShortcuts = (enabled: boolean): void => {
 
       if (isShortcutOverlay(event)) return;
 
+      // Spacebar toggles Play/Pause when focus is not on an interactive button/menu/input
+      if (
+        (event.key === ' ' || event.code === 'Space')
+        && !event.shiftKey
+        && !event.ctrlKey
+        && !event.altKey
+        && !event.metaKey
+        && !isInteractiveButtonOrMenuTarget(event.target)
+      ) {
+        if (state.status === 'playing' || state.status === 'paused' || state.status === 'ready') {
+          event.preventDefault();
+          state.togglePlayPause();
+        }
+        return;
+      }
+
       if (event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
         if (event.key === 'ArrowDown') {
           if (state.status === 'playing' || state.status === 'paused' || state.status === 'ready') {
@@ -63,6 +94,16 @@ export const useReplayShortcuts = (enabled: boolean): void => {
           if (state.status === 'playing' || state.status === 'paused' || state.status === 'ready') {
             event.preventDefault();
             void state.stepForward();
+          }
+          return;
+        }
+        if (event.key === 'ArrowLeft') {
+          if (
+            (state.status === 'playing' || state.status === 'paused' || state.status === 'ready' || state.status === 'ended')
+            && state.canStepBack
+          ) {
+            event.preventDefault();
+            void state.stepBack();
           }
         }
       }

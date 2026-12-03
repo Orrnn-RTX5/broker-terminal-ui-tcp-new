@@ -6,17 +6,18 @@
  */
 
 /**
- * Like TradingView, simulated replay trading is allowed only while replay
- * playback is actively playing (not while paused). Kept as one named constant
- * so the product rule can be toggled in one place if needed later.
+ * Like modern TradingView Replay Trading, simulated paper trading is allowed
+ * while replay is paused OR playing so traders can backtest bar-by-bar.
+ * Kept as one named constant + helper so the product rule can be toggled cleanly.
  */
-export const REPLAY_ALLOW_TRADING_WHILE_PAUSED = false;
+export const REPLAY_ALLOW_TRADING_WHILE_PAUSED = true;
 
 type RuntimeFlagBag = Record<string, unknown> | undefined;
 
 interface BarReplayFlagOverrides {
   barReplay?: boolean;
   replayTrading?: boolean;
+  allowTradingWhilePaused?: boolean;
 }
 
 let testFlagOverrides: BarReplayFlagOverrides | null = null;
@@ -82,6 +83,17 @@ export const isReplayTradingEnabled = (): boolean => {
   return readFlag(
     ['ENABLE_REPLAY_TRADING', 'VITE_ENABLE_REPLAY_TRADING', 'enableReplayTrading'],
     'VITE_ENABLE_REPLAY_TRADING',
+  );
+};
+
+export const isReplayTradingWhilePausedAllowed = (): boolean => {
+  if (testFlagOverrides?.allowTradingWhilePaused !== undefined) {
+    return testFlagOverrides.allowTradingWhilePaused;
+  }
+  return readFlag(
+    ['REPLAY_ALLOW_TRADING_WHILE_PAUSED', 'VITE_REPLAY_ALLOW_TRADING_WHILE_PAUSED', 'replayAllowTradingWhilePaused'],
+    'VITE_REPLAY_ALLOW_TRADING_WHILE_PAUSED',
+    REPLAY_ALLOW_TRADING_WHILE_PAUSED,
   );
 };
 

@@ -55,6 +55,10 @@ import { DrawingTrendChannelRenderer } from '../drawing-tools/rendering/DrawingT
 import { DrawingSelectionRenderer } from '../drawing-tools/rendering/DrawingSelectionRenderer';
 import { DrawingAnnotationRenderer } from '../drawing-tools/rendering/DrawingAnnotationRenderer';
 import { DrawingSvgRenderer } from '../drawing-tools/rendering/DrawingSvgRenderer';
+import {
+  filterDrawingsForReplayCutoff,
+  isDrawingHiddenByReplayCutoff,
+} from '../features/bar-replay/drawingVisibility';
 import { getTrendLineToolFromDrawing } from '../drawing-tools/toolCatalog';
 import { getGannFibonacciTool } from '../drawing-tools/gannFibonacciToolCatalog';
 import { getChartPatternTool } from '../drawing-tools/chartPatternToolCatalog';
@@ -154,6 +158,13 @@ export class DrawingManager {
   private snapToIndicatorsEnabled = false;
   private magnetSnapSources: Map<string, (time: number) => number[]> = new Map();
   private hiddenDrawingContexts: Set<string> = new Set();
+  private replayActiveContexts: Set<string> = new Set();
+  private replayCutoffByContext: Map<string, number> = new Map();
+  private replayCreatedDrawingsByContext: Map<
+    string,
+    Map<string, { createdAtSec: number | null; identity: DrawingContextIdentity }>
+  > = new Map();
+  private replayCreatedCutoffMapByContext: Map<string, Map<string, number | null>> = new Map();
 
   private readonly chartContexts = new DrawingContextRegistry();
   private readonly lastRenderSignatureByContainer = new WeakMap<HTMLElement, string>();
@@ -276,6 +287,7 @@ export class DrawingManager {
     appendInfoLinePanel: (...args) => this.appendInfoLinePanel(...args),
     renderTrendChannelVariant: (...args) => this.renderTrendChannelVariant(...args),
     getSeriesDataForActiveContext: () => this.getSeriesDataForActiveContext(),
+    timeframeSeconds: () => this.timeframeSeconds(),
     resolvePositionDefaults: drawing => this.resolvePositionDefaults(drawing),
     renderAnnotation: (...args) => this.annotationRenderer.render(...args),
     renderSelection: (...args) => this.selectionRenderer.render(...args),
@@ -507,6 +519,7 @@ export class DrawingManager {
         useChartObjectStateStore.getState().setDrawingsHidden(identity.contextId, drawingsHidden);
         this.setDrawingsVisible(identity.contextId, !drawingsHidden);
       },
+      isEphemeralDrawing: (identity, drawingId) => this.isReplayCreatedDrawing(identity.contextId, drawingId),
     });
     this.globalEventBindings = new DrawingGlobalEventBindings(window, {
       pointerMove: this.onGlobalPointerMove,
@@ -784,6 +797,201 @@ export class DrawingManager {
       this.hiddenDrawingContexts.add(contextId);
     }
     if (wasHidden === visible) this.renderAll();
+  }
+
+  private isReplayCreatedDrawing(contextId: string, drawingId: string): boolean {
+    return Boolean(this.replayCreatedDrawingsByContext.get(contextId)?.has(drawingId));
+  }
+
+  private deselectDrawingsHiddenByReplayCutoff(contextId: string, cutoffSec: number): boolean {
+    const identity = this.resolveTargetContextIdentity(contextId);
+    if (!identity) return false;
+    const drawings = this.documents.peek(buildDrawingContextKey(identity));
+    if (!drawings || drawings.length === 0) return false;
+    const replayCreated = this.replayCreatedCutoffMapByContext.get(contextId) ?? null;
+    let cleared = false;
+    for (const drawing of drawings) {
+      if (drawing.selected && isDrawingHiddenByReplayCutoff(drawing, cutoffSec, replayCreated)) {
+        drawing.selected = false;
+        cleared = true;
+      }
+    }
+    if (cleared) {
+      window.dispatchEvent(new CustomEvent('drawing:selection-cleared', {
+        detail: { contextId },
+      }));
+      this.dispatchDrawingsChanged(identity, 'selection');
+    }
+    return cleared;
+  }
+
+  private clearReplayCreatedDrawingsForContext(contextId: string): number {
+    const records = this.replayCreatedDrawingsByContext.get(contextId);
+    this.replayCreatedDrawingsByContext.delete(contextId);
+    this.replayCreatedCutoffMapByContext.delete(contextId);
+    if (!records || records.size === 0) return 0;
+
+    if (this.draggingId && records.has(this.draggingId)) {
+      this.draggingScrollLockCallbacks?.unlock();
+      this.resetDragState();
+    }
+
+    const groupedByDocKey = new Map<string, { identity: DrawingContextIdentity; ids: Set<string> }>();
+    for (const [drawingId, record] of records.entries()) {
+      const docKey = buildDrawingContextKey(record.identity);
+      let bucket = groupedByDocKey.get(docKey);
+      if (!bucket) {
+        bucket = { identity: record.identity, ids: new Set<string>() };
+        groupedByDocKey.set(docKey, bucket);
+      }
+      bucket.ids.add(drawingId);
+    }
+
+    const pruneHistoryStack = (stack: DrawingHistoryEntry[], ids: Set<string>): void => {
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        const entry = stack[i];
+        if (
+          (entry.drawing && ids.has(entry.drawing.id))
+          || (entry.oldDrawing && ids.has(entry.oldDrawing.id))
+          || (entry.newDrawing && ids.has(entry.newDrawing.id))
+        ) {
+          stack.splice(i, 1);
+        }
+      }
+    };
+
+    let totalRemoved = 0;
+    let clearedSelection = false;
+
+    for (const [docKey, { identity, ids }] of groupedByDocKey.entries()) {
+      const existing = this.documents.peek(docKey);
+      const removedDrawings: Drawing[] = [];
+      if (existing && existing.length > 0) {
+        const remaining: Drawing[] = [];
+        for (const drawing of existing) {
+          if (ids.has(drawing.id)) {
+            removedDrawings.push(drawing);
+            if (drawing.selected) clearedSelection = true;
+          } else {
+            remaining.push(drawing);
+          }
+        }
+        if (removedDrawings.length > 0) {
+          this.documents.replace(docKey, remaining);
+          totalRemoved += removedDrawings.length;
+        }
+      }
+
+      pruneHistoryStack(this.documents.undoStack(docKey), ids);
+      pruneHistoryStack(this.documents.redoStack(docKey), ids);
+
+      for (const removed of removedDrawings) {
+        window.dispatchEvent(new CustomEvent('drawing:deleted', {
+          detail: {
+            id: removed.id,
+            contextId: identity.contextId,
+            symbol: identity.symbol,
+            timeframe: identity.timeframe,
+          },
+        }));
+      }
+      if (removedDrawings.length > 0) {
+        this.dispatchDrawingsChanged(identity, 'deleted');
+      }
+    }
+
+    if (clearedSelection) {
+      window.dispatchEvent(new CustomEvent('drawing:selection-cleared', {
+        detail: { contextId },
+      }));
+    }
+
+    return totalRemoved;
+  }
+
+  /**
+   * Synchronizes Bar Replay session state and timestamp cutoff for a chart context:
+   * - While `active` is true, any drawing created on this context is treated as
+   *   replay-ephemeral (never persisted to live storage/backend) and hides when
+   *   replay steps back / cuts earlier than its creation cursor.
+   * - When `active` transitions to false (exiting Replay), all replay-created
+   *   drawings across every timeframe visited in that session are removed cleanly
+   *   along with their undo/redo entries while leaving pre-existing live drawings intact.
+   */
+  setReplayStateForContext(
+    contextId: string,
+    state: { active: boolean; cutoffSec: number | null },
+  ): void {
+    if (!contextId) return;
+
+    if (!state.active) {
+      const wasActive = this.replayActiveContexts.delete(contextId);
+      const hadCutoff = this.replayCutoffByContext.delete(contextId);
+      const removedCount = this.clearReplayCreatedDrawingsForContext(contextId);
+      if ((wasActive || hadCutoff) && this.activeDrawingOwner?.contextId === contextId) {
+        this.cancelDrawing(contextId);
+      }
+      if (wasActive || hadCutoff || removedCount > 0) {
+        this.renderAll();
+      }
+      return;
+    }
+
+    const wasActive = this.replayActiveContexts.has(contextId);
+    this.replayActiveContexts.add(contextId);
+
+    const prevCutoff = this.replayCutoffByContext.get(contextId) ?? null;
+    const nextCutoff = state.cutoffSec !== null && Number.isFinite(state.cutoffSec)
+      ? Math.floor(state.cutoffSec)
+      : null;
+
+    if (nextCutoff === null) {
+      this.replayCutoffByContext.delete(contextId);
+    } else {
+      this.replayCutoffByContext.set(contextId, nextCutoff);
+    }
+
+    const deselectedHidden = nextCutoff !== null
+      ? this.deselectDrawingsHiddenByReplayCutoff(contextId, nextCutoff)
+      : false;
+
+    if (!wasActive || prevCutoff !== nextCutoff || deselectedHidden) {
+      this.renderAll();
+    }
+  }
+
+  /**
+   * Sets (or clears with `null`) the Bar Replay timestamp cutoff for a chart
+   * context so pre-existing future drawings are hidden without mutating storage.
+   * Pass `{ clearSession: false }` when temporarily lifting the cutoff mid-replay
+   * (e.g. re-entering `Select bar` mode) so replay-created drawings stay tracked.
+   */
+  setReplayCutoffForContext(
+    contextId: string,
+    cutoffSec: number | null,
+    options?: { clearSession?: boolean },
+  ): void {
+    if (!contextId) return;
+    if (cutoffSec === null || !Number.isFinite(cutoffSec)) {
+      const clearSession = options?.clearSession !== false;
+      this.setReplayStateForContext(contextId, {
+        active: !clearSession,
+        cutoffSec: null,
+      });
+      return;
+    }
+    this.setReplayStateForContext(contextId, {
+      active: true,
+      cutoffSec,
+    });
+  }
+
+  getReplayCutoffForContext(contextId: string): number | null {
+    return this.replayCutoffByContext.get(contextId) ?? null;
+  }
+
+  isReplayActiveForContext(contextId: string): boolean {
+    return this.replayActiveContexts.has(contextId) || this.replayCutoffByContext.has(contextId);
   }
 
   // ──────────────────────────────────────────────
@@ -1146,6 +1354,25 @@ export class DrawingManager {
       drawing.selected = false;
     });
     ownerDrawings.push(completed);
+    if (this.isReplayActiveForContext(owner.contextId)) {
+      const createdAtSec = this.replayCutoffByContext.get(owner.contextId) ?? null;
+      let createdRecords = this.replayCreatedDrawingsByContext.get(owner.contextId);
+      if (!createdRecords) {
+        createdRecords = new Map();
+        this.replayCreatedDrawingsByContext.set(owner.contextId, createdRecords);
+      }
+      createdRecords.set(completed.id, {
+        createdAtSec,
+        identity: { ...owner },
+      });
+
+      let cutoffMap = this.replayCreatedCutoffMapByContext.get(owner.contextId);
+      if (!cutoffMap) {
+        cutoffMap = new Map();
+        this.replayCreatedCutoffMapByContext.set(owner.contextId, cutoffMap);
+      }
+      cutoffMap.set(completed.id, createdAtSec);
+    }
     this.activeDrawing = null;
     this.activeDrawingOwner = null;
     this.previewPoint = null;
@@ -1734,9 +1961,16 @@ export class DrawingManager {
       : 0;
     const root = typeof document !== 'undefined' ? document.documentElement : null;
     const themeKey = root ? `${root.className}|${root.style.cssText}` : '';
-    const symbolDrawings = this.documents.peek(
+    const rawSymbolDrawings = this.documents.peek(
       buildDrawingContextKey(this.identityForContext(context)),
     ) || [];
+    const replayCutoffSec = this.replayCutoffByContext.get(context.contextId) ?? null;
+    const replayCreated = this.replayCreatedCutoffMapByContext.get(context.contextId) ?? null;
+    const symbolDrawings = filterDrawingsForReplayCutoff(
+      rawSymbolDrawings,
+      replayCutoffSec,
+      replayCreated,
+    );
 
     const quantize = (value: number | null | undefined): string => (
       value === null || value === undefined || !Number.isFinite(value)
@@ -1746,6 +1980,7 @@ export class DrawingManager {
 
     const parts: string[] = [
       String(this.renderEpoch),
+      `rc:${replayCutoffSec ?? 'none'}`,
       `${width}x${height}:${quantize(priceScaleWidth)}x${quantize(timeScaleHeight)}`,
       themeKey,
     ];
@@ -1849,10 +2084,18 @@ export class DrawingManager {
       </marker>`;
     svg.appendChild(defs);
 
-    // Fetch drawings for this account, symbol, and timeframe.
-    const symbolDrawings = this.documents.peek(
+    // Fetch drawings for this account, symbol, and timeframe, hiding any
+    // pre-existing drawings anchored after the active Bar Replay cutoff.
+    const rawSymbolDrawings = this.documents.peek(
       buildDrawingContextKey(this.identityForContext(context)),
     ) || [];
+    const replayCutoffSec = this.replayCutoffByContext.get(context.contextId) ?? null;
+    const replayCreated = this.replayCreatedCutoffMapByContext.get(context.contextId) ?? null;
+    const symbolDrawings = filterDrawingsForReplayCutoff(
+      rawSymbolDrawings,
+      replayCutoffSec,
+      replayCreated,
+    );
 
     // Render visible drawings for this symbol and timeframe in z-order.
     symbolDrawings

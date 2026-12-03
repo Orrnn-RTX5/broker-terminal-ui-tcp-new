@@ -64,6 +64,11 @@ export interface DrawingPersistenceCoordinatorOptions {
     identity: DrawingContextIdentity,
     drawingsHidden: boolean,
   ) => void;
+  /** Returns true for session-ephemeral drawings (e.g. Bar Replay) that must never persist. */
+  isEphemeralDrawing?: (
+    identity: DrawingContextIdentity,
+    drawingId: string,
+  ) => boolean;
 }
 
 export const toDrawingModel = (drawing: ClientDrawing): Drawing => ({
@@ -143,7 +148,10 @@ export class DrawingPersistenceCoordinator {
     try {
       const storageIdentity = this.resolveStorageIdentity(identity);
       const key = buildDrawingStorageKey(storageIdentity);
-      localStorage.setItem(key, JSON.stringify(drawings));
+      const persistable = this.options.isEphemeralDrawing
+        ? drawings.filter(drawing => !this.options.isEphemeralDrawing!(identity, drawing.id))
+        : drawings;
+      localStorage.setItem(key, JSON.stringify(persistable));
     } catch {
       // Drawings remain in memory when browser storage is unavailable.
     }
@@ -154,6 +162,7 @@ export class DrawingPersistenceCoordinator {
     identity: DrawingContextIdentity | null = this.options.getCurrentIdentity(),
   ): Promise<void> {
     if (!identity?.symbol) return;
+    if (this.options.isEphemeralDrawing?.(identity, drawing.id)) return;
     const resolvedIdentity = this.resolveStorageIdentity(identity);
     const drawingContextKey = buildDrawingContextKey(identity);
     const operation = this.beginAsyncOperation(resolvedIdentity);
@@ -288,6 +297,9 @@ export class DrawingPersistenceCoordinator {
     identity: DrawingContextIdentity | null = this.options.getCurrentIdentity(),
     clientDrawingId?: string,
   ): Promise<void> {
+    if (identity && clientDrawingId && this.options.isEphemeralDrawing?.(identity, clientDrawingId)) {
+      return;
+    }
     const resolvedIdentity = identity ? this.resolveStorageIdentity(identity) : null;
     const operation = resolvedIdentity ? this.beginAsyncOperation(resolvedIdentity) : null;
     if (operation && resolvedIdentity && this.isOperationStale(operation, resolvedIdentity)) {
@@ -327,6 +339,7 @@ export class DrawingPersistenceCoordinator {
       } else {
         for (const target of fallbackDeleteTargets) {
           if (this.isOperationStale(operation, resolvedIdentity)) return;
+          if (this.options.isEphemeralDrawing?.(identity, target.id)) continue;
           const id = target.serverId || target.id;
           if (id && typeof drawingApi.deleteDrawing === 'function') {
             await Promise.resolve(drawingApi.deleteDrawing(id)).catch(() => {});

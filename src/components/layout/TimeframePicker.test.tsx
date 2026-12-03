@@ -5,11 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Timeframe } from '../../types/chart';
 import { TimeframePicker } from './TimeframePicker';
 
-const EXPECTED_TIMEFRAMES = [
-  'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M10', 'M12', 'M15', 'M20', 'M30',
-  'H1', 'H2', 'H3', 'H4', 'H6', 'H8', 'H12',
-  'D1', 'W1', 'MN',
-];
+const EXPECTED_TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN'];
 
 describe('TimeframePicker', () => {
   it('renders every timeframe in one horizontal strip', () => {
@@ -100,8 +96,8 @@ describe('TimeframePicker', () => {
     selected.focus();
 
     await user.keyboard('{ArrowRight}');
-    expect(screen.getByRole('radio', { name: 'M20 — Timeframe: 20 minutes' })).toHaveFocus();
-    expect(screen.getByRole('radio', { name: 'M20 — Timeframe: 20 minutes' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'M30 — Timeframe: 30 minutes' })).toHaveFocus();
+    expect(screen.getByRole('radio', { name: 'M30 — Timeframe: 30 minutes' })).toBeChecked();
 
     await user.keyboard('{ArrowLeft}');
     expect(screen.getByRole('radio', { name: 'M15 — Timeframe: 15 minutes' })).toHaveFocus();
@@ -111,7 +107,7 @@ describe('TimeframePicker', () => {
 
     await user.keyboard('{Home}');
     expect(screen.getByRole('radio', { name: 'M1 — Timeframe: 1 minute' })).toHaveFocus();
-    expect(selections).toEqual(['M20', 'M15', 'MN', 'M1']);
+    expect(selections).toEqual(['M30', 'M15', 'MN', 'M1']);
   });
 
   it('wraps keyboard navigation at both ends', async () => {

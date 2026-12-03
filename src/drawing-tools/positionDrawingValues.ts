@@ -36,29 +36,66 @@ export function positionQuantityText(quantity: number | null, precision = 2): st
   return (Math.floor(quantity * scale + Number.EPSILON) / scale).toFixed(digits).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
 }
 
-export function calculatePositionPnl(input: {
-  long: boolean; entry: number; target: number; stop: number;
-  startTime: number; endTime?: number; series?: readonly ForecastingBar[]; latestPrice?: number;
-}): { status: 'open' | 'closed' | 'unavailable' | 'ambiguous'; value: number | null } {
+export interface PositionPnlInput {
+  long: boolean;
+  entry: number;
+  target: number;
+  stop: number;
+  startTime: number;
+  endTime?: number;
+  series?: readonly ForecastingBar[];
+  latestPrice?: number;
+}
+
+export interface PositionPnlEvaluation {
+  status: 'open' | 'closed' | 'unavailable' | 'ambiguous';
+  value: number | null;
+  entryTime?: number;
+  exitTime?: number;
+  exitPrice?: number;
+  exitReason?: 'target' | 'stop';
+}
+
+export function evaluatePositionPnl(input: PositionPnlInput): PositionPnlEvaluation {
   const direction = input.long ? 1 : -1;
   const series = (input.series ?? []).filter(bar => finite(bar.time)).slice().sort((a, b) => a.time - b.time);
   const end = finite(input.endTime) ? input.endTime : Infinity;
   let entered = false;
+  let entryTime: number | undefined;
   for (const bar of series) {
     if (bar.time < input.startTime || bar.time > end || !finite(bar.high) || !finite(bar.low)) continue;
-    if (!entered) entered = bar.low <= input.entry && bar.high >= input.entry;
+    if (!entered) {
+      entered = bar.low <= input.entry && bar.high >= input.entry;
+      if (entered) entryTime = bar.time;
+    }
     if (!entered) continue;
     const targetHit = input.long ? bar.high >= input.target : bar.low <= input.target;
     const stopHit = input.long ? bar.low <= input.stop : bar.high >= input.stop;
     // OHLC cannot reveal which level was first when both occur in one candle.
-    if (targetHit && stopHit) return { status: 'ambiguous', value: null };
-    if (targetHit || stopHit) return { status: 'closed', value: direction * ((targetHit ? input.target : input.stop) - input.entry) };
+    if (targetHit && stopHit) return { status: 'ambiguous', value: null, entryTime };
+    if (targetHit || stopHit) {
+      const exitPrice = targetHit ? input.target : input.stop;
+      return {
+        status: 'closed',
+        value: direction * (exitPrice - input.entry),
+        entryTime,
+        exitTime: bar.time,
+        exitPrice,
+        exitReason: targetHit ? 'target' : 'stop',
+      };
+    }
   }
   const lastTime = series.at(-1)?.time;
   const historical = finite(lastTime) && end <= lastTime;
   const rightBar = series.slice().reverse().find(bar => bar.time <= end && finite(bar.close ?? bar.value));
   const close = historical ? (rightBar?.close ?? rightBar?.value)
     : input.latestPrice ?? rightBar?.close ?? rightBar?.value;
-  return finite(close) ? { status: 'open', value: direction * (close - input.entry) }
+  return finite(close)
+    ? { status: 'open', value: direction * (close - input.entry), ...(entryTime !== undefined ? { entryTime } : {}) }
     : { status: 'unavailable', value: null };
+}
+
+export function calculatePositionPnl(input: PositionPnlInput): { status: 'open' | 'closed' | 'unavailable' | 'ambiguous'; value: number | null } {
+  const evaluated = evaluatePositionPnl(input);
+  return { status: evaluated.status, value: evaluated.value };
 }

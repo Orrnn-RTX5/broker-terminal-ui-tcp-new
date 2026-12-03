@@ -90,7 +90,7 @@ describe('ReplayQuickTradeOverlay', () => {
     expect(screen.getByTestId('replay-quick-buy-btn')).toHaveAttribute('data-dir', 'up');
   });
 
-  it('disables SELL/BUY while replay is paused and hides when toggled off', () => {
+  it('allows SELL/BUY while paused by default, disables them when paused-trading flag is off, and hides when toggled off', () => {
     useReplayStore.setState({
       activePanelId: PANEL_ID,
       status: 'paused',
@@ -112,6 +112,16 @@ describe('ReplayQuickTradeOverlay', () => {
     });
 
     const { rerender } = render(<ReplayQuickTradeOverlay panelId={PANEL_ID} visible />);
+    expect(screen.getByTestId('replay-quick-sell-btn')).not.toBeDisabled();
+    expect(screen.getByTestId('replay-quick-buy-btn')).not.toBeDisabled();
+
+    // Respects explicit allowTradingWhilePaused: false override
+    __setBarReplayFlagOverridesForTests({
+      barReplay: true,
+      replayTrading: true,
+      allowTradingWhilePaused: false,
+    });
+    rerender(<ReplayQuickTradeOverlay panelId={PANEL_ID} visible />);
     expect(screen.getByTestId('replay-quick-sell-btn')).toBeDisabled();
     expect(screen.getByTestId('replay-quick-buy-btn')).toBeDisabled();
 

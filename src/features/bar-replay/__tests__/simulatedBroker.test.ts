@@ -8,6 +8,7 @@ import {
   commitBrokerAccountSessionScope,
 } from '../../../services/brokerSession';
 import { useAppStore, type Account, type Tick } from '../../../store/useAppStore';
+import { __setBarReplayFlagOverridesForTests } from '../flags';
 import {
   DEFAULT_REPLAY_INITIAL_BALANCE,
   DEFAULT_REPLAY_LEVERAGE,
@@ -171,68 +172,111 @@ describe('SimulatedReplayBroker', () => {
     });
   });
 
-  describe('only-while-playing rule', () => {
-    it('rejects manual order placement, modification, close, and cancellation when paused', () => {
+  describe('paused trading support and optional only-while-playing rule', () => {
+    it('allows manual order placement, modification, close, and cancellation while paused by default (TradingView parity)', () => {
       const broker = new SimulatedReplayBroker(makeSnapshot({ spreadPoints: 10 }));
       broker.seedPrice(makeCandle(1_700_000_000, 1.1, 1.1, 1.1, 1.1));
 
-      const pausedMessage = 'Simulated trading is only available while replay is playing';
-
-      expect(() => broker.placeMarketOrder({
-        side: 'BUY',
-        volume: 0.1,
-        isPlaying: false,
-      })).toThrow(pausedMessage);
-
-      expect(() => broker.placePendingOrder({
-        type: 'BUY_LIMIT',
-        volume: 0.1,
-        price: 1.095,
-        isPlaying: false,
-      })).toThrow(pausedMessage);
-
-      // Open while playing, then attempt manual mutations while paused
       const position = broker.placeMarketOrder({
         side: 'BUY',
         volume: 0.1,
-        isPlaying: true,
+        isPlaying: false,
       });
+      expect(broker.getPositions()).toHaveLength(1);
+
+      const modified = broker.modifyPosition(position.id, {
+        sl: 1.09,
+        tp: 1.12,
+        isPlaying: false,
+      });
+      expect(modified.sl).toBe(1.09);
+      expect(modified.tp).toBe(1.12);
+
       const pending = broker.placePendingOrder({
         type: 'BUY_LIMIT',
         volume: 0.1,
         price: 1.095,
-        isPlaying: true,
+        isPlaying: false,
       });
+      expect(broker.getPendingOrders()).toHaveLength(1);
 
-      expect(() => broker.modifyPosition(position.id, {
-        sl: 1.09,
-        isPlaying: false,
-      })).toThrow(pausedMessage);
+      broker.modifyPendingOrder(pending.id, { price: 1.094, isPlaying: false });
+      expect(broker.getPendingOrders()[0].price).toBe(1.094);
 
-      expect(() => broker.closePosition(position.id, {
-        isPlaying: false,
-      })).toThrow(pausedMessage);
+      expect(broker.cancelPendingOrder(pending.id, { isPlaying: false })).toBe(true);
+      expect(broker.getPendingOrders()).toHaveLength(0);
 
-      expect(() => broker.closeAllPositions({
-        isPlaying: false,
-      })).toThrow(pausedMessage);
+      broker.closePosition(position.id, { isPlaying: false });
+      expect(broker.getPositions()).toHaveLength(0);
+      expect(broker.getClosedTrades()).toHaveLength(1);
+    });
 
-      expect(() => broker.modifyPendingOrder(pending.id, {
-        price: 1.094,
-        isPlaying: false,
-      })).toThrow(pausedMessage);
+    it('rejects manual order placement, modification, close, and cancellation when allowTradingWhilePaused is disabled', () => {
+      __setBarReplayFlagOverridesForTests({ allowTradingWhilePaused: false });
+      try {
+        const broker = new SimulatedReplayBroker(makeSnapshot({ spreadPoints: 10 }));
+        broker.seedPrice(makeCandle(1_700_000_000, 1.1, 1.1, 1.1, 1.1));
 
-      expect(() => broker.cancelPendingOrder(pending.id, {
-        isPlaying: false,
-      })).toThrow(pausedMessage);
+        const pausedMessage = 'Simulated trading is only available while replay is playing';
 
-      // Session-end cleanup IS allowed while paused
-      const closedOnExit = broker.closeAllPositions({
-        isPlaying: false,
-        reason: 'session_end',
-      });
-      expect(closedOnExit).toHaveLength(1);
-      expect(closedOnExit[0].closeReason).toBe('session_end');
+        expect(() => broker.placeMarketOrder({
+          side: 'BUY',
+          volume: 0.1,
+          isPlaying: false,
+        })).toThrow(pausedMessage);
+
+        expect(() => broker.placePendingOrder({
+          type: 'BUY_LIMIT',
+          volume: 0.1,
+          price: 1.095,
+          isPlaying: false,
+        })).toThrow(pausedMessage);
+
+        // Open while playing, then attempt manual mutations while paused
+        const position = broker.placeMarketOrder({
+          side: 'BUY',
+          volume: 0.1,
+          isPlaying: true,
+        });
+        const pending = broker.placePendingOrder({
+          type: 'BUY_LIMIT',
+          volume: 0.1,
+          price: 1.095,
+          isPlaying: true,
+        });
+
+        expect(() => broker.modifyPosition(position.id, {
+          sl: 1.09,
+          isPlaying: false,
+        })).toThrow(pausedMessage);
+
+        expect(() => broker.closePosition(position.id, {
+          isPlaying: false,
+        })).toThrow(pausedMessage);
+
+        expect(() => broker.closeAllPositions({
+          isPlaying: false,
+        })).toThrow(pausedMessage);
+
+        expect(() => broker.modifyPendingOrder(pending.id, {
+          price: 1.094,
+          isPlaying: false,
+        })).toThrow(pausedMessage);
+
+        expect(() => broker.cancelPendingOrder(pending.id, {
+          isPlaying: false,
+        })).toThrow(pausedMessage);
+
+        // Session-end cleanup IS allowed while paused
+        const closedOnExit = broker.closeAllPositions({
+          isPlaying: false,
+          reason: 'session_end',
+        });
+        expect(closedOnExit).toHaveLength(1);
+        expect(closedOnExit[0].closeReason).toBe('session_end');
+      } finally {
+        __setBarReplayFlagOverridesForTests(null);
+      }
     });
   });
 

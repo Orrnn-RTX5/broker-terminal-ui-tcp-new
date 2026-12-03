@@ -11,6 +11,7 @@ export interface ReplayStatusBadgeProps {
   speed?: number;
   notice: ReplayNotice | null;
   isSimulatedTradingActive: boolean;
+  isSyncedPanel?: boolean;
   onDismissNotice: () => void;
 }
 
@@ -36,6 +37,7 @@ const getNoticeAccentColor = (kind: ReplayNotice['kind']): string => {
 export const ReplayStatusBadge: React.FC<ReplayStatusBadgeProps> = ({
   status,
   notice,
+  isSyncedPanel = false,
   onDismissNotice,
 }) => {
   const tr = useUiTranslation();
@@ -48,17 +50,17 @@ export const ReplayStatusBadge: React.FC<ReplayStatusBadgeProps> = ({
   if (!showIndicator && !notice) return null;
 
   const noticeAccent = notice ? getNoticeAccentColor(notice.kind) : 'var(--drawing-tool-accent)';
-  const showStateText = status === 'buffering' || status === 'error';
+  const showStateText = status === 'buffering' || status === 'error' || isSyncedPanel;
 
   return (
     <>
       {showIndicator && (
         <div
-          data-testid="bar-replay-status-badge"
+          data-testid={isSyncedPanel ? 'bar-replay-synced-badge' : 'bar-replay-status-badge'}
           role="status"
           aria-live="polite"
-          aria-label={tr('Replay mode')}
-          title={tr('Replay mode')}
+          aria-label={isSyncedPanel ? tr('Synced Replay') : tr('Replay mode')}
+          title={isSyncedPanel ? tr('Synced with active Bar Replay') : tr('Replay mode')}
           className="pointer-events-none absolute top-2 right-[74px] z-[28] flex items-center gap-1.5 select-none"
         >
           <span
@@ -90,6 +92,9 @@ export const ReplayStatusBadge: React.FC<ReplayStatusBadgeProps> = ({
                   <AlertCircle size={11} strokeWidth={2} aria-hidden="true" />
                   <span>{tr('Error')}</span>
                 </>
+              )}
+              {isSyncedPanel && status !== 'buffering' && status !== 'error' && (
+                <span>{tr('Synced Replay')}</span>
               )}
             </span>
           )}

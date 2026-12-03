@@ -10,9 +10,11 @@ export type ReplayStatus =
   | 'ended'
   | 'error';
 
-export type ReplaySpeed = 0.5 | 1 | 2 | 3 | 5 | 10 | 30;
+export type ReplaySpeed = 0.1 | 0.25 | 0.5 | 1 | 2 | 3 | 5 | 10 | 30;
 
-export const REPLAY_SPEED_OPTIONS: readonly ReplaySpeed[] = [0.5, 1, 2, 3, 5, 10, 30];
+export const REPLAY_SPEED_OPTIONS: readonly ReplaySpeed[] = [0.1, 0.25, 0.5, 1, 2, 3, 5, 10, 30];
+
+export type ReplayToolbarMode = 'docked' | 'floating';
 
 export type ReplayUpdateInterval =
   | 'auto'

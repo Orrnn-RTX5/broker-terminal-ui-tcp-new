@@ -120,6 +120,21 @@
   outline-offset: 2px;
 }
 
+/* Transparent, unblurred backdrop for Bar Replay action sheets (Resume / Date Picker) */
+.rtx-replay-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal, 1050);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: transparent;
+  background-color: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 /* Shared Bar Replay solid primary button (Resume / Date Picker / Settings) */
 .rtx-replay-primary-btn {
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -142,6 +157,183 @@
   outline-offset: 2px;
 }
 
+/* TradingView-style Bar Replay Exit Confirmation Action Sheet */
+.rtx-replay-exit-sheet {
+  position: relative;
+  width: 368px;
+  max-width: calc(100vw - 24px);
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--bg-secondary, #1a1b1f);
+  color: var(--text-primary, #f4f4f5);
+  box-shadow:
+    0 16px 40px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  overflow: hidden;
+  outline: none;
+  user-select: none;
+}
+
+.rtx-replay-exit-sheet__body {
+  position: relative;
+  padding: 16px 18px 14px;
+}
+
+.rtx-replay-exit-sheet__close {
+  position: absolute;
+  top: 11px;
+  right: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary, #9ca3af);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.rtx-replay-exit-sheet__close:hover,
+.rtx-replay-exit-sheet__close:focus-visible {
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.08));
+  color: var(--text-primary, #f4f4f5);
+  outline: none;
+}
+
+.rtx-replay-exit-sheet__title {
+  margin: 0 28px 4px 0;
+  line-height: 1.35 !important;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary, #f4f4f5);
+}
+
+.rtx-replay-exit-sheet__desc {
+  margin: 0 0 12px;
+  line-height: 1.45;
+  color: var(--text-secondary, #9ca3af);
+}
+
+.rtx-replay-exit-sheet__checkbox-row {
+  position: relative;
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.025);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.rtx-replay-exit-sheet__checkbox-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.rtx-replay-exit-sheet__checkbox-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.rtx-replay-exit-sheet__checkbox-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  border: 1.5px solid var(--text-secondary, #9ca3af);
+  background: transparent;
+  color: #111318;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.rtx-replay-exit-sheet__checkbox-box[data-checked='true'] {
+  border-color: var(--text-primary, #f4f4f5);
+  background: var(--text-primary, #f4f4f5);
+  color: var(--bg-primary, #111318);
+}
+
+.rtx-replay-exit-sheet__checkbox-input:focus-visible + .rtx-replay-exit-sheet__checkbox-box {
+  outline: 2px solid var(--drawing-tool-accent, #2962ff);
+  outline-offset: 2px;
+}
+
+.rtx-replay-exit-sheet__checkbox-label {
+  line-height: 1.3;
+  color: var(--text-primary, #e4e4e7);
+}
+
+.rtx-replay-exit-sheet__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 11px 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(0, 0, 0, 0.16);
+}
+
+.rtx-replay-exit-sheet__cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: var(--text-primary, #e4e4e7);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.rtx-replay-exit-sheet__cancel-btn:hover,
+.rtx-replay-exit-sheet__cancel-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.22);
+  outline: none;
+}
+
+.rtx-replay-exit-sheet__confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 16px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: #f4f4f5;
+  color: #111318;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.rtx-replay-exit-sheet__confirm-btn:hover {
+  background: #ffffff;
+}
+
+.rtx-replay-exit-sheet__confirm-btn:active {
+  opacity: 0.9;
+}
+
+.rtx-replay-exit-sheet__confirm-btn:focus-visible {
+  outline: 2px solid var(--drawing-tool-accent, #2962ff);
+  outline-offset: 2px;
+}
+
 /* Bar Replay toolbar Play/Pause icon — clean icon-only toggle without background box */
 .rtx-replay-toolbar-play-btn,
 .rtx-replay-toolbar-play-btn:hover:not(:disabled),
@@ -153,6 +345,20 @@
 
 .rtx-replay-toolbar-play-btn:hover:not(:disabled) {
   opacity: 0.78;
+}
+
+/* Top toolbar TradingView-style Bar Replay action (`<< Replay`) */
+.rtx-toolbar-action.rtx-replay-header-button svg {
+  flex-shrink: 0;
+  width: 17px;
+  height: 17px;
+}
+
+@media (max-width: 1320px) {
+  .rtx-toolbar-action.rtx-replay-header-button svg {
+    width: 15px;
+    height: 15px;
+  }
 }
 
 .rtx-replay-launch__feedback {
@@ -254,6 +460,61 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
 
 html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-launch__spec-value {
   color: #0f172a;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-exit-sheet {
+  background: #ffffff;
+  border-color: #d4d8e0;
+  color: #0f172a;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.16);
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-exit-sheet__title,
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-exit-sheet__checkbox-label,
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-exit-sheet__cancel-btn {
+  color: #0f172a;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-exit-sheet__desc {
+  color: #475569;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-exit-sheet__checkbox-row {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-exit-sheet__checkbox-row:hover {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-exit-sheet__checkbox-box[data-checked='true'] {
+  border-color: #111318;
+  background: #111318;
+  color: #ffffff;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-exit-sheet__actions {
+  border-top-color: #e2e8f0;
+  background: #f8fafc;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-exit-sheet__cancel-btn {
+  border-color: #cbd5e1;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-exit-sheet__cancel-btn:hover {
+  background: #eef2f6;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-exit-sheet__confirm-btn {
+  background: #111318;
+  color: #ffffff;
+}
+
+html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-light, .theme-light) .rtx-replay-exit-sheet__confirm-btn:hover {
+  background: #1e293b;
 }
 
 @media (max-width: 640px) {

@@ -151,6 +151,7 @@ import { TopToolbar } from './components/layout/TopToolbar';
 import { AnnotationEditor } from './drawing-tools/AnnotationEditor';
 import { AnnotationTableCellEditor } from './drawing-tools/AnnotationTableCellEditor';
 import {
+  FavoriteDrawingToolsToolbar,
   WebDrawingSelectionToolbar,
   WebDrawingToolsRail,
 } from './drawing-tools';
@@ -2592,6 +2593,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
               <div className="flex-1 flex flex-col min-w-0 min-h-0 relative">
 
                 <div className="flex-1 flex flex-col w-full h-full min-h-0 relative">
+                  <FavoriteDrawingToolsToolbar />
                   <ErrorBoundary>
                     <DockWorkspace
                       globalChartType={chartType}

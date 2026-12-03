@@ -4,7 +4,7 @@ import { formatShortcutString } from '../utils/platformShortcut';
 import { useDrawingSidebarStore } from '../store/useDrawingSidebarStore';
 import { CHART_PATTERN_GROUPS, CHART_PATTERN_TOOLS } from './chartPatternToolCatalog';
 import { ChartPatternToolIcon } from './ChartPatternToolIcon';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, Star } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon, type IconName } from '../components/ui/Icon';
@@ -21,7 +21,10 @@ import {
   useChartObjectStateStore,
 } from '../store/useChartObjectStateStore';
 import { useDrawingToolPreferencesStore } from '../store/useDrawingToolPreferencesStore';
+import { useFavoriteDrawingToolsStore } from '../store/useFavoriteDrawingToolsStore';
+import { useReplayStore } from '../features/bar-replay/useReplayStore';
 import { useRemoveDrawingsSettingsStore } from '../store/useRemoveDrawingsSettingsStore';
+import { getFavoriteToolKey } from './favoriteDrawingToolsCatalog';
 import type { PayloadFor } from '../types/commands';
 import { DRAWING_TOOL_ICONS } from './toolIcons';
 import { ForecastingMeasurementToolIcon } from './ForecastingMeasurementToolIcon';
@@ -151,6 +154,12 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
   const setMagnetMode = useDrawingToolPreferencesStore((state) => state.setMagnetMode);
   const setSnapToIndicators = useDrawingToolPreferencesStore((state) => state.setSnapToIndicators);
   const setKeepDrawing = useDrawingToolPreferencesStore((state) => state.setKeepDrawing);
+  const isReplayActive = useReplayStore((state) => state.status !== 'idle');
+  const favorites = useFavoriteDrawingToolsStore((state) => state.favorites);
+  const favoritesToolbarVisible = useFavoriteDrawingToolsStore((state) => state.toolbarVisible);
+  const toggleFavorite = useFavoriteDrawingToolsStore((state) => state.toggleFavorite);
+  const toggleFavoritesToolbarVisible = useFavoriteDrawingToolsStore((state) => state.toggleToolbarVisible);
+  const favoriteSet = useMemo(() => new Set(favorites), [favorites]);
   const [indicatorCounts, setIndicatorCounts] = useState<Record<string, number>>({});
   const alwaysRemoveLocked = useRemoveDrawingsSettingsStore((state) => state.alwaysRemoveLocked);
   const setAlwaysRemoveLocked = useRemoveDrawingsSettingsStore((state) => state.setAlwaysRemoveLocked);
@@ -169,6 +178,10 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
     if (canZoomOut) return;
     tooltipControllerRef.current?.dismissOwner('zoom-out');
   }, [canZoomOut]);
+  useEffect(() => {
+    if (isReplayActive && favorites.length > 0) return;
+    tooltipControllerRef.current?.dismissOwner('favorites-toolbar');
+  }, [favorites.length, isReplayActive]);
   const visibleActiveTool = activeTargetContextId
     && currentChartSourceId
     && activeTargetContextId !== currentChartSourceId
@@ -620,21 +633,62 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
     };
   }, [menuOpen]);
 
-  const renderSimpleMenuItems = (tools: readonly SimpleDrawingTool[]) => tools.map((tool) => {
-    const isSelected = visibleActiveTool?.tool === tool.tool && visibleActiveTool?.subtype === tool.subtype;
+  const renderFavoriteStarButton = (favoriteKey: string, toolLabel: string) => {
+    const isFavorited = favoriteSet.has(favoriteKey);
+    const label = tr(toolLabel);
+    const actionLabel = isFavorited
+      ? tr('Remove {{value0}} from favorites', { value0: label })
+      : tr('Add {{value0}} to favorites', { value0: label });
+    const titleText = isFavorited ? tr('Remove from favorites') : tr('Add to favorites');
     return (
       <button
-        className="web-drawing-tools-menu__item"
-        data-selected={isSelected ? 'true' : 'false'}
-        role="menuitemradio"
-        aria-checked={isSelected}
-        key={`${tool.tool}:${tool.subtype ?? 'default'}`}
         type="button"
-        onClick={() => dispatchDrawingTool(tool.tool, tool.subtype)}
+        className="web-drawing-tools-menu__star"
+        data-favorite-key={favoriteKey}
+        data-favorited={isFavorited ? 'true' : 'false'}
+        aria-label={actionLabel}
+        aria-pressed={isFavorited}
+        title={titleText}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          toggleFavorite(favoriteKey);
+        }}
       >
-        {tool.tool === 'text' ? <AnnotationToolIcon id={tool.subtype || 'text'} /> : tool.tool === 'freehand' && !tool.subtype ? <BrushToolsIcon size={23} /> : <Icon name={tool.icon} size={19} />}
-        <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
+        <Star
+          aria-hidden="true"
+          size={14}
+          strokeWidth={1.75}
+          fill={isFavorited ? 'currentColor' : 'none'}
+        />
       </button>
+    );
+  };
+
+  const renderSimpleMenuItems = (tools: readonly SimpleDrawingTool[]) => tools.map((tool) => {
+    const isSelected = visibleActiveTool?.tool === tool.tool && visibleActiveTool?.subtype === tool.subtype;
+    const favoriteKey = getFavoriteToolKey(tool.tool, tool.subtype);
+    const isFavorited = favoriteSet.has(favoriteKey);
+    return (
+      <div
+        className="web-drawing-tools-menu__row"
+        data-selected={isSelected ? 'true' : 'false'}
+        data-favorited={isFavorited ? 'true' : 'false'}
+        key={`${tool.tool}:${tool.subtype ?? 'default'}`}
+      >
+        <button
+          className="web-drawing-tools-menu__item"
+          data-selected={isSelected ? 'true' : 'false'}
+          role="menuitemradio"
+          aria-checked={isSelected}
+          type="button"
+          onClick={() => dispatchDrawingTool(tool.tool, tool.subtype)}
+        >
+          {tool.tool === 'text' ? <AnnotationToolIcon id={tool.subtype || 'text'} /> : tool.tool === 'freehand' && !tool.subtype ? <BrushToolsIcon size={23} /> : <Icon name={tool.icon} size={19} />}
+          <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
+        </button>
+        {renderFavoriteStarButton(favoriteKey, tool.label)}
+      </div>
     );
   });
 
@@ -737,20 +791,29 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
           {tools.map((tool) => {
             const ToolIcon = DRAWING_TOOL_ICONS[tool.id];
             const isSelected = lastToolId === tool.id;
+            const favoriteKey = getFavoriteToolKey(tool.drawingType, tool.id);
+            const isFavorited = favoriteSet.has(favoriteKey);
             return (
-              <button
-                className="web-drawing-tools-menu__item"
+              <div
+                className="web-drawing-tools-menu__row"
                 data-selected={isSelected ? 'true' : 'false'}
-                role="menuitemradio"
-                aria-checked={isSelected}
+                data-favorited={isFavorited ? 'true' : 'false'}
                 key={tool.id}
-                type="button"
-                onClick={() => dispatchTrendTool(tool.id)}
               >
-                <ToolIcon aria-hidden="true" size={19} strokeWidth={1.35} />
-                <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
-                {tool.shortcut ? <kbd>{formatShortcutString(tool.shortcut)}</kbd> : null}
-              </button>
+                <button
+                  className="web-drawing-tools-menu__item"
+                  data-selected={isSelected ? 'true' : 'false'}
+                  role="menuitemradio"
+                  aria-checked={isSelected}
+                  type="button"
+                  onClick={() => dispatchTrendTool(tool.id)}
+                >
+                  <ToolIcon aria-hidden="true" size={19} strokeWidth={1.35} />
+                  <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
+                  {tool.shortcut ? <kbd>{formatShortcutString(tool.shortcut)}</kbd> : null}
+                </button>
+                {renderFavoriteStarButton(favoriteKey, tool.label)}
+              </div>
             );
           })}
           {groupIndex < groupedTools.length - 1 ? (
@@ -774,21 +837,30 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
           {tools.map((tool) => {
             const isSelected = visibleActiveTool?.tool === tool.drawingType
               && visibleActiveTool?.subtype === tool.id;
+            const favoriteKey = getFavoriteToolKey(tool.drawingType, tool.id);
+            const isFavorited = favoriteSet.has(favoriteKey);
             return (
-              <button
-                className="web-drawing-tools-menu__item"
+              <div
+                className="web-drawing-tools-menu__row"
                 data-selected={isSelected ? 'true' : 'false'}
-                data-tool-id={tool.id}
-                role="menuitemradio"
-                aria-checked={isSelected}
+                data-favorited={isFavorited ? 'true' : 'false'}
                 key={tool.id}
-                type="button"
-                onClick={() => dispatchDrawingTool(tool.drawingType, tool.id)}
               >
-                <GannFibonacciToolIcon id={tool.id} size={20} />
-                <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
-                {tool.shortcut ? <kbd>{formatShortcutString(tool.shortcut)}</kbd> : null}
-              </button>
+                <button
+                  className="web-drawing-tools-menu__item"
+                  data-selected={isSelected ? 'true' : 'false'}
+                  data-tool-id={tool.id}
+                  role="menuitemradio"
+                  aria-checked={isSelected}
+                  type="button"
+                  onClick={() => dispatchDrawingTool(tool.drawingType, tool.id)}
+                >
+                  <GannFibonacciToolIcon id={tool.id} size={20} />
+                  <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
+                  {tool.shortcut ? <kbd>{formatShortcutString(tool.shortcut)}</kbd> : null}
+                </button>
+                {renderFavoriteStarButton(favoriteKey, tool.label)}
+              </div>
             );
           })}
           {groupIndex < groupedGannFibonacciTools.length - 1 ? (
@@ -802,11 +874,30 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
           <div className="web-drawing-tools-menu__heading">{tr(group)}</div>
           {CHART_PATTERN_TOOLS.filter(tool => tool.group === group).map(tool => {
             const selected = visibleActiveTool?.tool === 'pattern' && visibleActiveTool.subtype === tool.id;
-            return <button className="web-drawing-tools-menu__item" data-tool-id={tool.id}
-              data-selected={selected ? 'true' : 'false'} role="menuitemradio" aria-checked={selected}
-              key={tool.id} type="button" onClick={() => dispatchDrawingTool('pattern', tool.id)}>
-              <ChartPatternToolIcon id={tool.id} /><span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
-            </button>;
+            const favoriteKey = getFavoriteToolKey('pattern', tool.id);
+            const isFavorited = favoriteSet.has(favoriteKey);
+            return (
+              <div
+                className="web-drawing-tools-menu__row"
+                data-selected={selected ? 'true' : 'false'}
+                data-favorited={isFavorited ? 'true' : 'false'}
+                key={tool.id}
+              >
+                <button
+                  className="web-drawing-tools-menu__item"
+                  data-tool-id={tool.id}
+                  data-selected={selected ? 'true' : 'false'}
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  type="button"
+                  onClick={() => dispatchDrawingTool('pattern', tool.id)}
+                >
+                  <ChartPatternToolIcon id={tool.id} />
+                  <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
+                </button>
+                {renderFavoriteStarButton(favoriteKey, tool.label)}
+              </div>
+            );
           })}
           {groupIndex < CHART_PATTERN_GROUPS.length - 1 && <div className="web-drawing-tools-menu__separator" />}
         </section>
@@ -827,20 +918,29 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
           {tools.map((tool) => {
             const isSelected = visibleActiveTool?.tool === tool.drawingType
               && visibleActiveTool?.subtype === tool.id;
+            const favoriteKey = getFavoriteToolKey(tool.drawingType, tool.id);
+            const isFavorited = favoriteSet.has(favoriteKey);
             return (
-              <button
-                className="web-drawing-tools-menu__item"
+              <div
+                className="web-drawing-tools-menu__row"
                 data-selected={isSelected ? 'true' : 'false'}
-                data-tool-id={tool.id}
-                role="menuitemradio"
-                aria-checked={isSelected}
+                data-favorited={isFavorited ? 'true' : 'false'}
                 key={tool.id}
-                type="button"
-                onClick={() => dispatchDrawingTool(tool.drawingType, tool.id)}
               >
-                <ForecastingMeasurementToolIcon id={tool.id} size={20} />
-                <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
-              </button>
+                <button
+                  className="web-drawing-tools-menu__item"
+                  data-selected={isSelected ? 'true' : 'false'}
+                  data-tool-id={tool.id}
+                  role="menuitemradio"
+                  aria-checked={isSelected}
+                  type="button"
+                  onClick={() => dispatchDrawingTool(tool.drawingType, tool.id)}
+                >
+                  <ForecastingMeasurementToolIcon id={tool.id} size={20} />
+                  <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
+                </button>
+                {renderFavoriteStarButton(favoriteKey, tool.label)}
+              </div>
             );
           })}
           {groupIndex < groupedForecastingMeasurementTools.length - 1 ? (
@@ -852,14 +952,33 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
         <section className="web-drawing-tools-menu__group" aria-label={tr(group)} key={group}>
           <div className="web-drawing-tools-menu__heading">{tr(group)}</div>
           {group === 'Brushes' && renderSimpleMenuItems(GEOMETRIC_SHAPE_TOOLS.filter(tool => tool.tool === 'freehand'))}
-          {BRUSH_SHAPE_TOOLS.filter(tool => tool.group === group).map(tool => (
-            <button className="web-drawing-tools-menu__item" role="menuitemradio" type="button" key={tool.id}
-              aria-checked={visibleActiveTool?.tool === 'shapes' && visibleActiveTool.subtype === tool.id}
-              // eslint-disable-next-line react-hooks/refs -- click handler calls dispatchDrawingTool outside render
-              onClick={() => dispatchDrawingTool('shapes', tool.id)}>
-              <BrushShapeToolIcon id={tool.id} /><span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
-            </button>
-          ))}
+          {BRUSH_SHAPE_TOOLS.filter(tool => tool.group === group).map(tool => {
+            const isSelected = visibleActiveTool?.tool === 'shapes' && visibleActiveTool.subtype === tool.id;
+            const favoriteKey = getFavoriteToolKey('shapes', tool.id);
+            const isFavorited = favoriteSet.has(favoriteKey);
+            return (
+              <div
+                className="web-drawing-tools-menu__row"
+                data-selected={isSelected ? 'true' : 'false'}
+                data-favorited={isFavorited ? 'true' : 'false'}
+                key={tool.id}
+              >
+                <button
+                  className="web-drawing-tools-menu__item"
+                  data-selected={isSelected ? 'true' : 'false'}
+                  role="menuitemradio"
+                  type="button"
+                  aria-checked={isSelected}
+                  // eslint-disable-next-line react-hooks/refs -- click handler calls dispatchDrawingTool outside render
+                  onClick={() => dispatchDrawingTool('shapes', tool.id)}
+                >
+                  <BrushShapeToolIcon id={tool.id} />
+                  <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
+                </button>
+                {renderFavoriteStarButton(favoriteKey, tool.label)}
+              </div>
+            );
+          })}
           {group === 'Shapes' && renderSimpleMenuItems(GEOMETRIC_SHAPE_TOOLS.filter(tool => tool.tool !== 'freehand'))}
         </section>
       ))}
@@ -870,19 +989,28 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
       </section>)}
       {menuOpen === 'stamps' && STAMP_OPTIONS.map((stamp) => {
         const isSelected = visibleActiveTool?.tool === 'stamp' && visibleActiveTool.subtype === stamp.subtype;
+        const favoriteKey = getFavoriteToolKey('stamp', stamp.subtype);
+        const isFavorited = favoriteSet.has(favoriteKey);
         return (
-          <button
-            className="web-drawing-tools-menu__item"
+          <div
+            className="web-drawing-tools-menu__row"
             data-selected={isSelected ? 'true' : 'false'}
-            role="menuitemradio"
-            aria-checked={isSelected}
+            data-favorited={isFavorited ? 'true' : 'false'}
             key={stamp.subtype}
-            type="button"
-            onClick={() => dispatchDrawingTool('stamp', stamp.subtype)}
           >
-            <Icon name={stamp.icon} size={19} />
-            <span className="web-drawing-tools-menu__label">{tr(stamp.label)}</span>
-          </button>
+            <button
+              className="web-drawing-tools-menu__item"
+              data-selected={isSelected ? 'true' : 'false'}
+              role="menuitemradio"
+              aria-checked={isSelected}
+              type="button"
+              onClick={() => dispatchDrawingTool('stamp', stamp.subtype)}
+            >
+              <Icon name={stamp.icon} size={19} />
+              <span className="web-drawing-tools-menu__label">{tr(stamp.label)}</span>
+            </button>
+            {renderFavoriteStarButton(favoriteKey, stamp.label)}
+          </div>
         );
       })}
       {menuOpen === 'magnet' && (
@@ -1312,6 +1440,29 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
           <DrawingRailIcon name="trash" />
           <ChevronRight className="web-drawing-tools-rail__flyout-mark" aria-hidden="true" size={7} />
         </button>
+
+        {isReplayActive && favorites.length > 0 && (
+          <button
+            className="web-drawing-tools-rail__button web-drawing-tools-rail__favorites-toggle"
+            data-testid="drawing-rail-favorites-toggle"
+            data-active={favoritesToolbarVisible ? 'true' : 'false'}
+            type="button"
+            aria-label={tr('Show Favorite Drawing Tools Toolbar')}
+            aria-pressed={favoritesToolbarVisible}
+            onClick={() => {
+              setMenuOpen(null);
+              toggleFavoritesToolbarVisible();
+            }}
+            {...tooltipProps('favorites-toolbar', 'Show Favorite Drawing Tools Toolbar')}
+          >
+            <Star
+              aria-hidden="true"
+              size={17}
+              strokeWidth={1.65}
+              fill={favoritesToolbarVisible ? 'currentColor' : 'none'}
+            />
+          </button>
+        )}
       </div>
 
       {menu}

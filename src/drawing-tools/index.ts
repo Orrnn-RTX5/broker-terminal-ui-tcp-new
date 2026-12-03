@@ -1,5 +1,7 @@
 export { WebDrawingToolsRail } from './WebDrawingToolsRail';
 export { WebDrawingSelectionToolbar } from './WebDrawingSelectionToolbar';
+export { FavoriteDrawingToolsToolbar } from './FavoriteDrawingToolsToolbar';
+export { FavoriteDrawingToolsPicker } from './FavoriteDrawingToolsPicker';
 export { isWebDrawingToolsRuntime } from './runtime';
 export type {
   AnnotationStyle,

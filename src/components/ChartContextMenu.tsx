@@ -19,13 +19,17 @@ import type { ChartGridLineStyle, ChartGridType } from '../store/useChartSetting
 import { stripFloatPrecisionNoise } from '../utils/symbolUtils';
 import { formatShortcutString } from '../utils/platformShortcut';
 import { isReplayLiveTradingBlocked, REPLAY_TRADING_DISABLED_TOOLTIP } from '../features/bar-replay/liveOrderGuard';
+import { getReplayUnsupportedReason } from '../features/bar-replay/aggregation';
+import { isBarReplayEnabled, isReplayTradingEnabled, isReplayTradingWhilePausedAllowed } from '../features/bar-replay/flags';
+import { useReplayStore } from '../features/bar-replay/useReplayStore';
+import type { SimulatedPendingOrderType } from '../features/bar-replay/types';
 import {
     CandlestickChart, BarChart2, LineChart, AreaChart, Search,
     Grid3X3, RefreshCw, Camera, Settings, ChevronRight,
     Activity, AlignJustify, Volume2, Layers,
     Trash2, FileText, TrendingUp, SlidersHorizontal,
     ArrowUp, ArrowDown, ArrowUpDown, PlusSquare, Type, Shapes, MoveHorizontal, MoveVertical,
-    Eye, EyeOff, Image as ImageIcon,
+    Eye, EyeOff, Image as ImageIcon, Rewind,
 } from 'lucide-react';
 
 export interface ChartPendingOrderDraft {
@@ -90,12 +94,15 @@ interface ChartContextMenuProps {
     y: number;
     symbol: string;
     clickPrice?: number | null;
+    clickTime?: number | null;
     livePrice?: number | null;
     priceDigits?: number | null;
     defaultVolume?: number | null;
     targetContextId: string;
     currentChartType: ChartType;
     currentTimeframe: Timeframe;
+    isReplayActiveOnPanel?: boolean;
+    onReplayFromHere?: (timeSec?: number) => void;
     oneClickTrading?: boolean;
     showGrid?: boolean;
     gridType?: ChartGridType;
@@ -495,12 +502,15 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
     y,
     symbol,
     clickPrice,
+    clickTime,
     livePrice,
     priceDigits,
     defaultVolume,
     targetContextId,
     currentChartType,
     currentTimeframe,
+    isReplayActiveOnPanel = false,
+    onReplayFromHere,
     oneClickTrading = false,
     showGrid = true,
     gridType = 'mt5',
@@ -837,111 +847,258 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
 
                 const replayBlocked = isReplayLiveTradingBlocked();
                 const replayDisabledTip = replayBlocked ? tr(REPLAY_TRADING_DISABLED_TOOLTIP) : undefined;
+                const replayState = isBarReplayEnabled() ? useReplayStore.getState() : null;
+                const isFrozenReplayForSymbol = Boolean(
+                    replayBlocked
+                    && isReplayTradingEnabled()
+                    && replayState
+                    && replayState.status !== 'idle'
+                    && replayState.status !== 'selecting'
+                    && (isReplayActiveOnPanel || replayState.syncAllPanels)
+                    && (replayState.symbol ?? '').trim().toUpperCase() === symbol.trim().toUpperCase(),
+                );
+                const replayTradingAllowed = Boolean(
+                    isFrozenReplayForSymbol
+                    && replayState
+                    && (
+                        replayState.status === 'playing'
+                        || (
+                            isReplayTradingWhilePausedAllowed()
+                            && (replayState.status === 'paused' || replayState.status === 'ready')
+                        )
+                    ),
+                );
+                const replayUnsupportedReason = getReplayUnsupportedReason({
+                    symbol,
+                    chartType: currentChartType,
+                    timeframe: currentTimeframe,
+                });
+
+                const toSimulatedPendingType = (
+                    orderType: ChartPendingOrderDraft['orderType'],
+                ): SimulatedPendingOrderType => {
+                    switch (orderType) {
+                        case 'Buy Limit': return 'BUY_LIMIT';
+                        case 'Sell Limit': return 'SELL_LIMIT';
+                        case 'Buy Stop': return 'BUY_STOP';
+                        case 'Sell Stop': return 'SELL_STOP';
+                    }
+                };
+
+                const submitSimulatedPendingOrder = (draft: ChartPendingOrderDraft) => {
+                    const price = draft.price;
+                    const replay = useReplayStore.getState();
+                    if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
+                        replay.showNotice({ kind: 'warning', message: 'Right-click on a chart price level to place a pending order', placement: 'top' });
+                        return;
+                    }
+                    const res = replay.simPlacePendingOrder({
+                        type: toSimulatedPendingType(draft.orderType),
+                        volume: Number(pendingVolumeLabel) || 0.01,
+                        price,
+                    });
+                    if (res.ok === false) {
+                        replay.showNotice({ kind: 'warning', message: res.error, placement: 'top' });
+                    }
+                };
+
+                const submitSimulatedMarketOrder = (side: 'BUY' | 'SELL') => {
+                    const replay = useReplayStore.getState();
+                    const res = replay.simPlaceMarketOrder({
+                        side,
+                        volume: Number(pendingVolumeLabel) || 0.01,
+                    });
+                    if (res.ok === false) {
+                        replay.showNotice({ kind: 'warning', message: res.error, placement: 'top' });
+                    }
+                };
+
+                const replayTradingDisabledTip = replayTradingAllowed
+                    ? undefined
+                    : tr('Simulated trading is only available while replay is active');
 
                 return (
                     <>
-                        {primaryOrder && formattedPrice ? (
-                            <MenuItem
-                                icon={renderOrderArrowIcon(primaryOrder.side)}
-                                label={`${tr(primaryOrder.orderType)} ${pendingVolumeLabel}`}
-                                shortcut={formattedPrice.text}
-                                disabled={replayBlocked}
-                                title={replayDisabledTip}
-                                onClick={() => closeThen(() => { submitPendingLimitOrOpenDialog(primaryOrder); })}
-                            />
-                        ) : (
-                            <MenuItem
-                                icon={<FileText size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-red, #ff4d4f)' }} />}
-                                label={tr("New Order")}
-                                shortcut="F9"
-                                highlight={false}
-                                disabled={replayBlocked}
-                                title={replayDisabledTip}
-                                onClick={() => closeThen(() => { onOpenNewOrder(); })}
-                            />
-                        )}
-
-                        {/* ── Trading submenu ── */}
-                        {replayBlocked ? (
-                            <MenuItem
-                                icon={<TrendingUp size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
-                                label={tr("Trading")}
-                                disabled
-                                title={replayDisabledTip}
-                            />
-                        ) : (
-                        <Submenu
-                            label={tr("Trading")}
-                            icon={<TrendingUp size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
-                        >
-                            {primaryOrder && secondaryOrder && formattedPrice ? (
-                                <>
+                        {isFrozenReplayForSymbol ? (
+                            <>
+                                {primaryOrder && formattedPrice && (
                                     <MenuItem
                                         icon={renderOrderArrowIcon(primaryOrder.side)}
                                         label={`${tr(primaryOrder.orderType)} ${pendingVolumeLabel}`}
                                         shortcut={formattedPrice.text}
+                                        disabled={!replayTradingAllowed}
+                                        title={replayTradingDisabledTip}
+                                        onClick={() => closeThen(() => { submitSimulatedPendingOrder(primaryOrder); })}
+                                    />
+                                )}
+                                <Submenu
+                                    label={`${tr('Trading')} (${tr('Replay')})`}
+                                    icon={<TrendingUp size={13} strokeWidth={1.5} style={{ color: 'var(--drawing-tool-accent, #2962ff)' }} />}
+                                >
+                                    {primaryOrder && secondaryOrder && formattedPrice ? (
+                                        <>
+                                            <MenuItem
+                                                icon={renderOrderArrowIcon(primaryOrder.side)}
+                                                label={`${tr(primaryOrder.orderType)} ${pendingVolumeLabel}`}
+                                                shortcut={formattedPrice.text}
+                                                disabled={!replayTradingAllowed}
+                                                title={replayTradingDisabledTip}
+                                                onClick={() => closeThen(() => { submitSimulatedPendingOrder(primaryOrder); })}
+                                            />
+                                            <MenuItem
+                                                icon={renderOrderArrowIcon(secondaryOrder.side)}
+                                                label={`${tr(secondaryOrder.orderType)} ${pendingVolumeLabel}`}
+                                                shortcut={formattedPrice.text}
+                                                disabled={!replayTradingAllowed}
+                                                title={replayTradingDisabledTip}
+                                                onClick={() => closeThen(() => { submitSimulatedPendingOrder(secondaryOrder); })}
+                                            />
+                                            <MenuSeparator />
+                                        </>
+                                    ) : null}
+                                    <MenuItem
+                                        icon={renderOrderArrowIcon('BUY')}
+                                        label={`${tr('Buy Market')} ${pendingVolumeLabel}`}
+                                        disabled={!replayTradingAllowed}
+                                        title={replayTradingDisabledTip}
+                                        onClick={() => closeThen(() => { submitSimulatedMarketOrder('BUY'); })}
+                                    />
+                                    <MenuItem
+                                        icon={renderOrderArrowIcon('SELL')}
+                                        label={`${tr('Sell Market')} ${pendingVolumeLabel}`}
+                                        disabled={!replayTradingAllowed}
+                                        title={replayTradingDisabledTip}
+                                        onClick={() => closeThen(() => { submitSimulatedMarketOrder('SELL'); })}
+                                    />
+                                </Submenu>
+                            </>
+                        ) : (
+                            <>
+                                {primaryOrder && formattedPrice ? (
+                                    <MenuItem
+                                        icon={renderOrderArrowIcon(primaryOrder.side)}
+                                        label={`${tr(primaryOrder.orderType)} ${pendingVolumeLabel}`}
+                                        shortcut={formattedPrice.text}
+                                        disabled={replayBlocked}
+                                        title={replayDisabledTip}
                                         onClick={() => closeThen(() => { submitPendingLimitOrOpenDialog(primaryOrder); })}
                                     />
+                                ) : (
                                     <MenuItem
-                                        icon={renderOrderArrowIcon(secondaryOrder.side)}
-                                        label={`${tr(secondaryOrder.orderType)} ${pendingVolumeLabel}`}
-                                        shortcut={formattedPrice.text}
-                                        onClick={() => closeThen(() => { onOpenNewOrder(secondaryOrder); })}
-                                    />
-                                    <MenuSeparator />
-                                    <MenuItem
-                                        icon={<PlusSquare size={13} strokeWidth={1.6} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
+                                        icon={<FileText size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-red, #ff4d4f)' }} />}
                                         label={tr("New Order")}
                                         shortcut="F9"
+                                        highlight={false}
+                                        disabled={replayBlocked}
+                                        title={replayDisabledTip}
                                         onClick={() => closeThen(() => { onOpenNewOrder(); })}
                                     />
-                                    <MenuSeparator />
-                                    <MenuItem label={tr("Buy Market")} onClick={() => closeThen(() => {
-                                        if (isOneClickTradingEnabledFailClosed()) {
-                                            window.dispatchEvent(new CustomEvent('quickTrade', { detail: { side: 'BUY', symbol } }));
-                                            return;
-                                        }
-                                        openChartMarketDialog('BUY', symbol);
-                                    })} />
-                                    <MenuItem label={tr("Sell Market")} onClick={() => closeThen(() => {
-                                        if (isOneClickTradingEnabledFailClosed()) {
-                                            window.dispatchEvent(new CustomEvent('quickTrade', { detail: { side: 'SELL', symbol } }));
-                                            return;
-                                        }
-                                        openChartMarketDialog('SELL', symbol);
-                                    })} />
-                                </>
-                            ) : (
-                                <>
-                                    <MenuItem label={tr("Buy Market")} onClick={() => closeThen(() => {
-                                        if (isOneClickTradingEnabledFailClosed()) {
-                                            window.dispatchEvent(new CustomEvent('quickTrade', { detail: { side: 'BUY', symbol } }));
-                                            return;
-                                        }
-                                        openChartMarketDialog('BUY', symbol);
-                                    })} />
-                                    <MenuItem label={tr("Sell Market")} onClick={() => closeThen(() => {
-                                        if (isOneClickTradingEnabledFailClosed()) {
-                                            window.dispatchEvent(new CustomEvent('quickTrade', { detail: { side: 'SELL', symbol } }));
-                                            return;
-                                        }
-                                        openChartMarketDialog('SELL', symbol);
-                                    })} />
-                                    <MenuSeparator />
-                                    <MenuItem label={tr("Buy Limit")} onClick={() => closeThen(() => { submitPendingLimitOrOpenDialog({ symbol, orderType: 'Buy Limit', side: 'BUY', price: formattedPrice?.value }); })} />
-                                    <MenuItem label={tr("Sell Limit")} onClick={() => closeThen(() => { submitPendingLimitOrOpenDialog({ symbol, orderType: 'Sell Limit', side: 'SELL', price: formattedPrice?.value }); })} />
-                                    <MenuItem label={tr("Buy Stop")} onClick={() => closeThen(() => { onOpenNewOrder({ symbol, orderType: 'Buy Stop', side: 'BUY', price: formattedPrice?.value }); })} />
-                                    <MenuItem label={tr("Sell Stop")} onClick={() => closeThen(() => { onOpenNewOrder({ symbol, orderType: 'Sell Stop', side: 'SELL', price: formattedPrice?.value }); })} />
-                                    <MenuSeparator />
+                                )}
+
+                                {/* ── Trading submenu ── */}
+                                {replayBlocked ? (
                                     <MenuItem
-                                        icon={<PlusSquare size={13} strokeWidth={1.6} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
-                                        label={tr("New Order")}
-                                        shortcut="F9"
-                                        onClick={() => closeThen(() => { onOpenNewOrder(); })}
+                                        icon={<TrendingUp size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
+                                        label={tr("Trading")}
+                                        disabled
+                                        title={replayDisabledTip}
                                     />
-                                </>
-                            )}
-                        </Submenu>
+                                ) : (
+                                <Submenu
+                                    label={tr("Trading")}
+                                    icon={<TrendingUp size={13} strokeWidth={1.5} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
+                                >
+                                    {primaryOrder && secondaryOrder && formattedPrice ? (
+                                        <>
+                                            <MenuItem
+                                                icon={renderOrderArrowIcon(primaryOrder.side)}
+                                                label={`${tr(primaryOrder.orderType)} ${pendingVolumeLabel}`}
+                                                shortcut={formattedPrice.text}
+                                                onClick={() => closeThen(() => { submitPendingLimitOrOpenDialog(primaryOrder); })}
+                                            />
+                                            <MenuItem
+                                                icon={renderOrderArrowIcon(secondaryOrder.side)}
+                                                label={`${tr(secondaryOrder.orderType)} ${pendingVolumeLabel}`}
+                                                shortcut={formattedPrice.text}
+                                                onClick={() => closeThen(() => { onOpenNewOrder(secondaryOrder); })}
+                                            />
+                                            <MenuSeparator />
+                                            <MenuItem
+                                                icon={<PlusSquare size={13} strokeWidth={1.6} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
+                                                label={tr("New Order")}
+                                                shortcut="F9"
+                                                onClick={() => closeThen(() => { onOpenNewOrder(); })}
+                                            />
+                                            <MenuSeparator />
+                                            <MenuItem label={tr("Buy Market")} onClick={() => closeThen(() => {
+                                                if (isOneClickTradingEnabledFailClosed()) {
+                                                    window.dispatchEvent(new CustomEvent('quickTrade', { detail: { side: 'BUY', symbol } }));
+                                                    return;
+                                                }
+                                                openChartMarketDialog('BUY', symbol);
+                                            })} />
+                                            <MenuItem label={tr("Sell Market")} onClick={() => closeThen(() => {
+                                                if (isOneClickTradingEnabledFailClosed()) {
+                                                    window.dispatchEvent(new CustomEvent('quickTrade', { detail: { side: 'SELL', symbol } }));
+                                                    return;
+                                                }
+                                                openChartMarketDialog('SELL', symbol);
+                                            })} />
+                                        </>
+                                    ) : (
+                                        <>
+                                            <MenuItem label={tr("Buy Market")} onClick={() => closeThen(() => {
+                                                if (isOneClickTradingEnabledFailClosed()) {
+                                                    window.dispatchEvent(new CustomEvent('quickTrade', { detail: { side: 'BUY', symbol } }));
+                                                    return;
+                                                }
+                                                openChartMarketDialog('BUY', symbol);
+                                            })} />
+                                            <MenuItem label={tr("Sell Market")} onClick={() => closeThen(() => {
+                                                if (isOneClickTradingEnabledFailClosed()) {
+                                                    window.dispatchEvent(new CustomEvent('quickTrade', { detail: { side: 'SELL', symbol } }));
+                                                    return;
+                                                }
+                                                openChartMarketDialog('SELL', symbol);
+                                            })} />
+                                            <MenuSeparator />
+                                            <MenuItem label={tr("Buy Limit")} onClick={() => closeThen(() => { submitPendingLimitOrOpenDialog({ symbol, orderType: 'Buy Limit', side: 'BUY', price: formattedPrice?.value }); })} />
+                                            <MenuItem label={tr("Sell Limit")} onClick={() => closeThen(() => { submitPendingLimitOrOpenDialog({ symbol, orderType: 'Sell Limit', side: 'SELL', price: formattedPrice?.value }); })} />
+                                            <MenuItem label={tr("Buy Stop")} onClick={() => closeThen(() => { onOpenNewOrder({ symbol, orderType: 'Buy Stop', side: 'BUY', price: formattedPrice?.value }); })} />
+                                            <MenuItem label={tr("Sell Stop")} onClick={() => closeThen(() => { onOpenNewOrder({ symbol, orderType: 'Sell Stop', side: 'SELL', price: formattedPrice?.value }); })} />
+                                            <MenuSeparator />
+                                            <MenuItem
+                                                icon={<PlusSquare size={13} strokeWidth={1.6} style={{ color: 'var(--ctx-blue, #74b9ff)' }} />}
+                                                label={tr("New Order")}
+                                                shortcut="F9"
+                                                onClick={() => closeThen(() => { onOpenNewOrder(); })}
+                                            />
+                                        </>
+                                    )}
+                                </Submenu>
+                                )}
+                            </>
+                        )}
+
+                        {isBarReplayEnabled() && onReplayFromHere && (
+                            <>
+                                <MenuSeparator />
+                                <MenuItem
+                                    icon={<Rewind size={13} strokeWidth={1.75} style={{ color: 'var(--drawing-tool-accent, #2962ff)' }} />}
+                                    label={typeof clickTime === 'number' && Number.isFinite(clickTime) && clickTime > 0
+                                        ? tr('Replay from here')
+                                        : tr('Bar Replay')}
+                                    disabled={Boolean(replayUnsupportedReason)}
+                                    title={replayUnsupportedReason ? tr(replayUnsupportedReason) : undefined}
+                                    onClick={() => closeThen(() => {
+                                        onReplayFromHere(
+                                            typeof clickTime === 'number' && Number.isFinite(clickTime) && clickTime > 0
+                                                ? clickTime
+                                                : undefined,
+                                        );
+                                    })}
+                                />
+                            </>
                         )}
                     </>
                 );

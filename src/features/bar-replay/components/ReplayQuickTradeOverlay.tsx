@@ -14,7 +14,7 @@ import {
   resolveLotInputChars,
   resolveTradeVolumeConstraints,
 } from '../../../utils/tradeVolume';
-import { isReplayTradingEnabled, REPLAY_ALLOW_TRADING_WHILE_PAUSED } from '../flags';
+import { isReplayTradingEnabled, isReplayTradingWhilePausedAllowed } from '../flags';
 import type { SimulatedSide } from '../types';
 import { useReplayStore } from '../useReplayStore';
 
@@ -236,7 +236,8 @@ export const ReplayQuickTradeOverlay: React.FC<ReplayQuickTradeOverlayProps> = (
   }, [parsedVolume, setVolumeDraft, volumeConstraints]);
 
   const isPlaying = status === 'playing';
-  const tradingAllowed = isPlaying || REPLAY_ALLOW_TRADING_WHILE_PAUSED;
+  const isPausedOrReady = status === 'paused' || status === 'ready';
+  const tradingAllowed = isPlaying || (isReplayTradingWhilePausedAllowed() && isPausedOrReady);
 
   const disabledReason = !tradingAllowed
     ? tr(PAUSED_TRADING_TOOLTIP)

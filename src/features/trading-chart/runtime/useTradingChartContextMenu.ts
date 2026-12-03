@@ -6,19 +6,26 @@ import type {
   RefObject,
   SetStateAction,
 } from 'react';
-import type { Coordinate, ISeriesApi, SeriesType } from 'lightweight-charts';
+import type { Coordinate, IChartApi, ISeriesApi, SeriesType, Time } from 'lightweight-charts';
 
 import { activateActiveChartSource } from '../../../services/activeChartSource';
+import { openBottomDockTab } from '../../../services/bottomDockNavigation';
+import {
+  getCommittedBrokerAccountSessionScope,
+  getCommittedBrokerAccountSessionScopeKey,
+} from '../../../services/brokerSession';
 import { captureFullPage } from '../../../services/screenshotService';
 import { commandBus } from '../../../services/commandBus';
 import type { IndicatorManager } from '../../../services/indicatorManager';
+import { useAppStore } from '../../../store/useAppStore';
 import { getChartPropertiesForSymbol, useChartSettingsStore, type ChartProperties } from '../../../store/useChartSettingsStore';
 import { toggleChartBackgroundLogoInStore } from '../../../utils/brokerWatermark';
 import { isEditableContextTarget } from '../../../utils/browserContextMenuGuard';
 import type { ChartTemplate } from '../../../store/useTemplateStore';
 import type { AddChartIndicatorRequest } from '../model/indicatorRequest';
 import type { Candle, ChartType, Timeframe } from '../../../types/chart';
-import { isBarReplayEnabled } from '../../bar-replay/flags';
+import { getReplayUnsupportedReason } from '../../bar-replay/aggregation';
+import { isBarReplayEnabled, isReplayTradingEnabled } from '../../bar-replay/flags';
 import { useReplayStore } from '../../bar-replay/useReplayStore';
 
 export interface TradingChartContextMenuState {
@@ -26,6 +33,7 @@ export interface TradingChartContextMenuState {
   x: number;
   y: number;
   clickPrice?: number;
+  clickTime?: number;
   livePrice?: number;
 }
 
@@ -115,12 +123,14 @@ interface UseTradingChartContextMenuControllerOptions {
   activeTimeframe: Timeframe;
   addLocalIndicator: (request: AddChartIndicatorRequest) => boolean;
   applyChartTypeInPlace: (type: ChartType) => boolean;
+  chartRef?: RefObject<IChartApi | null>;
   chartSettingsRef: MutableRefObject<ChartProperties>;
   clearLocalIndicators: () => void;
   containerRef?: RefObject<HTMLDivElement | null>;
   currentCandleRef?: RefObject<Candle | null>;
   lastRenderedCandlesRef?: RefObject<Candle[]>;
   livePriceRef?: RefObject<number | null>;
+  localChartType?: ChartType;
   seriesRef?: RefObject<ISeriesApi<SeriesType> | null>;
   loadHistory: (symbol: string, timeframe: Timeframe) => Promise<void>;
   localIndicatorManager: IndicatorManager;
@@ -144,17 +154,34 @@ interface UseTradingChartContextMenuControllerOptions {
   toggleLocalIndicator?: (id: string) => boolean;
 }
 
+const toChartUnixSeconds = (rawTime: Time | null): number | undefined => {
+  if (rawTime === null || rawTime === undefined) return undefined;
+  if (typeof rawTime === 'number') {
+    return Number.isFinite(rawTime) && rawTime > 0 ? rawTime : undefined;
+  }
+  if (typeof rawTime === 'string') {
+    const parsedMs = Date.parse(rawTime);
+    return Number.isFinite(parsedMs) && parsedMs > 0 ? Math.floor(parsedMs / 1000) : undefined;
+  }
+  if (typeof rawTime === 'object' && 'year' in rawTime && 'month' in rawTime && 'day' in rawTime) {
+    return Math.floor(Date.UTC(rawTime.year, rawTime.month - 1, rawTime.day) / 1000);
+  }
+  return undefined;
+};
+
 export function useTradingChartContextMenuController({
   activeChartSourceId,
   activeTimeframe,
   addLocalIndicator,
   applyChartTypeInPlace,
+  chartRef,
   chartSettingsRef,
   clearLocalIndicators,
   containerRef,
   currentCandleRef,
   lastRenderedCandlesRef,
   livePriceRef,
+  localChartType,
   seriesRef,
   loadHistory,
   localIndicatorManager,
@@ -194,32 +221,126 @@ export function useTradingChartContextMenuController({
     // Fail-closed: any missing ref or invalid conversion leaves clickPrice
     // undefined so the order dialog shows a blank price field as today.
     let clickPrice: number | undefined;
+    let clickTime: number | undefined;
     try {
       const series = seriesRef?.current ?? null;
+      const chart = chartRef?.current ?? null;
       const container = containerRef?.current ?? null;
-      if (series && container && typeof series.coordinateToPrice === 'function') {
+      if (container) {
         const rect = container.getBoundingClientRect();
+        const paneX = event.clientX - rect.left;
         const paneY = event.clientY - rect.top;
-        if (Number.isFinite(paneY)) {
+        if (series && typeof series.coordinateToPrice === 'function' && Number.isFinite(paneY)) {
           const raw = series.coordinateToPrice(paneY as Coordinate);
           if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
             clickPrice = raw;
           }
         }
+        if (chart && Number.isFinite(paneX) && paneX >= 0) {
+          const timeScale = chart.timeScale();
+          const directTime = typeof timeScale.coordinateToTime === 'function'
+            ? toChartUnixSeconds(timeScale.coordinateToTime(paneX as Coordinate))
+            : undefined;
+          if (directTime !== undefined) {
+            clickTime = directTime;
+          } else if (typeof timeScale.coordinateToLogical === 'function') {
+            const logical = timeScale.coordinateToLogical(paneX as Coordinate);
+            const candles = lastRenderedCandlesRef?.current ?? [];
+            if (typeof logical === 'number' && Number.isFinite(logical) && candles.length > 0) {
+              const idx = Math.max(0, Math.min(candles.length - 1, Math.round(logical)));
+              const snapped = candles[idx]?.time;
+              if (typeof snapped === 'number' && Number.isFinite(snapped) && snapped > 0) {
+                clickTime = snapped;
+              }
+            }
+          }
+        }
       }
     } catch {
       clickPrice = undefined;
+      clickTime = undefined;
     }
+
+    const replayState = isBarReplayEnabled() ? useReplayStore.getState() : null;
+    const targetPanelKey = panelId || 'main-chart';
+    const isFrozenReplayHere = Boolean(
+      replayState
+      && replayState.status !== 'idle'
+      && replayState.status !== 'selecting'
+      && (
+        replayState.activePanelId === targetPanelKey
+        || (replayState.syncAllPanels && (replayState.symbol ?? '').trim().toUpperCase() === symbol.trim().toUpperCase())
+      ),
+    );
+    const replayReferencePrice = isFrozenReplayHere
+      ? (replayState?.simQuote?.bid ?? currentCandleRef?.current?.close ?? lastRenderedCandlesRef?.current?.at(-1)?.close)
+      : undefined;
 
     const rawLivePrice = livePriceRef?.current
       ?? currentCandleRef?.current?.close
       ?? lastRenderedCandlesRef?.current?.at(-1)?.close;
-    const livePrice = typeof rawLivePrice === 'number' && Number.isFinite(rawLivePrice) && rawLivePrice > 0
-      ? rawLivePrice
+    const effectiveLivePrice = replayReferencePrice ?? rawLivePrice;
+    const livePrice = typeof effectiveLivePrice === 'number' && Number.isFinite(effectiveLivePrice) && effectiveLivePrice > 0
+      ? effectiveLivePrice
       : undefined;
 
-    setCtxMenu({ visible: true, x: event.clientX, y: event.clientY, clickPrice, livePrice });
-  }, [activeChartSourceId, containerRef, currentCandleRef, lastRenderedCandlesRef, livePriceRef, seriesRef, setCtxMenu]);
+    setCtxMenu({ visible: true, x: event.clientX, y: event.clientY, clickPrice, clickTime, livePrice });
+  }, [activeChartSourceId, chartRef, containerRef, currentCandleRef, lastRenderedCandlesRef, livePriceRef, panelId, seriesRef, setCtxMenu, symbol]);
+
+  const handleCtxReplayFromHere = useCallback((targetTimeSec?: number) => {
+    if (!isBarReplayEnabled()) return;
+    const effectiveChartType = localChartType ?? 'candlestick';
+    const unsupported = getReplayUnsupportedReason({
+      symbol,
+      chartType: effectiveChartType,
+      timeframe: activeTimeframe,
+    });
+    if (unsupported) {
+      useReplayStore.getState().showNotice({
+        kind: 'warning',
+        message: unsupported,
+        placement: 'top',
+      });
+      return;
+    }
+
+    const targetPanelKey = panelId || 'main-chart';
+    const replay = useReplayStore.getState();
+    const chartCandles = lastRenderedCandlesRef?.current ?? [];
+    const hasValidTarget = typeof targetTimeSec === 'number' && Number.isFinite(targetTimeSec) && targetTimeSec > 0;
+
+    if (replay.status !== 'idle' && replay.activePanelId === targetPanelKey) {
+      if (hasValidTarget) {
+        void replay.selectBarTime(targetTimeSec, chartCandles);
+      } else {
+        replay.enterSelectionMode();
+      }
+      return;
+    }
+
+    const scopeKey = getCommittedBrokerAccountSessionScopeKey(getCommittedBrokerAccountSessionScope());
+    const appState = useAppStore.getState();
+    const tickSymbols = Object.keys(appState.ticks || {});
+    const availableSymbols = tickSymbols.length > 0
+      ? new Set(tickSymbols.map((sym) => sym.trim().toUpperCase()))
+      : null;
+
+    replay.openReplay({
+      panelId: targetPanelKey,
+      symbol,
+      timeframe: activeTimeframe,
+      chartType: effectiveChartType,
+      accountScopeKey: scopeKey,
+      isSymbolAvailable: availableSymbols
+        ? (candidate) => availableSymbols.has(candidate.trim().toUpperCase())
+        : undefined,
+      ...(hasValidTarget ? { initialStartTimeSec: targetTimeSec, initialCandlesHint: chartCandles } : {}),
+    });
+
+    if (isReplayTradingEnabled()) {
+      openBottomDockTab('Replay');
+    }
+  }, [activeTimeframe, lastRenderedCandlesRef, localChartType, panelId, symbol]);
 
   const closeCtxMenu = useCallback(() => {
     setCtxMenu(previous => ({ ...previous, visible: false }));
@@ -499,6 +620,7 @@ export function useTradingChartContextMenuController({
     handleCtxOpenProperties,
     handleCtxRefresh,
     handleCtxRemoveIndicator,
+    handleCtxReplayFromHere,
     handleCtxSaveAsPicture,
     handleCtxTimeframeChange,
     handleCtxToggleAutoScroll,

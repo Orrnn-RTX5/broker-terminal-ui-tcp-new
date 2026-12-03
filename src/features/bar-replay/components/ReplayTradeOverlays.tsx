@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
+import type { IChartApi, ISeriesApi, SeriesType, Time } from 'lightweight-charts';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
+import type { Timeframe } from '../../../types/chart';
 import { formatChartAxisPrice } from '../../../utils/chartPriceScale';
+import { alignTimeframeBoundarySeconds, TIMEFRAME_SECONDS } from '../../../utils/timeframeBoundary';
 import {
   DARK_CHART_TRADE_COLORS,
   estimateTradeLevelMoney,
@@ -23,8 +25,9 @@ import {
   TRADE_PENDING_BUY_LINE_COLOR,
   TRADE_PENDING_SELL_LINE_COLOR,
 } from '../../trading-chart/runtime/tradeOverlayRuntimeConstants';
-import { isReplayTradingEnabled, REPLAY_ALLOW_TRADING_WHILE_PAUSED } from '../flags';
+import { isReplayTradingEnabled, isReplayTradingWhilePausedAllowed } from '../flags';
 import type {
+  SimulatedClosedTrade,
   SimulatedPendingOrder,
   SimulatedPendingOrderType,
   SimulatedPosition,
@@ -33,9 +36,12 @@ import { useReplayStore } from '../useReplayStore';
 
 const EMPTY_POSITIONS: SimulatedPosition[] = [];
 const EMPTY_PENDING_ORDERS: SimulatedPendingOrder[] = [];
+const EMPTY_CLOSED_TRADES: SimulatedClosedTrade[] = [];
 
 export interface ReplayTradeOverlaysProps {
   panelId: string;
+  symbol?: string;
+  timeframe?: Timeframe;
   chart: IChartApi | null;
   series: ISeriesApi<SeriesType> | null;
   containerRef: RefObject<HTMLDivElement | null>;
@@ -399,6 +405,8 @@ const AxisPriceBadge: React.FC<AxisPriceBadgeProps> = ({
 
 export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
   panelId,
+  symbol,
+  timeframe,
   chart,
   series,
   containerRef,
@@ -410,9 +418,12 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
 
   const activePanelId = useReplayStore((s) => (tradingEnabled ? s.activePanelId : null));
   const status = useReplayStore((s) => (tradingEnabled ? s.status : 'idle'));
+  const replaySymbol = useReplayStore((s) => (tradingEnabled ? s.symbol : null));
   const replayTimeframe = useReplayStore((s) => (tradingEnabled ? s.timeframe : null));
+  const syncAllPanels = useReplayStore((s) => (tradingEnabled ? s.syncAllPanels : false));
   const simPositions = useReplayStore((s) => (tradingEnabled ? s.simPositions : EMPTY_POSITIONS));
   const simPendingOrders = useReplayStore((s) => (tradingEnabled ? s.simPendingOrders : EMPTY_PENDING_ORDERS));
+  const simClosedTrades = useReplayStore((s) => (tradingEnabled ? s.simClosedTrades : EMPTY_CLOSED_TRADES));
   const simMetrics = useReplayStore((s) => (tradingEnabled ? s.simMetrics : null));
   const simSymbolSnapshot = useReplayStore((s) => (tradingEnabled ? s.simSymbolSnapshot : null));
   const simRevision = useReplayStore((s) => (tradingEnabled ? s.simRevision : 0));
@@ -422,9 +433,20 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
   const simModifyPosition = useReplayStore((s) => s.simModifyPosition);
   const simCancelPendingOrder = useReplayStore((s) => s.simCancelPendingOrder);
 
+  const isPrimaryPanel = activePanelId === panelId;
+  const isSyncedSameSymbol = Boolean(
+    syncAllPanels
+    && !isPrimaryPanel
+    && activePanelId !== null
+    && symbol
+    && replaySymbol
+    && symbol.trim().toUpperCase() === replaySymbol.trim().toUpperCase(),
+  );
+  const effectiveTimeframe: Timeframe = timeframe ?? replayTimeframe ?? 'M1';
+
   const isActive = (
     tradingEnabled
-    && activePanelId === panelId
+    && (isPrimaryPanel || isSyncedSameSymbol)
     && status !== 'idle'
     && status !== 'selecting'
     && chart !== null
@@ -432,7 +454,10 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
   );
 
   const hasLines = simPositions.length > 0 || simPendingOrders.length > 0;
-  const tradingAllowed = status === 'playing' || REPLAY_ALLOW_TRADING_WHILE_PAUSED;
+  const hasMarkers = simPositions.length > 0 || simClosedTrades.length > 0;
+  const hasVisuals = hasLines || hasMarkers;
+  const isPausedOrReady = status === 'paused' || status === 'ready';
+  const tradingAllowed = status === 'playing' || (isReplayTradingWhilePausedAllowed() && isPausedOrReady);
   const pausedTooltip = tr(PAUSED_TRADING_TOOLTIP);
 
   const isLightSurface = useMemo(
@@ -442,6 +467,7 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
 
   const [projectionTick, setProjectionTick] = useState(0);
   const [containerHeight, setContainerHeight] = useState(0);
+  const [containerWidth, setContainerWidth] = useState(0);
   const [dragState, setDragState] = useState<ActiveDragState | null>(null);
   const [overlayError, setOverlayError] = useState<string | null>(null);
   const dragRef = useRef<ActiveDragState | null>(null);
@@ -460,8 +486,12 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
     rafIdRef.current = window.requestAnimationFrame(() => {
       rafIdRef.current = null;
       const measuredHeight = containerRef.current?.clientHeight ?? 0;
+      const measuredWidth = containerRef.current?.clientWidth ?? 0;
       if (measuredHeight > 0) {
         setContainerHeight((prev) => (prev === measuredHeight ? prev : measuredHeight));
+      }
+      if (measuredWidth > 0) {
+        setContainerWidth((prev) => (prev === measuredWidth ? prev : measuredWidth));
       }
       setProjectionTick((prev) => prev + 1);
     });
@@ -508,6 +538,7 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
         const entry = entries[0];
         if (entry) {
           setContainerHeight(entry.contentRect.height);
+          setContainerWidth(entry.contentRect.width);
         }
         scheduleProjection();
       });
@@ -543,9 +574,9 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
 
   // Trigger re-projection when simulated trades or chart candles update.
   useEffect(() => {
-    if (!isActive || !hasLines) return;
+    if (!isActive || !hasVisuals) return;
     scheduleProjection();
-  }, [dataRevision, hasLines, isActive, scheduleProjection, simRevision]);
+  }, [dataRevision, hasVisuals, isActive, scheduleProjection, simRevision]);
 
   // Global pointer listeners while dragging a simulated SL or TP line (or creating one from the entry bar).
   useEffect(() => {
@@ -636,6 +667,35 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
     }
   }, [containerHeight, series]);
 
+  const toX = useCallback((timeSec: number | null | undefined, plotWidth: number): number | null => {
+    if (!chart || timeSec === null || timeSec === undefined || !Number.isFinite(timeSec) || timeSec <= 0) {
+      return null;
+    }
+    try {
+      const timeScale = typeof chart.timeScale === 'function' ? chart.timeScale() : null;
+      if (!timeScale || typeof timeScale.timeToCoordinate !== 'function') return null;
+
+      const aligned = alignTimeframeBoundarySeconds(
+        timeSec,
+        effectiveTimeframe,
+        TIMEFRAME_SECONDS[effectiveTimeframe] ?? 60,
+        0,
+      );
+      let coord = timeScale.timeToCoordinate(aligned as Time);
+      if (coord === null || !Number.isFinite(coord)) {
+        coord = timeScale.timeToCoordinate(timeSec as Time);
+      }
+      if (coord === null || !Number.isFinite(coord)) return null;
+      const numeric = Number(coord);
+      if (plotWidth > 0 && (numeric < -EDGE_CLIP_PADDING_PX || numeric > plotWidth + EDGE_CLIP_PADDING_PX)) {
+        return null;
+      }
+      return numeric;
+    } catch {
+      return null;
+    }
+  }, [chart, effectiveTimeframe]);
+
   const currency = (simMetrics?.currency ?? simSymbolSnapshot?.accountCurrency ?? 'USD').trim().toUpperCase() || 'USD';
 
   // Depend on projectionTick/dataRevision/simRevision so coordinates refresh cleanly.
@@ -644,12 +704,21 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
     void dataRevision;
     void simRevision;
 
-    if (!isActive || !hasLines) {
-      return { positions: [], pending: [], priceScaleWidth: 0, plotHeight: 0 };
+    if (!isActive || !hasVisuals) {
+      return {
+        positions: [],
+        pending: [],
+        entryMarkers: [],
+        closedLinks: [],
+        priceScaleWidth: 0,
+        plotWidth: 0,
+        plotHeight: 0,
+      };
     }
 
     const priceScaleWidth = getRightPriceScaleWidth(series);
     const timeScaleHeight = getTimeScaleHeight(chart);
+    const plotWidth = containerWidth > 0 ? Math.max(0, containerWidth - priceScaleWidth) : 0;
     const plotHeight = containerHeight > 0 ? Math.max(0, containerHeight - timeScaleHeight) : 0;
 
     const projectedPositions = simPositions.map((pos) => {
@@ -688,28 +757,95 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
       tpY: toY(order.tp, plotHeight),
     }));
 
+    const entryMarkers: Array<{
+      id: string;
+      side: 'BUY' | 'SELL';
+      x: number;
+      y: number;
+      tooltip: string;
+    }> = [];
+
+    for (const pos of simPositions) {
+      const x = toX(pos.openTimeSec, plotWidth);
+      const y = toY(pos.openPrice, plotHeight);
+      if (x !== null && y !== null) {
+        entryMarkers.push({
+          id: `open-${pos.id}`,
+          side: pos.side,
+          x,
+          y,
+          tooltip: `${pos.side} ${formatVolumeLots(pos.volume)} @ ${formatPriceFixed(pos.openPrice, pos.digits)}`,
+        });
+      }
+    }
+
+    const closedLinks: Array<{
+      id: string;
+      side: 'BUY' | 'SELL';
+      openX: number | null;
+      openY: number | null;
+      closeX: number | null;
+      closeY: number | null;
+      profitable: boolean;
+      openTooltip: string;
+      closeTooltip: string;
+    }> = [];
+
+    for (const trade of simClosedTrades) {
+      const openX = toX(trade.openTimeSec, plotWidth);
+      const openY = toY(trade.openPrice, plotHeight);
+      const closeX = toX(trade.closeTimeSec, plotWidth);
+      const closeY = toY(trade.closePrice, plotHeight);
+      if (openX === null && closeX === null) continue;
+      const reasonLabel = trade.closeReason === 'tp'
+        ? 'TP'
+        : trade.closeReason === 'sl'
+          ? 'SL'
+          : trade.closeReason === 'session_end'
+            ? 'End'
+            : 'Close';
+      closedLinks.push({
+        id: trade.id,
+        side: trade.side,
+        openX,
+        openY,
+        closeX,
+        closeY,
+        profitable: trade.realizedPnL >= 0,
+        openTooltip: `${trade.side} ${formatVolumeLots(trade.volume)} @ ${formatPriceFixed(trade.openPrice, trade.digits)}`,
+        closeTooltip: `${reasonLabel} @ ${formatPriceFixed(trade.closePrice, trade.digits)} (${formatEntryPnLText(trade.realizedPnL)} ${currency})`,
+      });
+    }
+
     return {
       positions: projectedPositions,
       pending: projectedPending,
+      entryMarkers,
+      closedLinks,
       priceScaleWidth,
+      plotWidth,
       plotHeight,
     };
   }, [
     chart,
     containerHeight,
+    containerWidth,
+    currency,
     dataRevision,
     effectiveDragState,
-    hasLines,
+    hasVisuals,
     isActive,
     projectionTick,
     series,
+    simClosedTrades,
     simPendingOrders,
     simPositions,
     simRevision,
+    toX,
     toY,
   ]);
 
-  if (!isActive || !hasLines) return null;
+  if (!isActive || !hasVisuals) return null;
 
   const startLevelDrag = (
     event: React.PointerEvent,
@@ -887,6 +1023,94 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
         fontFamily: CONTROL_FONT_FAMILY,
       }}
     >
+      {/* TradingView-style Buy/Sell Execution Arrow Markers & Entry-to-Exit Connector Lines */}
+      {(projected.entryMarkers.length > 0 || projected.closedLinks.length > 0) && (
+        <svg
+          data-testid="bar-replay-execution-markers"
+          aria-hidden="true"
+          className="absolute top-0 left-0"
+          style={{
+            width: projected.plotWidth > 0 ? `${projected.plotWidth}px` : `calc(100% - ${projected.priceScaleWidth}px)`,
+            height: projected.plotHeight > 0 ? `${projected.plotHeight}px` : '100%',
+            pointerEvents: 'none',
+            overflow: 'hidden',
+            zIndex: 11,
+          }}
+        >
+          {/* Closed trades: dashed entry-to-exit connector line + entry & exit markers */}
+          {projected.closedLinks.map((link) => {
+            const lineColor = link.profitable
+              ? (isLightSurface ? LIGHT_CHART_TRADE_COLORS.profit : DARK_CHART_TRADE_COLORS.profit)
+              : (isLightSurface ? LIGHT_CHART_TRADE_COLORS.loss : DARK_CHART_TRADE_COLORS.loss);
+            const entryColor = link.side === 'BUY'
+              ? (isLightSurface ? LIGHT_CHART_TRADE_COLORS.buy : '#22c55e')
+              : (isLightSurface ? LIGHT_CHART_TRADE_COLORS.sell : '#ef4444');
+            return (
+              <g key={`closed-marker-${link.id}`} data-testid={`replay-closed-marker-${link.id}`}>
+                {link.openX !== null && link.openY !== null && link.closeX !== null && link.closeY !== null && (
+                  <line
+                    x1={link.openX}
+                    y1={link.openY}
+                    x2={link.closeX}
+                    y2={link.closeY}
+                    stroke={lineColor}
+                    strokeWidth="1.5"
+                    strokeDasharray="4 3"
+                    opacity="0.85"
+                  />
+                )}
+                {link.openX !== null && link.openY !== null && (
+                  <polygon
+                    points={
+                      link.side === 'BUY'
+                        ? `${link.openX},${link.openY + 3} ${link.openX - 5},${link.openY + 12} ${link.openX + 5},${link.openY + 12}`
+                        : `${link.openX},${link.openY - 3} ${link.openX - 5},${link.openY - 12} ${link.openX + 5},${link.openY - 12}`
+                    }
+                    fill={entryColor}
+                    stroke={isLightSurface ? '#ffffff' : '#0b0e14'}
+                    strokeWidth="1"
+                  >
+                    <title>{link.openTooltip}</title>
+                  </polygon>
+                )}
+                {link.closeX !== null && link.closeY !== null && (
+                  <polygon
+                    points={`${link.closeX},${link.closeY - 4.5} ${link.closeX + 4.5},${link.closeY} ${link.closeX},${link.closeY + 4.5} ${link.closeX - 4.5},${link.closeY}`}
+                    fill={lineColor}
+                    stroke={isLightSurface ? '#ffffff' : '#0b0e14'}
+                    strokeWidth="1"
+                  >
+                    <title>{link.closeTooltip}</title>
+                  </polygon>
+                )}
+              </g>
+            );
+          })}
+
+          {/* Open positions: crisp Buy (green up arrow) / Sell (red down arrow) entry markers */}
+          {projected.entryMarkers.map((marker) => {
+            const fill = marker.side === 'BUY'
+              ? (isLightSurface ? LIGHT_CHART_TRADE_COLORS.buy : '#22c55e')
+              : (isLightSurface ? LIGHT_CHART_TRADE_COLORS.sell : '#ef4444');
+            const points = marker.side === 'BUY'
+              ? `${marker.x},${marker.y + 3} ${marker.x - 5.5},${marker.y + 13} ${marker.x + 5.5},${marker.y + 13}`
+              : `${marker.x},${marker.y - 3} ${marker.x - 5.5},${marker.y - 13} ${marker.x + 5.5},${marker.y - 13}`;
+            return (
+              <g key={marker.id} data-testid={`replay-entry-marker-${marker.id}`}>
+                <polygon
+                  points={points}
+                  fill={fill}
+                  stroke={isLightSurface ? '#ffffff' : '#0b0e14'}
+                  strokeWidth="1"
+                >
+                  <title>{marker.tooltip}</title>
+                </polygon>
+              </g>
+            );
+          })}
+        </svg>
+      )}
+
       {/* Open Simulated Positions + SL/TP Lines */}
       {projected.positions.map(({
         position,

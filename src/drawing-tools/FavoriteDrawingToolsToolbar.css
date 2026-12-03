@@ -1,0 +1,127 @@
+.favorite-drawing-tools-toolbar {
+  --favorite-toolbar-accent: var(--drawing-tool-accent, #2962ff);
+  position: absolute;
+  z-index: 35;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  height: 36px;
+  max-width: calc(100% - 24px);
+  padding: 0 3px 0 0;
+  border: 1px solid var(--border-secondary);
+  border-radius: 6px;
+  background: var(--bg-elevated, var(--bg-secondary));
+  color: var(--text-primary);
+  box-shadow: 0 0 2px rgb(0 0 0 / 35%), 0 3px 10px rgb(0 0 0 / 32%);
+  user-select: none;
+}
+
+.favorite-drawing-tools-toolbar[data-dragging='true'] {
+  cursor: grabbing;
+}
+
+.favorite-drawing-tools-toolbar__drag {
+  display: inline-flex;
+  width: 22px;
+  height: 100%;
+  flex: 0 0 22px;
+  align-items: center;
+  justify-content: center;
+  border-right: 1px solid var(--border-primary);
+  color: var(--text-tertiary);
+  cursor: grab;
+  touch-action: none;
+}
+
+.favorite-drawing-tools-toolbar__drag:hover {
+  color: var(--text-secondary);
+}
+
+.favorite-drawing-tools-toolbar[data-dragging='true'] .favorite-drawing-tools-toolbar__drag {
+  cursor: grabbing;
+}
+
+.favorite-drawing-tools-toolbar__items {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  padding-left: 3px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.favorite-drawing-tools-toolbar__items::-webkit-scrollbar {
+  display: none;
+}
+
+.favorite-drawing-tools-toolbar__button {
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.favorite-drawing-tools-toolbar__button:active {
+  transform: none;
+}
+
+.favorite-drawing-tools-toolbar__button:hover,
+.favorite-drawing-tools-toolbar__button:focus-visible {
+  background: var(--bg-quaternary);
+  color: var(--text-primary);
+  outline: none;
+}
+
+.favorite-drawing-tools-toolbar__button:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--favorite-toolbar-accent);
+}
+
+.favorite-drawing-tools-toolbar__button[data-active='true'] {
+  background: color-mix(in srgb, var(--favorite-toolbar-accent) 14%, transparent);
+  color: var(--favorite-toolbar-accent);
+}
+
+.favorite-drawing-tools-toolbar__divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  flex: 0 0 1px;
+  background: var(--border-primary);
+}
+
+.favorite-drawing-tools-toolbar__picker-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.favorite-drawing-tools-toolbar__favorites-btn {
+  color: var(--color-warning, #f59e0b);
+}
+
+.favorite-drawing-tools-toolbar__favorites-btn:hover,
+.favorite-drawing-tools-toolbar__favorites-btn:focus-visible {
+  background: var(--bg-quaternary);
+  color: var(--color-warning, #f59e0b);
+}
+
+.favorite-drawing-tools-toolbar__favorites-btn[data-active='true'] {
+  background: transparent;
+  color: var(--color-warning, #f59e0b);
+}
+
+.favorite-drawing-tools-toolbar__favorites-btn[data-active='true']:hover,
+.favorite-drawing-tools-toolbar__favorites-btn[data-active='true']:focus-visible {
+  background: var(--bg-quaternary);
+  color: var(--color-warning, #f59e0b);
+}

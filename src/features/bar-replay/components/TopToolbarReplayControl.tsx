@@ -23,7 +23,7 @@ const TopToolbarReplayControlInner: React.FC<TopToolbarReplayControlProps> = ({
   const activePanelId = useReplayStore((state) => state.activePanelId);
   const status = useReplayStore((state) => state.status);
   const openReplay = useReplayStore((state) => state.openReplay);
-  const exitReplay = useReplayStore((state) => state.exitReplay);
+  const requestExitReplay = useReplayStore((state) => state.requestExitReplay);
 
   const target = getActiveChartCommandTarget(symbol, timeframe);
   const panelId = getPanelIdFromChartContextId(target.targetContextId) || 'main-chart';
@@ -39,7 +39,7 @@ const TopToolbarReplayControlInner: React.FC<TopToolbarReplayControlProps> = ({
 
   const handleToggleReplay = () => {
     if (isReplayActive) {
-      exitReplay({ saveSession: true, showSummary: true });
+      requestExitReplay();
       return;
     }
     if (unsupportedReason) return;

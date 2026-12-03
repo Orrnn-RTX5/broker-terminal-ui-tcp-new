@@ -222,8 +222,7 @@ const ReplayDatePickerDialogContent: React.FC<Omit<ReplayDatePickerModalProps, '
 
   const dialog = (
     <div
-      className="fixed inset-0 z-[1050] flex items-center justify-center p-3"
-      style={{ backgroundColor: 'rgba(0, 0, 0, 0.48)' }}
+      className="rtx-replay-modal-backdrop"
       onPointerDown={stopPropagation}
       onMouseDown={stopPropagation}
       onClick={onClose}

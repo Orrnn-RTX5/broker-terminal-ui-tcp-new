@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { IChartApi, Logical, Time } from 'lightweight-charts';
-import { Scissors } from 'lucide-react';
+import { Calendar, Scissors } from 'lucide-react';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
+import { drawingManager } from '../../../services/drawingManager';
 import type { Candle, Timeframe } from '../../../types/chart';
+import type { ReplayToolbarMode } from '../types';
 
 export interface ReplayBarSelectorOverlayProps {
   active: boolean;
@@ -11,7 +13,10 @@ export interface ReplayBarSelectorOverlayProps {
   containerRef: RefObject<HTMLDivElement | null>;
   timeframe: Timeframe;
   candles: readonly Candle[];
+  toolbarMode?: ReplayToolbarMode;
+  toolbarHidden?: boolean;
   onSelectBarTime: (timeSec: number) => void;
+  onOpenDatePicker?: () => void;
   onCancel: () => void;
 }
 
@@ -20,6 +25,7 @@ interface HoverBarState {
   timeSec: number;
   plotWidth: number;
   containerWidth: number;
+  timeScaleHeight: number;
 }
 
 const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -30,7 +36,8 @@ const SHORT_MONTHS = [
 
 const CLICK_DRAG_THRESHOLD_PX = 5;
 const RIGHT_PRICE_SCALE_GUTTER_FALLBACK_PX = 64;
-const BOTTOM_TIME_SCALE_GUTTER_PX = 28;
+const BOTTOM_TIME_SCALE_GUTTER_FALLBACK_PX = 28;
+const DOCKED_TOOLBAR_HEIGHT_PX = 36;
 
 const pad2 = (value: number): string => String(value).padStart(2, '0');
 
@@ -64,6 +71,20 @@ const toUnixSeconds = (rawTime: Time | null): number | null => {
   return null;
 };
 
+const readTimeScaleHeight = (chart: IChartApi | null): number => {
+  if (!chart) return BOTTOM_TIME_SCALE_GUTTER_FALLBACK_PX;
+  try {
+    const scale = typeof chart.timeScale === 'function' ? chart.timeScale() : null;
+    const height = scale && typeof scale.height === 'function' ? scale.height() : 0;
+    if (typeof height === 'number' && Number.isFinite(height) && height > 0) {
+      return Math.round(height);
+    }
+  } catch {
+    // Ignore disposed chart safely.
+  }
+  return BOTTOM_TIME_SCALE_GUTTER_FALLBACK_PX;
+};
+
 const findNearestCandleIndex = (candles: readonly Candle[], targetSec: number): number => {
   const count = candles.length;
   if (count === 0) return -1;
@@ -90,7 +111,7 @@ const findNearestCandleIndex = (candles: readonly Candle[], targetSec: number): 
 };
 
 /**
- * Interactive Bar Replay start-point selector overlay.
+ * Interactive TradingView-style Bar Replay start-point selector overlay.
  *
  * Uses `pointer-events: none` on the visual layer while listening directly on the
  * chart container so traders can freely pan left/right and mouse-wheel zoom to find
@@ -101,7 +122,10 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
   containerRef,
   timeframe,
   candles,
+  toolbarMode = 'docked',
+  toolbarHidden = false,
   onSelectBarTime,
+  onOpenDatePicker,
   onCancel,
 }) => {
   const tr = useUiTranslation();
@@ -136,6 +160,7 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
 
       const rect = container.getBoundingClientRect();
       const containerWidth = rect.width;
+      const timeScaleHeight = readTimeScaleHeight(chart);
       let plotWidth = containerWidth;
       if (chart) {
         try {
@@ -211,6 +236,7 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
         timeSec: candle.time,
         plotWidth,
         containerWidth,
+        timeScaleHeight,
       };
     },
     [candles, chart, containerRef],
@@ -242,9 +268,11 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
 
     const handlePointerDown = (event: PointerEvent) => {
       if (event.pointerType === 'mouse' && event.button !== 0) return;
+      if (drawingManager.getActiveDrawing()) return;
       const rect = container.getBoundingClientRect();
       const localY = event.clientY - rect.top;
-      if (rect.height > BOTTOM_TIME_SCALE_GUTTER_PX && localY > rect.height - BOTTOM_TIME_SCALE_GUTTER_PX) {
+      const timeScaleHeight = readTimeScaleHeight(chart);
+      if (rect.height > timeScaleHeight && localY > rect.height - timeScaleHeight) {
         return; // Allow dragging bottom time axis to scale without selecting a bar.
       }
       pointerDownRef.current = {
@@ -258,6 +286,7 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
       const start = pointerDownRef.current;
       pointerDownRef.current = null;
       if (!start || start.pointerId !== event.pointerId) return;
+      if (drawingManager.getActiveDrawing()) return;
 
       const dx = event.clientX - start.x;
       const dy = event.clientY - start.y;
@@ -293,7 +322,16 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
         rafRef.current = null;
       }
     };
-  }, [containerRef, onSelectBarTime, resolveBarAtClientX]);
+  }, [chart, containerRef, onSelectBarTime, resolveBarAtClientX]);
+
+  const stopBannerEvent = useCallback((event: React.SyntheticEvent) => {
+    event.stopPropagation();
+  }, []);
+
+  const dockedOffsetPx = !toolbarHidden && toolbarMode === 'docked' ? DOCKED_TOOLBAR_HEIGHT_PX : 0;
+  const activeTimeScaleHeight = hover?.timeScaleHeight ?? readTimeScaleHeight(chart);
+  const plotBottomOffsetPx = dockedOffsetPx + activeTimeScaleHeight;
+  const pillBottomOffsetPx = dockedOffsetPx + Math.max(2, Math.round((activeTimeScaleHeight - 20) / 2));
 
   const rightShroudWidth = hover ? Math.max(0, hover.plotWidth - hover.x) : 0;
   const pillHalfWidth = 84;
@@ -310,24 +348,58 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
       data-testid="bar-replay-selector-overlay"
       className="pointer-events-none absolute inset-0 z-[26] select-none overflow-hidden"
     >
+      {/* TradingView-style top selection hint banner */}
+      <div
+        data-testid="bar-replay-selector-banner"
+        className="pointer-events-auto absolute top-2.5 left-1/2 z-[27] flex -translate-x-1/2 items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-md whitespace-nowrap"
+        style={{
+          backgroundColor: 'var(--ctx-bg, var(--bg-elevated))',
+          borderColor: 'color-mix(in srgb, var(--drawing-tool-accent) 50%, var(--border-secondary))',
+          color: 'var(--text-primary)',
+        }}
+        onPointerDown={stopBannerEvent}
+        onMouseDown={stopBannerEvent}
+        onClick={stopBannerEvent}
+      >
+        <Scissors size={12} strokeWidth={2} aria-hidden="true" style={{ color: 'var(--drawing-tool-accent)' }} />
+        <span>{tr('Click on the chart to choose where replay starts')}</span>
+        {onOpenDatePicker && (
+          <button
+            type="button"
+            data-testid="bar-replay-selector-date-btn"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenDatePicker();
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors hover:bg-[var(--bg-tertiary)]"
+            style={{ color: 'var(--drawing-tool-accent)' }}
+          >
+            <Calendar size={11} strokeWidth={2} aria-hidden="true" />
+            <span>{tr('Date...')}</span>
+          </button>
+        )}
+      </div>
+
       {hover && (
         <>
-          {/* Dimmed future-bar shroud confined to plot area (stops before right price scale & bottom bar) */}
+          {/* Dimmed future-bar shroud confined precisely to plot area */}
           <div
             data-testid="bar-replay-selector-shroud"
-            className="pointer-events-none absolute top-0 bottom-[62px]"
+            className="pointer-events-none absolute top-0"
             style={{
+              bottom: `${plotBottomOffsetPx}px`,
               left: `${hover.x}px`,
               width: `${rightShroudWidth}px`,
               backgroundColor: 'color-mix(in srgb, var(--bg-primary) 54%, transparent)',
             }}
           />
 
-          {/* Vertical RTX5 accent cut line */}
+          {/* Vertical accent cut line */}
           <div
             data-testid="bar-replay-selector-line"
-            className="pointer-events-none absolute top-0 bottom-[62px] w-[2px]"
+            className="pointer-events-none absolute top-0 w-[2px]"
             style={{
+              bottom: `${plotBottomOffsetPx}px`,
               transform: `translate3d(${hover.x - 1}px, 0, 0)`,
               backgroundColor: 'var(--drawing-tool-accent)',
             }}
@@ -335,8 +407,9 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
 
           {/* Centered scissors icon on the vertical cut line */}
           <div
-            className="pointer-events-none absolute top-1/2 flex h-6 w-6 items-center justify-center rounded-full shadow-sm"
+            className="pointer-events-none absolute flex h-6 w-6 items-center justify-center rounded-full shadow-sm"
             style={{
+              top: `calc((100% - ${plotBottomOffsetPx}px) / 2)`,
               left: 0,
               transform: `translate3d(${hover.x - 12}px, -50%, 0)`,
               backgroundColor: 'var(--bg-primary)',
@@ -347,11 +420,12 @@ const ReplayBarSelectorOverlayContent: React.FC<Omit<ReplayBarSelectorOverlayPro
             <Scissors size={13} strokeWidth={1.85} aria-hidden="true" />
           </div>
 
-          {/* Bottom axis timestamp pill (aligned cleanly above the docked replay bar) */}
+          {/* Bottom time-axis timestamp pill aligned dynamically onto the time scale */}
           <div
             data-testid="bar-replay-selector-time-pill"
-            className="pointer-events-none absolute bottom-[38px] rounded px-2 py-0.5 text-[11px] font-medium shadow-sm whitespace-nowrap tabular-nums"
+            className="pointer-events-none absolute rounded px-2 py-0.5 text-[11px] font-medium shadow-sm whitespace-nowrap tabular-nums"
             style={{
+              bottom: `${pillBottomOffsetPx}px`,
               left: 0,
               transform: `translate3d(${pillLeft}px, 0, 0) translateX(-50%)`,
               backgroundColor: 'var(--drawing-tool-accent)',

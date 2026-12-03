@@ -525,6 +525,74 @@ html:root .web-drawing-tools-menu[data-menu='emojis'] .drawing-emoji-picker__tab
   text-transform: uppercase;
 }
 
+.web-drawing-tools-menu__row {
+  display: flex;
+  width: calc(100% - 8px);
+  margin: 0 4px;
+  align-items: center;
+  border-radius: 4px;
+  transition: background-color var(--transition-fast);
+}
+
+.web-drawing-tools-menu__row:hover,
+.web-drawing-tools-menu__row:focus-within,
+.web-drawing-tools-menu__row[data-selected='true'] {
+  background: var(--bg-quaternary);
+}
+
+.web-drawing-tools-menu__row .web-drawing-tools-menu__item {
+  width: auto;
+  min-width: 0;
+  flex: 1 1 auto;
+  margin: 0;
+  padding-right: 6px;
+}
+
+.web-drawing-tools-menu__row .web-drawing-tools-menu__item:hover,
+.web-drawing-tools-menu__row .web-drawing-tools-menu__item:focus-visible,
+.web-drawing-tools-menu__row .web-drawing-tools-menu__item[data-selected='true'] {
+  background: transparent;
+}
+
+.web-drawing-tools-menu__star {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  margin-right: 4px;
+  flex: 0 0 28px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.web-drawing-tools-menu__row:hover .web-drawing-tools-menu__star,
+.web-drawing-tools-menu__row:focus-within .web-drawing-tools-menu__star,
+.web-drawing-tools-menu__star:focus-visible,
+.web-drawing-tools-menu__star[data-favorited='true'] {
+  opacity: 1;
+}
+
+.web-drawing-tools-menu__star:hover,
+.web-drawing-tools-menu__star:focus-visible {
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  color: var(--text-primary);
+  outline: none;
+}
+
+.web-drawing-tools-menu__star[data-favorited='true'] {
+  color: var(--color-warning, #f59e0b);
+}
+
+.web-drawing-tools-rail__favorites-toggle[data-active='true'] {
+  color: var(--color-warning, #f59e0b);
+}
+
 .web-drawing-tools-menu__item {
   display: flex;
   width: calc(100% - 8px);
@@ -702,6 +770,12 @@ html:root .web-drawing-tools-menu[data-menu='emojis'] .drawing-emoji-picker__tab
 
   .web-drawing-tools-menu__item {
     height: 32px;
+  }
+
+  .web-drawing-tools-menu__star {
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
   }
 
   .web-drawing-tools-menu__toggle-row {

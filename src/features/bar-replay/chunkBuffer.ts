@@ -490,14 +490,18 @@ export class ReplayChunkBuffer {
   }
 
   /**
-   * Ensures at least `prefetchThresholdBars` bars are buffered ahead of `cursorSec`
-   * (or marks `reachedDataEnd = true` when live wall-clock / backend end is reached).
+   * Ensures at least `minAheadBars` (default `prefetchThresholdBars`) bars are buffered
+   * ahead of `cursorSec` (or marks `reachedDataEnd = true` when live wall-clock / backend end is reached).
    */
-  async ensureForwardBuffer(cursorSec: number): Promise<{ reachedDataEnd: boolean }> {
+  async ensureForwardBuffer(
+    cursorSec: number,
+    minAheadBars?: number,
+  ): Promise<{ reachedDataEnd: boolean }> {
     if (this.disposed || this.reachedDataEnd) {
       return { reachedDataEnd: this.reachedDataEnd };
     }
-    if (this.getRemainingBarsAhead(cursorSec) >= this.prefetchThresholdBars) {
+    const targetAhead = this.resolveTargetAheadBars(minAheadBars);
+    if (this.getRemainingBarsAhead(cursorSec) >= targetAhead) {
       return { reachedDataEnd: false };
     }
     if (this.inFlightForward) {
@@ -519,12 +523,21 @@ export class ReplayChunkBuffer {
           return { reachedDataEnd: true };
         }
 
-        const fetchLimit = this.getRemainingBarsAhead(cursorSec) === 0
+        const initialRemaining = this.getRemainingBarsAhead(cursorSec);
+        const fetchLimit = initialRemaining === 0 && targetAhead <= this.prefetchThresholdBars
           ? REPLAY_INITIAL_FORWARD_LIMIT
-          : REPLAY_BACKGROUND_FORWARD_LIMIT;
+          : Math.min(REPLAY_MAX_FETCH_LIMIT, Math.max(REPLAY_BACKGROUND_FORWARD_LIMIT, targetAhead));
 
         let emptyWindows = 0;
-        while (!this.disposed && windowStart <= nowSec && emptyWindows < this.maxEmptyForwardWindows) {
+        let nonEmptyChunks = 0;
+        const maxChunksPerCall = targetAhead > this.prefetchThresholdBars ? 3 : 1;
+
+        while (
+          !this.disposed
+          && windowStart <= nowSec
+          && emptyWindows < this.maxEmptyForwardWindows
+          && nonEmptyChunks < maxChunksPerCall
+        ) {
           const windowEnd = Math.min(nowSec, windowStart + this.windowSeconds);
           const fetched = await this.fetchWithRetry({
             from: windowStart,
@@ -537,13 +550,20 @@ export class ReplayChunkBuffer {
 
           if (strictlyNew.length > 0) {
             this.ingestBars(strictlyNew, cursorSec);
-            if (windowEnd >= nowSec && this.getRemainingBarsAhead(cursorSec) < this.prefetchThresholdBars) {
-              // We reached wall-clock now; no newer bars can exist beyond this chunk.
-              if (strictlyNew.length < fetchLimit) {
+            nonEmptyChunks += 1;
+            emptyWindows = 0;
+            if (windowEnd >= nowSec) {
+              if (strictlyNew.length < fetchLimit && this.getRemainingBarsAhead(cursorSec) < targetAhead) {
                 this.reachedDataEnd = true;
               }
+              return { reachedDataEnd: this.reachedDataEnd };
             }
-            return { reachedDataEnd: this.reachedDataEnd };
+            if (this.getRemainingBarsAhead(cursorSec) >= targetAhead) {
+              return { reachedDataEnd: this.reachedDataEnd };
+            }
+            const nextLatest = this.getLatestBufferedTimeSec();
+            windowStart = Math.max(windowEnd + 1, (nextLatest ?? windowEnd) + 1);
+            continue;
           }
 
           emptyWindows += 1;
@@ -569,16 +589,29 @@ export class ReplayChunkBuffer {
   }
 
   /** Non-blocking background prefetch; swallows errors safely into `lastError` (no unhandled rejections). */
-  prefetchForwardIfNeeded(cursorSec: number, onError?: (error: Error) => void): void {
+  prefetchForwardIfNeeded(
+    cursorSec: number,
+    onError?: (error: Error) => void,
+    minAheadBars?: number,
+  ): void {
     if (this.disposed || this.reachedDataEnd || this.inFlightForward) return;
-    if (this.getRemainingBarsAhead(cursorSec) >= this.prefetchThresholdBars) return;
+    const targetAhead = this.resolveTargetAheadBars(minAheadBars);
+    if (this.getRemainingBarsAhead(cursorSec) >= targetAhead) return;
 
-    void this.ensureForwardBuffer(cursorSec).catch((error) => {
+    void this.ensureForwardBuffer(cursorSec, targetAhead).catch((error) => {
       if (isAbortError(error)) return;
       const err = error instanceof Error ? error : new Error(String(error));
       this.lastError = err;
       onError?.(err);
     });
+  }
+
+  private resolveTargetAheadBars(minAheadBars?: number): number {
+    const requested = typeof minAheadBars === 'number' && Number.isFinite(minAheadBars) && minAheadBars > 0
+      ? Math.floor(minAheadBars)
+      : this.prefetchThresholdBars;
+    const maxSafeAhead = Math.max(this.prefetchThresholdBars, Math.floor(this.maxCachedBars * 0.4));
+    return Math.min(maxSafeAhead, Math.max(this.prefetchThresholdBars, requested));
   }
 
   /**
