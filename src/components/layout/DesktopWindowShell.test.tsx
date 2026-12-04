@@ -45,6 +45,8 @@ describe('DesktopWindowShell', () => {
     cleanup();
     applyBrokerChrome({});
     delete window.electron;
+    Reflect.deleteProperty(window, 'rtx5Electron');
+    Reflect.deleteProperty(window, 'electronAPI');
     document.documentElement.classList.remove('rtx-desktop-shell-active');
   });
 
@@ -168,5 +170,37 @@ describe('DesktopWindowShell', () => {
         'https://directory.example.test/nexa.ico',
       );
     });
+  });
+
+  it.each([
+    { label: 'explicit nativeFrame bridge', nativeFrame: true },
+    { label: 'v1.3.12 clientcore bridge via OTA without nativeFrame', nativeFrame: undefined },
+  ])('skips the duplicate custom title bar and UTC clock in the native-framed desktop app ($label)', ({ nativeFrame }) => {
+    const bridge = installElectronBridge();
+    if (nativeFrame) {
+      bridge.windowApi.nativeFrame = true;
+    }
+    Object.defineProperty(window, 'rtx5Electron', {
+      configurable: true,
+      writable: true,
+      value: { isDesktop: true, platform: 'win32' },
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: { isDesktop: true, platform: 'win32' },
+    });
+
+    const view = render(
+      <DesktopWindowShell>
+        <div data-testid="native-desktop-content">Unified web UI content</div>
+      </DesktopWindowShell>,
+    );
+
+    expect(view.container.querySelector('[data-rtx-desktop-shell="true"]')).toBeNull();
+    expect(view.container.querySelector('.rtx-desktop-titlebar')).toBeNull();
+    expect(view.container.textContent).not.toMatch(/UTC/);
+    expect(document.documentElement.classList.contains('rtx-desktop-shell-active')).toBe(false);
+    expect(view.container.firstElementChild).toBe(view.getByTestId('native-desktop-content'));
   });
 });

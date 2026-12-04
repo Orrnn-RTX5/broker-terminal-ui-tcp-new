@@ -6,6 +6,7 @@ import { resolveTrendToolColor } from '../../../drawing-tools/toolDefaults';
 import { getActiveChartSource } from '../../../services/activeChartSource';
 import { commandBus } from '../../../services/commandBus';
 import { drawingManager } from '../../../services/drawingManager';
+import { isFramelessElectronDesktopShell } from '../../../utils/webRuntime';
 import type { Timeframe } from '../../../types/chart';
 import {
   DRAWING_LOCK_HANDLE_SCALE,
@@ -59,8 +60,8 @@ useEffect(() => {
       if (savedContextId && savedContextId !== contextId) return;
       if (drawingCommandTargetRef.current !== contextId) return;
       const completed = (event as CustomEvent<{ type?: string; subtype?: string; color?: string; lineWidth?: number; lineStyle?: 'solid' | 'dashed' | 'dotted'; fillColor?: string; fillOpacity?: number }>).detail;
-      // Desktop drawings are single-use, including Brush and Highlighter.
-      if (!window.electron?.window && event.type === 'drawing:saved' && completed?.type === 'freehand' && activeToolRef.current === 'freehand') {
+      // Frameless desktop drawings are single-use; web and native-framed desktop keep Brush/Highlighter armed.
+      if (!isFramelessElectronDesktopShell() && event.type === 'drawing:saved' && completed?.type === 'freehand' && activeToolRef.current === 'freehand') {
         if (!bindDrawingManagerToChart()) return;
         drawingManager.startDrawing('freehand', completed.color, { subtype: completed.subtype });
         drawingManager.updateActiveDrawing({

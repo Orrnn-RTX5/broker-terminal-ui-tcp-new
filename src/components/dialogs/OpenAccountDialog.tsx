@@ -4,6 +4,7 @@ import { useSavedLogin } from '../../hooks/useSavedLogin';
 import { captureBrokerPasswordRoute } from '../../services/brokerPasswordRoute';
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { getAuthenticatedAccountName } from '../../utils/accountDisplayName';
+import { isFramelessElectronDesktopShell } from '../../utils/webRuntime';
 import { getBrokerSavedAccountTypes, resolveTradingAccountType, type TradingAccountType } from '../../services/tradingAccountType';
 import React, { useCallback, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { useDialogFocusScope } from '../../hooks/useDialogFocusScope';
@@ -289,7 +290,7 @@ const DesktopOpenAccountDialog: React.FC<Props> = (props) => {
 
 const OpenDesktopAccountDialog: React.FC<Props> = ({ isOpen, onClose, forceDemoCreation = false, anchorRef }) => {
     const tr = useUiTranslation();
-    const isDesktopShell = typeof window !== 'undefined' && Boolean(window.electron?.window);
+    const isDesktopShell = isFramelessElectronDesktopShell();
     const minStep = forceDemoCreation ? 2 : 0;
     const [initialDirectory] = useState(() => buildInitialDirectoryState(forceDemoCreation));
     const [step, setStep] = useState(minStep);

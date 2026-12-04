@@ -12,6 +12,7 @@ import { getPictographStamp } from './pictographCatalog';
 import { applyChartCursorMode } from './chartCursorInteractions';
 import { isTrendDrawingInputActive, setTrendDrawingInputActive, usesDirectDrawingPointerInput } from './drawingInteractionPriority';
 import { getTradeControlDragY } from '../features/trading-chart/presentation/tradeOverlayPresentation';
+import { isFramelessElectronDesktopShell } from '../utils/webRuntime';
 
 const readUseEffectCallbacks = (relativePath: string): string[] => {
   const source = readFileSync(resolve(process.cwd(), relativePath), 'utf8');
@@ -97,7 +98,7 @@ const installCommandLifecycle = (contextId: string) => {
     chartRef: { current: { applyOptions: vi.fn() } }, seriesRef: { current: {} }, crosshairEnabledRef: { current: false },
     getActiveChartSource: () => ({ id: contextId }), bindDrawingManagerToChart: () => true,
     setTextInputOverlay: vi.fn(), resolveTrendToolColor: () => '#2962ff',
-    usesDirectDrawingPointerInput, setTrendDrawingInputActive, applyChartCursorMode,
+    usesDirectDrawingPointerInput, setTrendDrawingInputActive, applyChartCursorMode, isFramelessElectronDesktopShell,
     TRADING_VIEW_HANDLE_SCROLL: {}, TRADING_VIEW_HANDLE_SCALE: {},
     DRAWING_LOCK_HANDLE_SCROLL: {}, DRAWING_LOCK_HANDLE_SCALE: {},
     commandBus: {

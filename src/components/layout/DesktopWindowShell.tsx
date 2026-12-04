@@ -6,6 +6,7 @@ import { getRuntimeBrokerConfiguration } from '../../config/backendTarget.js';
 import { toLocalDevProxyUrl } from '../../config/api';
 import './DesktopWindowShell.css';
 import { BrokerLogoImage, isPlaceholderBrokerLogoUrl, normalizeSameOriginHttpsUrl } from '../BrokerLogoImage';
+import { isFramelessElectronDesktopShell } from '../../utils/webRuntime';
 
 interface DesktopWindowShellProps {
   children: ReactNode;
@@ -171,7 +172,7 @@ function ElectronDesktopWindowShell({
 }
 
 export function DesktopWindowShell({ children }: DesktopWindowShellProps) {
-  const electronWindow = typeof window === 'undefined' ? undefined : window.electron?.window;
+  const electronWindow = isFramelessElectronDesktopShell() ? window.electron?.window : undefined;
   if (!electronWindow) return <>{children}</>;
 
   return (

@@ -511,6 +511,7 @@ declare global {
         openExternal: (url: string) => Promise<void>;
       };
       window: {
+        nativeFrame?: boolean;
         minimize: () => void;
         maximize: () => void;
         close: () => void;

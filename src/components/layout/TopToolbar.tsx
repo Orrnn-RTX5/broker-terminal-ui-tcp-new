@@ -38,6 +38,7 @@ import { toPublicAssetPath } from '../welcomeHeroAssets';
 import { TopToolbarReplayControl } from '../../features/bar-replay/components/TopToolbarReplayControl';
 import { isBarReplayEnabled } from '../../features/bar-replay/flags';
 import { useReplayStore } from '../../features/bar-replay/useReplayStore';
+import { isFramelessElectronDesktopShell } from '../../utils/webRuntime';
 
 interface TopToolbarProps {
     chartType: ChartType;
@@ -130,7 +131,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 }) => {
     const { state: toolbarState, dispatch: dispatchToolbar, syncState: syncToolbarState } = useToolbarState(timeframe);
     const { dispatch: dispatchCommand } = useCommandBus();
-    const isDesktopShell = typeof window !== 'undefined' && Boolean(window.electron?.window);
+    const isDesktopShell = isFramelessElectronDesktopShell();
     const dockLayout = useDockLayoutStore(state => state.layout);
     const activeChartSourceId = useSyncExternalStore(
         subscribeToolbarActiveChartSource,
@@ -278,7 +279,7 @@ type ElectronWindowApi = NonNullable<Window['electron']>['window'];
 
 const WindowControls = () => {
     const [electronWindow] = useState<ElectronWindowApi | null>(() => (
-        typeof window !== 'undefined' ? window.electron?.window ?? null : null
+        isFramelessElectronDesktopShell() ? window.electron?.window ?? null : null
     ));
     const [isMaximized, setIsMaximized] = useState(false);
 
@@ -423,7 +424,7 @@ const MainToolbar = ({
     expectWebMenuInRail = false,
 }: MainToolbarProps) => {
 
-    const isDesktopShell = typeof window !== 'undefined' && Boolean(window.electron?.window);
+    const isDesktopShell = isFramelessElectronDesktopShell();
     const tr = useUiTranslation();
 
     const [showHistoryOverlayMenu, setShowHistoryOverlayMenu] = useState(false);

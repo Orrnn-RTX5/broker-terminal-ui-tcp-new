@@ -12,6 +12,7 @@ import { keyboardShortcutManager } from '../../services/keyboardShortcutManager'
 import { commandBus } from '../../services/commandBus';
 import { activateActiveChartSource, clearActiveChartSources, registerActiveChartSource } from '../../services/activeChartSource';
 import { MAX_CHART_PANELS, type DockLayout, type DockPanelConfig } from '../../services/dockManager';
+import { isFramelessElectronDesktopShell } from '../../utils/webRuntime';
 import i18n, { i18nReady } from '../../i18n';
 
 // The real menu's own desktop behavior is covered by MenuBar.test.tsx.
@@ -57,7 +58,7 @@ const installDesktop = () => {
 };
 
 const mount = () => {
-  const desktop = Boolean(window.electron?.window);
+  const desktop = isFramelessElectronDesktopShell();
   return render(<DesktopWindowShell>
     <TopToolbar chartType="candlestick" timeframe="M5" symbol="XAUUSD" onChartTypeChange={vi.fn()} onTimeframeChange={vi.fn()}
       feedStatus={{ symbols: [], loading: false, settled: true, current: false, error: null }} onRefreshConnection={vi.fn()}
@@ -83,6 +84,8 @@ afterEach(() => {
   cleanup(); disposeKeyboard(); keyboardShortcutManager.clear(); clearActiveChartSources();
   useDockLayoutStore.getState().setLayout(originalLayout);
   delete window.electron;
+  Reflect.deleteProperty(window, 'rtx5Electron');
+  Reflect.deleteProperty(window, 'electronAPI');
   vi.restoreAllMocks();
 });
 
@@ -155,5 +158,37 @@ describe.each([{ name: 'web', desktop: false }, { name: 'desktop', desktop: true
     expect(within(picker).getByRole('tab', { name: 'Emojis' })).toHaveAttribute('aria-selected', 'true');
     expect(within(picker).getByRole('tab', { name: 'Stickers' })).toBeVisible();
     expect(within(picker).getByRole('tab', { name: 'Icons' })).toBeVisible();
+  });
+});
+
+describe('native-framed desktop .exe Web UI parity', () => {
+  it('renders the vertical left drawing rail and single-row Web toolbar without custom titlebar or duplicate window controls', async () => {
+    const native = installDesktop();
+    (native as { nativeFrame?: boolean }).nativeFrame = true;
+    Object.defineProperty(window, 'rtx5Electron', {
+      configurable: true,
+      writable: true,
+      value: { isDesktop: true, platform: 'win32' },
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: { isDesktop: true, platform: 'win32' },
+    });
+
+    const view = mount();
+    await act(async () => {});
+
+    expect(view.container.querySelector('[data-rtx-desktop-shell]')).toBeNull();
+    expect(view.container.querySelector('.rtx-desktop-titlebar')).toBeNull();
+    expect(view.container.querySelector('.rtx-desktop-menu-row')).toBeNull();
+    expect(view.container.querySelector('.rtx-window-controls')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Minimize window' })).toBeNull();
+    expect(screen.getByTestId('toolbar-rtx5-brand')).toBeVisible();
+
+    const rail = screen.getByRole('toolbar', { name: 'Drawing tools for XAUUSD' });
+    expect(rail).toHaveAttribute('aria-orientation', 'vertical');
+    expect(rail).toHaveAttribute('data-orientation', 'vertical');
+    expect(screen.getByTestId('chart-workspace').contains(rail)).toBe(true);
   });
 });

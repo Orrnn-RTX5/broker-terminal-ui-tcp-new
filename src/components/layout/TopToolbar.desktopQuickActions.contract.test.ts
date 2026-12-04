@@ -12,12 +12,15 @@ const themeSource = readSource('src/styles/theme.css');
 const appSource = readSource('src/App.tsx');
 
 describe('Electron desktop quick-actions toolbar contract', () => {
-    it('uses the strict Electron bridge gate and never adds the cluster to the browser toolbar', () => {
+    it('uses the strict frameless Electron shell gate and never adds the cluster to the browser or native-framed desktop toolbar', () => {
         expect(topToolbarSource).toContain(
-            "const isDesktopShell = typeof window !== 'undefined' && Boolean(window.electron?.window);",
+            'const isDesktopShell = isFramelessElectronDesktopShell();',
         );
         expect(topToolbarSource).toMatch(
             /\{isDesktopShell\s*&&\s*\(\s*<DesktopQuickActions\b/,
+        );
+        expect(topToolbarSource).toContain(
+            'isFramelessElectronDesktopShell() ? window.electron?.window ?? null : null',
         );
     });
 
@@ -82,6 +85,6 @@ describe('Electron desktop quick-actions toolbar contract', () => {
     it('does not restore a standalone desktop Logout button in MenuBar', () => {
         expect(menuBarSource).not.toContain('rtx-desktop-logout-button');
         expect(menuBarSource).not.toContain('aria-label="Log out"');
-        expect(menuBarSource).toContain('const isElectronDesktop = typeof window !== \'undefined\' && Boolean(window.electron?.window);');
+        expect(menuBarSource).toContain('const isElectronDesktop = isFramelessElectronDesktopShell();');
     });
 });

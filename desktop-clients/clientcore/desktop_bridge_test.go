@@ -67,6 +67,7 @@ func TestServeBrokerRuntimeConfigJS_FullElectronBridgeAndNoAngleBrackets(t *test
 		"isPackaged:",
 		"startupReady:",
 		"window:{",
+		"nativeFrame:true",
 		"minimize:",
 		"maximize:",
 		"close:",

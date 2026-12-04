@@ -1,1 +1,0 @@
-import{Qt as e,Xt as t}from"./index-DeB56cd0.js";import n from"./MarketDataHub-DoIzUzs5.js";e();var r=t();function i(){return(0,r.jsx)(n,{connectivityMode:!0})}export{i as default};

@@ -29,6 +29,7 @@ import { useDockLayoutStore } from '../../store/useDockLayoutStore';
 import { useWorkspaceProfileSelectionStore } from '../../store/useWorkspaceProfileSelectionStore';
 import { getTerminalShortcutHint } from '../../services/shortcutCatalog';
 import { formatLocalizedShortcutHint } from '../../utils/platformShortcut';
+import { isFramelessElectronDesktopShell } from '../../utils/webRuntime';
 import {
     BUILTIN_WORKSPACE_PROFILE_NAMES,
     deleteWorkspaceProfile,
@@ -171,7 +172,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
     const savedAccounts = useAppStore(state => state.savedAccounts);
     const { hasDemoAndRealAccounts } = getBrokerSavedAccountTypes(savedAccounts);
     const hideOpenAccountOption = Boolean(isAuthenticated && hasDemoAndRealAccounts);
-    const isDesktopShell = typeof window !== 'undefined' && Boolean(window.electron?.window);
+    const isDesktopShell = isFramelessElectronDesktopShell();
     const [brokerChrome, setBrokerChrome] = useState<BrokerChromeState>(() => getBrokerChrome());
     const [, bumpSessionRevision] = useReducer((value: number) => value + 1, 0);
 

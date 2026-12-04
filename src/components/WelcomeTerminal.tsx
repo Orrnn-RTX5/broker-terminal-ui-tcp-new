@@ -5,6 +5,7 @@ import { useDesktopStartupReady } from '../startup/useDesktopStartupReady';
 import { useSavedLogin } from '../hooks/useSavedLogin';
 import { SavedLoginOpenError } from '../services/savedLogins';
 import { getAuthenticatedAccountName } from '../utils/accountDisplayName';
+import { isFramelessElectronDesktopShell } from '../utils/webRuntime';
 import { resolveTradingAccountType } from '../services/tradingAccountType';
 /**
  * WelcomeTerminal renders the lightweight pre-authentication webterminal.
@@ -1377,7 +1378,7 @@ export function WelcomeTerminal({
         '--rtx-login-hero-mobile-fit': loginHeroAsset.mobileFit ?? desktopHeroFit,
         '--rtx-login-hero-mobile-position': loginHeroAsset.mobilePosition ?? desktopHeroPosition,
     };
-    const hasElectronWindowControls = typeof window !== 'undefined' && Boolean(window.electron?.window);
+    const hasElectronWindowControls = isFramelessElectronDesktopShell();
     const handleWindowControl = (
         event: React.MouseEvent<HTMLButtonElement>,
         action: 'close' | 'minimize' | 'maximize',

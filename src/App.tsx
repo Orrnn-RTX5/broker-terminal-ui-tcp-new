@@ -10,6 +10,7 @@ import { getBackendTarget, getRuntimeBrokerConfiguration } from './config/backen
 import { ChartSymbolDropdown } from './components/ChartSymbolDropdown';
 import { translateUi } from './hooks/useUiTranslation';
 import { feedbackLabel, feedbackValue, feedbackSymbol, type UiMessage } from './utils/uiFeedback';
+import { isFramelessElectronDesktopShell } from './utils/webRuntime';
 import { lazy, Suspense, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { WelcomeTerminal } from './startup/WelcomeTerminalEntry';
@@ -2555,9 +2556,9 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
             accountBrokerName={terminalBrokerInfo.brokerName}
             feedStatus={activeMarketSnapshot}
             onRefreshConnection={refreshDesktopConnection}
-            webMenuSlot={drawingSidebarVisible && !window.electron?.window ? webRailMenuSlot : null}
-            expectWebMenuInRail={drawingSidebarVisible && !window.electron?.window}
-            desktopDrawingTools={drawingSidebarVisible && Boolean(window.electron?.window) ? (
+            webMenuSlot={drawingSidebarVisible && !isFramelessElectronDesktopShell() ? webRailMenuSlot : null}
+            expectWebMenuInRail={drawingSidebarVisible && !isFramelessElectronDesktopShell()}
+            desktopDrawingTools={drawingSidebarVisible && isFramelessElectronDesktopShell() ? (
               <WebDrawingToolsRail selectedSymbol={desktopToolbarSymbol} orientation="horizontal" />
             ) : undefined}
             onLoadTemplate={(template) => {
@@ -2579,8 +2580,8 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
           <div className="flex-1 flex overflow-hidden relative">
             <AnnotationEditor />
             <AnnotationTableCellEditor />
-            {/* Both runtimes share the full tool set; desktop places it above the workspace. */}
-            {drawingSidebarVisible && !window.electron?.window && (
+            {/* Both runtimes share the full tool set; frameless desktop places it above the workspace. */}
+            {drawingSidebarVisible && !isFramelessElectronDesktopShell() && (
               <WebDrawingToolsRail
                 selectedSymbol={desktopToolbarSymbol}
                 onMenuSlotChange={setWebRailMenuSlot}

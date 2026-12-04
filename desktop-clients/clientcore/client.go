@@ -1549,6 +1549,7 @@ func (c *DesktopClient) serveBrokerRuntimeConfigJS(w http.ResponseWriter) {
 			"appVersion:ver,isPackaged:true,app:{quit:q},"+
 			"startupReady:function(){post('/api/tcp-client/startup-ready');},"+
 			"window:{"+
+			"nativeFrame:true,"+
 			"minimize:function(){post('/api/tcp-client/window/minimize');},"+
 			"maximize:function(){postJSON('/api/tcp-client/window/maximize',{}).then(function(d){if(d&&typeof d.maximized==='boolean'){setMax(d.maximized);}}).catch(function(){});},"+
 			"close:function(){post('/api/tcp-client/window/close');},"+

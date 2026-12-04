@@ -1,0 +1,1 @@
+import{$t as e,tn as t}from"./index-Bj6GxgCi.js";import n from"./MarketDataHub-D56ikoO6.js";t();var r=e();function i(){return(0,r.jsx)(n,{connectivityMode:!0})}export{i as default};

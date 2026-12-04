@@ -4,6 +4,7 @@ import { ChevronDown, Search } from 'lucide-react';
 import { useUiTranslation } from '../hooks/useUiTranslation';
 import { useDockLayoutStore } from '../store/useDockLayoutStore';
 import { hasArrangedChartWindows } from '../utils/chartSymbolTabs';
+import { isFramelessElectronDesktopShell } from '../utils/webRuntime';
 import './ChartSymbolDropdown.css';
 
 export interface ChartSymbolAnchor { left: number; bottom: number }
@@ -11,7 +12,7 @@ export interface ChartSymbolAnchor { left: number; bottom: number }
 export function ChartSymbolTrigger({ symbol, panelId }: { symbol: string; panelId?: string }) {
   const tr = useUiTranslation();
   const showSymbolDropdown = useDockLayoutStore(state => hasArrangedChartWindows(state.layout));
-  if (!window.electron?.window || !panelId || !showSymbolDropdown) return <>{symbol}</>;
+  if (!isFramelessElectronDesktopShell() || !panelId || !showSymbolDropdown) return <>{symbol}</>;
   return <button type="button" className="rtx-chart-symbol-trigger" aria-haspopup="listbox"
     aria-label={tr('Change symbol for {{value0}}', { value0: symbol })}
     onPointerDown={event => event.stopPropagation()}

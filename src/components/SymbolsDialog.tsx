@@ -14,6 +14,7 @@ import { getAccessToken } from '../services/brokerSession';
 import { assertBrokerRequestAllowed, brokerBearerHeaders } from '../api/brokerRequestGuard';
 import { resolveSpecDigits } from '../utils/symbolUtils';
 import { readSpecificationSectorIndustry } from '../utils/symbolSectorIndustry';
+import { isFramelessElectronDesktopShell } from '../utils/webRuntime';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -535,7 +536,7 @@ export const SymbolsDialog: React.FC<SymbolsDialogProps> = ({
   chartActionLabel = 'Open Chart',
 }) => {
   const tr = useUiTranslation();
-  const isDesktopShell = Boolean(window.electron?.window);
+  const isDesktopShell = isFramelessElectronDesktopShell();
   const [activeTab, setActiveTab] = useState<Tab>('Specification');
   const [searchQuery, setSearchQuery] = useState('');
   const [showExpired, setShowExpired] = useState(false);

@@ -5,6 +5,7 @@
 
 import type { ChartSymbolTab } from '../types/dock';
 import { DEFAULT_CHART_SYMBOL, DEFAULT_CHART_TIMEFRAME } from '../constants/chartDefaults';
+import { isFramelessElectronDesktopShell } from '../utils/webRuntime';
 
 export type DockDirection = 'left' | 'right' | 'top' | 'bottom' | 'center' | 'tab';
 export type DockContainerType = 'root' | 'split' | 'tabs' | 'panel';
@@ -1576,7 +1577,7 @@ export class DockManager {
           this.layout.floatingPanels.forEach(sanitizeContainer);
         }
 
-        const isDesktopShell = typeof window !== 'undefined' && Boolean(window.electron?.window);
+        const isDesktopShell = isFramelessElectronDesktopShell();
         const desktopMigrationKey = `${DOCK_LAYOUT_DESKTOP_WEB_PARITY_MIGRATION_PREFIX}${key}`;
         if (isDesktopShell && localStorage.getItem(desktopMigrationKey) !== '1') {
           const root = this.layout.root;

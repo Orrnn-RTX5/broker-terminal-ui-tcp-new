@@ -373,4 +373,41 @@ describe('StatusBar localhost vs deployed web vs native desktop clientcore runti
     expect(container.querySelector('[data-rtx5-version-slot]')).toBeNull();
     expect(container.querySelector('.rtx-status-bar__version-group')).toBeNull();
   });
+
+  it('hides Download Desktop in the native clientcore desktop app with full window.electron nativeFrame bridge', () => {
+    setTestLocation('http://127.0.0.1:18403/');
+    Object.defineProperty(window, 'rtx5Electron', {
+      configurable: true,
+      writable: true,
+      value: { isDesktop: true, platform: 'win32' },
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: { isDesktop: true, platform: 'win32' },
+    });
+    Object.defineProperty(window, 'electron', {
+      configurable: true,
+      writable: true,
+      value: {
+        appVersion: '1.3.13',
+        isPackaged: true,
+        app: { quit: vi.fn() },
+        window: {
+          nativeFrame: true,
+          minimize: vi.fn(),
+          maximize: vi.fn(),
+          close: vi.fn(),
+          isMaximized: vi.fn().mockResolvedValue(false),
+          setTitle: vi.fn(),
+          onMaximizeChange: vi.fn(() => vi.fn()),
+        },
+        updater: { isSupported: false },
+      },
+    });
+
+    const { container } = render(<StatusBar wsRef={{ current: null }} />);
+    expect(screen.queryByRole('link', { name: 'Download Desktop' })).toBeNull();
+    expect(container.querySelector('[data-rtx5-version-slot]')).toBeNull();
+  });
 });
