@@ -272,6 +272,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
 
   const openRailMenu = (menuId: RailMenuId, trigger: HTMLButtonElement) => {
     triggerRef.current = trigger;
+    tooltipControllerRef.current?.dismissOwner(menuId);
     tooltipControllerRef.current?.hide();
     setMenuOpen((current) => current === menuId ? null : menuId);
   };
@@ -304,6 +305,13 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
     return () => window.removeEventListener('rtx:reveal-drawing-menu', handleRevealDrawingMenu);
   }, []);
 
+  const dismissButtonTooltip = (ownerId: string, event: React.MouseEvent<HTMLButtonElement>) => {
+    tooltipControllerRef.current?.dismissOwner(ownerId);
+    if (event.detail > 0) {
+      event.currentTarget.blur();
+    }
+  };
+
   const tooltipProps = (ownerId: string, label: string) => ({
     onMouseEnter: (event: React.MouseEvent<HTMLButtonElement>) => {
       // eslint-disable-next-line react-hooks/refs -- event handler accesses tooltipControllerRef outside render to avoid hover re-renders
@@ -311,6 +319,12 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
     },
     onMouseLeave: () => {
       tooltipControllerRef.current?.leave(ownerId);
+    },
+    onPointerDown: () => {
+      tooltipControllerRef.current?.pointerDown(ownerId);
+    },
+    onMouseDown: () => {
+      tooltipControllerRef.current?.pointerDown(ownerId);
     },
     onFocus: (event: React.FocusEvent<HTMLButtonElement>) => {
       tooltipControllerRef.current?.focus({ ownerId, label, trigger: event.currentTarget });
@@ -1324,7 +1338,11 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
           aria-label={tr("Measure")}
           aria-pressed={visibleActiveTool?.tool === 'ruler'}
           data-active={visibleActiveTool?.tool === 'ruler' ? 'true' : 'false'}
-          onClick={() => visibleActiveTool?.tool === 'ruler' ? selectCursor() : dispatchDrawingTool('ruler')}
+          onClick={(event) => {
+            dismissButtonTooltip('ruler', event);
+            if (visibleActiveTool?.tool === 'ruler') selectCursor();
+            else dispatchDrawingTool('ruler');
+          }}
           {...tooltipProps('ruler', `${tr('Measure')} (Shift)`)}
         >
           <DrawingRailIcon name="measure" />
@@ -1335,7 +1353,10 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
           className="web-drawing-tools-rail__button"
           type="button"
           aria-label={tr("Zoom In")}
-          onClick={() => dispatchZoom('ZOOM_IN')}
+          onClick={(event) => {
+            dismissButtonTooltip('zoom-in', event);
+            dispatchZoom('ZOOM_IN');
+          }}
           {...tooltipProps('zoom-in', 'Zoom In')}
         >
           <DrawingRailIcon name="zoom" />
@@ -1346,7 +1367,10 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
             className="web-drawing-tools-rail__button"
             type="button"
             aria-label={tr("Zoom Out")}
-            onClick={() => dispatchZoom('ZOOM_OUT')}
+            onClick={(event) => {
+              dismissButtonTooltip('zoom-out', event);
+              dispatchZoom('ZOOM_OUT');
+            }}
             {...tooltipProps('zoom-out', 'Zoom Out')}
           >
             <DrawingRailIcon name="zoom-out" />
@@ -1379,7 +1403,10 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
           type="button"
           aria-label={tr("Keep drawing")}
           aria-pressed={keepDrawing}
-          onClick={() => setKeepDrawing(!keepDrawing)}
+          onClick={(event) => {
+            dismissButtonTooltip('keep-drawing', event);
+            setKeepDrawing(!keepDrawing);
+          }}
           {...tooltipProps('keep-drawing', 'Keep drawing')}
         >
           <DrawingRailIcon name="keep-drawing" />
@@ -1447,7 +1474,8 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
             type="button"
             aria-label={tr('Show Favorite Drawing Tools Toolbar')}
             aria-pressed={favoritesToolbarVisible}
-            onClick={() => {
+            onClick={(event) => {
+              dismissButtonTooltip('favorites-toolbar', event);
               setMenuOpen(null);
               toggleFavoritesToolbarVisible();
             }}

@@ -21,6 +21,7 @@ interface TooltipState extends TooltipOwner {
 export interface DrawingRailTooltipHandle {
   enter: (owner: TooltipOwner) => void;
   leave: (ownerId: string) => void;
+  pointerDown: (ownerId: string) => void;
   focus: (owner: TooltipOwner) => void;
   blur: (ownerId: string) => void;
   hide: () => void;
@@ -37,6 +38,7 @@ export const DrawingRailTooltip = forwardRef<DrawingRailTooltipHandle, {
   const tooltipRef = useRef<HTMLDivElement>(null);
   const hoveredOwnerRef = useRef<TooltipOwner | null>(null);
   const focusedOwnerRef = useRef<TooltipOwner | null>(null);
+  const pointerDownOwnerRef = useRef<string | null>(null);
 
   const show = (owner: TooltipOwner) => {
     if (!enabled) return;
@@ -67,15 +69,24 @@ export const DrawingRailTooltip = forwardRef<DrawingRailTooltipHandle, {
       show(owner);
     },
     leave(ownerId) {
+      if (pointerDownOwnerRef.current === ownerId) pointerDownOwnerRef.current = null;
       if (hoveredOwnerRef.current?.ownerId === ownerId) hoveredOwnerRef.current = null;
       if (focusedOwnerRef.current) show(focusedOwnerRef.current);
       else hideOwner(ownerId);
     },
+    pointerDown(ownerId) {
+      pointerDownOwnerRef.current = ownerId;
+    },
     focus(owner) {
+      if (pointerDownOwnerRef.current === owner.ownerId) {
+        pointerDownOwnerRef.current = null;
+        return;
+      }
       focusedOwnerRef.current = owner;
       show(owner);
     },
     blur(ownerId) {
+      if (pointerDownOwnerRef.current === ownerId) pointerDownOwnerRef.current = null;
       if (focusedOwnerRef.current?.ownerId === ownerId) focusedOwnerRef.current = null;
       if (hoveredOwnerRef.current) show(hoveredOwnerRef.current);
       else hideOwner(ownerId);
@@ -84,6 +95,7 @@ export const DrawingRailTooltip = forwardRef<DrawingRailTooltipHandle, {
       setTooltip(null);
     },
     dismissOwner(ownerId) {
+      if (pointerDownOwnerRef.current === ownerId) pointerDownOwnerRef.current = null;
       if (hoveredOwnerRef.current?.ownerId === ownerId) hoveredOwnerRef.current = null;
       if (focusedOwnerRef.current?.ownerId === ownerId) focusedOwnerRef.current = null;
       hideOwner(ownerId);

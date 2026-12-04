@@ -674,6 +674,48 @@ describe('WebDrawingToolsRail', () => {
     expect(screen.getByRole('tooltip')).toHaveTextContent('Brush tools');
   });
 
+  it('shows tooltips only on hover and does not leave them stuck after clicking toggle or action buttons', async () => {
+    const user = userEvent.setup();
+    render(<WebDrawingToolsRail selectedSymbol="XAUUSD" />);
+
+    const favoritesToggle = screen.getByTestId('drawing-rail-favorites-toggle');
+    await user.hover(favoritesToggle);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Show Favorite Drawing Tools Toolbar');
+
+    await user.click(favoritesToggle);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    expect(favoritesToggle).not.toHaveFocus();
+    await user.unhover(favoritesToggle);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+    // Clicking again to re-activate should also hide the tooltip when moving away.
+    await user.hover(favoritesToggle);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Show Favorite Drawing Tools Toolbar');
+    await user.click(favoritesToggle);
+    expect(favoritesToggle).toHaveAttribute('data-active', 'true');
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    await user.unhover(favoritesToggle);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+    // Re-hovering while active still shows the tooltip and hides cleanly on mouse leave.
+    await user.hover(favoritesToggle);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Show Favorite Drawing Tools Toolbar');
+    await user.unhover(favoritesToggle);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+    // Same click-dismiss behavior on other non-flyout toggle/action buttons.
+    for (const name of ['Measure', 'Keep drawing', 'Zoom In']) {
+      const button = screen.getByRole('button', { name });
+      await user.hover(button);
+      expect(screen.getByRole('tooltip')).toBeInTheDocument();
+      await user.click(button);
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+      expect(button).not.toHaveFocus();
+      await user.unhover(button);
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    }
+  });
+
   it('routes zoom utilities through the active chart command path', () => {
     render(<WebDrawingToolsRail selectedSymbol="XAUUSD" />);
     fireEvent.click(screen.getByRole('button', { name: 'Zoom In' }));
