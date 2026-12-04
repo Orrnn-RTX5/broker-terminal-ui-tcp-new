@@ -277,6 +277,7 @@ describe('WebDrawingToolsRail', () => {
       'Lock objects',
       'Hide objects',
       'Remove Drawings',
+      'Show Favorite Drawing Tools Toolbar',
     ]);
     expect(screen.queryByRole('button', { name: 'Cursor' })).not.toBeInTheDocument();
     expect(within(rail).getAllByRole('separator')).toHaveLength(3);
@@ -812,7 +813,7 @@ describe('WebDrawingToolsRail', () => {
     await act(async () => { await Promise.resolve(); });
     expect(commandBus.getHistory()).toEqual(history);
     const rail = screen.getByRole('toolbar', { name: 'Drawing tools for XAUUSD' });
-    expect(rail.querySelector('[data-active="true"]')).toBeNull();
+    expect(rail.querySelector('[data-active="true"]:not([data-testid="drawing-rail-favorites-toggle"])')).toBeNull();
   });
 
   it('toggles keep drawing so saved drawings re-arm the same tool', async () => {

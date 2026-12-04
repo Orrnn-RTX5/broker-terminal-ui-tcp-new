@@ -1,6 +1,7 @@
 import { GripVertical, Star } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useReplayStore } from '../features/bar-replay/useReplayStore';
+import { readChartPriceScaleMinWidth } from '../features/trading-chart/presentation/chartTheme';
 import { useUiTranslation } from '../hooks/useUiTranslation';
 import {
   activateActiveChartSource,
@@ -24,12 +25,48 @@ import './FavoriteDrawingToolsToolbar.css';
 
 const LAST_TOOL_STORAGE_KEY = 'rtx5:web:last-trend-line-tool';
 const EDGE_PADDING_PX = 8;
-const DEFAULT_OFFSET_X = 12;
-const DEFAULT_OFFSET_Y = 48;
+const CHART_TOP_OFFSET_PX = 10;
+const PRICE_AXIS_GAP_PX = 12;
+const FALLBACK_PRICE_AXIS_WIDTH_PX = 72;
+const DEFAULT_FALLBACK_RIGHT_PX = FALLBACK_PRICE_AXIS_WIDTH_PX + PRICE_AXIS_GAP_PX;
+const DEFAULT_FALLBACK_TOP_PX = 44;
 const PICKER_WIDTH_PX = 248;
 const PICKER_PREFERRED_MAX_HEIGHT_PX = 252;
 const PICKER_MIN_HEIGHT_PX = 148;
 const PICKER_GAP_PX = 10;
+
+const resolveTargetChartWrapper = (
+  parentEl: HTMLElement,
+  activeContextId: string | null,
+): HTMLElement | null => {
+  const activeContainer = getActiveChartSource()?.container;
+  const fromSource = activeContainer?.closest<HTMLElement>('.rtx-chart-wrapper');
+  if (fromSource && parentEl.contains(fromSource)) {
+    return fromSource;
+  }
+  if (activeContextId) {
+    const wrappers = parentEl.querySelectorAll<HTMLElement>('.rtx-chart-wrapper[data-chart-context-id]');
+    for (const wrapper of wrappers) {
+      if (wrapper.dataset.chartContextId === activeContextId) {
+        return wrapper;
+      }
+    }
+  }
+  return parentEl.querySelector<HTMLElement>('.rtx-chart-wrapper');
+};
+
+const measureChartPriceAxisWidth = (chartWrapperEl: HTMLElement | null): number => {
+  if (chartWrapperEl) {
+    const rightAxisCell = chartWrapperEl.querySelector<HTMLElement>(
+      '.tv-lightweight-charts table tr:first-child td:last-child',
+    );
+    const measuredWidth = rightAxisCell?.getBoundingClientRect().width ?? 0;
+    if (measuredWidth >= 36 && measuredWidth <= 180) {
+      return Math.ceil(measuredWidth);
+    }
+  }
+  return Math.max(readChartPriceScaleMinWidth(), FALLBACK_PRICE_AXIS_WIDTH_PX);
+};
 
 interface PickerLayoutState {
   placement: 'above' | 'below';
@@ -89,6 +126,7 @@ export function FavoriteDrawingToolsToolbar() {
 
   const [activeTool, setActiveTool] = useState<ActiveFavoriteToolState | null>(null);
   const [activeTargetContextId, setActiveTargetContextId] = useState<string | null>(null);
+  const [defaultPosition, setDefaultPosition] = useState<{ x: number; y: number } | null>(null);
   const [dragPosition, setDragPosition] = useState<{ x: number; y: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -101,6 +139,7 @@ export function FavoriteDrawingToolsToolbar() {
   const toolbarRef = useRef<HTMLDivElement>(null);
   const pickerTriggerRef = useRef<HTMLButtonElement>(null);
   const pendingToolRef = useRef<ActiveFavoriteToolState | null>(null);
+  const wasReplayActiveRef = useRef(isReplayActive);
   const dragStartRef = useRef<{
     clientX: number;
     clientY: number;
@@ -120,19 +159,103 @@ export function FavoriteDrawingToolsToolbar() {
     [favorites],
   );
 
-  const isVisible = isReplayActive && toolbarVisible && (entries.length > 0 || pickerOpen);
+  const isVisible = toolbarVisible && (entries.length > 0 || pickerOpen);
+
+  const computeDefaultPosition = useCallback((): { x: number; y: number } | null => {
+    const barEl = toolbarRef.current;
+    const parentEl = barEl?.parentElement;
+    if (!barEl || !parentEl) return null;
+
+    const parentRect = parentEl.getBoundingClientRect();
+    if (parentRect.width <= 0 || parentRect.height <= 0) return null;
+
+    const barRect = barEl.getBoundingClientRect();
+    const barWidth = barRect.width > 0 ? barRect.width : barEl.offsetWidth;
+    const barHeight = barRect.height > 0 ? barRect.height : (barEl.offsetHeight || 36);
+    if (barWidth <= 0) return null;
+
+    const chartWrapperEl = resolveTargetChartWrapper(parentEl, currentChartSourceId);
+    const chartRect = chartWrapperEl?.getBoundingClientRect();
+    const priceAxisInset = measureChartPriceAxisWidth(chartWrapperEl) + PRICE_AXIS_GAP_PX;
+    const maxParentX = Math.max(EDGE_PADDING_PX, parentRect.width - barWidth - EDGE_PADDING_PX);
+    const maxParentY = Math.max(EDGE_PADDING_PX, parentRect.height - barHeight - EDGE_PADDING_PX);
+
+    if (chartRect && chartRect.width > 0 && chartRect.height > 0) {
+      const chartLeft = chartRect.left - parentRect.left;
+      const chartRight = chartRect.right - parentRect.left;
+      const chartTop = chartRect.top - parentRect.top;
+      const minChartX = Math.max(EDGE_PADDING_PX, chartLeft + EDGE_PADDING_PX);
+      const idealX = chartRight - priceAxisInset - barWidth;
+      const clampedX = Math.round(Math.max(minChartX, Math.min(maxParentX, idealX)));
+      const clampedY = Math.round(Math.max(EDGE_PADDING_PX, Math.min(maxParentY, chartTop + CHART_TOP_OFFSET_PX)));
+      return { x: clampedX, y: clampedY };
+    }
+
+    return {
+      x: Math.round(Math.max(EDGE_PADDING_PX, Math.min(maxParentX, parentRect.width - priceAxisInset - barWidth))),
+      y: Math.round(Math.max(EDGE_PADDING_PX, Math.min(maxParentY, DEFAULT_FALLBACK_TOP_PX))),
+    };
+  }, [currentChartSourceId]);
+
+  useLayoutEffect(() => {
+    if (!isVisible || savedPosition !== null || isDragging) return;
+
+    const syncDefaultPosition = () => {
+      const next = computeDefaultPosition();
+      if (!next) return;
+      setDefaultPosition((prev) => (prev && prev.x === next.x && prev.y === next.y ? prev : next));
+    };
+
+    syncDefaultPosition();
+    const frameId = window.requestAnimationFrame(syncDefaultPosition);
+
+    const barEl = toolbarRef.current;
+    const parentEl = barEl?.parentElement ?? null;
+    const chartWrapperEl = parentEl ? resolveTargetChartWrapper(parentEl, currentChartSourceId) : null;
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(syncDefaultPosition);
+      if (parentEl) resizeObserver.observe(parentEl);
+      if (barEl) resizeObserver.observe(barEl);
+      if (chartWrapperEl) resizeObserver.observe(chartWrapperEl);
+    }
+
+    let mutationObserver: MutationObserver | null = null;
+    if (parentEl && !chartWrapperEl && typeof MutationObserver !== 'undefined') {
+      mutationObserver = new MutationObserver(() => {
+        const discovered = resolveTargetChartWrapper(parentEl, currentChartSourceId);
+        if (discovered) {
+          resizeObserver?.observe(discovered);
+          mutationObserver?.disconnect();
+          mutationObserver = null;
+          syncDefaultPosition();
+        }
+      });
+      mutationObserver.observe(parentEl, { childList: true, subtree: true });
+    }
+
+    window.addEventListener('resize', syncDefaultPosition);
+    return () => {
+      window.cancelAnimationFrame(frameId);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      window.removeEventListener('resize', syncDefaultPosition);
+    };
+  }, [computeDefaultPosition, currentChartSourceId, entries.length, isDragging, isVisible, savedPosition]);
 
   useEffect(() => {
     if (!isVisible && pickerOpen) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- close chooser automatically when Replay exits or toolbar hides
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- close chooser automatically when toolbar hides
       setPickerOpen(false);
     }
   }, [isVisible, pickerOpen]);
 
   useEffect(() => {
-    if (isReplayActive) return;
+    const exitedReplay = wasReplayActiveRef.current && !isReplayActive;
+    wasReplayActiveRef.current = isReplayActive;
+    if (!exitedReplay) return;
     pendingToolRef.current = null;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- clear armed favorite tool state when Replay exits
     setActiveTool(null);
     setActiveTargetContextId(null);
   }, [isReplayActive]);
@@ -287,7 +410,7 @@ export function FavoriteDrawingToolsToolbar() {
   // If the user arms a tool from the horizontal favorites bar while the left rail
   // is hidden and clicks any chart pane, ensure that clicked pane receives SELECT_TOOL.
   useEffect(() => {
-    if (!isReplayActive) return;
+    if (!isVisible) return;
     const handleChartPointerDown = (event: PointerEvent) => {
       const pending = pendingToolRef.current;
       if (!pending) return;
@@ -317,7 +440,7 @@ export function FavoriteDrawingToolsToolbar() {
 
     document.addEventListener('pointerdown', handleChartPointerDown, true);
     return () => document.removeEventListener('pointerdown', handleChartPointerDown, true);
-  }, [isReplayActive]);
+  }, [isVisible]);
 
   useEffect(() => {
     if (!isDragging) return;
@@ -389,8 +512,22 @@ export function FavoriteDrawingToolsToolbar() {
 
     const barEl = toolbarRef.current;
     const parentEl = barEl?.parentElement;
-    const originX = savedPosition?.x ?? DEFAULT_OFFSET_X;
-    const originY = savedPosition?.y ?? DEFAULT_OFFSET_Y;
+    const measuredOrigin = (() => {
+      if (!barEl || !parentEl) return null;
+      const parentRect = parentEl.getBoundingClientRect();
+      const barRect = barEl.getBoundingClientRect();
+      if (parentRect.width <= 0 || barRect.width <= 0) return null;
+      return {
+        x: Math.round(barRect.left - parentRect.left),
+        y: Math.round(barRect.top - parentRect.top),
+      };
+    })();
+    const origin = savedPosition ?? defaultPosition ?? measuredOrigin ?? {
+      x: EDGE_PADDING_PX,
+      y: DEFAULT_FALLBACK_TOP_PX,
+    };
+    const originX = origin.x;
+    const originY = origin.y;
 
     let maxX = 1200;
     let maxY = 800;
@@ -416,7 +553,7 @@ export function FavoriteDrawingToolsToolbar() {
     latestDragPosRef.current = { x: originX, y: originY };
     setDragPosition({ x: originX, y: originY });
     setIsDragging(true);
-  }, [savedPosition]);
+  }, [defaultPosition, savedPosition]);
 
   const stopPropagation = useCallback((event: React.SyntheticEvent) => {
     event.stopPropagation();
@@ -430,7 +567,10 @@ export function FavoriteDrawingToolsToolbar() {
     ? null
     : activeTool;
 
-  const pos = dragPosition ?? savedPosition ?? { x: DEFAULT_OFFSET_X, y: DEFAULT_OFFSET_Y };
+  const pos = dragPosition ?? savedPosition ?? defaultPosition;
+  const positionStyle: React.CSSProperties = pos
+    ? { left: `${pos.x}px`, top: `${pos.y}px` }
+    : { right: `${DEFAULT_FALLBACK_RIGHT_PX}px`, top: `${DEFAULT_FALLBACK_TOP_PX}px` };
 
   return (
     <div
@@ -441,10 +581,7 @@ export function FavoriteDrawingToolsToolbar() {
       data-testid="favorite-drawing-tools-toolbar"
       data-dragging={isDragging ? 'true' : 'false'}
       className="favorite-drawing-tools-toolbar"
-      style={{
-        left: `${pos.x}px`,
-        top: `${pos.y}px`,
-      }}
+      style={positionStyle}
       onPointerDown={stopPropagation}
       onMouseDown={stopPropagation}
       onClick={stopPropagation}

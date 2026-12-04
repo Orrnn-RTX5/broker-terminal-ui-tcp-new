@@ -22,7 +22,6 @@ import {
 } from '../store/useChartObjectStateStore';
 import { useDrawingToolPreferencesStore } from '../store/useDrawingToolPreferencesStore';
 import { useFavoriteDrawingToolsStore } from '../store/useFavoriteDrawingToolsStore';
-import { useReplayStore } from '../features/bar-replay/useReplayStore';
 import { useRemoveDrawingsSettingsStore } from '../store/useRemoveDrawingsSettingsStore';
 import { getFavoriteToolKey } from './favoriteDrawingToolsCatalog';
 import type { PayloadFor } from '../types/commands';
@@ -154,7 +153,6 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
   const setMagnetMode = useDrawingToolPreferencesStore((state) => state.setMagnetMode);
   const setSnapToIndicators = useDrawingToolPreferencesStore((state) => state.setSnapToIndicators);
   const setKeepDrawing = useDrawingToolPreferencesStore((state) => state.setKeepDrawing);
-  const isReplayActive = useReplayStore((state) => state.status !== 'idle');
   const favorites = useFavoriteDrawingToolsStore((state) => state.favorites);
   const favoritesToolbarVisible = useFavoriteDrawingToolsStore((state) => state.toolbarVisible);
   const toggleFavorite = useFavoriteDrawingToolsStore((state) => state.toggleFavorite);
@@ -179,9 +177,9 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
     tooltipControllerRef.current?.dismissOwner('zoom-out');
   }, [canZoomOut]);
   useEffect(() => {
-    if (isReplayActive && favorites.length > 0) return;
+    if (favorites.length > 0) return;
     tooltipControllerRef.current?.dismissOwner('favorites-toolbar');
-  }, [favorites.length, isReplayActive]);
+  }, [favorites.length]);
   const visibleActiveTool = activeTargetContextId
     && currentChartSourceId
     && activeTargetContextId !== currentChartSourceId
@@ -1441,7 +1439,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
           <ChevronRight className="web-drawing-tools-rail__flyout-mark" aria-hidden="true" size={7} />
         </button>
 
-        {isReplayActive && favorites.length > 0 && (
+        {favorites.length > 0 && (
           <button
             className="web-drawing-tools-rail__button web-drawing-tools-rail__favorites-toggle"
             data-testid="drawing-rail-favorites-toggle"

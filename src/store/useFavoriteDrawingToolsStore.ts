@@ -19,7 +19,7 @@ export interface FavoriteDrawingToolsState {
   favorites: string[];
   /** Tracks whether the user has explicitly modified favorites from the initial defaults. */
   hasCustomized: boolean;
-  /** Whether the floating horizontal favorites bar is shown during Replay when `favorites.length > 0`. */
+  /** Whether the floating horizontal favorites bar is shown when `favorites.length > 0`. */
   toolbarVisible: boolean;
   /** Optional user-dragged position relative to the chart workspace container. */
   position: FavoriteToolbarPosition | null;

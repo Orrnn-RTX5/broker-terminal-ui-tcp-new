@@ -50,7 +50,7 @@ const WorkspaceHarness = () => {
   );
 };
 
-describe('Replay-only Favorites toolbar, 5 default tools & All-Tools Favorites picker', () => {
+describe('Favorites drawing tools toolbar (live + Replay), top-right chart placement & All-Tools picker', () => {
   let disposeKeyboard: (() => void) | undefined;
 
   beforeEach(() => {
@@ -80,24 +80,10 @@ describe('Replay-only Favorites toolbar, 5 default tools & All-Tools Favorites p
     vi.restoreAllMocks();
   });
 
-  it('stays hidden outside Replay, shows the 5 default tools immediately when Replay opens, and hides again when Replay exits', () => {
+  it('shows the 5 default tools by default on live charts, toggles via bottom-left star, and stays available across Replay transitions', () => {
     render(<WorkspaceHarness />);
 
-    // Outside Replay mode: neither horizontal favorites bar nor bottom-left star toggle is visible.
-    expect(screen.queryByTestId('favorite-drawing-tools-toolbar')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('drawing-rail-favorites-toggle')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('bar-replay-favorites-trigger')).not.toBeInTheDocument();
-
-    // Activate Replay mode -> horizontal Favorites bar appears immediately with the 5 default tools!
-    act(() => {
-      useReplayStore.setState({
-        activePanelId: PANEL_ID,
-        symbol: 'XAUUSD',
-        timeframe: 'M15',
-        status: 'selecting',
-      });
-    });
-
+    // Live chart mode (outside Replay): horizontal favorites bar and bottom-left star toggle are visible by default.
     const toolbar = screen.getByTestId('favorite-drawing-tools-toolbar');
     expect(toolbar).toHaveAttribute('aria-orientation', 'horizontal');
     expect(screen.getByTestId('drawing-rail-favorites-toggle')).toHaveAttribute('aria-pressed', 'true');
@@ -114,7 +100,7 @@ describe('Replay-only Favorites toolbar, 5 default tools & All-Tools Favorites p
       'shapes:rectangle',
     ]);
 
-    // Clicking Long position on the horizontal toolbar dispatches SELECT_TOOL and marks it active.
+    // Clicking Long position on the live chart horizontal toolbar dispatches SELECT_TOOL and marks it active.
     fireEvent.click(screen.getByTestId('favorite-drawing-tool-measure:long_position'));
     expect(commandBus.getHistory().at(-1)).toMatchObject({
       type: 'SELECT_TOOL',
@@ -126,12 +112,80 @@ describe('Replay-only Favorites toolbar, 5 default tools & All-Tools Favorites p
     });
     expect(screen.getByTestId('favorite-drawing-tool-measure:long_position')).toHaveAttribute('data-active', 'true');
 
-    // Exiting Replay hides the Favorites UI again.
+    // Bottom-left star toggle hides and restores the floating toolbar on live charts.
+    fireEvent.click(screen.getByTestId('drawing-rail-favorites-toggle'));
+    expect(screen.queryByTestId('favorite-drawing-tools-toolbar')).not.toBeInTheDocument();
+    expect(screen.getByTestId('drawing-rail-favorites-toggle')).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(screen.getByTestId('drawing-rail-favorites-toggle'));
+    expect(screen.getByTestId('favorite-drawing-tools-toolbar')).toBeInTheDocument();
+    expect(screen.getByTestId('drawing-rail-favorites-toggle')).toHaveAttribute('aria-pressed', 'true');
+
+    // Entering and exiting Replay keeps the Favorites UI available.
+    act(() => {
+      useReplayStore.setState({
+        activePanelId: PANEL_ID,
+        symbol: 'XAUUSD',
+        timeframe: 'M15',
+        status: 'selecting',
+      });
+    });
+    expect(screen.getByTestId('favorite-drawing-tools-toolbar')).toBeInTheDocument();
+
     act(() => {
       useReplayStore.getState().exitReplay({ saveSession: false, showSummary: false });
     });
-    expect(screen.queryByTestId('favorite-drawing-tools-toolbar')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('drawing-rail-favorites-toggle')).not.toBeInTheDocument();
+    expect(screen.getByTestId('favorite-drawing-tools-toolbar')).toBeInTheDocument();
+    expect(screen.getByTestId('drawing-rail-favorites-toggle')).toBeInTheDocument();
+  });
+
+  it('positions the floating Favorites bar by default at the top-right of the chart beside the price axis (never over Market Watch)', () => {
+    const { container } = render(
+      <div data-testid="workspace-root" style={{ position: 'relative', width: 1200, height: 700 }}>
+        <FavoriteDrawingToolsToolbar />
+        <div className="rtx-chart-wrapper" data-chart-context-id="chart-xauusd-m15">
+          <div className="tv-lightweight-charts">
+            <table>
+              <tbody>
+                <tr>
+                  <td />
+                  <td />
+                  <td data-testid="right-price-axis" />
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>,
+    );
+
+    const workspace = container.firstElementChild as HTMLElement;
+    const toolbar = screen.getByTestId('favorite-drawing-tools-toolbar');
+    const chartWrapper = container.querySelector<HTMLElement>('.rtx-chart-wrapper')!;
+    const priceAxisCell = screen.getByTestId('right-price-axis');
+
+    vi.spyOn(workspace, 'getBoundingClientRect').mockReturnValue({
+      top: 40, bottom: 740, left: 0, right: 1200, width: 1200, height: 700, x: 0, y: 40, toJSON: () => {},
+    });
+    // Market Watch occupies 0..280; chart sits at 280..1200, top 70..570 (30px below workspace top).
+    vi.spyOn(chartWrapper, 'getBoundingClientRect').mockReturnValue({
+      top: 70, bottom: 570, left: 280, right: 1200, width: 920, height: 500, x: 280, y: 70, toJSON: () => {},
+    });
+    vi.spyOn(priceAxisCell, 'getBoundingClientRect').mockReturnValue({
+      top: 70, bottom: 570, left: 1128, right: 1200, width: 72, height: 500, x: 1128, y: 70, toJSON: () => {},
+    });
+    vi.spyOn(toolbar, 'getBoundingClientRect').mockReturnValue({
+      top: 80, bottom: 116, left: 896, right: 1116, width: 220, height: 36, x: 896, y: 80, toJSON: () => {},
+    });
+
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+
+    // Expected x = chartRight(1200) - (priceAxis(72) + gap(12)) - barWidth(220) = 896px.
+    // Expected y = chartTopRelative(30) + topOffset(10) = 40px.
+    expect(toolbar.style.left).toBe('896px');
+    expect(toolbar.style.top).toBe('40px');
   });
 
   it('opens the All-Tools Favorites picker from the horizontal Favorites bar so users can search, add/remove any tool, and recover from 0 favorites', () => {
