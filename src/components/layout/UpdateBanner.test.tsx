@@ -146,6 +146,8 @@ describe('Footer Check updates flow (StatusBar + UpdateBanner)', () => {
     expect(statusBanner).toHaveTextContent('Your application is up to date');
     expect(statusBanner).toHaveTextContent('v1.3.13');
     expect(statusBanner).not.toHaveTextContent('vv1.3.13');
+    expect(statusBanner.querySelector('.rounded-full')).toBeNull();
+    expect(statusBanner.className).toContain('w-fit');
 
     act(() => {
       vi.advanceTimersByTime(5000);

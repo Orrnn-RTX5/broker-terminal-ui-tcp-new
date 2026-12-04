@@ -255,18 +255,15 @@ export function UpdateBanner() {
                 <div
                     role="status"
                     aria-live="polite"
-                    className="min-w-[280px] rounded-lg border border-emerald-500/30 bg-[#1a1d23] px-4 py-3 shadow-2xl shadow-emerald-500/10 [.rtx-advanced-view_&]:border-[#abefc6] [.rtx-advanced-view_&]:bg-white [.rtx-advanced-view_&]:shadow-lg"
+                    className="w-fit rounded-md border border-emerald-500/30 bg-[#1a1d23] px-3 py-2 shadow-xl shadow-emerald-500/10 [.rtx-advanced-view_&]:border-[#abefc6] [.rtx-advanced-view_&]:bg-white [.rtx-advanced-view_&]:shadow-md"
                 >
-                    <div className="flex items-center justify-between gap-4">
+                    <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                                <div className="h-2 w-2 rounded-full bg-emerald-400 [.rtx-advanced-view_&]:bg-emerald-600" />
-                                <span className="text-[12px] font-semibold text-emerald-300 [.rtx-advanced-view_&]:text-[#067647]">
-                                    {tr("Your application is up to date")}
-                                </span>
+                            <div className="whitespace-nowrap text-[12px] font-semibold leading-tight text-emerald-300 [.rtx-advanced-view_&]:text-[#067647]">
+                                {tr("Your application is up to date")}
                             </div>
                             {versionLabel && (
-                                <div className="mt-1 truncate text-[11px] text-zinc-400 [.rtx-advanced-view_&]:text-[#475467]">
+                                <div className="mt-0.5 truncate text-[11px] leading-tight text-zinc-400 [.rtx-advanced-view_&]:text-[#475467]">
                                     {versionLabel}
                                 </div>
                             )}
@@ -274,7 +271,7 @@ export function UpdateBanner() {
                         <button
                             type="button"
                             onClick={handleDismiss}
-                            className="px-1.5 text-[11px] text-zinc-500 transition-colors hover:text-zinc-300 [.rtx-advanced-view_&]:text-[#667085] [.rtx-advanced-view_&]:hover:text-[#101828]"
+                            className="shrink-0 px-1 py-0.5 text-[11px] font-medium text-zinc-400 transition-colors hover:text-zinc-200 [.rtx-advanced-view_&]:text-[#667085] [.rtx-advanced-view_&]:hover:text-[#101828]"
                         >
                             {tr("OK")}
                         </button>
