@@ -88,6 +88,8 @@ func TestServeBrokerRuntimeConfigJS_FullElectronBridgeAndNoAngleBrackets(t *test
 		"checkForUpdates:",
 		"downloadNow:",
 		"installNow:",
+		"up_to_date===false",
+		"Your application is up to date",
 		"X-RTX5-Bridge-Token",
 		"'Content-Type':'application/json'",
 		"body:'{}'",

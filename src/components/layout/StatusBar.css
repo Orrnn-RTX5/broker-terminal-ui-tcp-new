@@ -162,7 +162,8 @@ html:root .rtx-status-bar .rtx-status-bar__action[data-update-phase='available']
     color: var(--color-info);
 }
 
-html:root .rtx-status-bar .rtx-status-bar__action[data-update-phase='downloaded'] {
+html:root .rtx-status-bar .rtx-status-bar__action[data-update-phase='downloaded'],
+html:root .rtx-status-bar .rtx-status-bar__action[data-update-phase='not-available'] {
     color: var(--status-connected);
 }
 

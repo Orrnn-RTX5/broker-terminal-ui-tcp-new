@@ -43,8 +43,49 @@ export function StatusBar({ wsRef, reconnectCallback, symbol, timeframe, marketS
             : getWebTerminalTitle());
 
     const hasUpdater = Boolean(window.electron?.updater?.isSupported);
-    const { updatePhase, updateLabel, updateButtonDisabled, handleUpdateClick } = useDesktopUpdater();
-    const showUpdateButton = Boolean(hasUpdater && updateLabel);
+    const {
+        updatePhase,
+        updateLabel,
+        updateVersion,
+        updateMessage,
+        updateButtonDisabled,
+        handleUpdateClick,
+    } = useDesktopUpdater();
+    const statusBarUpdateText = (() => {
+        if (!updateLabel) return '';
+        if (updatePhase === 'available') {
+            return updateVersion ? `${tr('Update available')} (${updateVersion})` : tr('Update available');
+        }
+        if (updatePhase === 'downloaded') {
+            return updateVersion ? `${tr('Update ready')} (${updateVersion})` : tr('Install update');
+        }
+        if (updatePhase === 'not-available') {
+            return tr('Up to date');
+        }
+        return tr(updateLabel);
+    })();
+    const statusBarUpdateTitle = (() => {
+        if (updatePhase === 'available') {
+            return updateVersion
+                ? `${tr('Update available')} (${updateVersion})`
+                : tr('Update available');
+        }
+        if (updatePhase === 'downloaded') {
+            return updateVersion
+                ? `${tr('Update ready')} (${updateVersion}) — ${tr('Click to install')}`
+                : tr('Install update');
+        }
+        if (updatePhase === 'not-available') {
+            return updateVersion
+                ? `${tr('Your application is up to date')} (${updateVersion})`
+                : tr('Your application is up to date');
+        }
+        if (updatePhase === 'error' && updateMessage) {
+            return tr(updateMessage);
+        }
+        return tr('Check for desktop app updates');
+    })();
+    const showUpdateButton = Boolean(hasUpdater && statusBarUpdateText);
     const showVersionSlot = isLocalhostWebTerminal();
     const showDownloadDesktop = isDeployedWebTerminal();
 
@@ -98,9 +139,9 @@ export function StatusBar({ wsRef, reconnectCallback, symbol, timeframe, marketS
                                 disabled={updateButtonDisabled}
                                 className="rtx-status-bar__action h-[18px] rounded border px-1.5 text-[12px] font-normal leading-none transition-colors disabled:cursor-default disabled:opacity-70"
                                 data-update-phase={updatePhase}
-                                title={tr("Check for desktop app updates")}
+                                title={statusBarUpdateTitle}
                             >
-                                {tr(updateLabel)}
+                                {statusBarUpdateText}
                             </button>
                         )}
                         {showVersionSlot && (
