@@ -1,72 +1,57 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CompanyTab, DEFAULT_COMPANY_URL } from './CompanyTab';
-import { BROKER_CHROME_EVENT } from '../../services/brokerPresentation';
-import { useAppStore } from '../../store/useAppStore';
 
 describe('CompanyTab', () => {
     afterEach(() => {
         cleanup();
-        useAppStore.getState().reset();
     });
 
-    it('renders the native broker company card with a safe external link and no cross-origin iframe', () => {
+    it('renders the embedded company website iframe without a redundant toolbar label and clears loading state on load', () => {
         const { container } = render(<CompanyTab />);
         expect(screen.getByTestId('company-tab')).toBeInTheDocument();
-        expect(screen.queryByTestId('company-iframe')).toBeNull();
-        expect(container.querySelector('iframe')).toBeNull();
+        expect(container.querySelector('.rtx-company-tab-label')).toBeNull();
+        expect(container.querySelector('.rtx-trade-view-tabs')).toBeNull();
 
-        const card = screen.getByTestId('company-card');
-        expect(card).toBeInTheDocument();
-        expect(card).toHaveTextContent('orrnn.com');
+        const iframe = screen.getByTestId('company-iframe') as HTMLIFrameElement;
+        expect(iframe.tagName).toBe('IFRAME');
+        expect(iframe).toHaveAttribute('src', `${DEFAULT_COMPANY_URL}/`);
+        expect(iframe).toHaveAttribute('title', 'Company');
+        expect(screen.getByRole('status')).toHaveTextContent('Loading…');
 
-        const externalLink = screen.getByTestId('company-external-link');
-        expect(externalLink.tagName).toBe('A');
-        expect(externalLink).toHaveAttribute('href', `${DEFAULT_COMPANY_URL}/`);
-        expect(externalLink).toHaveAttribute('target', '_blank');
-        expect(externalLink).toHaveAttribute('rel', 'noopener noreferrer');
-
-        const toolbarLink = screen.getByTestId('company-toolbar-link');
-        expect(toolbarLink).toHaveAttribute('href', `${DEFAULT_COMPANY_URL}/`);
-        expect(toolbarLink).toHaveAttribute('target', '_blank');
-        expect(toolbarLink).toHaveAttribute('rel', 'noopener noreferrer');
+        fireEvent.load(iframe);
+        expect(screen.queryByRole('status')).toBeNull();
     });
 
-    it('syncs session account info and refreshes broker chrome on Refresh click', () => {
-        act(() => {
-            useAppStore.setState({
-                isAuthenticated: true,
-                accountId: '9003',
-                account: {
-                    balance: 10000,
-                    equity: 10000,
-                    margin: 0,
-                    freeMargin: 10000,
-                    marginLevel: 0,
-                    currency: 'USD',
-                    leverage: 100,
-                } as never,
-            });
-        });
-
+    it('reloads the embedded iframe when Refresh is clicked', () => {
         render(<CompanyTab />);
-        expect(screen.getByTestId('company-card')).toHaveTextContent('Account #9003');
-        expect(screen.getByTestId('company-card')).toHaveTextContent('USD · 1:100');
+        const initialIframe = screen.getByTestId('company-iframe');
+        fireEvent.load(initialIframe);
+        expect(screen.queryByRole('status')).toBeNull();
 
         fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-        act(() => {
-            window.dispatchEvent(new CustomEvent(BROKER_CHROME_EVENT));
-        });
-        expect(screen.getByTestId('company-card')).toBeInTheDocument();
+        const reloadedIframe = screen.getByTestId('company-iframe');
+        expect(reloadedIframe).not.toBe(initialIframe);
+        expect(screen.getByRole('status')).toHaveTextContent('Loading…');
+
+        fireEvent.load(reloadedIframe);
+        expect(screen.queryByRole('status')).toBeNull();
     });
 
-    it('rejects unsafe or credential-bearing URLs and renders no iframe or external link', () => {
+    it('renders only the Refresh button in the toolbar without the URL text or Open in browser button', () => {
+        render(<CompanyTab />);
+        const buttons = screen.getAllByRole('button');
+        expect(buttons).toHaveLength(1);
+        expect(buttons[0]).toHaveAccessibleName('Refresh');
+        expect(screen.queryByText(DEFAULT_COMPANY_URL)).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Open in browser' })).toBeNull();
+    });
+
+    it('rejects unsafe or credential-bearing URLs and renders no iframe', () => {
         for (const bad of ['javascript:alert(1)', 'data:text/html,hi', 'file:///etc/passwd', 'https://user:pass@orrnn.com', '']) {
             const view = render(<CompanyTab url={bad} />);
             expect(screen.queryByTestId('company-iframe'), bad).toBeNull();
-            expect(view.container.querySelector('iframe'), bad).toBeNull();
-            expect(screen.queryByTestId('company-external-link'), bad).toBeNull();
             expect(screen.getByRole('status'), bad).toHaveTextContent('Broker company information');
             view.unmount();
         }

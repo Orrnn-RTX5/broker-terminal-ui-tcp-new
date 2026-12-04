@@ -1643,7 +1643,7 @@ const (
 	// Verified across terminal, manager, admin, and superadmin SPAs:
 	// - inline boot scripts (terminal SSO/splash, admin white-label) require script-src 'unsafe-inline' (no 'unsafe-eval')
 	// - injected toolbar/drawer styles + React inline styles + Manager Google Fonts require style-src 'unsafe-inline' + fonts.googleapis.com/fonts.gstatic.com
-	// - CSS data:image/svg+xml, chart/report blob: exports, custom https: broker logos, data:audio alerts, module Workers, PrintPreviewDialog iframes, and Admin desktop release checks (api.github.com)
+	// - CSS data:image/svg+xml, chart/report blob: exports, custom https: broker logos, data:audio alerts, module Workers, PrintPreviewDialog iframes, CompanyTab iframe (https://orrnn.com), and Admin desktop release checks (api.github.com)
 	webPortalHTMLContentSecurityPolicy = "default-src 'self'; " +
 		"script-src 'self' 'unsafe-inline'; " +
 		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
@@ -1652,7 +1652,7 @@ const (
 		"media-src 'self' data: blob:; " +
 		"connect-src 'self' ws: wss: https://api.github.com; " +
 		"worker-src 'self' blob:; " +
-		"frame-src 'self' blob:; " +
+		"frame-src 'self' blob: https://orrnn.com https://*.orrnn.com; " +
 		"object-src 'none'; " +
 		"base-uri 'self'; " +
 		"form-action 'self'; " +

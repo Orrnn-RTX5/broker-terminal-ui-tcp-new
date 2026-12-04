@@ -87,7 +87,7 @@ func TestWebSecurityHeadersHTMLRoutesHTTPSAndHTTP(t *testing.T) {
 		"media-src 'self' data: blob:",
 		"connect-src 'self' ws: wss: https://api.github.com",
 		"worker-src 'self' blob:",
-		"frame-src 'self' blob:",
+		"frame-src 'self' blob: https://orrnn.com https://*.orrnn.com",
 		"object-src 'none'",
 		"base-uri 'self'",
 		"form-action 'self'",

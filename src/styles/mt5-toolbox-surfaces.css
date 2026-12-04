@@ -878,7 +878,6 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(
   .rtx-history-toolbar .rtx-history-time-btn[aria-selected='true'],
   .rtx-toolbox-toolbar .rtx-toolbox-cat-btn[aria-selected='true'],
   .rtx-news-toolbar .rtx-news-subtab-btn[aria-selected='true'],
-  .rtx-company-toolbar .rtx-company-tab-label[aria-selected='true'],
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn[aria-selected='true'],
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn[aria-pressed='true']
 ) {
@@ -932,7 +931,6 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-toolbox-toolbar .rtx-toolbox-cat-btn:first-child[aria-selected='true'],
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-news-toolbar .rtx-news-subtab-btn:first-child,
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-news-toolbar .rtx-news-subtab-btn:first-child[aria-selected='true'],
-html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-company-toolbar .rtx-company-tab-label:first-child,
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn:first-child,
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn:first-child:is([aria-selected='true'], [aria-pressed='true']),
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-bottom-dock__tabs .rtx-dock-tab-scroller .rtx-dock-tab:first-child.active-tab,
@@ -1425,7 +1423,6 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
   .rtx-history-toolbar .rtx-history-time-btn,
   .rtx-toolbox-toolbar .rtx-toolbox-cat-btn,
   .rtx-news-toolbar .rtx-news-subtab-btn,
-  .rtx-company-toolbar .rtx-company-tab-label,
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn
 ) {
   position: relative;
@@ -1478,7 +1475,6 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
   .rtx-history-toolbar .rtx-history-time-btn[aria-selected='true'],
   .rtx-toolbox-toolbar .rtx-toolbox-cat-btn[aria-selected='true'],
   .rtx-news-toolbar .rtx-news-subtab-btn[aria-selected='true'],
-  .rtx-company-toolbar .rtx-company-tab-label[aria-selected='true'],
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn[aria-selected='true'],
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn[aria-pressed='true']
 ) {
@@ -1503,7 +1499,6 @@ html:root:is(.rtx-advanced-view.rtx-skin-untitled-light, .rtx-skin-untitled-ligh
   .rtx-toolbox-toolbar .rtx-toolbox-cat-btn:first-child[aria-selected='true'],
   .rtx-news-toolbar .rtx-news-subtab-btn:first-child,
   .rtx-news-toolbar .rtx-news-subtab-btn:first-child[aria-selected='true'],
-  .rtx-company-toolbar .rtx-company-tab-label:first-child,
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn:first-child,
   .rtx-journal-tab .rtx-journal-periods .rtx-journal-time-btn:first-child:is([aria-selected='true'], [aria-pressed='true'])
 ) {
