@@ -88,6 +88,7 @@ export const useFavoriteDrawingToolsStore = create<FavoriteDrawingToolsState>()(
         favorites: [...DEFAULT_FAVORITE_DRAWING_TOOLS],
         hasCustomized: false,
         toolbarVisible: true,
+        position: null,
       }),
       clearFavorites: () => set({ favorites: [], hasCustomized: true }),
     }),

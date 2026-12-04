@@ -130,6 +130,36 @@ const resolveCommandTool = (payload: PayloadFor<'SELECT_TOOL'>): TrendLineToolId
   return null;
 };
 
+const isMatchingDrawingTool = (
+  active: ActiveTool | null,
+  tool: DrawingCommandTool,
+  subtype?: string,
+): boolean => {
+  if (!active) return false;
+  if (active.tool !== tool) {
+    if (!active.subtype) {
+      return (
+        (active.tool === 'rectangle' && tool === 'shapes' && subtype === 'rectangle')
+        || (active.tool === 'ellipse' && tool === 'shapes' && subtype === 'ellipse')
+        || (active.tool === 'callout' && tool === 'text' && subtype === 'callout')
+      );
+    }
+    return false;
+  }
+  if (active.subtype === subtype) return true;
+  if (!active.subtype && subtype !== undefined) {
+    return (
+      (tool === 'trendline' && subtype === 'trendline')
+      || (tool === 'hline' && subtype === 'horizontal_line')
+      || (tool === 'vline' && subtype === 'vertical_line')
+      || (tool === 'channel' && subtype === 'parallel_channel')
+      || (tool === 'fibonacci' && subtype === 'fib_retracement')
+      || (tool === 'text' && subtype === 'text')
+    );
+  }
+  return false;
+};
+
 export interface WebDrawingToolsRailProps {
   selectedSymbol: string;
   orientation?: 'vertical' | 'horizontal';
@@ -235,6 +265,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
     // SELECT_TOOL target stale, leaving the rail highlighted but the chart
     // unable to accept drawing points.
     pendingDrawingToolRef.current = pendingTool;
+    activeToolRef.current = pendingTool;
     setMenuOpen(null);
     tooltipControllerRef.current?.hide();
     setActiveTool(pendingTool);
@@ -252,9 +283,10 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
     dispatchDrawingTool(tool.drawingType, tool.id);
   }, [dispatchDrawingTool]);
 
-  const selectCursor = () => {
+  const selectCursor = useCallback(() => {
     const targetContextId = getActiveChartSource()?.id;
     pendingDrawingToolRef.current = null;
+    activeToolRef.current = null;
     setMenuOpen(null);
     tooltipControllerRef.current?.hide();
     setActiveTool(null);
@@ -263,6 +295,24 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
       type: 'SELECT_TOOL',
       payload: { tool: 'cursor', targetContextId },
     });
+  }, []);
+
+  const toggleDrawingTool = (tool: DrawingCommandTool, subtype?: string) => {
+    if (isMatchingDrawingTool(visibleActiveTool, tool, subtype)) {
+      selectCursor();
+      return;
+    }
+    dispatchDrawingTool(tool, subtype);
+  };
+
+  const toggleTrendTool = (toolId: TrendLineToolId) => {
+    const tool = getTrendLineTool(toolId);
+    if (!tool) return;
+    if (activeTrendToolId === tool.id) {
+      selectCursor();
+      return;
+    }
+    dispatchTrendTool(tool.id);
   };
 
   const selectCursorMode = (mode: ChartCursorMode) => {
@@ -354,6 +404,8 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
     if (scope !== 'drawings') {
       commandBus.dispatch({ type: 'REMOVE_ALL_INDICATORS', payload: { targetContextId } });
     }
+    pendingDrawingToolRef.current = null;
+    activeToolRef.current = null;
     setActiveTool(null);
     setActiveTargetContextId(null);
     commandBus.dispatch({
@@ -540,6 +592,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
 
       if (payload.tool === 'cursor') {
         pendingDrawingToolRef.current = null;
+        activeToolRef.current = null;
         setActiveTool(null);
         setActiveTargetContextId(null);
         return;
@@ -547,7 +600,9 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
 
       const nextToolId = resolveCommandTool(payload);
       if (nextToolId) persistTrendTool(nextToolId);
-      setActiveTool({ tool: payload.tool, subtype: payload.subtype });
+      const nextActiveTool = { tool: payload.tool, subtype: payload.subtype };
+      activeToolRef.current = nextActiveTool;
+      setActiveTool(nextActiveTool);
       setActiveTargetContextId(payload.targetContextId ?? currentTargetContextId ?? null);
     });
     const unsubscribeMagnet = commandBus.subscribe('TOGGLE_MAGNET', () => {
@@ -567,7 +622,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
       const contextId = (event as CustomEvent<{ contextId?: string }>).detail?.contextId;
       if (activeTargetContextId && contextId && activeTargetContextId !== contextId) return;
       if (orientation !== 'horizontal' && event.type === 'drawing:saved' && (event as CustomEvent<{ type?: string }>).detail?.type === 'freehand') return;
-      if (orientation !== 'horizontal' && useDrawingToolPreferencesStore.getState().keepDrawing) {
+      if (orientation !== 'horizontal' && event.type === 'drawing:saved' && useDrawingToolPreferencesStore.getState().keepDrawing) {
         // Keep drawing arms the same tool again once the save has fully
         // settled, so the replay cannot race the completion cleanup.
         const keptTool = activeToolRef.current;
@@ -581,6 +636,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
         return;
       }
       pendingDrawingToolRef.current = null;
+      activeToolRef.current = null;
       setActiveTool(null);
       setActiveTargetContextId(null);
     };
@@ -678,7 +734,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
   };
 
   const renderSimpleMenuItems = (tools: readonly SimpleDrawingTool[]) => tools.map((tool) => {
-    const isSelected = visibleActiveTool?.tool === tool.tool && visibleActiveTool?.subtype === tool.subtype;
+    const isSelected = isMatchingDrawingTool(visibleActiveTool, tool.tool, tool.subtype);
     const favoriteKey = getFavoriteToolKey(tool.tool, tool.subtype);
     const isFavorited = favoriteSet.has(favoriteKey);
     return (
@@ -694,7 +750,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
           role="menuitemradio"
           aria-checked={isSelected}
           type="button"
-          onClick={() => dispatchDrawingTool(tool.tool, tool.subtype)}
+          onClick={() => toggleDrawingTool(tool.tool, tool.subtype)}
         >
           {tool.tool === 'text' ? <AnnotationToolIcon id={tool.subtype || 'text'} /> : tool.tool === 'freehand' && !tool.subtype ? <BrushToolsIcon size={23} /> : <Icon name={tool.icon} size={19} />}
           <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
@@ -785,7 +841,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
       {menuOpen === 'emojis' && (
         <EmojiPicker
           selectedSubtype={visibleActiveTool?.tool === 'stamp' ? visibleActiveTool.subtype : undefined}
-          onSelect={(subtype) => dispatchDrawingTool('stamp', subtype)}
+          onSelect={(subtype) => toggleDrawingTool('stamp', subtype)}
         />
       )}
       {menuOpen === 'trend' && groupedTools.map(({ group, tools }, groupIndex) => (
@@ -802,7 +858,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
           </div>
           {tools.map((tool) => {
             const ToolIcon = DRAWING_TOOL_ICONS[tool.id];
-            const isSelected = lastToolId === tool.id;
+            const isSelected = activeTrendToolId === tool.id;
             const favoriteKey = getFavoriteToolKey(tool.drawingType, tool.id);
             const isFavorited = favoriteSet.has(favoriteKey);
             return (
@@ -818,7 +874,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
                   role="menuitemradio"
                   aria-checked={isSelected}
                   type="button"
-                  onClick={() => dispatchTrendTool(tool.id)}
+                  onClick={() => toggleTrendTool(tool.id)}
                 >
                   <ToolIcon aria-hidden="true" size={19} strokeWidth={1.35} />
                   <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
@@ -847,8 +903,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
             {tr(group)}
           </div>
           {tools.map((tool) => {
-            const isSelected = visibleActiveTool?.tool === tool.drawingType
-              && visibleActiveTool?.subtype === tool.id;
+            const isSelected = isMatchingDrawingTool(visibleActiveTool, tool.drawingType, tool.id);
             const favoriteKey = getFavoriteToolKey(tool.drawingType, tool.id);
             const isFavorited = favoriteSet.has(favoriteKey);
             return (
@@ -865,7 +920,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
                   role="menuitemradio"
                   aria-checked={isSelected}
                   type="button"
-                  onClick={() => dispatchDrawingTool(tool.drawingType, tool.id)}
+                  onClick={() => toggleDrawingTool(tool.drawingType, tool.id)}
                 >
                   <GannFibonacciToolIcon id={tool.id} size={20} />
                   <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
@@ -885,7 +940,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
         <section className="web-drawing-tools-menu__group" aria-label={tr(group)} key={group}>
           <div className="web-drawing-tools-menu__heading">{tr(group)}</div>
           {CHART_PATTERN_TOOLS.filter(tool => tool.group === group).map(tool => {
-            const selected = visibleActiveTool?.tool === 'pattern' && visibleActiveTool.subtype === tool.id;
+            const selected = isMatchingDrawingTool(visibleActiveTool, 'pattern', tool.id);
             const favoriteKey = getFavoriteToolKey('pattern', tool.id);
             const isFavorited = favoriteSet.has(favoriteKey);
             return (
@@ -902,7 +957,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
                   role="menuitemradio"
                   aria-checked={selected}
                   type="button"
-                  onClick={() => dispatchDrawingTool('pattern', tool.id)}
+                  onClick={() => toggleDrawingTool('pattern', tool.id)}
                 >
                   <ChartPatternToolIcon id={tool.id} />
                   <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
@@ -928,8 +983,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
             {tr(group)}
           </div>
           {tools.map((tool) => {
-            const isSelected = visibleActiveTool?.tool === tool.drawingType
-              && visibleActiveTool?.subtype === tool.id;
+            const isSelected = isMatchingDrawingTool(visibleActiveTool, tool.drawingType, tool.id);
             const favoriteKey = getFavoriteToolKey(tool.drawingType, tool.id);
             const isFavorited = favoriteSet.has(favoriteKey);
             return (
@@ -946,7 +1000,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
                   role="menuitemradio"
                   aria-checked={isSelected}
                   type="button"
-                  onClick={() => dispatchDrawingTool(tool.drawingType, tool.id)}
+                  onClick={() => toggleDrawingTool(tool.drawingType, tool.id)}
                 >
                   <ForecastingMeasurementToolIcon id={tool.id} size={20} />
                   <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
@@ -965,7 +1019,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
           <div className="web-drawing-tools-menu__heading">{tr(group)}</div>
           {group === 'Brushes' && renderSimpleMenuItems(GEOMETRIC_SHAPE_TOOLS.filter(tool => tool.tool === 'freehand'))}
           {BRUSH_SHAPE_TOOLS.filter(tool => tool.group === group).map(tool => {
-            const isSelected = visibleActiveTool?.tool === 'shapes' && visibleActiveTool.subtype === tool.id;
+            const isSelected = isMatchingDrawingTool(visibleActiveTool, 'shapes', tool.id);
             const favoriteKey = getFavoriteToolKey('shapes', tool.id);
             const isFavorited = favoriteSet.has(favoriteKey);
             return (
@@ -981,8 +1035,8 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
                   role="menuitemradio"
                   type="button"
                   aria-checked={isSelected}
-                  // eslint-disable-next-line react-hooks/refs -- click handler calls dispatchDrawingTool outside render
-                  onClick={() => dispatchDrawingTool('shapes', tool.id)}
+                  // eslint-disable-next-line react-hooks/refs -- click handler calls toggleDrawingTool outside render
+                  onClick={() => toggleDrawingTool('shapes', tool.id)}
                 >
                   <BrushShapeToolIcon id={tool.id} />
                   <span className="web-drawing-tools-menu__label">{tr(tool.label)}</span>
@@ -1000,7 +1054,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
         {renderSimpleMenuItems(ANNOTATION_TOOLS.filter(tool => TEXT_NOTE_TOOLS.find(item => item.id === tool.subtype)?.group === group))}
       </section>)}
       {menuOpen === 'stamps' && STAMP_OPTIONS.map((stamp) => {
-        const isSelected = visibleActiveTool?.tool === 'stamp' && visibleActiveTool.subtype === stamp.subtype;
+        const isSelected = isMatchingDrawingTool(visibleActiveTool, 'stamp', stamp.subtype);
         const favoriteKey = getFavoriteToolKey('stamp', stamp.subtype);
         const isFavorited = favoriteSet.has(favoriteKey);
         return (
@@ -1016,7 +1070,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
               role="menuitemradio"
               aria-checked={isSelected}
               type="button"
-              onClick={() => dispatchDrawingTool('stamp', stamp.subtype)}
+              onClick={() => toggleDrawingTool('stamp', stamp.subtype)}
             >
               <Icon name={stamp.icon} size={19} />
               <span className="web-drawing-tools-menu__label">{tr(stamp.label)}</span>

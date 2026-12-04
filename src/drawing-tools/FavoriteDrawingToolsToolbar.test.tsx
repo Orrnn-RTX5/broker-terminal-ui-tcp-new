@@ -28,6 +28,7 @@ import { __setBarReplayFlagOverridesForTests } from '../features/bar-replay/flag
 import { useReplayStore } from '../features/bar-replay/useReplayStore';
 import { commandBus } from '../services/commandBus';
 import { keyboardShortcutManager } from '../services/keyboardShortcutManager';
+import { resetWorkspaceLayout } from '../services/resetLayout';
 import { useDrawingSidebarStore } from '../store/useDrawingSidebarStore';
 import {
   DEFAULT_FAVORITE_DRAWING_TOOLS,
@@ -52,7 +53,7 @@ const WorkspaceHarness = () => {
 
 const initialToolbarVisible = useFavoriteDrawingToolsStore.getState().toolbarVisible;
 
-describe('Favorites drawing tools toolbar (live + Replay), top-right chart placement & All-Tools picker', () => {
+describe('Favorites drawing tools toolbar (live + Replay), bottom-center chart placement & All-Tools picker', () => {
   let disposeKeyboard: (() => void) | undefined;
 
   beforeEach(() => {
@@ -147,7 +148,7 @@ describe('Favorites drawing tools toolbar (live + Replay), top-right chart place
     expect(screen.getByTestId('drawing-rail-favorites-toggle')).toBeInTheDocument();
   });
 
-  it('positions the floating Favorites bar by default at the top-right of the chart beside the price axis (never over Market Watch)', () => {
+  it('positions the floating Favorites bar by default at the bottom-center of the chart above the time axis regardless of what is below the chart, and resets on Reset Layout', () => {
     act(() => {
       useFavoriteDrawingToolsStore.setState({ toolbarVisible: true });
     });
@@ -163,6 +164,11 @@ describe('Favorites drawing tools toolbar (live + Replay), top-right chart place
                   <td />
                   <td data-testid="right-price-axis" />
                 </tr>
+                <tr data-testid="bottom-time-axis">
+                  <td />
+                  <td />
+                  <td />
+                </tr>
               </tbody>
             </table>
           </div>
@@ -173,30 +179,73 @@ describe('Favorites drawing tools toolbar (live + Replay), top-right chart place
     const workspace = container.firstElementChild as HTMLElement;
     const toolbar = screen.getByTestId('favorite-drawing-tools-toolbar');
     const chartWrapper = container.querySelector<HTMLElement>('.rtx-chart-wrapper')!;
+    const tvHost = container.querySelector<HTMLElement>('.tv-lightweight-charts')!;
     const priceAxisCell = screen.getByTestId('right-price-axis');
+    const timeAxisRow = screen.getByTestId('bottom-time-axis');
+
+    let chartBottom = 570;
 
     vi.spyOn(workspace, 'getBoundingClientRect').mockReturnValue({
       top: 40, bottom: 740, left: 0, right: 1200, width: 1200, height: 700, x: 0, y: 40, toJSON: () => {},
     });
-    // Market Watch occupies 0..280; chart sits at 280..1200, top 70..570 (30px below workspace top).
-    vi.spyOn(chartWrapper, 'getBoundingClientRect').mockReturnValue({
-      top: 70, bottom: 570, left: 280, right: 1200, width: 920, height: 500, x: 280, y: 70, toJSON: () => {},
-    });
+    // Market Watch occupies 0..280; chart sits at 280..1200, top 70..chartBottom.
+    vi.spyOn(chartWrapper, 'getBoundingClientRect').mockImplementation(() => ({
+      top: 70, bottom: chartBottom, left: 280, right: 1200, width: 920, height: chartBottom - 70, x: 280, y: 70, toJSON: () => {},
+    }));
+    vi.spyOn(tvHost, 'getBoundingClientRect').mockImplementation(() => ({
+      top: 70, bottom: chartBottom, left: 280, right: 1200, width: 920, height: chartBottom - 70, x: 280, y: 70, toJSON: () => {},
+    }));
     vi.spyOn(priceAxisCell, 'getBoundingClientRect').mockReturnValue({
-      top: 70, bottom: 570, left: 1128, right: 1200, width: 72, height: 500, x: 1128, y: 70, toJSON: () => {},
+      top: 70, bottom: 544, left: 1128, right: 1200, width: 72, height: 474, x: 1128, y: 70, toJSON: () => {},
+    });
+    vi.spyOn(timeAxisRow, 'getBoundingClientRect').mockReturnValue({
+      top: 544, bottom: 570, left: 280, right: 1200, width: 920, height: 26, x: 280, y: 544, toJSON: () => {},
     });
     vi.spyOn(toolbar, 'getBoundingClientRect').mockReturnValue({
-      top: 80, bottom: 116, left: 896, right: 1116, width: 220, height: 36, x: 896, y: 80, toJSON: () => {},
+      top: 458, bottom: 494, left: 594, right: 814, width: 220, height: 36, x: 594, y: 458, toJSON: () => {},
     });
 
     act(() => {
       window.dispatchEvent(new Event('resize'));
     });
 
-    // Expected x = chartRight(1200) - (priceAxis(72) + gap(12)) - barWidth(220) = 896px.
-    // Expected y = chartTopRelative(30) + topOffset(10) = 40px.
-    expect(toolbar.style.left).toBe('896px');
-    expect(toolbar.style.top).toBe('40px');
+    // Plot area = 280..(1200 - 72 = 1128) => width 848 => centered x = 280 + (848 - 220) / 2 = 594px.
+    // Chart bottom relative to workspace = 570 - 40 = 530px; above time axis (26) + gap (10) + bar (36) => y = 458px.
+    expect(toolbar.style.left).toBe('594px');
+    expect(toolbar.style.top).toBe('458px');
+
+    // When whatever is below the chart changes (e.g. bottom Trade dock grows or shrinks, or Replay docks),
+    // the default Favorites bar stays anchored at the exact same spot inside the chart above its time axis.
+    chartBottom = 430;
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    // Chart bottom relative to workspace = 430 - 40 = 390px => y = 390 - 26 - 10 - 36 = 318px.
+    expect(toolbar.style.left).toBe('594px');
+    expect(toolbar.style.top).toBe('318px');
+
+    chartBottom = 740;
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    // Bottom dock closed (chart reaches workspace bottom 700px) => y = 700 - 26 - 10 - 36 = 628px.
+    expect(toolbar.style.left).toBe('594px');
+    expect(toolbar.style.top).toBe('628px');
+
+    // Dragged custom position overrides default until Reset Layout restores the default position.
+    act(() => {
+      useFavoriteDrawingToolsStore.getState().setPosition({ x: 320, y: 90 });
+    });
+    expect(toolbar.style.left).toBe('320px');
+    expect(toolbar.style.top).toBe('90px');
+
+    chartBottom = 570;
+    act(() => {
+      resetWorkspaceLayout();
+    });
+    expect(useFavoriteDrawingToolsStore.getState().position).toBeNull();
+    expect(toolbar.style.left).toBe('594px');
+    expect(toolbar.style.top).toBe('458px');
   });
 
   it('opens the All-Tools Favorites picker from the horizontal Favorites bar so users can search, add/remove any tool, and recover from 0 favorites', () => {
@@ -496,5 +545,88 @@ describe('Favorites drawing tools toolbar (live + Replay), top-right chart place
     expect(picker).toHaveAttribute('data-align', 'right');
     expect(Number.parseInt(picker.style.maxHeight, 10)).toBeLessThanOrEqual(222);
     expect(Number.parseInt(picker.style.maxHeight, 10)).toBeGreaterThanOrEqual(148);
+  });
+
+  it('unselects an already-active drawing tool when clicked again on the Favorites toolbar and stays synced with the rail', () => {
+    act(() => {
+      useFavoriteDrawingToolsStore.setState({ toolbarVisible: true });
+    });
+
+    render(<WorkspaceHarness />);
+
+    const trendBtn = screen.getByTestId('favorite-drawing-tool-trendline:trendline');
+    const rectBtn = screen.getByTestId('favorite-drawing-tool-shapes:rectangle');
+    const trendRailBtn = screen.getByRole('button', { name: /Trend Line Tools$/i });
+
+    // First click arms Trendline.
+    fireEvent.click(trendBtn);
+    expect(trendBtn).toHaveAttribute('data-active', 'true');
+    expect(trendBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(trendRailBtn).toHaveAttribute('data-active', 'true');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: {
+        tool: 'trendline',
+        subtype: 'trendline',
+        targetContextId: 'chart-xauusd-m15',
+      },
+    });
+
+    // Second click on the same active button unselects it and returns to cursor mode.
+    fireEvent.click(trendBtn);
+    expect(trendBtn).toHaveAttribute('data-active', 'false');
+    expect(trendBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(trendRailBtn).toHaveAttribute('data-active', 'false');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: {
+        tool: 'cursor',
+        targetContextId: 'chart-xauusd-m15',
+      },
+    });
+
+    // Clicking a different tool switches cleanly instead of unselecting.
+    fireEvent.click(trendBtn);
+    expect(trendBtn).toHaveAttribute('data-active', 'true');
+    fireEvent.click(rectBtn);
+    expect(trendBtn).toHaveAttribute('data-active', 'false');
+    expect(rectBtn).toHaveAttribute('data-active', 'true');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: {
+        tool: 'shapes',
+        subtype: 'rectangle',
+        targetContextId: 'chart-xauusd-m15',
+      },
+    });
+
+    // Clicking the newly active tool unselects it too.
+    fireEvent.click(rectBtn);
+    expect(rectBtn).toHaveAttribute('data-active', 'false');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: {
+        tool: 'cursor',
+        targetContextId: 'chart-xauusd-m15',
+      },
+    });
+
+    // Selecting via legacy subtype-less command (e.g. shortcut/menu) also toggles off cleanly.
+    act(() => {
+      commandBus.dispatch({
+        type: 'SELECT_TOOL',
+        payload: { tool: 'trendline', targetContextId: 'chart-xauusd-m15' },
+      });
+    });
+    expect(trendBtn).toHaveAttribute('data-active', 'true');
+    fireEvent.click(trendBtn);
+    expect(trendBtn).toHaveAttribute('data-active', 'false');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: {
+        tool: 'cursor',
+        targetContextId: 'chart-xauusd-m15',
+      },
+    });
   });
 });

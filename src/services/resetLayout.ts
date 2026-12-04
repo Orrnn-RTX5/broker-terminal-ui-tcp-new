@@ -1,5 +1,6 @@
 import { useChartObjectStateStore } from '../store/useChartObjectStateStore';
 import { useDockLayoutStore } from '../store/useDockLayoutStore';
+import { useFavoriteDrawingToolsStore } from '../store/useFavoriteDrawingToolsStore';
 import { useLastSymbolStore } from '../store/useLastSymbolStore';
 import {
   clearAllSessionViewState,
@@ -15,6 +16,7 @@ export const resetWorkspaceLayout = () => {
   clearAllSessionViewState();
   clearResettableLocalViewState();
   useChartObjectStateStore.getState().resetAll();
+  useFavoriteDrawingToolsStore.getState().setPosition(null);
   useLastSymbolStore.getState().setPanelVisible(false);
   useDockLayoutStore.getState().resetWindows();
   dispatchWorkspaceViewReset();

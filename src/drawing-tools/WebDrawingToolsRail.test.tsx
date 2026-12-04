@@ -1218,6 +1218,161 @@ describe('WebDrawingToolsRail', () => {
       platformSpy.mockRestore();
     }
   });
+
+  it('keeps opening flyout menus from active rail icons and unselects when clicking the active tool inside a flyout', () => {
+    render(<WebDrawingToolsRail selectedSymbol="XAUUSD" />);
+
+    // 1. Trend Line flyout: select Trendline -> rail icon stays active & opens flyout -> click Trendline again unselects.
+    selectTrendTool(TREND_LINE_TOOLS[0]);
+    const trendButton = screen.getByRole('button', { name: /Trendline — Trend Line Tools$/i });
+    expect(trendButton).toHaveAttribute('data-active', 'true');
+
+    const reopenedTrendMenu = openTrendMenu();
+    const trendItem = within(reopenedTrendMenu).getByRole('menuitemradio', { name: /^Trendline/ });
+    expect(trendItem).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(trendItem);
+
+    expect(screen.queryByRole('menu', { name: 'Lines, channels, and pitchforks' })).not.toBeInTheDocument();
+    expect(trendButton).toHaveAttribute('data-active', 'false');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: { tool: 'cursor', targetContextId: 'chart-xauusd-m1' },
+    });
+    expect(
+      within(openTrendMenu()).getByRole('menuitemradio', { name: /^Trendline/ }),
+    ).toHaveAttribute('aria-checked', 'false');
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    // 2. Gann & Fibonacci flyout.
+    selectGannFibonacciTool(GANN_FIBONACCI_TOOLS[0]);
+    const fibButton = screen.getByRole('button', { name: 'Fib retracement - Gann and Fibonacci Tools' });
+    expect(fibButton).toHaveAttribute('data-active', 'true');
+    fireEvent.click(openGannFibonacciMenu().querySelector(`[data-tool-id="${GANN_FIBONACCI_TOOLS[0].id}"]`)!);
+    expect(fibButton).toHaveAttribute('data-active', 'false');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: { tool: 'cursor', targetContextId: 'chart-xauusd-m1' },
+    });
+
+    // 3. Chart Patterns flyout.
+    let menu = openRailMenu('Chart patterns', 'Chart patterns');
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: CHART_PATTERN_TOOLS[0].label }));
+    expect(screen.getByRole('button', { name: 'Chart patterns' })).toHaveAttribute('data-active', 'true');
+    menu = openRailMenu('Chart patterns', 'Chart patterns');
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: CHART_PATTERN_TOOLS[0].label }));
+    expect(screen.getByRole('button', { name: 'Chart patterns' })).toHaveAttribute('data-active', 'false');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: { tool: 'cursor', targetContextId: 'chart-xauusd-m1' },
+    });
+
+    // 4. Forecasting & Measurement flyout.
+    selectForecastingMeasurementTool(FORECASTING_MEASUREMENT_TOOLS[0]);
+    const forecastButton = screen.getByRole('button', { name: 'Forecasting and measurement tools' });
+    expect(forecastButton).toHaveAttribute('data-active', 'true');
+    fireEvent.click(openForecastingMeasurementMenu().querySelector(`[data-tool-id="${FORECASTING_MEASUREMENT_TOOLS[0].id}"]`)!);
+    expect(forecastButton).toHaveAttribute('data-active', 'false');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: { tool: 'cursor', targetContextId: 'chart-xauusd-m1' },
+    });
+
+    // 5. Brush, Highlighter, and Shapes flyout.
+    menu = openRailMenu('Brush tools', 'Brushes, arrows, and shapes');
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'Brush' }));
+    expect(screen.getByRole('button', { name: 'Brush tools' })).toHaveAttribute('data-active', 'true');
+    menu = openRailMenu('Brush tools', 'Brushes, arrows, and shapes');
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'Brush' }));
+    expect(screen.getByRole('button', { name: 'Brush tools' })).toHaveAttribute('data-active', 'false');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: { tool: 'cursor', targetContextId: 'chart-xauusd-m1' },
+    });
+
+    menu = openRailMenu('Brush tools', 'Brushes, arrows, and shapes');
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'Rectangle' }));
+    expect(screen.getByRole('button', { name: 'Brush tools' })).toHaveAttribute('data-active', 'true');
+    menu = openRailMenu('Brush tools', 'Brushes, arrows, and shapes');
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'Rectangle' }));
+    expect(screen.getByRole('button', { name: 'Brush tools' })).toHaveAttribute('data-active', 'false');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: { tool: 'cursor', targetContextId: 'chart-xauusd-m1' },
+    });
+
+    // 6. Annotation Tools flyout.
+    menu = openRailMenu('Annotation Tools', 'Annotation tools');
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'Text' }));
+    expect(screen.getByRole('button', { name: 'Annotation Tools' })).toHaveAttribute('data-active', 'true');
+    menu = openRailMenu('Annotation Tools', 'Annotation tools');
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'Text' }));
+    expect(screen.getByRole('button', { name: 'Annotation Tools' })).toHaveAttribute('data-active', 'false');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: { tool: 'cursor', targetContextId: 'chart-xauusd-m1' },
+    });
+
+    // 7. Emojis flyout.
+    const emoji = getPictographItems('emojis', 'smileys')[0];
+    const emojiTrigger = screen.getByRole('button', { name: 'Emojis' });
+    fireEvent.click(emojiTrigger);
+    fireEvent.click(screen.getByRole('dialog', { name: 'Emoji picker' }).querySelector(`[data-pictograph-id="${emoji.id}"]`)!);
+    expect(emojiTrigger).toHaveAttribute('data-active', 'true');
+    fireEvent.click(emojiTrigger);
+    fireEvent.click(screen.getByRole('dialog', { name: 'Emoji picker' }).querySelector(`[data-pictograph-id="${emoji.id}"]`)!);
+    expect(emojiTrigger).toHaveAttribute('data-active', 'false');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: { tool: 'cursor', targetContextId: 'chart-xauusd-m1' },
+    });
+
+    // 8. Icons and Stamps flyout.
+    menu = openRailMenu('Icons and Stamps', 'Icons and stamps');
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'Thumbs Up' }));
+    expect(screen.getByRole('button', { name: 'Icons and Stamps' })).toHaveAttribute('data-active', 'true');
+    menu = openRailMenu('Icons and Stamps', 'Icons and stamps');
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'Thumbs Up' }));
+    expect(screen.getByRole('button', { name: 'Icons and Stamps' })).toHaveAttribute('data-active', 'false');
+    expect(commandBus.getHistory().at(-1)).toEqual({
+      type: 'SELECT_TOOL',
+      payload: { tool: 'cursor', targetContextId: 'chart-xauusd-m1' },
+    });
+  });
+
+  it('does not re-arm a cancelled/unselected drawing tool when Keep drawing mode is enabled', async () => {
+    useDrawingToolPreferencesStore.setState({ keepDrawing: true });
+    render(<WebDrawingToolsRail selectedSymbol="XAUUSD" />);
+
+    selectTrendTool(TREND_LINE_TOOLS[0]);
+    const trendButton = screen.getByRole('button', { name: /Trendline — Trend Line Tools$/i });
+    expect(trendButton).toHaveAttribute('data-active', 'true');
+
+    // Simulate TradingChart cancelling the active drawing draft synchronously on SELECT_TOOL(cursor).
+    const unsubCancel = commandBus.subscribe('SELECT_TOOL', (payload) => {
+      if (payload.tool === 'cursor') {
+        window.dispatchEvent(new CustomEvent('drawing:cancelled', {
+          detail: { contextId: 'chart-xauusd-m1', type: 'trendline' },
+        }));
+      }
+    });
+
+    try {
+      const menu = openTrendMenu();
+      fireEvent.click(within(menu).getByRole('menuitemradio', { name: /^Trendline/ }));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(trendButton).toHaveAttribute('data-active', 'false');
+      expect(commandBus.getHistory().at(-1)).toEqual({
+        type: 'SELECT_TOOL',
+        payload: { tool: 'cursor', targetContextId: 'chart-xauusd-m1' },
+      });
+    } finally {
+      unsubCancel();
+    }
+  });
 });
 
 

@@ -11,8 +11,10 @@ import {
 } from '../services/activeChartSource';
 import { commandBus } from '../services/commandBus';
 import { drawingManager } from '../services/drawingManager';
+import { useDockLayoutStore } from '../store/useDockLayoutStore';
 import { useDrawingToolPreferencesStore } from '../store/useDrawingToolPreferencesStore';
 import { useFavoriteDrawingToolsStore } from '../store/useFavoriteDrawingToolsStore';
+import { subscribeWorkspaceViewReset } from '../services/sessionViewState';
 import { formatShortcutString } from '../utils/platformShortcut';
 import { FavoriteDrawingToolIcon } from './FavoriteDrawingToolIcon';
 import { FavoriteDrawingToolsPicker } from './FavoriteDrawingToolsPicker';
@@ -25,11 +27,9 @@ import './FavoriteDrawingToolsToolbar.css';
 
 const LAST_TOOL_STORAGE_KEY = 'rtx5:web:last-trend-line-tool';
 const EDGE_PADDING_PX = 8;
-const CHART_TOP_OFFSET_PX = 10;
-const PRICE_AXIS_GAP_PX = 12;
+const CHART_BOTTOM_GAP_PX = 10;
 const FALLBACK_PRICE_AXIS_WIDTH_PX = 72;
-const DEFAULT_FALLBACK_RIGHT_PX = FALLBACK_PRICE_AXIS_WIDTH_PX + PRICE_AXIS_GAP_PX;
-const DEFAULT_FALLBACK_TOP_PX = 44;
+const FALLBACK_TIME_AXIS_HEIGHT_PX = 28;
 const PICKER_WIDTH_PX = 248;
 const PICKER_PREFERRED_MAX_HEIGHT_PX = 252;
 const PICKER_MIN_HEIGHT_PX = 148;
@@ -68,6 +68,34 @@ const measureChartPriceAxisWidth = (chartWrapperEl: HTMLElement | null): number 
   return Math.max(readChartPriceScaleMinWidth(), FALLBACK_PRICE_AXIS_WIDTH_PX);
 };
 
+const measureChartTimeAxisHeight = (chartWrapperEl: HTMLElement | null): number => {
+  if (chartWrapperEl) {
+    const rows = chartWrapperEl.querySelectorAll<HTMLElement>(
+      '.tv-lightweight-charts table tr',
+    );
+    if (rows.length >= 2) {
+      const timeAxisRow = rows[rows.length - 1];
+      const measuredHeight = timeAxisRow?.getBoundingClientRect().height ?? 0;
+      if (measuredHeight >= 16 && measuredHeight <= 64) {
+        return Math.ceil(measuredHeight);
+      }
+    }
+  }
+  return FALLBACK_TIME_AXIS_HEIGHT_PX;
+};
+
+const resolveChartSurfaceElement = (chartWrapperEl: HTMLElement | null): HTMLElement | null => {
+  if (!chartWrapperEl) return null;
+  const tvHost = chartWrapperEl.querySelector<HTMLElement>('.tv-lightweight-charts');
+  if (tvHost) {
+    const tvRect = tvHost.getBoundingClientRect();
+    if (tvRect.width > 0 && tvRect.height > 0) {
+      return tvHost;
+    }
+  }
+  return chartWrapperEl;
+};
+
 interface PickerLayoutState {
   placement: 'above' | 'below';
   align: 'left' | 'right';
@@ -84,16 +112,27 @@ const matchesEntry = (
   entry: FavoriteDrawingToolEntry,
 ): boolean => {
   if (!active) return false;
-  if (active.tool !== entry.tool) return false;
+  if (active.tool !== entry.tool) {
+    if (!active.subtype) {
+      return (
+        (active.tool === 'rectangle' && entry.tool === 'shapes' && entry.subtype === 'rectangle')
+        || (active.tool === 'ellipse' && entry.tool === 'shapes' && entry.subtype === 'ellipse')
+        || (active.tool === 'callout' && entry.tool === 'text' && entry.subtype === 'callout')
+      );
+    }
+    return false;
+  }
   if (entry.subtype !== undefined) {
     if (active.subtype === entry.subtype) return true;
     // Match default aliases (e.g. `trendline` with no subtype matches `trendline:trendline`).
-    if (!active.subtype && entry.trendToolId) {
+    if (!active.subtype) {
       return (
         (entry.tool === 'trendline' && entry.trendToolId === 'trendline')
         || (entry.tool === 'hline' && entry.trendToolId === 'horizontal_line')
         || (entry.tool === 'vline' && entry.trendToolId === 'vertical_line')
         || (entry.tool === 'channel' && entry.trendToolId === 'parallel_channel')
+        || (entry.tool === 'fibonacci' && entry.subtype === 'fib_retracement')
+        || (entry.tool === 'text' && entry.subtype === 'text')
       );
     }
     return false;
@@ -113,6 +152,10 @@ const matchesEntry = (
 export function FavoriteDrawingToolsToolbar() {
   const tr = useUiTranslation();
   const isReplayActive = useReplayStore((state) => state.status !== 'idle');
+  const replayToolbarMode = useReplayStore((state) => state.toolbarMode);
+  const replayToolbarHidden = useReplayStore((state) => state.toolbarHidden);
+  const dockLayout = useDockLayoutStore((state) => state.layout);
+  const maximizedPanelId = useDockLayoutStore((state) => state.maximizedPanelId);
   const favorites = useFavoriteDrawingToolsStore((state) => state.favorites);
   const toolbarVisible = useFavoriteDrawingToolsStore((state) => state.toolbarVisible);
   const savedPosition = useFavoriteDrawingToolsStore((state) => state.position);
@@ -175,25 +218,48 @@ export function FavoriteDrawingToolsToolbar() {
     if (barWidth <= 0) return null;
 
     const chartWrapperEl = resolveTargetChartWrapper(parentEl, currentChartSourceId);
-    const chartRect = chartWrapperEl?.getBoundingClientRect();
-    const priceAxisInset = measureChartPriceAxisWidth(chartWrapperEl) + PRICE_AXIS_GAP_PX;
+    const chartSurfaceEl = resolveChartSurfaceElement(chartWrapperEl);
+    const surfaceRect = chartSurfaceEl?.getBoundingClientRect();
+    const priceAxisWidth = measureChartPriceAxisWidth(chartWrapperEl);
+    const timeAxisHeight = measureChartTimeAxisHeight(chartWrapperEl);
     const maxParentX = Math.max(EDGE_PADDING_PX, parentRect.width - barWidth - EDGE_PADDING_PX);
     const maxParentY = Math.max(EDGE_PADDING_PX, parentRect.height - barHeight - EDGE_PADDING_PX);
 
-    if (chartRect && chartRect.width > 0 && chartRect.height > 0) {
-      const chartLeft = chartRect.left - parentRect.left;
-      const chartRight = chartRect.right - parentRect.left;
-      const chartTop = chartRect.top - parentRect.top;
-      const minChartX = Math.max(EDGE_PADDING_PX, chartLeft + EDGE_PADDING_PX);
-      const idealX = chartRight - priceAxisInset - barWidth;
-      const clampedX = Math.round(Math.max(minChartX, Math.min(maxParentX, idealX)));
-      const clampedY = Math.round(Math.max(EDGE_PADDING_PX, Math.min(maxParentY, chartTop + CHART_TOP_OFFSET_PX)));
+    if (surfaceRect && surfaceRect.width > 0 && surfaceRect.height > 0) {
+      const plotLeft = surfaceRect.left - parentRect.left;
+      const plotRight = Math.max(plotLeft, surfaceRect.right - parentRect.left - priceAxisWidth);
+      const surfaceTop = surfaceRect.top - parentRect.top;
+      let surfaceBottom = surfaceRect.bottom - parentRect.top;
+
+      // Fallback when `.tv-lightweight-charts` has not reported geometry yet (e.g. initial mount / jsdom)
+      // while a docked Replay toolbar sits inside the chart wrapper.
+      if (chartWrapperEl && chartSurfaceEl === chartWrapperEl) {
+        const dockedReplayEl = chartWrapperEl.querySelector<HTMLElement>(
+          '[data-testid="bar-replay-toolbar"][data-toolbar-mode="docked"]',
+        );
+        const dockedReplayRect = dockedReplayEl?.getBoundingClientRect();
+        if (dockedReplayRect && dockedReplayRect.height > 0) {
+          surfaceBottom = Math.min(surfaceBottom, dockedReplayRect.top - parentRect.top);
+        }
+      }
+
+      const minChartX = Math.max(EDGE_PADDING_PX, plotLeft + EDGE_PADDING_PX);
+      const maxChartX = Math.min(maxParentX, Math.max(minChartX, plotRight - EDGE_PADDING_PX - barWidth));
+      const idealX = plotLeft + (plotRight - plotLeft - barWidth) / 2;
+      const clampedX = Math.round(Math.max(minChartX, Math.min(maxChartX, idealX)));
+
+      const minChartY = Math.max(EDGE_PADDING_PX, surfaceTop + EDGE_PADDING_PX);
+      const idealY = surfaceBottom - timeAxisHeight - CHART_BOTTOM_GAP_PX - barHeight;
+      const clampedY = Math.round(Math.max(minChartY, Math.min(maxParentY, idealY)));
       return { x: clampedX, y: clampedY };
     }
 
     return {
-      x: Math.round(Math.max(EDGE_PADDING_PX, Math.min(maxParentX, parentRect.width - priceAxisInset - barWidth))),
-      y: Math.round(Math.max(EDGE_PADDING_PX, Math.min(maxParentY, DEFAULT_FALLBACK_TOP_PX))),
+      x: Math.round(Math.max(EDGE_PADDING_PX, Math.min(maxParentX, (parentRect.width - barWidth) / 2))),
+      y: Math.round(Math.max(
+        EDGE_PADDING_PX,
+        Math.min(maxParentY, parentRect.height - FALLBACK_TIME_AXIS_HEIGHT_PX - CHART_BOTTOM_GAP_PX - barHeight),
+      )),
     };
   }, [currentChartSourceId]);
 
@@ -207,11 +273,12 @@ export function FavoriteDrawingToolsToolbar() {
     };
 
     syncDefaultPosition();
-    const frameId = window.requestAnimationFrame(syncDefaultPosition);
+    let frameId = window.requestAnimationFrame(syncDefaultPosition);
 
     const barEl = toolbarRef.current;
     const parentEl = barEl?.parentElement ?? null;
     const chartWrapperEl = parentEl ? resolveTargetChartWrapper(parentEl, currentChartSourceId) : null;
+    const chartSurfaceEl = chartWrapperEl?.querySelector<HTMLElement>('.tv-lightweight-charts') ?? null;
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
@@ -219,30 +286,54 @@ export function FavoriteDrawingToolsToolbar() {
       if (parentEl) resizeObserver.observe(parentEl);
       if (barEl) resizeObserver.observe(barEl);
       if (chartWrapperEl) resizeObserver.observe(chartWrapperEl);
+      if (chartSurfaceEl) resizeObserver.observe(chartSurfaceEl);
     }
 
     let mutationObserver: MutationObserver | null = null;
-    if (parentEl && !chartWrapperEl && typeof MutationObserver !== 'undefined') {
+    if (parentEl && (!chartWrapperEl || !chartSurfaceEl) && typeof MutationObserver !== 'undefined') {
       mutationObserver = new MutationObserver(() => {
         const discovered = resolveTargetChartWrapper(parentEl, currentChartSourceId);
+        const discoveredSurface = discovered?.querySelector<HTMLElement>('.tv-lightweight-charts') ?? null;
         if (discovered) {
           resizeObserver?.observe(discovered);
-          mutationObserver?.disconnect();
-          mutationObserver = null;
+          if (discoveredSurface) {
+            resizeObserver?.observe(discoveredSurface);
+            mutationObserver?.disconnect();
+            mutationObserver = null;
+          }
           syncDefaultPosition();
         }
       });
       mutationObserver.observe(parentEl, { childList: true, subtree: true });
     }
 
+    const unsubscribeWorkspaceReset = subscribeWorkspaceViewReset(() => {
+      syncDefaultPosition();
+      window.cancelAnimationFrame(frameId);
+      frameId = window.requestAnimationFrame(syncDefaultPosition);
+    });
+
     window.addEventListener('resize', syncDefaultPosition);
     return () => {
       window.cancelAnimationFrame(frameId);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
+      unsubscribeWorkspaceReset();
       window.removeEventListener('resize', syncDefaultPosition);
     };
-  }, [computeDefaultPosition, currentChartSourceId, entries.length, isDragging, isVisible, savedPosition]);
+  }, [
+    computeDefaultPosition,
+    currentChartSourceId,
+    dockLayout,
+    entries.length,
+    isDragging,
+    isReplayActive,
+    isVisible,
+    maximizedPanelId,
+    replayToolbarHidden,
+    replayToolbarMode,
+    savedPosition,
+  ]);
 
   useEffect(() => {
     if (!isVisible && pickerOpen) {
@@ -276,7 +367,7 @@ export function FavoriteDrawingToolsToolbar() {
       return fallback;
     }
 
-    const chartWrapperEl = parentEl.querySelector<HTMLElement>('.rtx-chart-wrapper');
+    const chartWrapperEl = resolveTargetChartWrapper(parentEl, currentChartSourceId);
     const chartRect = chartWrapperEl?.getBoundingClientRect();
     const replayBarEl = parentEl.querySelector<HTMLElement>(
       '[data-testid="bar-replay-toolbar"], [data-testid="bar-replay-show-toolbar"]',
@@ -323,7 +414,7 @@ export function FavoriteDrawingToolsToolbar() {
       align,
       maxHeight: clampedMaxHeight,
     };
-  }, []);
+  }, [currentChartSourceId]);
 
   useEffect(() => {
     if (!pickerOpen) return;
@@ -480,9 +571,28 @@ export function FavoriteDrawingToolsToolbar() {
     };
   }, [isDragging, setSavedPosition]);
 
+  const visibleActiveTool = activeTargetContextId
+    && currentChartSourceId
+    && activeTargetContextId !== currentChartSourceId
+    ? null
+    : activeTool;
+
   const handleSelectFavoriteTool = useCallback((entry: FavoriteDrawingToolEntry) => {
     setPickerOpen(false);
     const targetContextId = getActiveChartSource()?.id;
+    if (matchesEntry(visibleActiveTool, entry)) {
+      pendingToolRef.current = null;
+      setActiveTool(null);
+      setActiveTargetContextId(null);
+      commandBus.dispatch({
+        type: 'SELECT_TOOL',
+        payload: {
+          tool: 'cursor',
+          targetContextId,
+        },
+      });
+      return;
+    }
     const nextTool: ActiveFavoriteToolState = { tool: entry.tool, subtype: entry.subtype };
     pendingToolRef.current = nextTool;
     if (entry.trendToolId) {
@@ -502,7 +612,7 @@ export function FavoriteDrawingToolsToolbar() {
         targetContextId,
       },
     });
-  }, []);
+  }, [visibleActiveTool]);
 
   const handleDragStart = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
@@ -524,7 +634,7 @@ export function FavoriteDrawingToolsToolbar() {
     })();
     const origin = savedPosition ?? defaultPosition ?? measuredOrigin ?? {
       x: EDGE_PADDING_PX,
-      y: DEFAULT_FALLBACK_TOP_PX,
+      y: EDGE_PADDING_PX,
     };
     const originX = origin.x;
     const originY = origin.y;
@@ -561,16 +671,14 @@ export function FavoriteDrawingToolsToolbar() {
 
   if (!isVisible) return null;
 
-  const visibleActiveTool = activeTargetContextId
-    && currentChartSourceId
-    && activeTargetContextId !== currentChartSourceId
-    ? null
-    : activeTool;
-
   const pos = dragPosition ?? savedPosition ?? defaultPosition;
   const positionStyle: React.CSSProperties = pos
     ? { left: `${pos.x}px`, top: `${pos.y}px` }
-    : { right: `${DEFAULT_FALLBACK_RIGHT_PX}px`, top: `${DEFAULT_FALLBACK_TOP_PX}px` };
+    : {
+      left: '50%',
+      bottom: `${FALLBACK_TIME_AXIS_HEIGHT_PX + CHART_BOTTOM_GAP_PX}px`,
+      transform: 'translateX(-50%)',
+    };
 
   return (
     <div

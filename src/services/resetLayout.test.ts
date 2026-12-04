@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n, { changeInterfaceLanguage, i18nReady } from '../i18n';
 import { supportedLanguages } from '../config/supportedLanguages';
+import { useFavoriteDrawingToolsStore } from '../store/useFavoriteDrawingToolsStore';
 
 const dockStore = vi.hoisted(() => ({ resetWindows: vi.fn() }));
 
@@ -78,5 +79,16 @@ describe('reset layout preserves the interface locale', () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it('resets a dragged Favorite Drawing Tools toolbar position back to its default chart placement', () => {
+    useFavoriteDrawingToolsStore.setState({
+      toolbarVisible: true,
+      position: { x: 120, y: 80 },
+    });
+
+    resetWorkspaceLayout();
+
+    expect(useFavoriteDrawingToolsStore.getState().position).toBeNull();
   });
 });
