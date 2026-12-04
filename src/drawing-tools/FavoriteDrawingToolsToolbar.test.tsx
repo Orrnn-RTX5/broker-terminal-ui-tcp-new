@@ -50,6 +50,8 @@ const WorkspaceHarness = () => {
   );
 };
 
+const initialToolbarVisible = useFavoriteDrawingToolsStore.getState().toolbarVisible;
+
 describe('Favorites drawing tools toolbar (live + Replay), top-right chart placement & All-Tools picker', () => {
   let disposeKeyboard: (() => void) | undefined;
 
@@ -66,7 +68,7 @@ describe('Favorites drawing tools toolbar (live + Replay), top-right chart place
     useFavoriteDrawingToolsStore.setState({
       favorites: [...DEFAULT_FAVORITE_DRAWING_TOOLS],
       hasCustomized: false,
-      toolbarVisible: true,
+      toolbarVisible: false,
       position: null,
     });
   });
@@ -80,14 +82,20 @@ describe('Favorites drawing tools toolbar (live + Replay), top-right chart place
     vi.restoreAllMocks();
   });
 
-  it('shows the 5 default tools by default on live charts, toggles via bottom-left star, and stays available across Replay transitions', () => {
+  it('starts hidden by default, toggles the 5 default tools via the bottom-left star, and stays available across Replay transitions', () => {
+    expect(initialToolbarVisible).toBe(false);
     render(<WorkspaceHarness />);
 
-    // Live chart mode (outside Replay): horizontal favorites bar and bottom-left star toggle are visible by default.
+    // Live chart mode (outside Replay): floating favorites bar starts OFF by default; bottom-left star toggle is unpressed.
+    expect(screen.queryByTestId('favorite-drawing-tools-toolbar')).not.toBeInTheDocument();
+    expect(screen.getByTestId('drawing-rail-favorites-toggle')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('bar-replay-favorites-trigger')).not.toBeInTheDocument();
+
+    // Clicking the bottom-left star toggle reveals the horizontal favorites bar with the 5 default tools.
+    fireEvent.click(screen.getByTestId('drawing-rail-favorites-toggle'));
     const toolbar = screen.getByTestId('favorite-drawing-tools-toolbar');
     expect(toolbar).toHaveAttribute('aria-orientation', 'horizontal');
     expect(screen.getByTestId('drawing-rail-favorites-toggle')).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.queryByTestId('bar-replay-favorites-trigger')).not.toBeInTheDocument();
 
     const orderedKeys = Array.from(
       toolbar.querySelectorAll<HTMLButtonElement>('[data-favorite-tool-key]'),
@@ -140,6 +148,9 @@ describe('Favorites drawing tools toolbar (live + Replay), top-right chart place
   });
 
   it('positions the floating Favorites bar by default at the top-right of the chart beside the price axis (never over Market Watch)', () => {
+    act(() => {
+      useFavoriteDrawingToolsStore.setState({ toolbarVisible: true });
+    });
     const { container } = render(
       <div data-testid="workspace-root" style={{ position: 'relative', width: 1200, height: 700 }}>
         <FavoriteDrawingToolsToolbar />
@@ -190,6 +201,7 @@ describe('Favorites drawing tools toolbar (live + Replay), top-right chart place
 
   it('opens the All-Tools Favorites picker from the horizontal Favorites bar so users can search, add/remove any tool, and recover from 0 favorites', () => {
     act(() => {
+      useFavoriteDrawingToolsStore.setState({ toolbarVisible: true });
       useReplayStore.setState({
         activePanelId: PANEL_ID,
         symbol: 'XAUUSD',
@@ -249,6 +261,7 @@ describe('Favorites drawing tools toolbar (live + Replay), top-right chart place
 
   it('also lets users open the All-Tools picker directly from the horizontal Favorites bar and remove tools from the left drawing rail', () => {
     act(() => {
+      useFavoriteDrawingToolsStore.setState({ toolbarVisible: true });
       useReplayStore.setState({
         activePanelId: PANEL_ID,
         symbol: 'XAUUSD',
@@ -330,6 +343,7 @@ describe('Favorites drawing tools toolbar (live + Replay), top-right chart place
 
   it('clears pending armed favorite tool when exiting Replay so live chart clicks never re-arm it', () => {
     act(() => {
+      useFavoriteDrawingToolsStore.setState({ toolbarVisible: true });
       useReplayStore.setState({
         activePanelId: PANEL_ID,
         symbol: 'XAUUSD',
@@ -359,7 +373,7 @@ describe('Favorites drawing tools toolbar (live + Replay), top-right chart place
     expect(commandBus.getHistory()).toHaveLength(countBeforeExit);
   });
 
-  it('migrates stale persisted v1/v2 favorites to the 5 default Replay tools', async () => {
+  it('migrates stale persisted v1/v2 favorites to the 5 default tools with toolbar hidden by default', async () => {
     localStorage.setItem(
       FAVORITE_DRAWING_TOOLS_STORAGE_KEY,
       JSON.stringify({
@@ -391,11 +405,60 @@ describe('Favorites drawing tools toolbar (live + Replay), top-right chart place
       'shapes:rectangle',
     ]);
     expect(useFavoriteDrawingToolsStore.getState().hasCustomized).toBe(false);
+    expect(useFavoriteDrawingToolsStore.getState().toolbarVisible).toBe(false);
     expect(useFavoriteDrawingToolsStore.getState().position).toEqual({ x: 40, y: 80 });
+  });
+
+  it('migrates persisted v3 state to toolbar hidden by default while preserving customized favorites, and persists v4 opt-in', async () => {
+    localStorage.setItem(
+      FAVORITE_DRAWING_TOOLS_STORAGE_KEY,
+      JSON.stringify({
+        state: {
+          favorites: ['trendline:trendline', 'shapes:rectangle'],
+          hasCustomized: true,
+          toolbarVisible: true,
+          position: { x: 64, y: 92 },
+        },
+        version: 3,
+      }),
+    );
+
+    await act(async () => {
+      await useFavoriteDrawingToolsStore.persist.rehydrate();
+    });
+
+    expect(useFavoriteDrawingToolsStore.getState().favorites).toEqual([
+      'trendline:trendline',
+      'shapes:rectangle',
+    ]);
+    expect(useFavoriteDrawingToolsStore.getState().hasCustomized).toBe(true);
+    expect(useFavoriteDrawingToolsStore.getState().toolbarVisible).toBe(false);
+    expect(useFavoriteDrawingToolsStore.getState().position).toEqual({ x: 64, y: 92 });
+
+    // Once opted in under v4, toolbarVisible: true persists across reloads.
+    localStorage.setItem(
+      FAVORITE_DRAWING_TOOLS_STORAGE_KEY,
+      JSON.stringify({
+        state: {
+          favorites: ['trendline:trendline', 'shapes:rectangle'],
+          hasCustomized: true,
+          toolbarVisible: true,
+          position: { x: 64, y: 92 },
+        },
+        version: 4,
+      }),
+    );
+
+    await act(async () => {
+      await useFavoriteDrawingToolsStore.persist.rehydrate();
+    });
+
+    expect(useFavoriteDrawingToolsStore.getState().toolbarVisible).toBe(true);
   });
 
   it('keeps the Favorites picker compact, scrollable, and flips above the bar when near the Replay toolbar', () => {
     act(() => {
+      useFavoriteDrawingToolsStore.setState({ toolbarVisible: true });
       useReplayStore.setState({
         activePanelId: PANEL_ID,
         symbol: 'XAUUSD',

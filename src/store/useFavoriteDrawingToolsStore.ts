@@ -40,7 +40,7 @@ export const useFavoriteDrawingToolsStore = create<FavoriteDrawingToolsState>()(
     (set) => ({
       favorites: [...DEFAULT_FAVORITE_DRAWING_TOOLS],
       hasCustomized: false,
-      toolbarVisible: true,
+      toolbarVisible: false,
       position: null,
       toggleFavorite: (toolKey) => {
         if (!toolKey) return;
@@ -93,7 +93,7 @@ export const useFavoriteDrawingToolsStore = create<FavoriteDrawingToolsState>()(
     }),
     {
       name: FAVORITE_DRAWING_TOOLS_STORAGE_KEY,
-      version: 3,
+      version: 4,
       migrate: (persistedState: unknown, version: number) => {
         const raw = (persistedState && typeof persistedState === 'object')
           ? (persistedState as Partial<FavoriteDrawingToolsState>)
@@ -102,17 +102,26 @@ export const useFavoriteDrawingToolsStore = create<FavoriteDrawingToolsState>()(
           return {
             favorites: [...DEFAULT_FAVORITE_DRAWING_TOOLS],
             hasCustomized: false,
-            toolbarVisible: true,
+            toolbarVisible: false,
             position: raw.position ?? null,
           };
         }
         const hasCustomized = Boolean(raw.hasCustomized);
+        const favorites = hasCustomized && Array.isArray(raw.favorites)
+          ? raw.favorites
+          : [...DEFAULT_FAVORITE_DRAWING_TOOLS];
+        if (version < 4) {
+          return {
+            favorites,
+            hasCustomized,
+            toolbarVisible: false,
+            position: raw.position ?? null,
+          };
+        }
         return {
-          favorites: hasCustomized && Array.isArray(raw.favorites)
-            ? raw.favorites
-            : [...DEFAULT_FAVORITE_DRAWING_TOOLS],
+          favorites,
           hasCustomized,
-          toolbarVisible: raw.toolbarVisible ?? true,
+          toolbarVisible: raw.toolbarVisible ?? false,
           position: raw.position ?? null,
         };
       },

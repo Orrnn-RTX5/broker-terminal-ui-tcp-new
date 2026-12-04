@@ -48,6 +48,10 @@ import { TREND_LINE_TOOLS, type TrendLineToolDefinition } from './toolCatalog';
 import { BRUSH_SHAPE_TOOLS } from './brushShapeToolCatalog';
 import { useChartObjectStateStore } from '../store/useChartObjectStateStore';
 import { useDrawingToolPreferencesStore } from '../store/useDrawingToolPreferencesStore';
+import {
+  DEFAULT_FAVORITE_DRAWING_TOOLS,
+  useFavoriteDrawingToolsStore,
+} from '../store/useFavoriteDrawingToolsStore';
 import { WebDrawingToolsRail } from './WebDrawingToolsRail';
 import { useChartZoomStore } from '../store/useChartZoomStore';
 import { useChartCursorStore } from '../store/useChartCursorStore';
@@ -116,6 +120,12 @@ beforeEach(() => {
   document.documentElement.className = '';
   document.documentElement.removeAttribute('data-theme');
   useDrawingToolPreferencesStore.setState({ keepDrawing: false, magnetMode: 'off', snapToIndicators: false });
+  useFavoriteDrawingToolsStore.setState({
+    favorites: [...DEFAULT_FAVORITE_DRAWING_TOOLS],
+    hasCustomized: false,
+    toolbarVisible: false,
+    position: null,
+  });
   useChartObjectStateStore.setState({ byContext: {} });
   useChartZoomStore.setState({ byContext: {} });
   useChartCursorStore.setState({ mode: 'cross', valuesTooltipOnLongPress: true });
@@ -679,27 +689,29 @@ describe('WebDrawingToolsRail', () => {
     render(<WebDrawingToolsRail selectedSymbol="XAUUSD" />);
 
     const favoritesToggle = screen.getByTestId('drawing-rail-favorites-toggle');
+    expect(favoritesToggle).toHaveAttribute('data-active', 'false');
     await user.hover(favoritesToggle);
     expect(screen.getByRole('tooltip')).toHaveTextContent('Show Favorite Drawing Tools Toolbar');
 
-    await user.click(favoritesToggle);
-    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
-    expect(favoritesToggle).not.toHaveFocus();
-    await user.unhover(favoritesToggle);
-    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
-
-    // Clicking again to re-activate should also hide the tooltip when moving away.
-    await user.hover(favoritesToggle);
-    expect(screen.getByRole('tooltip')).toHaveTextContent('Show Favorite Drawing Tools Toolbar');
     await user.click(favoritesToggle);
     expect(favoritesToggle).toHaveAttribute('data-active', 'true');
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    expect(favoritesToggle).not.toHaveFocus();
     await user.unhover(favoritesToggle);
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
 
     // Re-hovering while active still shows the tooltip and hides cleanly on mouse leave.
     await user.hover(favoritesToggle);
     expect(screen.getByRole('tooltip')).toHaveTextContent('Show Favorite Drawing Tools Toolbar');
+    await user.unhover(favoritesToggle);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+    // Clicking again to deactivate should also hide the tooltip when moving away.
+    await user.hover(favoritesToggle);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Show Favorite Drawing Tools Toolbar');
+    await user.click(favoritesToggle);
+    expect(favoritesToggle).toHaveAttribute('data-active', 'false');
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
     await user.unhover(favoritesToggle);
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
 
