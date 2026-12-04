@@ -6,6 +6,12 @@ import { useConfirmStore } from '../../../store/useConfirmStore';
 import { useUiTranslation } from '../../../hooks/useUiTranslation';
 import { resolveSymbolPriceDigits } from '../../../components/market-watch/marketWatchPanelModel';
 import { formatPrice, resolveSpecDigits, stripFloatPrecisionNoise } from '../../../utils/symbolUtils';
+import {
+  COPYABLE_CELL_CLASS,
+  handleCopyableCellContextMenu,
+  isCopyableCellValue,
+  stopCopyableCellDoubleClick,
+} from '../ticketSelection';
 
 export type PendingOrderView = {
   ticket: number;
@@ -145,6 +151,10 @@ const PendingOrderRow = memo(function PendingOrderRow({
     ? formatPrice(rawCurrentMarket, digits)
     : '—';
 
+  const expiryLabel = order.expiry && order.expiry > 0 ? formatExpiryTimestamp(order.expiry) : '—';
+  const isSelectableExpiry = isCopyableCellValue(expiryLabel);
+  const isSelectableSymbol = isCopyableCellValue(order.symbol);
+
   return (
     <tr
       aria-selected={isSelected}
@@ -158,8 +168,20 @@ const PendingOrderRow = memo(function PendingOrderRow({
       data-ticket={order.ticket}
       data-row-parity={index % 2 === 0 ? 'odd' : 'even'}
     >
-      <td className="rtx-pending-cell--ticket py-1 pl-4 pr-2 text-left text-zinc-300 whitespace-nowrap">{order.ticket}</td>
-      <td className="rtx-pending-cell--symbol px-2 py-1 text-center text-zinc-300 whitespace-nowrap">{order.symbol}</td>
+      <td
+        className={`rtx-pending-cell--ticket ${COPYABLE_CELL_CLASS} py-1 pl-4 pr-2 text-left text-zinc-300 whitespace-nowrap`}
+        onDoubleClick={stopCopyableCellDoubleClick}
+        onContextMenu={handleCopyableCellContextMenu}
+      >
+        {order.ticket}
+      </td>
+      <td
+        className={`rtx-pending-cell--symbol${isSelectableSymbol ? ` ${COPYABLE_CELL_CLASS}` : ''} px-2 py-1 text-center text-zinc-300 whitespace-nowrap`}
+        onDoubleClick={isSelectableSymbol ? stopCopyableCellDoubleClick : undefined}
+        onContextMenu={isSelectableSymbol ? handleCopyableCellContextMenu : undefined}
+      >
+        {order.symbol}
+      </td>
       <td className="rtx-pending-cell--type px-2 py-1 text-center text-zinc-400 whitespace-nowrap">{formatPendingOrderType(order.orderType)}</td>
       <td className={`rtx-pending-cell--side px-2 py-1 text-center font-semibold whitespace-nowrap ${order.side === 'BUY' ? 'text-emerald-400' : 'text-red-400'}`}>
         <span className={`rtx-pending-side-badge ${order.side === 'BUY' ? 'rtx-pending-side-badge--buy' : 'rtx-pending-side-badge--sell'}`}>
@@ -171,8 +193,12 @@ const PendingOrderRow = memo(function PendingOrderRow({
       <td className={`rtx-pending-cell--current-price px-2 py-1 text-center whitespace-nowrap ${currentPriceLabel === '—' ? 'text-zinc-500' : 'text-zinc-300'}`}>{currentPriceLabel}</td>
       <td className={`px-2 py-1 text-center whitespace-nowrap ${order.sl > 0 ? 'text-red-400' : 'rtx-pending-cell--empty text-zinc-400'}`}>{order.sl > 0 ? formatPrice(order.sl, digits) : '—'}</td>
       <td className={`px-2 py-1 text-center whitespace-nowrap ${order.tp > 0 ? 'text-emerald-400' : 'rtx-pending-cell--empty text-zinc-400'}`}>{order.tp > 0 ? formatPrice(order.tp, digits) : '—'}</td>
-      <td className={`px-2 py-1 text-center whitespace-nowrap ${order.expiry && order.expiry > 0 ? 'text-zinc-400' : 'rtx-pending-cell--empty text-zinc-400'}`}>
-        {order.expiry && order.expiry > 0 ? formatExpiryTimestamp(order.expiry) : '—'}
+      <td
+        className={`px-2 py-1 text-center whitespace-nowrap ${isSelectableExpiry ? `${COPYABLE_CELL_CLASS} text-zinc-400` : 'rtx-pending-cell--empty text-zinc-400'}`}
+        onDoubleClick={isSelectableExpiry ? stopCopyableCellDoubleClick : undefined}
+        onContextMenu={isSelectableExpiry ? handleCopyableCellContextMenu : undefined}
+      >
+        {expiryLabel}
       </td>
       <td
         className="px-2 py-1 text-center whitespace-nowrap"

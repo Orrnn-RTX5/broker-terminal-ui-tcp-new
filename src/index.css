@@ -1351,6 +1351,44 @@ html.rtx-skin-untitled-light .rtx-journal-toolbar .rtx-journal-auto[aria-pressed
   -moz-user-select: none;
 }
 
+/* Selectable text (Symbol, Ticket, Time) inside bottom-dock tables while keeping the normal arrow cursor */
+.rtx-cell-selectable {
+  user-select: text;
+  -webkit-user-select: text;
+  -moz-user-select: text;
+  cursor: default;
+}
+
+.rtx-cell-selectable * {
+  cursor: default;
+}
+
+.rtx-cell-selectable::selection,
+.rtx-cell-selectable *::selection {
+  background: #bae6fd;
+  color: #0f172a;
+}
+
+html.rtx-skin-untitled-light .rtx-cell-selectable::selection,
+html.rtx-skin-untitled-light .rtx-cell-selectable *::selection,
+html.theme-light .rtx-cell-selectable::selection,
+html.theme-light .rtx-cell-selectable *::selection {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+html.rtx-skin-untitled-light tr[aria-selected='true'] .rtx-cell-selectable::selection,
+html.rtx-skin-untitled-light tr[aria-selected='true'] .rtx-cell-selectable *::selection,
+html.theme-light tr[aria-selected='true'] .rtx-cell-selectable::selection,
+html.theme-light tr[aria-selected='true'] .rtx-cell-selectable *::selection,
+html.rtx-skin-untitled-light tr.rtx-trade-row--selected .rtx-cell-selectable::selection,
+html.rtx-skin-untitled-light tr.rtx-trade-row--selected .rtx-cell-selectable *::selection,
+html.theme-light tr.rtx-trade-row--selected .rtx-cell-selectable::selection,
+html.theme-light tr.rtx-trade-row--selected .rtx-cell-selectable *::selection {
+  background: #ffffff;
+  color: #0f172a;
+}
+
 /* Focus ring for accessibility */
 .focus-ring:focus-visible {
   outline: 2px solid var(--color-primary);

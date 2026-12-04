@@ -22,6 +22,12 @@ import {
 import { escapeHtml } from '../reporting';
 import { normalizeTradeSymbol } from '../sessionScope';
 import {
+  COPYABLE_CELL_CLASS,
+  handleCopyableCellContextMenu,
+  isCopyableCellValue,
+  stopCopyableCellDoubleClick,
+} from '../ticketSelection';
+import {
   createDefaultHistoryCustomPeriod,
   getHistoryPeriodStart,
   getHistoryRowTime,
@@ -1449,9 +1455,33 @@ ${rows}
                                             onClick={() => setSelectedTradeKey(row.key)}
                                             onContextMenu={(event) => handleHistoryContextMenu(event, undefined, row.key)}
                                         >
-                                            <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Time: {{value0}}", { value0: timeLabel })}>{timeLabel}</td>
+                                            {(() => {
+                                                const isSelectableTime = isCopyableCellValue(timeLabel);
+                                                return (
+                                                    <td
+                                                        className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap${isSelectableTime ? ` ${COPYABLE_CELL_CLASS}` : ''}`}
+                                                        title={tr("Time: {{value0}}", { value0: timeLabel })}
+                                                        onDoubleClick={isSelectableTime ? stopCopyableCellDoubleClick : undefined}
+                                                        onContextMenu={isSelectableTime ? handleCopyableCellContextMenu : undefined}
+                                                    >
+                                                        {timeLabel}
+                                                    </td>
+                                                );
+                                            })()}
                                             <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 whitespace-nowrap`} title={note !== '-' ? note : undefined}>—</td>
-                                            {isColumnVisible('ticket') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Ticket: {{value0}}", { value0: op.id })}>{op.id}</td>}
+                                            {isColumnVisible('ticket') && (() => {
+                                                const isSelectableTicket = isCopyableCellValue(op.id);
+                                                return (
+                                                    <td
+                                                        className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap${isSelectableTicket ? ` ${COPYABLE_CELL_CLASS}` : ''}`}
+                                                        title={tr("Ticket: {{value0}}", { value0: op.id })}
+                                                        onDoubleClick={isSelectableTicket ? stopCopyableCellDoubleClick : undefined}
+                                                        onContextMenu={isSelectableTicket ? handleCopyableCellContextMenu : undefined}
+                                                    >
+                                                        {op.id}
+                                                    </td>
+                                                );
+                                            })()}
                                             <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal text-[13px] whitespace-nowrap`} title={note !== '-' ? `${tr(typeLabel)}: ${note}` : tr("Type: {{value0}}", { value0: tr(typeLabel) })}>
                                                 <div className="flex items-center justify-center gap-1">
                                                     <span className={isDeposit ? 'text-profit' : 'text-loss'}>{tr(typeLabel)}</span>
@@ -1544,9 +1574,46 @@ ${rows}
                                         onClick={() => setSelectedTradeKey(tradeKey)}
                                         onContextMenu={(event) => handleHistoryContextMenu(event, order, tradeKey)}
                                     >
-                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Open time: {{value0}}", { value0: openTimeLabel })}>{openTimeLabel}</td>
-                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal text-zinc-100 whitespace-nowrap`} title={tr("Symbol: {{value0}}", { value0: order.symbol || '-' })}>{order.symbol || '-'}</td>
-                                        {showTicketCol && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Ticket: {{value0}}", { value0: ticket })}>{ticket}</td>}
+                                        {(() => {
+                                            const isSelectableOpenTime = isCopyableCellValue(openTimeLabel);
+                                            return (
+                                                <td
+                                                    className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap${isSelectableOpenTime ? ` ${COPYABLE_CELL_CLASS}` : ''}`}
+                                                    title={tr("Open time: {{value0}}", { value0: openTimeLabel })}
+                                                    onDoubleClick={isSelectableOpenTime ? stopCopyableCellDoubleClick : undefined}
+                                                    onContextMenu={isSelectableOpenTime ? handleCopyableCellContextMenu : undefined}
+                                                >
+                                                    {openTimeLabel}
+                                                </td>
+                                            );
+                                        })()}
+                                        {(() => {
+                                            const historySymbol = order.symbol || '-';
+                                            const isSelectableSymbol = isCopyableCellValue(historySymbol);
+                                            return (
+                                                <td
+                                                    className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal text-zinc-100 whitespace-nowrap${isSelectableSymbol ? ` ${COPYABLE_CELL_CLASS}` : ''}`}
+                                                    title={tr("Symbol: {{value0}}", { value0: historySymbol })}
+                                                    onDoubleClick={isSelectableSymbol ? stopCopyableCellDoubleClick : undefined}
+                                                    onContextMenu={isSelectableSymbol ? handleCopyableCellContextMenu : undefined}
+                                                >
+                                                    {historySymbol}
+                                                </td>
+                                            );
+                                        })()}
+                                        {showTicketCol && (() => {
+                                            const isSelectableTicket = isCopyableCellValue(ticket);
+                                            return (
+                                                <td
+                                                    className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap${isSelectableTicket ? ` ${COPYABLE_CELL_CLASS}` : ''}`}
+                                                    title={tr("Ticket: {{value0}}", { value0: ticket })}
+                                                    onDoubleClick={isSelectableTicket ? stopCopyableCellDoubleClick : undefined}
+                                                    onContextMenu={isSelectableTicket ? handleCopyableCellContextMenu : undefined}
+                                                >
+                                                    {ticket}
+                                                </td>
+                                            );
+                                        })()}
                                         <td className={`text-zinc-100 px-1.5 py-[2px] ${cellDividerClass} text-center font-normal text-[13px]`} title={tr("Type: {{value0}}", { value0: tr(sideLabel) })}>
                                             <div className="flex items-center justify-center"><span>{tr(sideLabel)}</span></div>
                                         </td>
@@ -1566,7 +1633,19 @@ ${rows}
                                         <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums${isTpHit ? ' rtx-history-cell--tp-hit' : ''}`} title={tr("Take Profit: {{value0}}", { value0: tpCellLabel })}>
                                             <span className={(order.tp ?? 0) > 0 && !isTpHit ? "rtx-history-tp-value text-profit px-1 rounded-sm font-normal" : "text-zinc-100 font-normal"}>{tpCellLabel}</span>
                                         </td>
-                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Close time: {{value0}}", { value0: closeTimeLabel })}>{closeTimeLabel}</td>
+                                        {(() => {
+                                            const isSelectableCloseTime = isCopyableCellValue(closeTimeLabel);
+                                            return (
+                                                <td
+                                                    className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap${isSelectableCloseTime ? ` ${COPYABLE_CELL_CLASS}` : ''}`}
+                                                    title={tr("Close time: {{value0}}", { value0: closeTimeLabel })}
+                                                    onDoubleClick={isSelectableCloseTime ? stopCopyableCellDoubleClick : undefined}
+                                                    onContextMenu={isSelectableCloseTime ? handleCopyableCellContextMenu : undefined}
+                                                >
+                                                    {closeTimeLabel}
+                                                </td>
+                                            );
+                                        })()}
                                         <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums`} title={tr("Close price: {{value0}}", { value0: closePriceCellLabel })}>{closePriceCellLabel}</td>
                                         {showStatusCol && (
                                             <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center whitespace-nowrap`} data-testid={`history-row-status-${order.id}`} title={rowStatus === 'FILLED' ? undefined : tr("Status: {{value0}}", { value0: tr(rowStatus) })}>

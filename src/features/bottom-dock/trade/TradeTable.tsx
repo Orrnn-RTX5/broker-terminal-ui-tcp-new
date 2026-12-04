@@ -32,6 +32,12 @@ import { getExposureContractSize } from '../../../components/BottomDock.exposure
 import { dispatchChartPositionAction } from '../../../utils/chartTradeControls';
 import { buildTradeShareUrl, copyTextToClipboard } from '../../../utils/tradeShareLink';
 import { Icon } from '../../../components/ui/Icon';
+import {
+  COPYABLE_CELL_CLASS,
+  handleCopyableCellContextMenu,
+  isCopyableCellValue,
+  stopCopyableCellDoubleClick,
+} from '../ticketSelection';
 import { TradeMetricValue, UnavailableTradeMetric } from './TradeMetricValue';
 import {
   computeTradeChangePercent,
@@ -395,10 +401,20 @@ const TradeTableRow = memo(function TradeTableRow({
   const updateTime = position.time_update;
   const timeUpdateLabel = useMemo(() => (showTimeUpdate ? formatTradeTime(updateTime) : ''), [formatTradeTime, showTimeUpdate, updateTime]);
 
+  const isSelectableSymbol = !isPendingPlacement && isCopyableCellValue(symbolLabel);
+  const isSelectableTicket = !isPendingPlacement && isCopyableCellValue(ticketLabel);
+  const isSelectableTime = !isPendingPlacement && isCopyableCellValue(timeLabel);
+  const isSelectableTimeUpdate = !isPendingPlacement && isCopyableCellValue(timeUpdateLabel);
+
   const leadingCells = useMemo(() => (
     <Fragment>
       {/* symbol */}
-      <td className={`pl-4 pr-1.5 py-[2px] ${cellDividerClass} text-left font-normal text-zinc-100 whitespace-nowrap`} title={tr('Symbol: {{value0}}', { value0: symbolLabel })}>
+      <td
+        className={`pl-4 pr-1.5 py-[2px] ${cellDividerClass} text-left font-normal text-zinc-100 whitespace-nowrap${isSelectableSymbol ? ` ${COPYABLE_CELL_CLASS}` : ''}`}
+        title={tr('Symbol: {{value0}}', { value0: symbolLabel })}
+        onDoubleClick={isSelectableSymbol ? stopCopyableCellDoubleClick : undefined}
+        onContextMenu={isSelectableSymbol ? handleCopyableCellContextMenu : undefined}
+      >
         {isPendingPlacement && !showTicket ? (
           <span className="flex min-w-0 flex-col">
             <span className="truncate">{symbolLabel}</span>
@@ -409,12 +425,24 @@ const TradeTableRow = memo(function TradeTableRow({
 
       {/* ticket */}
       {showTicket && (
-        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 font-normal tabular-nums truncate`} title={isPendingPlacement ? placementSummary : tr('Ticket: {{value0}}', { value0: ticketLabel })}>{ticketLabel}</td>
+        <td
+          className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 font-normal tabular-nums truncate${isSelectableTicket ? ` ${COPYABLE_CELL_CLASS}` : ''}`}
+          title={isPendingPlacement ? placementSummary : tr('Ticket: {{value0}}', { value0: ticketLabel })}
+          onDoubleClick={isSelectableTicket ? stopCopyableCellDoubleClick : undefined}
+          onContextMenu={isSelectableTicket ? handleCopyableCellContextMenu : undefined}
+        >
+          {ticketLabel}
+        </td>
       )}
 
       {/* time_create */}
       {showTime && (
-        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 whitespace-nowrap`} title={tr('Open time: {{value0}}', { value0: timeLabel })}>
+        <td
+          className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 whitespace-nowrap${isSelectableTime ? ` ${COPYABLE_CELL_CLASS}` : ''}`}
+          title={tr('Open time: {{value0}}', { value0: timeLabel })}
+          onDoubleClick={isSelectableTime ? stopCopyableCellDoubleClick : undefined}
+          onContextMenu={isSelectableTime ? handleCopyableCellContextMenu : undefined}
+        >
           {timeLabel}
         </td>
       )}
@@ -442,7 +470,7 @@ const TradeTableRow = memo(function TradeTableRow({
         </td>
       )}
     </Fragment>
-  ), [cellDividerClass, isColumnVisible, isPendingPlacement, isTerminalPlacementFailure, openPriceLabel, placementLabel, placementSummary, showPriceOpen, showTicket, showTime, showVolume, sideLabel, symbolLabel, ticketLabel, timeLabel, tr, volumeLabel, volumeTitleLabel]);
+  ), [cellDividerClass, isColumnVisible, isPendingPlacement, isSelectableSymbol, isSelectableTicket, isSelectableTime, isTerminalPlacementFailure, openPriceLabel, placementLabel, placementSummary, showPriceOpen, showTicket, showTime, showVolume, sideLabel, symbolLabel, ticketLabel, timeLabel, tr, volumeLabel, volumeTitleLabel]);
 
   const accountCells = useMemo(() => (
     <Fragment>
@@ -472,11 +500,16 @@ const TradeTableRow = memo(function TradeTableRow({
 
   const updatedTimeCell = useMemo(() => (
     showTimeUpdate ? (
-      <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 whitespace-nowrap tabular-nums`} title={tr('Last update: {{value0}}', { value0: timeUpdateLabel })}>
+      <td
+        className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 whitespace-nowrap tabular-nums${isSelectableTimeUpdate ? ` ${COPYABLE_CELL_CLASS}` : ''}`}
+        title={tr('Last update: {{value0}}', { value0: timeUpdateLabel })}
+        onDoubleClick={isSelectableTimeUpdate ? stopCopyableCellDoubleClick : undefined}
+        onContextMenu={isSelectableTimeUpdate ? handleCopyableCellContextMenu : undefined}
+      >
         {timeUpdateLabel}
       </td>
     ) : null
-  ), [cellDividerClass, showTimeUpdate, timeUpdateLabel, tr]);
+  ), [cellDividerClass, isSelectableTimeUpdate, showTimeUpdate, timeUpdateLabel, tr]);
 
   const magicNumberCell = useMemo(() => (
     showMagicNumber ? (
