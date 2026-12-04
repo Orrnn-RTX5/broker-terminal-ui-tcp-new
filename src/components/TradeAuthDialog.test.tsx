@@ -442,4 +442,23 @@ describe('TradeAuthDialog', () => {
     expect(lightCss).toMatch(/\.rtx-auth-badge--buy\s*\{[\s\S]*?background:\s*transparent !important;[\s\S]*?box-shadow:\s*none !important;/);
     expect(lightCss).toMatch(/\.rtx-auth-badge--sell\s*\{[\s\S]*?background:\s*transparent !important;[\s\S]*?box-shadow:\s*none !important;/);
   });
+
+  it('renders the login action sheet for a Bar Replay auth intent', () => {
+    const view = render(
+      <TradeAuthDialog
+        isOpen
+        intent={{ kind: 'mutation', source: 'bar-replay', actionLabel: 'Bar Replay', symbol: 'EURUSD' }}
+        onClose={vi.fn()}
+        onAuthenticated={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('dialog', { name: 'Account required for Bar Replay' })).toBeInTheDocument();
+    expect(screen.getByText('Action')).toBeInTheDocument();
+    expect(screen.getByText('Bar Replay')).toBeInTheDocument();
+    expect(screen.getByText('EURUSD')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /log in to real account/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /create demo account/i })).toBeEnabled();
+    view.unmount();
+  });
 });

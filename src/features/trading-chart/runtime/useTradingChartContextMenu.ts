@@ -16,6 +16,7 @@ import {
 } from '../../../services/brokerSession';
 import { captureFullPage } from '../../../services/screenshotService';
 import { commandBus } from '../../../services/commandBus';
+import { requireBarReplayAuth } from '../../../services/tradingAuthGate';
 import type { IndicatorManager } from '../../../services/indicatorManager';
 import { useAppStore } from '../../../store/useAppStore';
 import { getChartPropertiesForSymbol, useChartSettingsStore, type ChartProperties } from '../../../store/useChartSettingsStore';
@@ -289,6 +290,7 @@ export function useTradingChartContextMenuController({
 
   const handleCtxReplayFromHere = useCallback((targetTimeSec?: number) => {
     if (!isBarReplayEnabled()) return;
+    if (!requireBarReplayAuth(symbol)) return;
     const effectiveChartType = localChartType ?? 'candlestick';
     const unsupported = getReplayUnsupportedReason({
       symbol,

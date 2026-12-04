@@ -9,6 +9,7 @@ import type { Drawing } from '../../../drawing-tools/model/drawing';
 import { buildDrawingStorageKey } from '../../../drawing-tools/contextKey';
 import { drawingApi } from '../../../services/drawingApi';
 import { drawingManager } from '../../../services/drawingManager';
+import { useAppStore } from '../../../store/useAppStore';
 import type { Candle } from '../../../types/chart';
 import { isDrawingHiddenByReplayCutoff } from '../drawingVisibility';
 import { __setBarReplayFlagOverridesForTests } from '../flags';
@@ -59,6 +60,12 @@ describe('Bar Replay all start modes, 0.1x–30x speeds, and Long/Short Position
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useAppStore.setState({
+      isAuthenticated: true,
+      accountId: '100001',
+      authToken: 'test-jwt',
+      tokenExpiresAt: null,
+    });
     clearAllReplayLiveTradingBlocks();
     __setBarReplayFlagOverridesForTests({ barReplay: true, replayTrading: true });
     useReplayStore.getState().exitReplay({ saveSession: false, showSummary: false });
@@ -68,6 +75,12 @@ describe('Bar Replay all start modes, 0.1x–30x speeds, and Long/Short Position
     useReplayStore.getState().exitReplay({ saveSession: false, showSummary: false });
     clearAllReplayLiveTradingBlocks();
     __setBarReplayFlagOverridesForTests(null);
+    useAppStore.setState({
+      isAuthenticated: false,
+      accountId: null,
+      authToken: null,
+      tokenExpiresAt: null,
+    });
     cleanup();
     vi.useRealTimers();
   });

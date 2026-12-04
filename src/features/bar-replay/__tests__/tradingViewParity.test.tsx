@@ -5,6 +5,7 @@ import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
 import type { Drawing } from '../../../drawing-tools/model/drawing';
 import type { IndicatorManager } from '../../../services/indicatorManager';
 import type { Candle } from '../../../types/chart';
+import { useAppStore } from '../../../store/useAppStore';
 import { ChartContextMenu } from '../../../components/ChartContextMenu';
 import { filterDrawingsForReplayCutoff, isDrawingHiddenByReplayCutoff } from '../drawingVisibility';
 import { __setBarReplayFlagOverridesForTests } from '../flags';
@@ -65,6 +66,12 @@ describe('TradingView Bar Replay parity improvements', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useAppStore.setState({
+      isAuthenticated: true,
+      accountId: '100001',
+      authToken: 'test-jwt',
+      tokenExpiresAt: null,
+    });
     clearAllReplayLiveTradingBlocks();
     window.localStorage.removeItem('rtx5.barReplay.toolbarMode');
     __setBarReplayFlagOverridesForTests({ barReplay: true, replayTrading: true });
@@ -77,6 +84,12 @@ describe('TradingView Bar Replay parity improvements', () => {
     useReplayStore.getState().exitReplay({ saveSession: false, showSummary: false });
     clearAllReplayLiveTradingBlocks();
     __setBarReplayFlagOverridesForTests(null);
+    useAppStore.setState({
+      isAuthenticated: false,
+      accountId: null,
+      authToken: null,
+      tokenExpiresAt: null,
+    });
     cleanup();
     vi.useRealTimers();
   });

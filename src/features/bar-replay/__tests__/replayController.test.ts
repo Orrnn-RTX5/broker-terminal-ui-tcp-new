@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAppStore } from '../../../store/useAppStore';
 import type { Candle } from '../../../types/chart';
 import { __setBarReplayFlagOverridesForTests } from '../flags';
 import {
@@ -549,6 +550,15 @@ describe('ReplayController', () => {
 describe('useReplayStore orchestration', () => {
   const scopeKey = 'vitest:replay-store-scope';
 
+  beforeEach(() => {
+    useAppStore.setState({
+      isAuthenticated: true,
+      accountId: '100001',
+      authToken: 'test-jwt',
+      tokenExpiresAt: null,
+    });
+  });
+
   afterEach(() => {
     useReplayStore.getState().exitReplay({ saveSession: false, showSummary: false });
     useReplayStore.getState().dismissSummaryModal();
@@ -556,6 +566,12 @@ describe('useReplayStore orchestration', () => {
     clearReplaySession(scopeKey);
     clearAllReplayLiveTradingBlocks();
     __setBarReplayFlagOverridesForTests(null);
+    useAppStore.setState({
+      isAuthenticated: false,
+      accountId: null,
+      authToken: null,
+      tokenExpiresAt: null,
+    });
     vi.useRealTimers();
     vi.restoreAllMocks();
   });

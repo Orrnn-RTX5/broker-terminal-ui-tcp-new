@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
 import type { Candle, Timeframe } from '../../../types/chart';
+import { useAppStore } from '../../../store/useAppStore';
 import { __setBarReplayFlagOverridesForTests } from '../flags';
 import {
   assertLiveOrdersAllowed,
@@ -100,6 +101,12 @@ describe('Bar Replay end-to-end integration (mocked datafeed & chart)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useAppStore.setState({
+      isAuthenticated: true,
+      accountId: '100001',
+      authToken: 'test-jwt',
+      tokenExpiresAt: null,
+    });
     clearAllReplayLiveTradingBlocks();
     clearReplaySession(ACCOUNT_SCOPE);
     __setBarReplayFlagOverridesForTests({ barReplay: true, replayTrading: true });
@@ -113,6 +120,12 @@ describe('Bar Replay end-to-end integration (mocked datafeed & chart)', () => {
     clearAllReplayLiveTradingBlocks();
     clearReplaySession(ACCOUNT_SCOPE);
     __setBarReplayFlagOverridesForTests(null);
+    useAppStore.setState({
+      isAuthenticated: false,
+      accountId: null,
+      authToken: null,
+      tokenExpiresAt: null,
+    });
     cleanup();
     vi.useRealTimers();
   });

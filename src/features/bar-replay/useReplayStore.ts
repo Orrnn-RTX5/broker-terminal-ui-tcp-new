@@ -6,6 +6,7 @@ import {
 import { candleAggregationService } from '../../services/candleAggregationService';
 import { candleCache } from '../../services/candleCache';
 import { chartDataService } from '../../services/chartDataService';
+import { requireBarReplayAuth } from '../../services/tradingAuthGate';
 import type { Candle, ChartType, Timeframe } from '../../types/chart';
 import {
   getReplayBaseTimeframe,
@@ -604,6 +605,7 @@ export const useReplayStore = create<ReplayStoreState>((set, get) => {
 
     openReplay: (options) => {
       if (!isBarReplayEnabled()) return;
+      if (!requireBarReplayAuth(options.symbol)) return;
 
       const unsupported = getReplayUnsupportedReason({
         symbol: options.symbol,

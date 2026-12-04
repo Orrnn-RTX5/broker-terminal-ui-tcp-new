@@ -491,6 +491,7 @@ function TradeAuthFlow({
   }
 
   const isMutationIntent = intent?.kind === 'mutation';
+  const isBarReplayIntent = isMutationIntent && intent.source === 'bar-replay';
   const isDemo = mode === 'demo';
 
   return createPortal(
@@ -564,7 +565,11 @@ function TradeAuthFlow({
           <div className="rtx-auth-dialog__heading">
             <div className="rtx-auth-dialog__heading-copy">
               <h2 id="trade-auth-title" className="rtx-dialog-title rtx-auth-dialog__title">
-                {isDemo ? 'Create demo account' : 'Account required to trade'}
+                {isDemo
+                  ? 'Create demo account'
+                  : isBarReplayIntent
+                    ? 'Account required for Bar Replay'
+                    : 'Account required to trade'}
               </h2>
               <p id="trade-auth-description" className="rtx-auth-dialog__subtitle">
                 {isDemo
@@ -595,6 +600,12 @@ function TradeAuthFlow({
                       <span className="rtx-auth-order-symbol">
                         {isMutationIntent ? intent.actionLabel : intent.symbol}
                       </span>
+                      {isMutationIntent && intent.symbol && (
+                        <>
+                          <span className="rtx-auth-order-dot" aria-hidden="true">·</span>
+                          <span className="rtx-auth-order-volume">{intent.symbol}</span>
+                        </>
+                      )}
                       {!isMutationIntent && intent.volume && (
                         <>
                           <span className="rtx-auth-order-dot" aria-hidden="true">·</span>

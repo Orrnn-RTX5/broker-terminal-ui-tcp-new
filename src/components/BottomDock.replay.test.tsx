@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BottomDock } from './BottomDock';
 import { acknowledgeBottomDockTab, getRequestedBottomDockTab, openBottomDockTab } from '../services/bottomDockNavigation';
+import { useAppStore } from '../store/useAppStore';
 import { useDockLayoutStore } from '../store/useDockLayoutStore';
 import { __setBarReplayFlagOverridesForTests } from '../features/bar-replay/flags';
 import { clearAllReplayLiveTradingBlocks } from '../features/bar-replay/liveOrderGuard';
@@ -28,6 +29,12 @@ const originalLayout = useDockLayoutStore.getState().layout;
 
 describe('BottomDock Replay Trading tab visibility', () => {
   beforeEach(() => {
+    useAppStore.setState({
+      isAuthenticated: true,
+      accountId: '100001',
+      authToken: 'test-jwt',
+      tokenExpiresAt: null,
+    });
     __setBarReplayFlagOverridesForTests({ barReplay: true, replayTrading: true });
     useReplayStore.getState().exitReplay({ saveSession: false, showSummary: false });
     clearAllReplayLiveTradingBlocks();
@@ -40,6 +47,12 @@ describe('BottomDock Replay Trading tab visibility', () => {
     useReplayStore.getState().exitReplay({ saveSession: false, showSummary: false });
     clearAllReplayLiveTradingBlocks();
     __setBarReplayFlagOverridesForTests(null);
+    useAppStore.setState({
+      isAuthenticated: false,
+      accountId: null,
+      authToken: null,
+      tokenExpiresAt: null,
+    });
     sessionStorage.clear();
     localStorage.clear();
     useDockLayoutStore.getState().setLayout(originalLayout);

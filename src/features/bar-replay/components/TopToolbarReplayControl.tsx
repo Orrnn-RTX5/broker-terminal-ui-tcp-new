@@ -3,6 +3,7 @@ import type { ChartType, Timeframe } from '../../../types/chart';
 import { getActiveChartCommandTarget, getPanelIdFromChartContextId } from '../../../services/chartCommandTarget';
 import { getCommittedBrokerAccountSessionScope, getCommittedBrokerAccountSessionScopeKey } from '../../../services/brokerSession';
 import { openBottomDockTab } from '../../../services/bottomDockNavigation';
+import { requireBarReplayAuth } from '../../../services/tradingAuthGate';
 import { useAppStore } from '../../../store/useAppStore';
 import { getReplayUnsupportedReason } from '../aggregation';
 import { isBarReplayEnabled, isReplayTradingEnabled } from '../flags';
@@ -42,6 +43,7 @@ const TopToolbarReplayControlInner: React.FC<TopToolbarReplayControlProps> = ({
       requestExitReplay();
       return;
     }
+    if (!requireBarReplayAuth(targetSymbol)) return;
     if (unsupportedReason) return;
 
     const scopeKey = getCommittedBrokerAccountSessionScopeKey(getCommittedBrokerAccountSessionScope());

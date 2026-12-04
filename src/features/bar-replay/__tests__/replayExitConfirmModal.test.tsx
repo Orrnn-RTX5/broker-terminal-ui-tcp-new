@@ -3,6 +3,7 @@ import '@testing-library/jest-dom';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Candle } from '../../../types/chart';
+import { useAppStore } from '../../../store/useAppStore';
 import { ChartBarReplayHost } from '../components/ChartBarReplayHost';
 import { TopToolbarReplayControl } from '../components/TopToolbarReplayControl';
 import { __setBarReplayFlagOverridesForTests } from '../flags';
@@ -49,6 +50,12 @@ describe('ReplayExitConfirmModal ("Log out of this replay?")', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useAppStore.setState({
+      isAuthenticated: true,
+      accountId: '100001',
+      authToken: 'test-jwt',
+      tokenExpiresAt: null,
+    });
     clearAllReplayLiveTradingBlocks();
     clearReplaySession(ACCOUNT_SCOPE);
     __setBarReplayFlagOverridesForTests({ barReplay: true, replayTrading: true });
@@ -60,6 +67,12 @@ describe('ReplayExitConfirmModal ("Log out of this replay?")', () => {
     clearReplaySession(ACCOUNT_SCOPE);
     clearAllReplayLiveTradingBlocks();
     __setBarReplayFlagOverridesForTests(null);
+    useAppStore.setState({
+      isAuthenticated: false,
+      accountId: null,
+      authToken: null,
+      tokenExpiresAt: null,
+    });
     cleanup();
   });
 

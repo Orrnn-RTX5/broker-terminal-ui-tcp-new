@@ -13,6 +13,7 @@ import { useUiTranslation } from '../../../hooks/useUiTranslation';
 import type { ChartType, Timeframe } from '../../../types/chart';
 import { getActiveChartCommandTarget, getPanelIdFromChartContextId } from '../../../services/chartCommandTarget';
 import { getCommittedBrokerAccountSessionScope, getCommittedBrokerAccountSessionScopeKey } from '../../../services/brokerSession';
+import { requireBarReplayAuth } from '../../../services/tradingAuthGate';
 import { useAppStore } from '../../../store/useAppStore';
 import { formatAccountAmount, resolveAccountCurrencyDigits } from '../../../utils/accountCurrency';
 import {
@@ -859,6 +860,9 @@ export const ReplayTradingTab: React.FC = () => {
     const target = getActiveChartCommandTarget(appState.selectedSymbol || 'EURUSD', fallbackTf);
     const targetPanelId = getPanelIdFromChartContextId(target.targetContextId) || 'main-chart';
     const targetSymbol = target.symbol || appState.selectedSymbol || 'EURUSD';
+    if (!requireBarReplayAuth(targetSymbol)) {
+      return;
+    }
     const targetTimeframe = (target.timeframe as Timeframe | undefined) || fallbackTf;
     const chartType: ChartType = appState.chartType || 'candlestick';
 
