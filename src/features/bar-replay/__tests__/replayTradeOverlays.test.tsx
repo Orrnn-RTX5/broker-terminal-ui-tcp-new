@@ -3,10 +3,11 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
 import { TRADE_LEVEL_BADGE_LEFT_INSET_PX } from '../../trading-chart/presentation/tradeOverlayPresentation';
+import { defaultChartProperties, useChartSettingsStore } from '../../../store/useChartSettingsStore';
 import { __setBarReplayFlagOverridesForTests } from '../flags';
 import { useReplayStore } from '../useReplayStore';
 import { ReplayTradeOverlays } from '../components/ReplayTradeOverlays';
-import type { SimulatedPendingOrder, SimulatedPosition } from '../types';
+import type { SimulatedClosedTrade, SimulatedPendingOrder, SimulatedPosition } from '../types';
 
 const createMockChartAndSeries = (priceScaleWidth = 72) => {
   const chart = {
@@ -245,5 +246,494 @@ describe('ReplayTradeOverlays', () => {
     expect(orderRow.textContent).toContain('@ 60500.00');
     const orderBar = orderRow.querySelector<HTMLElement>('.rtx-trade-controls--entry');
     expect(orderBar!.style.left).toBe(`${TRADE_LEVEL_BADGE_LEFT_INSET_PX}px`);
+  });
+
+  it('clusters crowded playback BUY and SELL positions separately, supports zoom split/merge, popover inspect, and cluster SL drag', () => {
+    let pxPerPrice = 0.2; // 10 price units = 2px (< 24px -> clustered)
+    const chart = {
+      timeScale: () => ({
+        subscribeVisibleLogicalRangeChange: vi.fn(),
+        unsubscribeVisibleLogicalRangeChange: vi.fn(),
+        timeToCoordinate: () => 220,
+        height: () => 26,
+      }),
+    } as unknown as IChartApi;
+    const series = {
+      priceToCoordinate: (price: number) => 220 + (44403 - price) * pxPerPrice,
+      coordinateToPrice: (y: number) => Number((44403 - (y - 220) / pxPerPrice).toFixed(2)),
+      priceScale: () => ({ width: () => 72 }),
+    } as unknown as ISeriesApi<SeriesType>;
+
+    const containerDiv = document.createElement('div');
+    Object.defineProperty(containerDiv, 'clientWidth', { value: 900 });
+    Object.defineProperty(containerDiv, 'clientHeight', { value: 500 });
+    Object.defineProperty(containerDiv, 'getBoundingClientRect', {
+      value: () => ({ left: 0, top: 0, width: 900, height: 500, right: 900, bottom: 500 }),
+    });
+    const containerRef = { current: containerDiv };
+
+    const buyPositions: SimulatedPosition[] = Array.from({ length: 12 }, (_, i) => ({
+      id: `buy-${i}`,
+      symbol: 'BTCUSD',
+      side: 'BUY',
+      volume: 0.01,
+      openPrice: 44400 + i * 0.5,
+      currentPrice: 44410,
+      openTimeSec: 1_700_000_000,
+      sl: null,
+      tp: null,
+      commission: 0,
+      unrealizedPnL: 0.1,
+      margin: 6,
+      digits: 2,
+      contractSize: 1,
+    }));
+    const sellPositions: SimulatedPosition[] = Array.from({ length: 6 }, (_, i) => ({
+      id: `sell-${i}`,
+      symbol: 'BTCUSD',
+      side: 'SELL',
+      volume: 0.01,
+      openPrice: 44401 + i * 0.5,
+      currentPrice: 44410,
+      openTimeSec: 1_700_000_000,
+      sl: null,
+      tp: null,
+      commission: 0,
+      unrealizedPnL: -0.05,
+      margin: 6,
+      digits: 2,
+      contractSize: 1,
+    }));
+
+    const simModifyPosition = vi.fn(() => ({ ok: true as const, data: buyPositions[0] }));
+    const simClosePosition = vi.fn(() => ({ ok: true as const, data: {} as never }));
+
+    useReplayStore.setState({
+      activePanelId: PANEL_ID,
+      status: 'playing',
+      simPositions: [...buyPositions, ...sellPositions],
+      simPendingOrders: [],
+      simClosedTrades: [],
+      simRevision: 1,
+      simModifyPosition,
+      simClosePosition,
+    });
+
+    render(
+      <ReplayTradeOverlays
+        panelId={PANEL_ID}
+        chart={chart}
+        series={series}
+        containerRef={containerRef}
+        chartBackground="#000000"
+        dataRevision={1}
+      />,
+    );
+
+    act(() => {
+      vi.runOnlyPendingTimers();
+    });
+
+    const overlay = screen.getByTestId('bar-replay-trade-overlays');
+    // BUY (x12) and SELL (x6) stay on TWO separate bars — never combined into one BUY/SELL bar!
+    const entryBars = Array.from(overlay.querySelectorAll<HTMLElement>('.rtx-trade-controls--entry.rtx-trade-controls--cluster'));
+    expect(entryBars).toHaveLength(2);
+    expect(entryBars.map((bar) => bar.querySelector('.rtx-trade-side-label')?.textContent).sort()).toEqual(['BUY', 'SELL']);
+    expect(entryBars.map((bar) => bar.querySelector('.rtx-trade-cluster-count')?.textContent).sort()).toEqual(['(x12)', '(x6)']);
+
+    // `(xN)` has transparent background (no pill box behind it) and all controls stay intact.
+    for (const bar of entryBars) {
+      const countEl = bar.querySelector<HTMLElement>('.rtx-trade-cluster-count')!;
+      expect(countEl.style.backgroundColor).toBe('transparent');
+      expect(bar.querySelector('.rtx-trade-control-btn--share')).not.toBeNull();
+      expect(bar.querySelector('.rtx-trade-control-btn--double')).not.toBeNull();
+      expect(bar.querySelector('.rtx-trade-control-btn--reverse')).not.toBeNull();
+      expect(bar.querySelector('.rtx-trade-control-btn--close')).not.toBeNull();
+      expect(bar.querySelector('.rtx-trade-dock-chip--tp')).not.toBeNull();
+      expect(bar.querySelector('.rtx-trade-dock-chip--sl')).not.toBeNull();
+    }
+
+    // Opposite-side bars at nearly identical prices separate vertically so neither hides the other.
+    const offsets = entryBars.map((bar) => Number(bar.dataset.priceAnchorOffsetY)).sort((a, b) => a - b);
+    expect(offsets[0]).toBeLessThan(0);
+    expect(offsets[1]).toBeGreaterThan(0);
+
+    // Active entry arrows collapse in 2D without rendering permanent xN pills on candles.
+    const activeMarkers = overlay.querySelectorAll('.rtx-trade-marker--active');
+    expect(activeMarkers).toHaveLength(2);
+    expect(overlay.querySelector('.rtx-trade-marker-cluster-count')).toBeNull();
+
+    // Clicking the BUY cluster primary area opens the inspect popover with individual rows & close buttons.
+    const buyBar = entryBars.find((bar) => bar.querySelector('.rtx-trade-side-label')?.textContent === 'BUY')!;
+    fireEvent.click(buyBar.querySelector('.rtx-trade-primary')!);
+    const popover = overlay.querySelector('.rtx-trade-cluster-popover');
+    expect(popover).not.toBeNull();
+    expect(popover!.querySelectorAll('.rtx-trade-cluster-popover-row')).toHaveLength(12);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(overlay.querySelector('.rtx-trade-cluster-popover')).toBeNull();
+
+    // Dragging docked SL on the BUY cluster updates ALL 12 BUY positions via simModifyPosition.
+    const buyDockSl = buyBar.querySelector<HTMLElement>('.rtx-trade-dock-chip--sl')!;
+    fireEvent.pointerDown(buyDockSl, { clientY: 120 });
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', { clientY: 200 }));
+    });
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', { clientY: 200 }));
+    });
+    expect(simModifyPosition).toHaveBeenCalledTimes(12);
+
+    // Zoom deeply on the right price scale (0.5 price gap * 56 = 28px >= 24px, span ~308px inside 474px viewport):
+    // every single BUY and SELL splits cleanly into individual bars with zero clusters!
+    pxPerPrice = 56;
+    act(() => {
+      containerDiv.dispatchEvent(new Event('wheel'));
+      vi.runOnlyPendingTimers();
+    });
+    expect(overlay.querySelectorAll('.rtx-trade-controls--entry')).toHaveLength(18);
+    expect(overlay.querySelectorAll('.rtx-trade-controls--cluster')).toHaveLength(0);
+
+    // Zoom back out -> collapses cleanly back into 2 cluster bars (BUY x12 & SELL x6).
+    pxPerPrice = 0.2;
+    act(() => {
+      containerDiv.dispatchEvent(new Event('wheel'));
+      vi.runOnlyPendingTimers();
+    });
+    expect(overlay.querySelectorAll('.rtx-trade-controls--entry')).toHaveLength(2);
+    expect(overlay.querySelectorAll('.rtx-trade-controls--cluster')).toHaveLength(2);
+  });
+
+  it('clusters crowded closed playback trades (open/close arrows and open->close lines) and splits them on zoom', () => {
+    let pxPerPrice = 2;
+    let pxPerSecond = 0.05;
+    const chart = {
+      timeScale: () => ({
+        subscribeVisibleLogicalRangeChange: vi.fn(),
+        unsubscribeVisibleLogicalRangeChange: vi.fn(),
+        timeToCoordinate: (time: number) => 100 + (time - 1_700_000_000) * pxPerSecond,
+        height: () => 26,
+      }),
+    } as unknown as IChartApi;
+    const series = {
+      priceToCoordinate: (price: number) => 240 + (44500.5 - price) * pxPerPrice,
+      coordinateToPrice: (y: number) => Number((44500.5 - (y - 240) / pxPerPrice).toFixed(2)),
+      priceScale: () => ({ width: () => 72 }),
+    } as unknown as ISeriesApi<SeriesType>;
+
+    const containerDiv = document.createElement('div');
+    Object.defineProperty(containerDiv, 'clientWidth', { value: 900 });
+    Object.defineProperty(containerDiv, 'clientHeight', { value: 500 });
+    const containerRef = { current: containerDiv };
+
+    // 10 closed BUY trades: opened near 44500.0..44500.9 @ T0;
+    // 5 closed at T0+60s near 44500.2..44500.6, 5 closed at T0+120s near 44500.7..44501.1.
+    const closedTrades: SimulatedClosedTrade[] = Array.from({ length: 10 }, (_, i) => ({
+      id: `closed-${i}`,
+      positionId: `pos-${i}`,
+      symbol: 'BTCUSD',
+      side: 'BUY',
+      volume: 0.01,
+      openPrice: 44500 + i * 0.1,
+      closePrice: 44500.2 + i * 0.1,
+      openTimeSec: 1_700_000_000,
+      closeTimeSec: i < 5 ? 1_700_000_060 : 1_700_000_120,
+      sl: null,
+      tp: null,
+      realizedPnL: 0.25,
+      commission: 0,
+      closeReason: 'manual',
+      digits: 2,
+    }));
+
+    useReplayStore.setState({
+      activePanelId: PANEL_ID,
+      status: 'playing',
+      simPositions: [],
+      simPendingOrders: [],
+      simClosedTrades: closedTrades,
+      simRevision: 1,
+    });
+
+    render(
+      <ReplayTradeOverlays
+        panelId={PANEL_ID}
+        chart={chart}
+        series={series}
+        containerRef={containerRef}
+        chartBackground="#000000"
+        dataRevision={1}
+      />,
+    );
+
+    act(() => {
+      vi.runOnlyPendingTimers();
+    });
+
+    const markersSvg = screen.getByTestId('bar-replay-execution-markers');
+    // Zoomed out: 10 trades collapse into 1 thin dotted open->close line, 1 MT5 blue open arrow,
+    // and 1 MT5 red close arrow (no green triangles, no diamonds, no xN text pills!).
+    expect(markersSvg.querySelectorAll('polygon')).toHaveLength(0);
+    const zoomedOutLine = markersSvg.querySelector('.rtx-trade-history-line');
+    expect(zoomedOutLine).not.toBeNull();
+    expect(zoomedOutLine?.getAttribute('stroke-dasharray')).toBe('3 2');
+    expect(markersSvg.querySelectorAll('.rtx-trade-history-line')).toHaveLength(1);
+    expect(markersSvg.querySelectorAll('.rtx-trade-marker--open')).toHaveLength(1);
+    expect(markersSvg.querySelectorAll('.rtx-trade-marker--close')).toHaveLength(1);
+    expect(markersSvg.querySelector('.rtx-trade-marker--open path')?.getAttribute('fill')).toBe('#2962ff');
+    expect(markersSvg.querySelector('.rtx-trade-marker--open path')?.getAttribute('stroke')).toBe('#ffffff');
+    expect(markersSvg.querySelector('.rtx-trade-marker--close path')?.getAttribute('fill')).toBe('#f23645');
+    expect(markersSvg.querySelector('.rtx-trade-marker--close path')?.getAttribute('stroke')).toBe('#ffffff');
+    expect(markersSvg.querySelectorAll('text')).toHaveLength(0);
+
+    // Hovering a clustered close arrow displays the live-chart styled tooltip card with Trades, Volume, Price, Time, Profit.
+    const overlay = screen.getByTestId('bar-replay-trade-overlays');
+    const closeHoverTarget = overlay.querySelector<HTMLElement>('.rtx-trade-marker-hover-target--close.rtx-trade-marker-hover-target--cluster');
+    expect(closeHoverTarget).not.toBeNull();
+    fireEvent.pointerEnter(closeHoverTarget!);
+    const tooltip = closeHoverTarget!.querySelector('.rtx-trade-marker__price-tooltip');
+    expect(tooltip).not.toBeNull();
+    expect(tooltip!.textContent).toContain('BUY Close (x10)');
+    expect(tooltip!.textContent).toContain('+2.50');
+    fireEvent.pointerLeave(closeHoverTarget!);
+    expect(closeHoverTarget!.querySelector('.rtx-trade-marker__price-tooltip')).toBeNull();
+
+    // Horizontal time-scale zoom (60s * 0.5 = 30px >= 16px): splits the two close batches into 2 close arrows & 2 lines!
+    pxPerSecond = 0.5;
+    act(() => {
+      containerDiv.dispatchEvent(new Event('wheel'));
+      vi.runOnlyPendingTimers();
+    });
+    expect(markersSvg.querySelectorAll('.rtx-trade-marker--open')).toHaveLength(1);
+    expect(markersSvg.querySelectorAll('.rtx-trade-marker--close')).toHaveLength(2);
+    expect(markersSvg.querySelectorAll('.rtx-trade-history-line')).toHaveLength(2);
+
+    // Deep price-scale zoom (0.1 step * 200 = 20px >= 16px, total span 220px inside 474px viewport):
+    // splits all 10 trades into individual singletons!
+    pxPerPrice = 200;
+    act(() => {
+      containerDiv.dispatchEvent(new Event('wheel'));
+      vi.runOnlyPendingTimers();
+    });
+    expect(markersSvg.querySelectorAll('.rtx-trade-marker--open')).toHaveLength(10);
+    expect(markersSvg.querySelectorAll('.rtx-trade-marker--close')).toHaveLength(10);
+    expect(markersSvg.querySelectorAll('.rtx-trade-history-line')).toHaveLength(10);
+    expect(markersSvg.querySelectorAll('.rtx-trade-marker--cluster')).toHaveLength(0);
+
+    // Respects chart settings toggles: turning arrows off keeps clustered open->close line in line-only mode.
+    const initialChartSettings = useChartSettingsStore.getState();
+    try {
+      pxPerPrice = 2;
+      pxPerSecond = 0.05;
+      act(() => {
+        useChartSettingsStore.setState({
+          globalProperties: {
+            ...defaultChartProperties,
+            showTradeHistory: true,
+            showTradeHistoryArrows: false,
+          },
+          symbolProperties: {},
+        });
+        containerDiv.dispatchEvent(new Event('wheel'));
+        vi.runOnlyPendingTimers();
+      });
+      expect(markersSvg.querySelectorAll('.rtx-trade-marker--open')).toHaveLength(0);
+      expect(markersSvg.querySelectorAll('.rtx-trade-marker--close')).toHaveLength(0);
+      expect(markersSvg.querySelectorAll('.rtx-trade-history-line')).toHaveLength(1);
+    } finally {
+      useChartSettingsStore.setState({
+        globalProperties: initialChartSettings.globalProperties,
+        symbolProperties: initialChartSettings.symbolProperties,
+      });
+    }
+  });
+
+  it('clamps playback execution arrows to their candle [low, high] range so wide Ask spreads never float arrows in empty space', () => {
+    const chart = {
+      timeScale: () => ({
+        subscribeVisibleLogicalRangeChange: vi.fn(),
+        unsubscribeVisibleLogicalRangeChange: vi.fn(),
+        timeToCoordinate: () => 260,
+        height: () => 26,
+      }),
+    } as unknown as IChartApi;
+    const series = {
+      priceToCoordinate: (price: number) => 45000 - price, // 1px per price unit
+      coordinateToPrice: (y: number) => Number((45000 - y).toFixed(2)),
+      priceScale: () => ({ width: () => 72 }),
+    } as unknown as ISeriesApi<SeriesType>;
+
+    const containerDiv = document.createElement('div');
+    Object.defineProperty(containerDiv, 'clientWidth', { value: 900 });
+    Object.defineProperty(containerDiv, 'clientHeight', { value: 500 });
+    const containerRef = { current: containerDiv };
+
+    const candleTime = 1_700_000_040;
+    // Candle spans [44720, 44870], while BUY position opened above candle high at 44984.69 (wide Ask spread).
+    const highSpreadBuy: SimulatedPosition = {
+      id: 'buy-spread',
+      symbol: 'BTCUSD',
+      side: 'BUY',
+      volume: 0.01,
+      openPrice: 44984.69,
+      currentPrice: 44800,
+      openTimeSec: candleTime,
+      sl: null,
+      tp: null,
+      commission: 0,
+      unrealizedPnL: -1.85,
+      margin: 6,
+      digits: 2,
+      contractSize: 1,
+    };
+
+    useReplayStore.setState({
+      activePanelId: PANEL_ID,
+      status: 'playing',
+      candles: [{ time: candleTime, open: 44740, high: 44870, low: 44720, close: 44864 }],
+      simPositions: [highSpreadBuy],
+      simPendingOrders: [],
+      simClosedTrades: [],
+      simRevision: 1,
+    });
+
+    render(
+      <ReplayTradeOverlays
+        panelId={PANEL_ID}
+        chart={chart}
+        series={series}
+        containerRef={containerRef}
+        chartBackground="#000000"
+        dataRevision={1}
+      />,
+    );
+
+    act(() => {
+      vi.runOnlyPendingTimers();
+    });
+
+    // Horizontal entry line stays at exact fill price (45000 - 44984.69 = ~15px).
+    const posRow = screen.getByTestId('replay-overlay-pos-buy-spread');
+    expect(posRow.style.top).toBe('15px');
+
+    // Execution arrow clamps to candle high (44870 -> y = 130 -> translate(254, 129)), NOT floating at y = 15!
+    const markerGroup = screen.getByTestId('replay-entry-marker-open-buy-spread');
+    const transformGroup = markerGroup.querySelector('g[transform]');
+    expect(transformGroup?.getAttribute('transform')).toBe('translate(254, 129)');
+    // Tooltip still reports the exact real fill price (44984.69).
+    expect(markerGroup.querySelector('title')?.textContent).toContain('44984.69');
+  });
+
+  it('shows live-chart compact single-line hover tooltips on playback trade bar controls without a 2-row cluster popup', () => {
+    const chart = {
+      timeScale: () => ({
+        subscribeVisibleLogicalRangeChange: vi.fn(),
+        unsubscribeVisibleLogicalRangeChange: vi.fn(),
+        timeToCoordinate: () => 220,
+        height: () => 26,
+      }),
+    } as unknown as IChartApi;
+    const series = {
+      priceToCoordinate: (price: number) => 220 + (44403 - price) * 0.2,
+      coordinateToPrice: (y: number) => Number((44403 - (y - 220) / 0.2).toFixed(2)),
+      priceScale: () => ({ width: () => 72 }),
+    } as unknown as ISeriesApi<SeriesType>;
+
+    const containerDiv = document.createElement('div');
+    Object.defineProperty(containerDiv, 'clientWidth', { value: 900 });
+    Object.defineProperty(containerDiv, 'clientHeight', { value: 500 });
+    Object.defineProperty(containerDiv, 'getBoundingClientRect', {
+      value: () => ({ left: 0, top: 0, width: 900, height: 500, right: 900, bottom: 500 }),
+    });
+    const containerRef = { current: containerDiv };
+
+    const clusteredBuys: SimulatedPosition[] = Array.from({ length: 5 }, (_, i) => ({
+      id: `sim-pos-${i + 1}`,
+      symbol: 'BTCUSD',
+      side: 'BUY',
+      volume: 0.01,
+      openPrice: 44400 + i * 0.5,
+      currentPrice: 44420,
+      openTimeSec: 1_700_000_000,
+      sl: null,
+      tp: null,
+      commission: 0,
+      unrealizedPnL: 0.5,
+      margin: 6,
+      digits: 2,
+      contractSize: 1,
+    }));
+
+    useReplayStore.setState({
+      activePanelId: PANEL_ID,
+      status: 'playing',
+      simPositions: clusteredBuys,
+      simPendingOrders: [],
+      simClosedTrades: [],
+      simRevision: 1,
+    });
+
+    render(
+      <ReplayTradeOverlays
+        panelId={PANEL_ID}
+        chart={chart}
+        series={series}
+        containerRef={containerRef}
+        chartBackground="#000000"
+        dataRevision={1}
+      />,
+    );
+
+    act(() => {
+      vi.runOnlyPendingTimers();
+    });
+
+    const overlay = screen.getByTestId('bar-replay-trade-overlays');
+    const bar = overlay.querySelector<HTMLElement>('.rtx-trade-controls--entry.rtx-trade-controls--cluster')!;
+    expect(bar).not.toBeNull();
+    expect(bar.querySelector('.rtx-trade-primary')?.getAttribute('title')).toBeNull();
+
+    // Hovering the bar container itself does NOT open a 2-row cluster popup.
+    fireEvent.mouseEnter(bar);
+    expect(bar.querySelector('[role="tooltip"]')).toBeNull();
+
+    // Hovering volume / (x5) chip shows compact single-line tooltip matching live chart.
+    const volumeChip = bar.querySelector<HTMLElement>('.rtx-trade-chip--volume')!;
+    fireEvent.mouseEnter(volumeChip);
+    const volTooltip = bar.querySelector<HTMLElement>('[role="tooltip"]');
+    expect(volTooltip).not.toBeNull();
+    expect(volTooltip!.textContent).toContain('BUY');
+    expect(volTooltip!.textContent).toContain('0.05');
+    expect(volTooltip!.textContent).toContain('(x5)');
+    expect(volTooltip!.textContent).not.toContain('Zoom price scale to separate');
+    expect(volTooltip!.textContent).not.toContain('Click to inspect');
+
+    // Hovering P/L chip shows compact Profit / Loss tooltip.
+    const moneyChip = bar.querySelector<HTMLElement>('.rtx-trade-chip--money')!;
+    fireEvent.mouseEnter(moneyChip);
+    expect(bar.querySelector('[role="tooltip"]')?.textContent).toBe('Profit / Loss: +2.50 USD');
+
+    // Hovering docked TP & SL chips shows live-chart drag hints without native title attributes.
+    const dockTp = bar.querySelector<HTMLElement>('.rtx-trade-dock-chip--tp')!;
+    const dockSl = bar.querySelector<HTMLElement>('.rtx-trade-dock-chip--sl')!;
+    expect(dockTp.getAttribute('title')).toBeNull();
+    expect(dockSl.getAttribute('title')).toBeNull();
+    fireEvent.mouseEnter(dockTp);
+    expect(bar.querySelector('[role="tooltip"]')?.textContent).toBe('Drag to add profit');
+    fireEvent.mouseEnter(dockSl);
+    expect(bar.querySelector('[role="tooltip"]')?.textContent).toBe('Drag to add stop loss');
+
+    // Hovering Share / Double / Reverse / Close buttons shows exact compact hints.
+    const shareBtn = bar.querySelector<HTMLElement>('.rtx-trade-control-btn--share')!;
+    const closeBtn = bar.querySelector<HTMLElement>('.rtx-trade-control-btn--close')!;
+    expect(shareBtn.getAttribute('title')).toBeNull();
+    expect(closeBtn.getAttribute('title')).toBeNull();
+    fireEvent.mouseEnter(shareBtn);
+    expect(bar.querySelector('[role="tooltip"]')?.textContent).toBe('Copy trade URL');
+    fireEvent.mouseEnter(closeBtn);
+    expect(bar.querySelector('[role="tooltip"]')?.textContent).toBe('Close position');
+
+    // Leaving hides the tooltip.
+    fireEvent.mouseLeave(bar);
+    expect(bar.querySelector('[role="tooltip"]')).toBeNull();
   });
 });

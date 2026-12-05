@@ -671,13 +671,26 @@ useChartInitializationLifetime(() => {
       if (autoScrollTimer) clearTimeout(autoScrollTimer);
     };
 
+    const handleTouchInteractionMove = () => {
+      if (isDisposedRef.current || !isActiveRef.current) return;
+      queuePriceBoundOverlayGeometryRepaint();
+    };
+
     const handleTouchInteractionEnd = (event: TouchEvent) => {
       const hasRemainingTouches = event.touches.length > 0;
       interactionOwnership.setTouchFallbackHeld(hasRemainingTouches);
+      queuePriceBoundOverlayGeometryRepaint();
       if (!hasRemainingTouches) {
         isChartUserInteractingRef.current = false;
         resetAutoScrollTimer();
       }
+    };
+
+    const handleChartDoubleClick = () => {
+      if (isDisposedRef.current || !isActiveRef.current) return;
+      // Native Lightweight Charts resets autoScale on right-axis double-click;
+      // repaint trade overlays & clusters after the library updates the scale.
+      queuePriceBoundOverlayGeometryRepaint();
     };
 
     const handleWheelInteraction = (event: WheelEvent) => {
@@ -714,6 +727,8 @@ useChartInitializationLifetime(() => {
       chartContainer.addEventListener('lostpointercapture', handleLostPointerCapture);
       chartContainer.addEventListener('pointerleave', interactionOwnership.notePointerLeave);
       chartContainer.addEventListener('touchstart', handleTouchInteractionStart, { passive: true, capture: true });
+      chartContainer.addEventListener('touchmove', handleTouchInteractionMove, { passive: true });
+      chartContainer.addEventListener('dblclick', handleChartDoubleClick);
       chartContainer.addEventListener('wheel', handleWheelInteractionStart, { passive: false, capture: true });
       chartContainer.addEventListener('wheel', handleWheelInteraction, { passive: true });
       window.addEventListener('pointermove', handleHeldChartPointerMove, { passive: true });
@@ -819,6 +834,8 @@ useChartInitializationLifetime(() => {
         chartContainer.removeEventListener('lostpointercapture', handleLostPointerCapture);
         chartContainer.removeEventListener('pointerleave', interactionOwnership.notePointerLeave);
         chartContainer.removeEventListener('touchstart', handleTouchInteractionStart, true);
+        chartContainer.removeEventListener('touchmove', handleTouchInteractionMove);
+        chartContainer.removeEventListener('dblclick', handleChartDoubleClick);
         chartContainer.removeEventListener('wheel', handleWheelInteractionStart, true);
         chartContainer.removeEventListener('wheel', handleWheelInteraction);
       }

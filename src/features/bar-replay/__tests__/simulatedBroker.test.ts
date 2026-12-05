@@ -1085,4 +1085,44 @@ describe('symbolSnapshotResolver', () => {
     expect(snapshot.commissionPerLot).toBe(3);
     expect(snapshot.quoteToAccountRate).toBe(1.27);
   });
+
+  it('caps abnormal transient tick spread spikes at replay start while keeping normal spreads intact', () => {
+    registerDailyChangePriceModes([
+      {
+        symbol: 'BTCUSD',
+        digits: 2,
+        tickSize: 0.01,
+        contractSize: 1,
+        stopsLevel: 0,
+      },
+    ]);
+
+    // Transient 120.44 spread spike (12,044 points = 0.27% of price) must not freeze permanently.
+    useAppStore.setState({
+      ticks: {
+        BTCUSD: makeTick('BTCUSD', 44_634.52, 44_754.96, 2),
+      },
+      tickLookup: { BTCUSD: 'BTCUSD' },
+      account: makeAccount({ leverage: 100, currency: 'USD' }),
+    });
+    const spikedSnapshot = resolveReplaySymbolSnapshot('BTCUSD');
+    // Capped at 0.05% of 44,634.52 = 22.32 (2,232 points), not 12,044 points.
+    expect(spikedSnapshot.spreadPoints).toBe(2232);
+
+    // When broker spec reports a normal spread (e.g. 800 points = $8.00), prefer it over the spike.
+    (useAppStore.getState() as unknown as Record<string, unknown>).instruments = [
+      { symbol: 'BTCUSD', digits: 2, spread: 800 },
+    ];
+    expect(resolveReplaySymbolSnapshot('BTCUSD').spreadPoints).toBe(800);
+
+    // Normal live spread (8.04 = 804 points <= 0.05%) passes through untouched.
+    delete (useAppStore.getState() as unknown as Record<string, unknown>).instruments;
+    useAppStore.setState({
+      ticks: {
+        BTCUSD: makeTick('BTCUSD', 44_530.12, 44_538.16, 2),
+      },
+      tickLookup: { BTCUSD: 'BTCUSD' },
+    });
+    expect(resolveReplaySymbolSnapshot('BTCUSD').spreadPoints).toBe(804);
+  });
 });

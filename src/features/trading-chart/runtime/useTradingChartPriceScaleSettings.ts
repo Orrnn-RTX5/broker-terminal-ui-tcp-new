@@ -8,6 +8,7 @@ interface PriceScaleSettingsOptions {
   chartRef: RefObject<IChartApi | null>;
   isDisposedRef: RefObject<boolean>;
   chartSettings: ChartProperties;
+  repaintTradeOverlayGeometryRef?: RefObject<() => void>;
   symbol: string;
   timeframe: Timeframe;
 }
@@ -16,6 +17,7 @@ export function useTradingChartPriceScaleSettings({
   chartRef,
   isDisposedRef,
   chartSettings: { scaleFixOneToOne, scaleFix, fixedMinimum, fixedMaximum },
+  repaintTradeOverlayGeometryRef,
   symbol,
   timeframe,
 }: PriceScaleSettingsOptions) {
@@ -31,8 +33,9 @@ export function useTradingChartPriceScaleSettings({
       const scale = chart.priceScale('right');
       scale.applyOptions({ autoScale: !scaleFixOneToOne && fixedPriceRange === null });
       if (fixedPriceRange) scale.setVisibleRange(fixedPriceRange);
+      repaintTradeOverlayGeometryRef?.current();
     } catch {
       // The chart can be disposed during a rapid tab or symbol switch.
     }
-  }, [chartRef, isDisposedRef, scaleFixOneToOne, scaleFix, fixedMinimum, fixedMaximum, symbol, timeframe]);
+  }, [chartRef, isDisposedRef, repaintTradeOverlayGeometryRef, scaleFixOneToOne, scaleFix, fixedMinimum, fixedMaximum, symbol, timeframe]);
 }

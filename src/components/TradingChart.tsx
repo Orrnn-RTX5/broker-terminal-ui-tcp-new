@@ -3043,7 +3043,7 @@ useTradingChartInitialization({
   }, [schedulePeriodSeparatorRender, syncLeftVisibleTime, timeframe, candlesLoadedRev]);
 
   // Watch chart settings and hot-apply to chart without unmounting
-  useTradingChartPriceScaleSettings({ chartRef, isDisposedRef, chartSettings, symbol, timeframe });
+  useTradingChartPriceScaleSettings({ chartRef, isDisposedRef, chartSettings, repaintTradeOverlayGeometryRef, symbol, timeframe });
 
   useLayoutEffect(() => {
     if (!chartRef.current || isDisposedRef.current) return;

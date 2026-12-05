@@ -64,7 +64,7 @@ const makeOptions = (): RendererOptions => {
   const overlay = document.createElement('div');
   document.body.appendChild(overlay);
   const series = {
-    priceToCoordinate: vi.fn(() => 100),
+    priceToCoordinate: vi.fn((price: number) => Math.round((2520 - price) * 20)),
     coordinateToPrice: vi.fn(() => 100),
     createPriceLine: vi.fn(() => ({})),
     removePriceLine: vi.fn(),

@@ -10,13 +10,20 @@ import {
   bindChartUiTranslation,
   bindTradeLevelHoverTarget,
   computeSignedPips,
+  createClusterEntryTradeControlBar,
+  createClusterLevelControlBar,
   createDockedLevelChip,
   createEntryTradeControlBar,
   createTradeLevelControlBar,
   DARK_CHART_TRADE_COLORS,
+  dispatchChartPositionAction,
+  dispatchChartPositionModify,
+  formatMoneyLabel,
+  formatVolumeLots,
   LIGHT_CHART_TRADE_COLORS,
   estimateTradeLevelMoney,
   estimateTradeMoneyAtPrice,
+  type ClusterEntryTradeItemSummary,
 } from '../../../utils/chartTradeControls';
 import { buildTradeHistoryBadgeText, formatTradeHistoryGmtTime } from '../../../utils/chartTradeHistoryPresentation';
 import { buildTradeShareUrl, copyTextToClipboard } from '../../../utils/tradeShareLink';
@@ -48,13 +55,16 @@ import {
   type TradeOverlayCardTone,
   type TradeSide,
 } from '../presentation/tradeOverlayPresentation';
+import type { TradePriceCluster } from '../presentation/tradeOverlayClustering';
 import type { createTradeOverlayModelRuntime } from './createTradeOverlayModelRuntime';
 import {
   getEntryLineColor,
+  TRADE_BUY_COLOR,
   TRADE_ENTRY_LINE_BUY_COLOR,
   TRADE_ENTRY_LINE_SELL_COLOR,
   TRADE_PENDING_BUY_LINE_COLOR,
   TRADE_PENDING_SELL_LINE_COLOR,
+  TRADE_SELL_COLOR,
 } from './tradeOverlayRuntimeConstants';
 import type {
   ActiveTradeSnapshot,
@@ -865,8 +875,8 @@ export const createTradeOverlayDomRuntime = ({
         Object.assign(chip.style, {
           position: 'static', display: 'inline-flex', transform: 'none',
           fontWeight: '600', fontFamily: 'var(--rtx-ui-font-family, "Segoe UI", Tahoma, Arial, sans-serif)', fontSize: '11px', letterSpacing: '0.02em',
-          color: accent, padding: '0 4px', height: '16px', lineHeight: '14px', boxSizing: 'border-box',
-          minWidth: '22px', justifyContent: 'center', alignItems: 'center', flex: '0 0 auto',
+          color: accent, padding: '0 2px', height: '16px', lineHeight: '14px', boxSizing: 'border-box',
+          minWidth: 'auto', justifyContent: 'center', alignItems: 'center', flex: '0 0 auto',
           backgroundColor: restingBackground,
           border: '0', borderRadius: '2px', textShadow: 'none',
         });
@@ -988,12 +998,513 @@ export const createTradeOverlayDomRuntime = ({
       );
     };
 
+    const resolveTradeLiveMoney = (
+      trade: ActiveTradeSnapshot,
+      positionsByTicket?: ReadonlyMap<number, TradePositionRecord>,
+    ): number | null => {
+      if (trade.kind === 'pending') return null;
+      const ticket = getTradeTicket(trade.key);
+      const position = findStorePosition(ticket, positionsByTicket);
+      const closePrice = (position ? getLivePositionPrice(position) : null) ?? getTradeClosePrice(trade);
+      const livePnl = position ? getLivePositionProfit(position) : null;
+      if (livePnl !== null && Number.isFinite(livePnl)) return livePnl;
+      const estimated = estimateTradeMoneyAtPrice({
+        symbol: trade.symbol,
+        side: trade.side,
+        volume: trade.volume,
+        entryPrice: trade.entryPrice,
+        price: closePrice,
+        contractSize: Number(position?.contractSize ?? position?.contract_size) || undefined,
+      });
+      if (estimated !== null && Number.isFinite(estimated)) return estimated;
+      const pips = computeSignedPips(trade.side, trade.entryPrice, closePrice, digits);
+      return pips === 0 ? 0 : null;
+    };
+
+    const createEntryClusterOverlay = (
+      cluster: TradePriceCluster<ActiveTradeSnapshot>,
+      tradeLevels?: ReadonlyMap<string, TradeLevelOverride>,
+    ) => {
+      if (cluster.items.length < 2) return;
+      const first = cluster.items[0];
+      const anchorTrade = cluster.items.find(trade => trade.kind !== 'pending') ?? first;
+      const anchorTicket = getTradeTicket(anchorTrade.key);
+      const anchorTicketLabel = getTradeTicketLabel(anchorTrade.key);
+      const anchorLevels = tradeLevels?.get(anchorTrade.key) ?? { sl: anchorTrade.sl || 0, tp: anchorTrade.tp || 0 };
+      const lightSurface = isChartSurfaceLight();
+      const sameSideAndKind = cluster.items.every(
+        trade => trade.side === first.side && (trade.kind === 'pending') === (first.kind === 'pending'),
+      );
+      const color = sameSideAndKind
+        ? getEntryLineColor(first.side, first.kind)
+        : chartThemeRef.current.axisText || (lightSurface ? '#475569' : '#b9bcc6');
+
+      const lineIndex = activeOverlayNodesRef.current.length;
+      createPriceLevel('', cluster.anchorPrice, color, {
+        role: 'ENTRY',
+        labelVariant: 'none',
+        lineColor: color,
+      });
+      const clusterLine = activeOverlayNodesRef.current[lineIndex];
+      addTradeAxisPriceLine(`entry-cluster:${cluster.clusterKey}`, cluster.anchorPrice, color);
+
+      const summaries: ClusterEntryTradeItemSummary[] = cluster.items.map((trade) => {
+        const ticket = getTradeTicket(trade.key);
+        return {
+          tradeKey: trade.key,
+          ticket,
+          symbol: trade.symbol,
+          side: trade.side,
+          kind: trade.kind,
+          orderTypeLabel: trade.orderType ? trade.orderType.replace(/_/g, ' ').toUpperCase() : undefined,
+          volume: trade.volume,
+          entryPrice: trade.entryPrice,
+          entryPriceLabel: formatTradeLevelBadgePrice(trade.entryPrice),
+          getLiveProfit: () => resolveTradeLiveMoney(trade),
+          onClose: ticket > 0
+            ? () => {
+              if (trade.kind === 'pending') {
+                void api.orders.cancelOrder(String(ticket))
+                  .then(() => {
+                    const loginId = Number.parseInt(String(useAppStore.getState().accountId ?? ''), 10);
+                    if (Number.isFinite(loginId) && loginId > 0) {
+                      return api.orders.getPendingOrders(loginId).then((orders) => {
+                        useAppStore.getState().setOrders(orders as unknown as Order[]);
+                      });
+                    }
+                  })
+                  .catch((err) => {
+                    window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
+                      detail: { message: formatOrderError(err), type: 'error' },
+                    }));
+                  });
+              } else {
+                dispatchChartPositionAction({ action: 'close', ticket, symbol: trade.symbol });
+              }
+            }
+            : undefined,
+          onModify: ticket > 0
+            ? () => {
+              dispatchChartPositionModify({
+                ticket,
+                symbol: trade.symbol,
+                sessionScope: brokerAccountSessionScope,
+                kind: trade.kind === 'pending' ? 'pending-order' : 'position',
+              });
+            }
+            : undefined,
+        };
+      });
+
+      const allPending = cluster.items.every(trade => trade.kind === 'pending');
+      const clusterBar = createClusterEntryTradeControlBar({
+        clusterKey: cluster.clusterKey,
+        anchorTradeKey: anchorTrade.key,
+        anchorTicket,
+        symbol: anchorTrade.symbol,
+        trades: summaries,
+        minPriceLabel: formatTradeLevelBadgePrice(cluster.minPrice),
+        maxPriceLabel: formatTradeLevelBadgePrice(cluster.maxPrice),
+        isLightSurface: lightSurface,
+        leftInset: TRADE_LEVEL_BADGE_LEFT_INSET_PX,
+        chartBackground: chartThemeRef.current.background,
+        currencyLabel: getAccountCurrencyLabel(),
+        onHoverChange: (active) => {
+          if (clusterLine?.classList.contains('rtx-trade-level-line')) {
+            clusterLine.style.opacity = active ? '1' : '0.9';
+          }
+        },
+        onAction: (action) => {
+          if (allPending && action === 'close' && anchorTicket > 0) {
+            void api.orders.cancelOrder(String(anchorTicket))
+              .then(() => {
+                const loginId = Number.parseInt(String(useAppStore.getState().accountId ?? ''), 10);
+                if (Number.isFinite(loginId) && loginId > 0) {
+                  return api.orders.getPendingOrders(loginId).then((orders) => {
+                    useAppStore.getState().setOrders(orders as unknown as Order[]);
+                  });
+                }
+              })
+              .catch((err) => {
+                window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
+                  detail: { message: formatOrderError(err), type: 'error' },
+                }));
+              });
+          }
+        },
+        onShare: anchorTicket > 0
+          ? () => {
+            const shareUrl = buildTradeShareUrl({
+              version: 1,
+              ticket: anchorTicket,
+              symbol: anchorTrade.symbol,
+              timeframe: String(prevTimeframeRef.current || timeframe),
+              side: anchorTrade.side,
+              volume: anchorTrade.volume,
+              entryPrice: anchorTrade.entryPrice,
+              entryTime: anchorTrade.entryTime,
+              sl: anchorLevels.sl || 0,
+              tp: anchorLevels.tp || 0,
+            });
+            void copyTextToClipboard(shareUrl).then((copied) => {
+              window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
+                detail: copied
+                  ? { message: `${tr('Copied')} · ${tr('Trade')} URL: ${anchorTicketLabel || anchorTrade.symbol}`, type: 'success' }
+                  : { message: `${tr('Copy')} · ${tr('Failed')}`, type: 'error' },
+              }));
+            });
+          }
+          : undefined,
+      });
+
+      // Keep the docked TP / SL drag chips on the clustered bar just like single-trade bars.
+      const appendClusterDockChip = (chip: HTMLElement, role: 'SL' | 'TP') => {
+        const accent = role === 'TP'
+          ? (lightSurface ? LIGHT_CHART_TRADE_COLORS.tp : '#089981')
+          : (lightSurface ? LIGHT_CHART_TRADE_COLORS.sl : '#ff9800');
+        const restingBackground = 'transparent';
+        const hoverBackground = lightSurface
+          ? LIGHT_CHART_TRADE_COLORS.actionHover
+          : DARK_CHART_TRADE_COLORS.actionHover;
+        Object.assign(chip.style, {
+          position: 'static', display: 'inline-flex', transform: 'none',
+          fontWeight: '600', fontFamily: 'var(--rtx-ui-font-family, "Segoe UI", Tahoma, Arial, sans-serif)', fontSize: '11px', letterSpacing: '0.02em',
+          color: accent, padding: '0 2px', height: '16px', lineHeight: '14px', boxSizing: 'border-box',
+          minWidth: 'auto', justifyContent: 'center', alignItems: 'center', flex: '0 0 auto',
+          backgroundColor: restingBackground,
+          border: '0', borderRadius: '2px', textShadow: 'none',
+        });
+        chip.style.setProperty('--rtx-type-size', '11px');
+        chip.style.setProperty('--rtx-type-weight', '600');
+        const dragLabel = chip.querySelector<HTMLElement>('.rtx-trade-level-drag-label');
+        if (dragLabel) {
+          dragLabel.style.fontSize = '11px';
+          dragLabel.style.fontWeight = '600';
+          dragLabel.style.letterSpacing = '0.02em';
+          dragLabel.style.setProperty('--rtx-type-size', '11px');
+          dragLabel.style.setProperty('--rtx-type-weight', '600');
+        }
+        chip.addEventListener('mouseenter', () => {
+          chip.style.backgroundColor = hoverBackground;
+        });
+        chip.addEventListener('mouseleave', () => {
+          chip.style.backgroundColor = restingBackground;
+        });
+        const brackets = clusterBar.root.querySelector<HTMLElement>('.rtx-trade-brackets')
+          ?? clusterBar.root.querySelector<HTMLElement>('.rtx-trade-control-actions')
+          ?? clusterBar.root;
+        const before = role === 'TP' ? brackets.querySelector('.rtx-trade-dock-chip--sl') : null;
+        brackets.insertBefore(chip, before);
+      };
+
+      const matchingSideKeys = cluster.items
+        .filter(trade => trade.side === anchorTrade.side && (trade.kind === 'pending') === (anchorTrade.kind === 'pending'))
+        .map(trade => trade.key);
+      const anyMissingSl = cluster.items.some((trade) => {
+        const levels = tradeLevels?.get(trade.key);
+        return !((levels ? levels.sl : trade.sl || 0) > 0);
+      });
+      const anyMissingTp = cluster.items.some((trade) => {
+        const levels = tradeLevels?.get(trade.key);
+        return !((levels ? levels.tp : trade.tp || 0) > 0);
+      });
+
+      if (anyMissingSl) {
+        const slChip = createDockedLevelChip({
+          tradeKey: anchorTrade.key,
+          role: 'SL',
+          label: 'SL',
+          isLightSurface: lightSurface,
+          leftInset: TRADE_LEVEL_BADGE_LEFT_INSET_PX,
+          title: 'Drag to add stop loss',
+        });
+        slChip.dataset.clusterTradeKeys = matchingSideKeys.join(',');
+        bindChartUiTranslation(slChip, () => {
+          slChip.removeAttribute('title');
+          slChip.setAttribute('aria-label', getLocalizedTradeTitle(anchorTrade, 'SL'));
+        });
+        appendClusterDockChip(slChip, 'SL');
+      }
+      if (anyMissingTp) {
+        const tpChip = createDockedLevelChip({
+          tradeKey: anchorTrade.key,
+          role: 'TP',
+          label: 'TP',
+          isLightSurface: lightSurface,
+          leftInset: TRADE_LEVEL_BADGE_LEFT_INSET_PX,
+          title: 'Drag to add profit',
+        });
+        tpChip.dataset.clusterTradeKeys = matchingSideKeys.join(',');
+        bindChartUiTranslation(tpChip, () => {
+          tpChip.removeAttribute('title');
+          tpChip.setAttribute('aria-label', getLocalizedTradeTitle(anchorTrade, 'TP'));
+        });
+        appendClusterDockChip(tpChip, 'TP');
+      }
+      const brackets = clusterBar.root.querySelector<HTMLElement>('.rtx-trade-brackets');
+      if (brackets && brackets.childElementCount === 0) {
+        brackets.style.display = 'none';
+      }
+
+      clusterBar.root.dataset.entryPrice = String(cluster.anchorPrice);
+      appendTradeControls(clusterBar.root, cluster.anchorPrice);
+
+      const positionMembers = cluster.items.filter(trade => trade.kind !== 'pending');
+      if (positionMembers.length > 0) {
+        const refreshClusterLiveMetrics = (positionsByTicket?: ReadonlyMap<number, TradePositionRecord>) => {
+          let totalMoney = 0;
+          let hasAnyValue = false;
+          for (let i = 0; i < positionMembers.length; i++) {
+            const money = resolveTradeLiveMoney(positionMembers[i], positionsByTicket);
+            if (money !== null && Number.isFinite(money)) {
+              totalMoney += money;
+              hasAnyValue = true;
+            }
+          }
+          clusterBar.setLiveProfit(hasAnyValue ? totalMoney : null);
+        };
+        tradeControlLiveUpdatersRef.current.push(refreshClusterLiveMetrics);
+        refreshClusterLiveMetrics();
+      }
+    };
+
+    const createLevelClusterOverlay = (
+      cluster: TradePriceCluster<{ trade: ActiveTradeSnapshot; price: number; levels: TradeLevelOverride }>,
+      role: 'SL' | 'TP',
+    ) => {
+      if (cluster.items.length < 2) return;
+      const anchorMember = cluster.items[0];
+      const lightSurface = isChartSurfaceLight();
+      const lineColor = role === 'TP' ? TRADE_BUY_COLOR : TRADE_SELL_COLOR;
+      const axisColor = role === 'TP'
+        ? (lightSurface ? LIGHT_CHART_TRADE_COLORS.tp : DARK_CHART_TRADE_COLORS.tp)
+        : (lightSurface ? LIGHT_CHART_TRADE_COLORS.sl : DARK_CHART_TRADE_COLORS.sl);
+
+      const lineIndex = activeOverlayNodesRef.current.length;
+      createPriceLevel('', cluster.anchorPrice, lineColor, {
+        role,
+        labelVariant: 'none',
+        lineColor,
+      });
+      const clusterLine = activeOverlayNodesRef.current[lineIndex];
+      addTradeAxisPriceLine(
+        `level-cluster:${role.toLowerCase()}:${cluster.clusterKey}`,
+        cluster.anchorPrice,
+        axisColor,
+      );
+
+      let totalMoney = 0;
+      let hasAnyMoney = false;
+      for (let i = 0; i < cluster.items.length; i++) {
+        const member = cluster.items[i];
+        const money = estimateMoneyAtLevel(member.trade, member.price);
+        if (money !== null && Number.isFinite(money)) {
+          totalMoney += money;
+          hasAnyMoney = true;
+        }
+      }
+
+      const matchingSideKeys = cluster.items
+        .filter(member => member.trade.side === anchorMember.trade.side && (member.trade.kind === 'pending') === (anchorMember.trade.kind === 'pending'))
+        .map(member => member.trade.key);
+
+      const levelBar = createClusterLevelControlBar({
+        clusterKey: `${role.toLowerCase()}:${cluster.clusterKey}`,
+        anchorTradeKey: anchorMember.trade.key,
+        clusterTradeKeys: matchingSideKeys,
+        role,
+        count: cluster.items.length,
+        totalMoney: hasAnyMoney ? totalMoney : null,
+        minPriceLabel: formatTradeLevelBadgePrice(cluster.minPrice),
+        maxPriceLabel: formatTradeLevelBadgePrice(cluster.maxPrice),
+        isLightSurface: lightSurface,
+        leftInset: TRADE_LEVEL_BADGE_LEFT_INSET_PX,
+        currencyLabel: getAccountCurrencyLabel(),
+        chartBackground: chartThemeRef.current.background,
+        onRemove: () => {
+          for (const member of cluster.items) {
+            submitTradeLevelChange(
+              member.trade,
+              role === 'SL' ? { sl: 0, tp: member.levels.tp || 0 } : { sl: member.levels.sl || 0, tp: 0 },
+              { sl: member.levels.sl || 0, tp: member.levels.tp || 0 },
+              role,
+            );
+          }
+        },
+        onHoverChange: (active) => {
+          if (clusterLine?.classList.contains('rtx-trade-level-line')) {
+            clusterLine.style.opacity = active ? '1' : '0.9';
+          }
+        },
+      });
+      appendTradeControls(levelBar, cluster.anchorPrice);
+    };
+
+    const createClusterTradeMarker = ({
+      executionSide,
+      historyPositionSide,
+      lifecycle,
+      layer,
+      anchorPrice,
+      anchorTime,
+      count,
+      totalVolume,
+      minPrice,
+      maxPrice,
+      minExecutionTime,
+      maxExecutionTime,
+      totalProfit,
+      opacity = 1,
+    }: {
+      executionSide: TradeSide;
+      historyPositionSide: TradeSide;
+      lifecycle: 'open' | 'close';
+      layer: TradeOverlayLayer;
+      anchorPrice: number;
+      anchorTime: number;
+      count: number;
+      totalVolume: number;
+      minPrice: number;
+      maxPrice: number;
+      minExecutionTime: number;
+      maxExecutionTime: number;
+      totalProfit?: number | null;
+      opacity?: number;
+    }) => {
+      const marker = document.createElement('div');
+      marker.className = `rtx-trade-marker rtx-trade-marker--${layer} rtx-trade-marker--${lifecycle} rtx-trade-marker--cluster`;
+      marker.dataset.tradeLifecycle = lifecycle;
+      marker.dataset.clusterCount = String(count);
+      const isHistoryMarker = layer === 'history';
+      const minPriceLabel = formatTradeLevelBadgePrice(minPrice);
+      const maxPriceLabel = formatTradeLevelBadgePrice(maxPrice);
+      const priceRangeText = minPriceLabel === maxPriceLabel
+        ? maxPriceLabel
+        : `${minPriceLabel} – ${maxPriceLabel}`;
+      if (layer === 'active') {
+        marker.title = `${historyPositionSide} ${formatVolumeLots(totalVolume)} (x${count}) @ ${priceRangeText}`;
+      }
+
+      const lightSurface = isChartSurfaceLight();
+      // Keep the candle plot clean: render only the crisp 12x12 execution arrow
+      // with no permanent `xN` pill cluttering the candles (details show on hover).
+      marker.innerHTML = createArrowSvg(executionSide);
+      marker.style.cssText = `position:absolute;display:none;width:12px;height:12px;z-index:${isHistoryMarker ? 20 : 16};pointer-events:none;opacity:${opacity};filter:none;`;
+      appendOverlayNode(
+        marker,
+        {
+          kind: 'marker',
+          price: anchorPrice,
+          time: anchorTime,
+          markerSide: executionSide,
+          markerAnchor: 'candle',
+          pixelOffsetY: executionSide === 'BUY' ? -1 : 1,
+          layoutCache: isHistoryMarker ? newHistoryLayoutCache() : undefined,
+        },
+        layer,
+      );
+
+      if (layer !== 'history') return;
+
+      const palette = getTradeOverlayCardPalette(executionSide, lightSurface);
+      const lifecycleLabel = lifecycle === 'open' ? 'OPEN' : 'CLOSE';
+      const minTimeLabel = formatTradeHistoryGmtTime(minExecutionTime, { includeSeconds: true });
+      const maxTimeLabel = formatTradeHistoryGmtTime(maxExecutionTime, { includeSeconds: true });
+      const timeRangeText = minTimeLabel === maxTimeLabel || !minTimeLabel || !maxTimeLabel
+        ? (maxTimeLabel || minTimeLabel)
+        : `${minTimeLabel} – ${maxTimeLabel}`;
+      const accessibleLabel = `${historyPositionSide} ${lifecycleLabel} (x${count}) · ${priceRangeText}${timeRangeText ? ` · ${timeRangeText}` : ''}`;
+
+      const hoverTarget = document.createElement('div');
+      hoverTarget.className = `rtx-trade-marker-hover-target rtx-trade-marker-hover-target--${lifecycle} rtx-trade-marker-hover-target--cluster`;
+      hoverTarget.dataset.tradeLifecycle = lifecycle;
+      hoverTarget.dataset.clusterCount = String(count);
+      hoverTarget.dataset.hoverPrice = priceRangeText;
+      hoverTarget.dataset.hoverTime = timeRangeText;
+      hoverTarget.dataset.positionSide = historyPositionSide;
+      hoverTarget.dataset.historyAccessibleLabel = accessibleLabel;
+      hoverTarget.setAttribute('role', 'img');
+      hoverTarget.setAttribute('aria-label', accessibleLabel.replace(
+        `${historyPositionSide} ${lifecycleLabel}`,
+        `${tr(historyPositionSide)} ${tr(lifecycle === 'open' ? 'Open' : 'Close')}`,
+      ));
+      hoverTarget.tabIndex = 0;
+      hoverTarget.style.cssText = 'position:absolute;display:none;width:32px;height:36px;z-index:22;pointer-events:auto;cursor:help;background:transparent;';
+
+      const tooltip = document.createElement('span');
+      tooltip.className = 'rtx-trade-marker__price-tooltip';
+      const verticalPosition = executionSide === 'BUY'
+        ? 'bottom:calc(100% + 7px);'
+        : 'top:calc(100% + 7px);';
+      const tooltipBackground = lightSurface ? '#ffffff' : '#111827';
+      const tooltipText = lightSurface ? '#182230' : '#f8fafc';
+      tooltip.style.cssText = `position:absolute;left:50%;${verticalPosition}display:block;min-width:168px;padding:0;border:1px solid ${palette.border};border-radius:6px;background:${tooltipBackground};color:${tooltipText};font-size:var(--rtx-ui-font-size, 14px);font-family:${CHART_AXIS_FONT_FAMILY};font-variant-numeric:tabular-nums;line-height:16px;white-space:nowrap;pointer-events:none;opacity:0;visibility:hidden;transform:translateX(-50%);transition:opacity 90ms ease;box-shadow:0 6px 18px rgba(0,0,0,0.38);overflow:hidden;`;
+
+      const tooltipHeader = document.createElement('span');
+      tooltipHeader.className = 'rtx-trade-marker__tooltip-header';
+      tooltipHeader.textContent = `${tr(historyPositionSide)} ${tr(lifecycle === 'open' ? 'Open' : 'Close')} (x${count})`;
+      tooltipHeader.style.cssText = `display:block;padding:3px 8px;border-bottom:1px solid ${colorWithAlpha(palette.border, 0.5, palette.border)};background:${palette.background};color:${palette.text};font-size:var(--rtx-ui-font-size, 14px);font-weight:var(--rtx-font-weight-heading, 500);letter-spacing:0.075em;`;
+
+      const tooltipDetails = document.createElement('span');
+      tooltipDetails.className = 'rtx-trade-marker__tooltip-details';
+      tooltipDetails.style.cssText = 'display:grid;grid-template-columns:auto 1fr;column-gap:10px;row-gap:1px;padding:4px 8px 5px;';
+      const detailLabelColor = lightSurface ? '#475569' : '#98a2b3';
+      const appendTooltipDetail = (labelText: string, valueText: string, valueColor?: string) => {
+        const label = document.createElement('span');
+        label.dataset.chartUiLabel = labelText;
+        label.textContent = tr(labelText);
+        label.style.cssText = `color:${detailLabelColor};font-weight:var(--rtx-font-weight-control, 400);`;
+        const value = document.createElement('span');
+        value.textContent = valueText;
+        value.style.cssText = `color:${valueColor ?? tooltipText};font-weight:var(--rtx-font-weight-body, 400);text-align:right;`;
+        tooltipDetails.append(label, value);
+      };
+      appendTooltipDetail('Trades', String(count));
+      appendTooltipDetail('Volume', formatVolumeLots(totalVolume));
+      appendTooltipDetail('Price', priceRangeText);
+      if (timeRangeText) appendTooltipDetail('Time', timeRangeText);
+      if (lifecycle === 'close' && totalProfit != null && Number.isFinite(totalProfit)) {
+        const rounded = Number(totalProfit.toFixed(2));
+        const profitColor = rounded > 0
+          ? (lightSurface ? LIGHT_CHART_TRADE_COLORS.profit : DARK_CHART_TRADE_COLORS.profit)
+          : rounded < 0
+            ? (lightSurface ? LIGHT_CHART_TRADE_COLORS.loss : DARK_CHART_TRADE_COLORS.loss)
+            : tooltipText;
+        appendTooltipDetail('Profit', `${rounded > 0 ? '+' : ''}${formatMoneyLabel(totalProfit)}`, profitColor);
+      }
+      tooltip.append(tooltipHeader, tooltipDetails);
+
+      const setPriceTooltipVisible = (visible: boolean) => {
+        if (visible) placeTradeMarkerTooltip(hoverTarget, tooltip);
+        tooltip.style.opacity = visible ? '1' : '0';
+        tooltip.style.visibility = visible ? 'visible' : 'hidden';
+      };
+      hoverTarget.addEventListener('pointerenter', () => setPriceTooltipVisible(true));
+      hoverTarget.addEventListener('pointerleave', () => setPriceTooltipVisible(false));
+      hoverTarget.addEventListener('focus', () => setPriceTooltipVisible(true));
+      hoverTarget.addEventListener('blur', () => setPriceTooltipVisible(false));
+      hoverTarget.appendChild(tooltip);
+      appendHistoryInteractionNode(
+        hoverTarget,
+        {
+          kind: 'marker',
+          price: anchorPrice,
+          time: anchorTime,
+          markerSide: executionSide,
+          markerAnchor: 'candle',
+          pixelOffsetY: executionSide === 'BUY' ? -1 : 1,
+          layoutCache: newHistoryLayoutCache(),
+        },
+      );
+    };
+
     // â”€â”€ end cTrader-style position controls â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 
   return {
     createCollisionOffsetFactory,
     createTradeMarker,
+    createClusterTradeMarker,
     createTradeHistoryLine,
     createPriceLevel,
     getLocalizedTradeTitle,
@@ -1002,5 +1513,7 @@ export const createTradeOverlayDomRuntime = ({
     createEntryPriceLevels,
     createEntryControlsForTrade,
     createLevelControlsForTrade,
+    createEntryClusterOverlay,
+    createLevelClusterOverlay,
   };
 };

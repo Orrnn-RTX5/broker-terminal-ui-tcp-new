@@ -61,7 +61,9 @@ const position = (index: number, overrides: Record<string, unknown> = {}) => {
 const positions = (count: number, overrides: Record<number, Record<string, unknown>> = {}) =>
   Array.from({ length: count }, (_, index) => position(index, overrides[index]));
 
-const makeOptions = () => {
+const makeOptions = (
+  priceToCoordinateImpl: (price: number) => number | null = (price: number) => Math.round((1.2 - price) * 300_000),
+) => {
   const host = document.createElement('div');
   const overlay = document.createElement('div');
   host.appendChild(overlay);
@@ -74,7 +76,9 @@ const makeOptions = () => {
     chartThemeRef: ref({ background: '#000000' }),
     clearFrozenEntryTime: vi.fn(), clearStableActiveMarkerTime: vi.fn(),
     clearTradeOverlayLayer: vi.fn(), clearTradeOverlayVisualRuntime: vi.fn(),
-    closeSuppressedTradeKeysRef: ref(new Map()), currentCandleRef: ref(null),
+    closeSuppressedTradeKeysRef: ref(new Map()),
+    clusteredLevelKeysRef: ref(new Set<string>()),
+    currentCandleRef: ref(null),
     drawingRuntimeContextRef: ref({ contextId: 'incremental', symbol: SYMBOL, timeframe: 'M1' }),
     frozenEntryPricesRef: ref(new Map()), frozenEntryTimesRef: ref(new Map()),
     getNearestCandleByTime: vi.fn(() => null), historyOverlayNodeDataRef: ref([]), historyOverlayNodesRef: ref([]),
@@ -87,11 +91,14 @@ const makeOptions = () => {
     persistTradeLevelOverrides: vi.fn(), postInteractionCoordinatorRef: ref(null), prevTimeframeRef: ref('M1'),
     resolvedPriceDigits: 5,
     seriesRef: ref({
-      priceToCoordinate: vi.fn(() => 100), coordinateToPrice: vi.fn(() => 1.1),
+      priceToCoordinate: vi.fn(priceToCoordinateImpl), coordinateToPrice: vi.fn(() => 1.1),
       priceFormatter: () => ({ format: (price: number) => price.toFixed(5) }),
       createPriceLine: vi.fn(() => ({})), removePriceLine: vi.fn(),
     }),
-    stableActiveMarkerTimesRef: ref(new Map()), symbol: SYMBOL, timeframe: 'M1', tr: <T,>(source: T) => source,
+    stableActiveMarkerTimesRef: ref(new Map()), symbol: SYMBOL,
+    syncActiveTradeClustersRef: ref<() => boolean>(() => false),
+    syncHistoryTradeClustersRef: ref<() => boolean>(() => false),
+    timeframe: 'M1', tr: <T,>(source: T) => source,
     tradeControlLiveUpdatersRef: ref([]), tradeHistoryRefreshTimerRef: ref(null),
     tradeLevelCrossRefreshPendingRef: ref(new Set()), tradeLevelLastKnownLevelsRef: ref(new Map()),
     tradeLevelModifyRequestSeqRef: ref(0), tradeLevelOptimisticGraceUntilRef: ref(new Map()),
@@ -360,7 +367,7 @@ describe('active trade overlay is reconciled incrementally per trade key', () =>
     const inset = (index: number) => TRADE_LEVEL_BADGE_LEFT_INSET_PX + index * TRADE_LEVEL_BADGE_STACK_OFFSET_PX;
 
     useAppStore.setState({ positions: positions(2, { 0: { sl: 1.0 }, 1: { sl: 1.0 } }) as never });
-    const { host, options, view } = makeMounted();
+    const { host, options, view } = makeMounted(() => 100);
     // Two trades registered SL at the same height, so ENTRY gets index 2 and the shared SL index 3.
     expect(lineTextInsets(host)).toEqual([inset(2), inset(3)]);
     const firstBadges = Array.from(host.querySelectorAll('.rtx-trade-level-badge--line-text'));
@@ -470,8 +477,276 @@ describe('active trade overlay is reconciled incrementally per trade key', () =>
     }
   });
 
-  function makeMounted() {
-    const { host, options } = makeOptions();
+  it('collapses 100 crowded positions into one cluster when zoomed out and splits them progressively as the price scale zooms in', () => {
+    // 100 BUY positions tightly spread around 3600.00..3600.99 (0.01 lot each = 1.00 total)
+    const densePositions = Array.from({ length: 100 }, (_, i) => position(i, {
+      side: 'BUY',
+      volume: 0.01,
+      quantity: 0.01,
+      openPrice: 3600 + i * 0.01,
+      price_open: 3600 + i * 0.01,
+      open_price: 3600 + i * 0.01,
+      currentPrice: 3600.5,
+      current_price: 3600.5,
+    }));
+    useAppStore.setState({ positions: densePositions as never });
+
+    // Start zoomed out: 10 px per price unit -> full 0.99 price span = 9.9px (< 24px split gap).
+    let pxPerPrice = 10;
+    const { host, options } = makeOptions((price: number) => (3605 - price) * pxPerPrice);
+    const view = renderHook(() => useTradingChartTradeOverlayRenderer(options));
+    flushFrames();
+
+    // Only 1 grouped line, 1 grouped entry bar `(x100)` with all webterminal controls intact, and 1 right-axis price pill exist!
+    expect(controls(host)).toHaveLength(1);
+    expect(host.querySelectorAll('.rtx-trade-level-line--entry')).toHaveLength(1);
+    expect(host.querySelectorAll('.rtx-trade-axis-price-badge')).toHaveLength(1);
+    expect(controls(host)[0].classList.contains('rtx-trade-controls--cluster')).toBe(true);
+    expect(controls(host)[0].dataset.clusterCount).toBe('100');
+    expect(controls(host)[0].querySelector('.rtx-trade-cluster-count')?.textContent).toBe('(x100)');
+    expect(controls(host)[0].querySelector('.rtx-trade-control-btn--share')).not.toBeNull();
+    expect(controls(host)[0].querySelector('.rtx-trade-control-btn--double')).not.toBeNull();
+    expect(controls(host)[0].querySelector('.rtx-trade-control-btn--reverse')).not.toBeNull();
+    expect(controls(host)[0].querySelector('.rtx-trade-control-btn--close')).not.toBeNull();
+    expect(controls(host)[0].querySelector('.rtx-trade-dock-chip--tp')).not.toBeNull();
+    expect(controls(host)[0].querySelector('.rtx-trade-dock-chip--sl')).not.toBeNull();
+    expect(options.tradeControlLiveUpdatersRef.current).toHaveLength(1);
+    expect(options.clusteredLevelKeysRef?.current.size).toBe(100);
+
+    // Zoom in the right price scale: 60 px per price unit -> 0.99 span = 59.4px -> breaks into 3 clusters.
+    pxPerPrice = 60;
+    const didSplit = options.syncActiveTradeClustersRef!.current();
+    expect(didSplit).toBe(true);
+    expect(controls(host).length).toBeGreaterThan(1);
+    expect(controls(host).length).toBeLessThan(10);
+    const totalCount = controls(host).reduce(
+      (sum, el) => sum + Number(el.dataset.clusterCount ?? 1),
+      0,
+    );
+    expect(totalCount).toBe(100);
+    expect(host.querySelectorAll('.rtx-trade-level-line--entry')).toHaveLength(controls(host).length);
+    expect(host.querySelectorAll('.rtx-trade-axis-price-badge')).toHaveLength(controls(host).length);
+
+    // Calling sync again at the same zoom level is a zero-work no-op.
+    expect(options.syncActiveTradeClustersRef!.current()).toBe(false);
+
+    // Zoom in deeply: 3000 px per price unit -> 0.01 step = 30px (>= 24px) -> all 100 individual bars!
+    pxPerPrice = 3000;
+    expect(options.syncActiveTradeClustersRef!.current()).toBe(true);
+    expect(controls(host)).toHaveLength(100);
+    expect(host.querySelectorAll('.rtx-trade-controls--cluster')).toHaveLength(0);
+    expect(options.clusteredLevelKeysRef?.current.size).toBe(0);
+
+    // Zoom back out: 5 px per price unit -> collapses back to 1 cluster `(x100)`.
+    pxPerPrice = 5;
+    expect(options.syncActiveTradeClustersRef!.current()).toBe(true);
+    expect(controls(host)).toHaveLength(1);
+    expect(controls(host)[0].dataset.clusterCount).toBe('100');
+    expect(options.clusteredLevelKeysRef?.current.size).toBe(100);
+    view.unmount();
+  });
+
+  it('clusters crowded closed-trade open/close arrows and open->close lines when zoomed out and splits them on price or time zoom', () => {
+    const initialChartSettings = useChartSettingsStore.getState();
+    try {
+      useChartSettingsStore.setState({
+        globalProperties: {
+          ...defaultChartProperties,
+          showTradeLevels: true,
+          showTradeHistory: true,
+          showTradeHistoryArrows: true,
+        },
+        symbolProperties: {},
+      });
+
+      // 40 closed BUY trades: all opened near 3600.00..3600.39 around OPEN_TIME_SEC-180,
+      // half closed near 3610.00 at OPEN_TIME_SEC-120 and half closed near 3610.30 at OPEN_TIME_SEC-60.
+      const closedTrades = Array.from({ length: 40 }, (_, i) => ({
+        id: 5000 + i,
+        positionId: 5000 + i,
+        symbol: SYMBOL,
+        type: 'closed',
+        status: 'closed',
+        side: 'BUY',
+        volume: 0.1,
+        openPrice: 3600 + i * 0.01,
+        closePrice: i < 20 ? 3610 + i * 0.005 : 3610.3 + (i - 20) * 0.005,
+        openTime: OPEN_TIME_SEC - 180,
+        closeTime: i < 20 ? OPEN_TIME_SEC - 120 : OPEN_TIME_SEC - 60,
+        profit: 10,
+        historySource: 'deal',
+      }));
+      useAppStore.setState({ positions: [] as never, trades: closedTrades as never });
+
+      let pxPerPrice = 10;
+      let pxPerSecond = 0.05; // 60s -> 3px (compressed!)
+      let visibleRange = { from: 0, to: 100 };
+      const { host, options } = makeOptions((price: number) => (3620 - price) * pxPerPrice);
+      options.candlesRef.current = [
+        { time: OPEN_TIME_SEC - 240, open: 3599, high: 3612, low: 3598, close: 3600 },
+        { time: OPEN_TIME_SEC - 180, open: 3600, high: 3612, low: 3599, close: 3601 },
+        { time: OPEN_TIME_SEC - 120, open: 3601, high: 3612, low: 3600, close: 3610 },
+        { time: OPEN_TIME_SEC - 60, open: 3610, high: 3612, low: 3609, close: 3610.5 },
+        { time: OPEN_TIME_SEC, open: 3610.5, high: 3612, low: 3610, close: 3611 },
+      ];
+      options.chartRef.current = runtime.stubWith({
+        timeScale: () => runtime.stubWith({
+          subscribeVisibleLogicalRangeChange: vi.fn(),
+          unsubscribeVisibleLogicalRangeChange: vi.fn(),
+          getVisibleLogicalRange: () => visibleRange,
+          timeToCoordinate: (time: number) => (time - (OPEN_TIME_SEC - 240)) * pxPerSecond,
+        }),
+      }) as never;
+
+      const view = renderHook(() => useTradingChartTradeOverlayRenderer(options));
+      flushFrames();
+
+      // Zoomed out: 40 trades collapse into 1 open arrow cluster (x40), 1 close arrow cluster (x40),
+      // and 1 single crisp open->close dotted line instead of 40 overlapping lines + 80 overlapping arrows!
+      expect(host.querySelectorAll('.rtx-trade-history-line')).toHaveLength(1);
+      const openMarkers = host.querySelectorAll<HTMLElement>('.rtx-trade-marker--history.rtx-trade-marker--open');
+      const closeMarkers = host.querySelectorAll<HTMLElement>('.rtx-trade-marker--history.rtx-trade-marker--close');
+      expect(openMarkers).toHaveLength(1);
+      expect(closeMarkers).toHaveLength(1);
+      expect(openMarkers[0].dataset.clusterCount).toBe('40');
+      expect(openMarkers[0].querySelector('.rtx-trade-marker-cluster-count')).toBeNull();
+      expect(closeMarkers[0].dataset.clusterCount).toBe('40');
+      expect(closeMarkers[0].querySelector('.rtx-trade-marker-cluster-count')).toBeNull();
+
+      // Hover tooltips preserve full aggregated cluster info (Trades, Volume, Price, Time, Profit on close).
+      const closeHover = host.querySelector<HTMLElement>('.rtx-trade-marker-hover-target--close.rtx-trade-marker-hover-target--cluster');
+      expect(closeHover).not.toBeNull();
+      expect(closeHover?.querySelector('.rtx-trade-marker__tooltip-header')?.textContent).toContain('(x40)');
+      expect(closeHover?.textContent).toContain('Trades40');
+      expect(closeHover?.textContent).toContain('Volume4');
+      expect(closeHover?.textContent).toContain('+400.00');
+
+      // Unchanged viewport is an O(1) no-op.
+      expect(options.syncHistoryTradeClustersRef!.current()).toBe(false);
+
+      // Zoom horizontally on the time scale (60s -> 30px >= 16px): the two close batches split apart (x20 + x20),
+      // fanning out into 2 clean open->close connector lines from the single x40 open cluster!
+      pxPerSecond = 0.5;
+      visibleRange = { from: 40, to: 80 };
+      expect(options.syncHistoryTradeClustersRef!.current()).toBe(true);
+      expect(host.querySelectorAll('.rtx-trade-marker--history.rtx-trade-marker--open')).toHaveLength(1);
+      expect(host.querySelectorAll('.rtx-trade-marker--history.rtx-trade-marker--close')).toHaveLength(2);
+      expect(host.querySelectorAll('.rtx-trade-history-line')).toHaveLength(2);
+
+      // Zoom deeply on the right price scale (0.01 step -> 20px, 0.005 step -> 10px -> 4000px/price makes 0.005 = 20px):
+      // every single trade splits cleanly into individual open/close arrows (no x1 cluster badge) + 40 lines!
+      pxPerPrice = 4000;
+      expect(options.syncHistoryTradeClustersRef!.current()).toBe(true);
+      expect(host.querySelectorAll('.rtx-trade-marker--history.rtx-trade-marker--open')).toHaveLength(40);
+      expect(host.querySelectorAll('.rtx-trade-marker--history.rtx-trade-marker--close')).toHaveLength(40);
+      expect(host.querySelectorAll('.rtx-trade-marker--cluster')).toHaveLength(0);
+      expect(host.querySelectorAll('.rtx-trade-history-line')).toHaveLength(40);
+
+      // Line-only mode (arrows off, lines on) also clusters overlapping open->close lines when zoomed out
+      // and splits them cleanly when zoomed in.
+      pxPerPrice = 10;
+      pxPerSecond = 0.05;
+      visibleRange = { from: 0, to: 100 };
+      act(() => {
+        useChartSettingsStore.getState().updateSymbolProperty(SYMBOL, 'showTradeHistoryArrows', false);
+      });
+      flushFrames();
+      expect(host.querySelectorAll('.rtx-trade-marker--history')).toHaveLength(0);
+      expect(host.querySelectorAll('.rtx-trade-history-line')).toHaveLength(1);
+
+      pxPerSecond = 0.5;
+      visibleRange = { from: 40, to: 80 };
+      expect(options.syncHistoryTradeClustersRef!.current()).toBe(true);
+      expect(host.querySelectorAll('.rtx-trade-history-line')).toHaveLength(2);
+
+      // Zoom back out -> line-only collapses back to 1 clean line.
+      pxPerSecond = 0.05;
+      visibleRange = { from: 0, to: 100 };
+      expect(options.syncHistoryTradeClustersRef!.current()).toBe(true);
+      expect(host.querySelectorAll('.rtx-trade-history-line')).toHaveLength(1);
+
+      view.unmount();
+    } finally {
+      useChartSettingsStore.setState({
+        globalProperties: initialChartSettings.globalProperties,
+        symbolProperties: initialChartSettings.symbolProperties,
+      });
+    }
+  });
+
+  it('clusters overlapping active entry arrows when zoomed out and splits them on zoom', () => {
+    const densePositions = Array.from({ length: 20 }, (_, i) => position(i, {
+      side: 'BUY',
+      volume: 0.1,
+      quantity: 0.1,
+      openPrice: 3600 + i * 0.01,
+      price_open: 3600 + i * 0.01,
+      open_price: 3600 + i * 0.01,
+      currentPrice: 3600.2,
+      current_price: 3600.2,
+    }));
+    useAppStore.setState({ positions: densePositions as never });
+
+    let pxPerPrice = 10;
+    const { host, options } = makeOptions((price: number) => (3605 - price) * pxPerPrice);
+    options.chartRef.current = runtime.stubWith({
+      timeScale: () => runtime.stubWith({
+        subscribeVisibleLogicalRangeChange: vi.fn(),
+        unsubscribeVisibleLogicalRangeChange: vi.fn(),
+        timeToCoordinate: () => 180,
+      }),
+    }) as never;
+
+    const view = renderHook(() => useTradingChartTradeOverlayRenderer(options));
+    flushFrames();
+
+    const activeMarkersZoomedOut = host.querySelectorAll<HTMLElement>('.rtx-trade-marker--active');
+    expect(activeMarkersZoomedOut).toHaveLength(1);
+    expect(activeMarkersZoomedOut[0].dataset.clusterCount).toBe('20');
+    expect(activeMarkersZoomedOut[0].querySelector('.rtx-trade-marker-cluster-count')).toBeNull();
+
+    // Zoom deeply on price scale -> all 20 active entry arrows split into individual singletons.
+    pxPerPrice = 2000;
+    expect(options.syncActiveTradeClustersRef!.current()).toBe(true);
+    expect(host.querySelectorAll('.rtx-trade-marker--active')).toHaveLength(20);
+    expect(host.querySelectorAll('.rtx-trade-marker--active.rtx-trade-marker--cluster')).toHaveLength(0);
+    view.unmount();
+  });
+
+  it('never merges BUY and SELL positions into a single horizontal line or mixed bar even when zoomed out', () => {
+    // Matches the 1 BUY + 1 SELL hedge pair at almost identical prices (44404.30 vs 44405.21).
+    useAppStore.setState({
+      positions: [
+        position(0, { side: 'BUY', volume: 0.01, quantity: 0.01, openPrice: 44404.30, price_open: 44404.30, open_price: 44404.30 }),
+        position(1, { side: 'SELL', volume: 0.01, quantity: 0.01, openPrice: 44405.21, price_open: 44405.21, open_price: 44405.21 }),
+      ] as never,
+    });
+    const { host, view } = makeMounted((price: number) => (45000 - price) * 0.2);
+
+    const entryBars = controls(host);
+    expect(entryBars).toHaveLength(2);
+    expect(host.querySelectorAll('.rtx-trade-controls--cluster')).toHaveLength(0);
+    expect(host.querySelectorAll('.rtx-trade-level-line--entry')).toHaveLength(2);
+    expect(entryBars.map(bar => bar.querySelector('.rtx-trade-side-label')?.textContent?.trim()).sort()).toEqual(['BUY', 'SELL']);
+    view.unmount();
+
+    // Even with 15 BUY + 15 SELL at identical prices, BUY clusters into 1 BUY (x15) bar and SELL clusters into 1 SELL (x15) bar.
+    useAppStore.setState({
+      positions: [
+        ...Array.from({ length: 15 }, (_, i) => position(i, { side: 'BUY', volume: 0.01, quantity: 0.01, openPrice: 44404.30, price_open: 44404.30, open_price: 44404.30 })),
+        ...Array.from({ length: 15 }, (_, i) => position(100 + i, { side: 'SELL', volume: 0.01, quantity: 0.01, openPrice: 44405.21, price_open: 44405.21, open_price: 44405.21 })),
+      ] as never,
+    });
+    const mounted2 = makeMounted((price: number) => (45000 - price) * 0.2);
+    const clusteredBars = controls(mounted2.host);
+    expect(clusteredBars).toHaveLength(2);
+    expect(clusteredBars.map(bar => bar.querySelector('.rtx-trade-side-label')?.textContent?.trim()).sort()).toEqual(['BUY', 'SELL']);
+    expect(clusteredBars.every(bar => bar.dataset.clusterCount === '15')).toBe(true);
+    mounted2.view.unmount();
+  });
+
+  function makeMounted(priceToCoordinateImpl?: (price: number) => number | null) {
+    const { host, options } = makeOptions(priceToCoordinateImpl);
     const view = renderHook(() => useTradingChartTradeOverlayRenderer(options));
     flushFrames();
     return { host, options, view };

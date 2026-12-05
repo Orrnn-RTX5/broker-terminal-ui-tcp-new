@@ -660,7 +660,7 @@ export const createEntryTradeControlBar = (options: EntryTradeControlBarOptions)
     root.style.height = 'auto';
     root.style.minHeight = '18px';
     root.style.flexWrap = 'wrap';
-    root.style.gap = '0 3px';
+    root.style.gap = '0';
     // Keep the active-position strip beside the chart's left edge. The chart
     // relayout only overrides controls explicitly marked as right-aligned.
     root.dataset.align = 'left';
@@ -682,7 +682,7 @@ export const createEntryTradeControlBar = (options: EntryTradeControlBarOptions)
     chipGroup.style.overflow = 'hidden';
     chipGroup.style.minWidth = '0';
     chipGroup.style.flexShrink = '0';
-    chipGroup.style.padding = '0 2px 0 7px';
+    chipGroup.style.padding = '0 2px 0 3px';
     chipGroup.style.gap = '7px';
     chipGroup.style.backgroundColor = plainBackground;
     for (const chip of [volumeChip, pips.chip, money.chip]) {
@@ -734,7 +734,7 @@ export const createEntryTradeControlBar = (options: EntryTradeControlBarOptions)
   buttonGroup.className = 'rtx-trade-control-actions';
   buttonGroup.style.cssText = 'display:inline-flex;align-items:center;gap:3px;margin-left:6px;flex:0 0 auto;';
   if (options.plainLabel) {
-    buttonGroup.style.gap = '3px';
+    buttonGroup.style.gap = '1px';
     buttonGroup.style.marginLeft = '0';
   }
   const emitAction = (action: ChartPositionActionType) => {
@@ -786,7 +786,7 @@ export const createEntryTradeControlBar = (options: EntryTradeControlBarOptions)
     buttonGroup.insertBefore(doubleButton, reverseButton);
     const secondaryGroup = document.createElement('span');
     secondaryGroup.className = 'rtx-trade-secondary';
-    secondaryGroup.style.cssText = `display:inline-flex;align-items:center;gap:2px;height:18px;padding:0 1px;box-sizing:border-box;border:1px solid transparent;background-color:${plainBackground};overflow:hidden;flex:0 0 auto;`;
+    secondaryGroup.style.cssText = `display:inline-flex;align-items:center;gap:1px;height:18px;padding:0 1px 0 2px;box-sizing:border-box;border:1px solid transparent;background-color:${plainBackground};overflow:hidden;flex:0 0 auto;`;
     for (const button of Array.from(buttonGroup.querySelectorAll<HTMLButtonElement>('button'))) {
       if (button === closeButton) continue;
       secondaryGroup.appendChild(button);
@@ -794,7 +794,7 @@ export const createEntryTradeControlBar = (options: EntryTradeControlBarOptions)
     buttonGroup.prepend(secondaryGroup);
     const brackets = document.createElement('span');
     brackets.className = 'rtx-trade-brackets';
-    brackets.style.cssText = `display:inline-flex;align-items:center;gap:1px;height:18px;box-sizing:border-box;border:1px solid transparent;background-color:${plainBackground};padding:0 2px 0 1px;flex:0 0 auto;`;
+    brackets.style.cssText = `display:inline-flex;align-items:center;gap:1px;height:18px;box-sizing:border-box;border:1px solid transparent;background-color:${plainBackground};padding:0 1px;flex:0 0 auto;`;
     buttonGroup.appendChild(brackets);
     closeButton.style.borderLeft = `1px solid ${isLightSurface ? LIGHT_CHART_TRADE_COLORS.divider : DARK_CHART_TRADE_COLORS.divider}`;
     chipGroup.appendChild(closeButton);
@@ -1331,5 +1331,870 @@ export const createDockedLevelChip = (options: DockedLevelChipOptions): HTMLDivE
   text.style.cursor = 'grab';
   bindChartUiTranslation(text, () => { text.textContent = label.replace(role, tr(role)); });
   root.appendChild(text);
+  return root;
+};
+
+// ---------------------------------------------------------------------------
+// Price-scale cluster control bars (collapsed overlapping trades)
+// ---------------------------------------------------------------------------
+
+const MAX_CLUSTER_POPOVER_ROWS = 50;
+
+export interface ClusterEntryTradeItemSummary {
+  tradeKey: string;
+  ticket: number;
+  symbol: string;
+  side: ChartTradeSide;
+  kind?: 'position' | 'pending';
+  orderTypeLabel?: string;
+  volume: number;
+  entryPrice: number;
+  entryPriceLabel: string;
+  getLiveProfit?: () => number | null;
+  onClose?: () => void;
+  onModify?: () => void;
+}
+
+export interface ClusterEntryTradeControlBarOptions {
+  clusterKey: string;
+  anchorTradeKey: string;
+  anchorTicket: number;
+  symbol: string;
+  trades: readonly ClusterEntryTradeItemSummary[];
+  minPriceLabel: string;
+  maxPriceLabel: string;
+  isLightSurface: boolean;
+  leftInset: number;
+  chartBackground?: string;
+  currencyLabel?: string;
+  onHoverChange?: (active: boolean) => void;
+  onAction?: (action: ChartPositionActionType) => void;
+  onShare?: () => void;
+}
+
+export interface ClusterEntryTradeControlBarHandles {
+  root: HTMLDivElement;
+  setLiveProfit: (money: number | null) => void;
+}
+
+/**
+ * Grouped entry bar rendered when multiple trades sit within the price scale's
+ * minimum vertical spacing threshold (e.g. `BUY 0.10 (x10) -7.42`). Preserves
+ * all existing webterminal controls (Share, Double, Reverse, TP/SL dock chips,
+ * Close) while showing the combined lot size, `(xN)` count, and live P/L.
+ * Zooming in on the right price scale splits clusters back into smaller groups
+ * and individual trade bars; clicking the primary summary opens an inspect list.
+ */
+export const createClusterEntryTradeControlBar = (
+  options: ClusterEntryTradeControlBarOptions,
+): ClusterEntryTradeControlBarHandles => {
+  const {
+    clusterKey,
+    anchorTradeKey,
+    anchorTicket,
+    symbol,
+    trades,
+    minPriceLabel,
+    maxPriceLabel,
+    isLightSurface,
+    leftInset,
+    currencyLabel = 'USD',
+    onHoverChange,
+    onAction,
+    onShare,
+  } = options;
+
+  const count = trades.length;
+  const first = trades[0];
+  let buyVolume = 0;
+  let sellVolume = 0;
+  let buyCount = 0;
+  let sellCount = 0;
+  let hasPositions = false;
+  let hasPending = false;
+  for (let i = 0; i < count; i++) {
+    const t = trades[i];
+    const vol = Number.isFinite(t.volume) ? t.volume : 0;
+    if (t.side === 'SELL') {
+      sellVolume += vol;
+      sellCount += 1;
+    } else {
+      buyVolume += vol;
+      buyCount += 1;
+    }
+    if (t.kind === 'pending') hasPending = true;
+    else hasPositions = true;
+  }
+  const totalVolume = buyVolume + sellVolume;
+  const isMixedSides = buyCount > 0 && sellCount > 0;
+  const allPending = hasPending && !hasPositions;
+  const singleOrderTypeLabel = allPending && first?.orderTypeLabel && trades.every(t => t.orderTypeLabel === first.orderTypeLabel)
+    ? first.orderTypeLabel
+    : undefined;
+
+  const buyColor = isLightSurface ? LIGHT_CHART_TRADE_COLORS.buy : DARK_CHART_TRADE_COLORS.buy;
+  const sellColor = isLightSurface ? LIGHT_CHART_TRADE_COLORS.sell : DARK_CHART_TRADE_COLORS.sell;
+  const neutralAccentColor = isLightSurface ? '#475569' : '#b9bcc6';
+  const accentColor = isMixedSides
+    ? neutralAccentColor
+    : (first?.side === 'SELL' ? sellColor : buyColor);
+  const plainNeutralColor = isLightSurface ? '#111827' : DARK_CHART_TRADE_COLORS.text;
+  const plainBackground = isLightSurface
+    ? LIGHT_CHART_TRADE_COLORS.surface
+    : DARK_CHART_TRADE_COLORS.surface;
+  const plainBorderColor = isLightSurface ? LIGHT_CHART_TRADE_COLORS.border : DARK_CHART_TRADE_COLORS.border;
+  const plainActionColor = isLightSurface ? LIGHT_CHART_TRADE_COLORS.action : DARK_CHART_TRADE_COLORS.action;
+  const actionHoverColor = isLightSurface ? LIGHT_CHART_TRADE_COLORS.buy : TRADE_CONTROL_ACTION_HOVER_COLOR;
+  const anchorSide: ChartTradeSide = first?.side === 'SELL' ? 'SELL' : 'BUY';
+
+  const root = document.createElement('div');
+  root.className = 'rtx-trade-level-badge rtx-trade-controls rtx-trade-controls--entry rtx-trade-controls--plain rtx-trade-controls--cluster';
+  root.dataset.clusterKey = clusterKey;
+  root.dataset.clusterCount = String(count);
+  if (anchorTradeKey) root.dataset.anchorTradeKey = anchorTradeKey;
+  root.dataset.role = 'ENTRY';
+  root.dataset.align = 'left';
+  root.dataset.leftInset = String(leftInset);
+  root.dataset.display = 'inline-flex';
+  root.tabIndex = 0;
+  root.style.cssText = `position:absolute;left:${leftInset}px;display:none;align-items:center;flex-wrap:wrap;gap:0;z-index:22;pointer-events:auto;cursor:default;transform:translateY(-50%);width:max-content;min-height:18px;height:auto;box-sizing:border-box;overflow:visible;user-select:none;touch-action:none;background-color:${plainBackground};border-radius:3px;box-shadow:${isLightSurface ? `0 0 0 1px ${plainBorderColor}, 0 2px 6px rgba(15, 23, 42, 0.16)` : `0 0 0 1px ${plainBorderColor}, 0 2px 10px rgba(0, 0, 0, 0.65)`};line-height:16px;font-weight:400;text-shadow:none;`;
+  root.style.setProperty('--rtx-type-size', 'max(12px, calc(var(--rtx-ui-font-size, 14px) - 2px))');
+  root.style.fontSize = 'var(--rtx-type-size, 12px)';
+  root.style.setProperty('--rtx-trade-entry-weight', '400');
+  root.style.setProperty('--rtx-type-weight', '400');
+  root.style.setProperty('--rtx-type-family', 'var(--rtx-ui-font-family, "Segoe UI", Tahoma, Arial, sans-serif)');
+  root.style.fontFamily = 'var(--rtx-ui-font-family, "Segoe UI", Tahoma, Arial, sans-serif)';
+
+  // Preserve the exact left-hand control strip (Share, Double, Reverse, TP/SL dock brackets)
+  const buttonGroup = document.createElement('span');
+  buttonGroup.className = 'rtx-trade-control-actions';
+  buttonGroup.style.cssText = 'display:inline-flex;align-items:center;gap:1px;margin-left:0;flex:0 0 auto;';
+
+  const emitAction = (action: ChartPositionActionType) => {
+    onAction?.(action);
+    if (!allPending && anchorTicket > 0) {
+      dispatchChartPositionAction({ action, ticket: anchorTicket, symbol });
+    }
+  };
+
+  const secondaryGroup = document.createElement('span');
+  secondaryGroup.className = 'rtx-trade-secondary';
+  secondaryGroup.style.cssText = `display:inline-flex;align-items:center;gap:1px;height:18px;padding:0 1px 0 2px;box-sizing:border-box;border:1px solid transparent;background-color:${plainBackground};overflow:hidden;flex:0 0 auto;`;
+
+  if (onShare && !allPending) {
+    secondaryGroup.appendChild(createControlButton(
+      'share',
+      'Copy trade share link',
+      webShareSvg,
+      isLightSurface ? '#5f6b7a' : TRADE_CONTROL_SHARE_COLOR,
+      isLightSurface ? '#64748b' : TRADE_CONTROL_SHARE_HOVER_COLOR,
+      onShare,
+      plainActionColor,
+    ));
+  }
+  const doubleBtn = createControlButton(
+    'double',
+    'Double position (open the same trade again)',
+    webDoubleSvg,
+    TRADE_CONTROL_ACTION_COLOR,
+    actionHoverColor,
+    () => emitAction('double'),
+    plainActionColor,
+  );
+  const reverseBtn = createControlButton(
+    'reverse',
+    'Reverse position (open the opposite side)',
+    webReverseSvg,
+    TRADE_CONTROL_ACTION_COLOR,
+    actionHoverColor,
+    () => emitAction('reverse'),
+    plainActionColor,
+  );
+  if (allPending) {
+    doubleBtn.style.display = 'none';
+    reverseBtn.style.display = 'none';
+  }
+  secondaryGroup.append(doubleBtn, reverseBtn);
+
+  const brackets = document.createElement('span');
+  brackets.className = 'rtx-trade-brackets';
+  brackets.style.cssText = `display:inline-flex;align-items:center;gap:1px;height:18px;box-sizing:border-box;border:1px solid transparent;background-color:${plainBackground};padding:0 1px;flex:0 0 auto;`;
+
+  buttonGroup.append(secondaryGroup, brackets);
+
+  const closeButton = createControlButton(
+    'close',
+    allPending ? 'Cancel pending order' : 'Close position',
+    webCloseSvg,
+    TRADE_CONTROL_ACTION_COLOR,
+    actionHoverColor,
+    () => emitAction('close'),
+    plainActionColor,
+  );
+
+  for (const button of [...Array.from(secondaryGroup.querySelectorAll('button')), closeButton]) {
+    const isClose = button.classList.contains('rtx-trade-control-btn--close');
+    const restingBackground = 'transparent';
+    const restingColor = isLightSurface || isClose ? plainActionColor : DARK_CHART_TRADE_COLORS.actionIcon;
+    button.style.width = '16px';
+    button.style.height = '16px';
+    button.style.color = restingColor;
+    button.style.border = '0';
+    button.style.borderRadius = '0';
+    button.style.backgroundColor = restingBackground;
+    button.querySelector('svg')?.setAttribute('stroke-width', '1.6');
+    button.addEventListener('mouseenter', () => {
+      button.style.backgroundColor = isLightSurface
+        ? (isClose ? '#fff0f1' : LIGHT_CHART_TRADE_COLORS.actionHover)
+        : isClose ? '#3b2529' : DARK_CHART_TRADE_COLORS.actionHover;
+      if (isClose) button.style.color = isLightSurface ? LIGHT_CHART_TRADE_COLORS.loss : DARK_CHART_TRADE_COLORS.loss;
+    });
+    button.addEventListener('mouseleave', () => {
+      button.style.backgroundColor = restingBackground;
+      button.style.color = restingColor;
+    });
+  }
+  closeButton.style.borderLeft = `1px solid ${isLightSurface ? LIGHT_CHART_TRADE_COLORS.divider : DARK_CHART_TRADE_COLORS.divider}`;
+
+  const primaryGroup = document.createElement('span');
+  primaryGroup.className = 'rtx-trade-primary';
+  primaryGroup.style.cssText = `display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 2px 0 3px;box-sizing:border-box;border:1px solid transparent;background-color:${plainBackground};font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer;`;
+
+  const sideVolGroup = document.createElement('span');
+  sideVolGroup.className = 'rtx-trade-chip rtx-trade-chip--volume';
+  sideVolGroup.style.cssText = 'display:inline-flex;align-items:center;gap:3px;height:16px;line-height:16px;white-space:nowrap;';
+
+  if (isMixedSides) {
+    const buyLabel = document.createElement('span');
+    buyLabel.className = 'rtx-trade-side-label';
+    buyLabel.style.cssText = `color:${buyColor};font-weight:600;letter-spacing:0.02em;`;
+    buyLabel.style.setProperty('--rtx-type-weight', '600');
+    const buyVolSpan = document.createElement('span');
+    buyVolSpan.style.cssText = `color:${plainNeutralColor};font-weight:400;`;
+    const slashSpan = document.createElement('span');
+    slashSpan.textContent = '/';
+    slashSpan.style.cssText = `color:${isLightSurface ? '#64748b' : '#94a3b8'};margin:0 1px;`;
+    const sellLabel = document.createElement('span');
+    sellLabel.className = 'rtx-trade-side-label';
+    sellLabel.style.cssText = `color:${sellColor};font-weight:600;letter-spacing:0.02em;`;
+    sellLabel.style.setProperty('--rtx-type-weight', '600');
+    const sellVolSpan = document.createElement('span');
+    sellVolSpan.style.cssText = `color:${plainNeutralColor};font-weight:400;`;
+    bindChartUiTranslation(sideVolGroup, () => {
+      buyLabel.textContent = tr('BUY');
+      buyVolSpan.textContent = formatVolumeLots(buyVolume);
+      sellLabel.textContent = tr('SELL');
+      sellVolSpan.textContent = formatVolumeLots(sellVolume);
+    });
+    sideVolGroup.append(buyLabel, buyVolSpan, slashSpan, sellLabel, sellVolSpan);
+  } else {
+    const sideLabel = document.createElement('span');
+    sideLabel.className = 'rtx-trade-side-label';
+    sideLabel.style.cssText = `color:${accentColor};font-weight:600;letter-spacing:0.02em;`;
+    sideLabel.style.setProperty('--rtx-type-weight', '600');
+    const volSpan = document.createElement('span');
+    volSpan.style.cssText = `color:${plainNeutralColor};font-weight:400;`;
+    bindChartUiTranslation(sideVolGroup, () => {
+      const labelWord = singleOrderTypeLabel || first?.side || 'BUY';
+      sideLabel.textContent = tr(labelWord);
+      volSpan.textContent = formatVolumeLots(totalVolume);
+    });
+    sideVolGroup.append(sideLabel, volSpan);
+  }
+
+  const countBadge = document.createElement('span');
+  countBadge.className = 'rtx-trade-cluster-count';
+  countBadge.textContent = `(x${count})`;
+  countBadge.style.cssText = `display:inline-flex;align-items:center;padding:0;height:16px;font-size:11px;font-weight:600;line-height:16px;color:${accentColor};background-color:transparent;font-variant-numeric:tabular-nums;`;
+  countBadge.style.setProperty('--rtx-type-weight', '600');
+
+  primaryGroup.append(sideVolGroup, countBadge);
+
+  let moneyChip: HTMLSpanElement | null = null;
+  let moneyValueEl: HTMLSpanElement | null = null;
+  let lastMoneyText = '';
+  let lastLiveMoney: number | null = null;
+
+  if (hasPositions) {
+    moneyChip = document.createElement('span');
+    moneyChip.className = 'rtx-trade-chip rtx-trade-chip--money';
+    moneyChip.style.cssText = `display:inline-flex;align-items:center;gap:3px;height:16px;line-height:16px;color:${plainNeutralColor};font-variant-numeric:tabular-nums;`;
+    moneyValueEl = document.createElement('span');
+    moneyValueEl.className = 'rtx-trade-chip-value';
+    moneyValueEl.textContent = '—';
+    moneyValueEl.style.cssText = 'display:inline-block;text-align:right;font-variant-numeric:tabular-nums;font-weight:600;';
+    moneyValueEl.style.setProperty('--rtx-type-weight', '600');
+    moneyChip.appendChild(moneyValueEl);
+    primaryGroup.appendChild(moneyChip);
+  }
+
+  primaryGroup.appendChild(closeButton);
+  root.append(buttonGroup, primaryGroup);
+
+  const actionTitles = {
+    share: () => `${tr('Copy')} · ${tr('Trade')} URL`,
+    reverse: () => `${tr('Close position')} · ${tr('New Order')}: ${tr(anchorSide === 'BUY' ? 'SELL' : 'BUY')} ${tr('{{value0}} lots', { value0: formatVolumeLots(first?.volume ?? totalVolume) })}`,
+    double: () => `${tr('New Order')}: ${tr(anchorSide)} ${tr('{{value0}} lots', { value0: formatVolumeLots(first?.volume ?? totalVolume) })}`,
+    close: () => tr(allPending ? 'Cancel pending order' : 'Close position'),
+  };
+  const compactActionHints = {
+    share: () => tr('Copy trade URL'),
+    reverse: () => tr('Reverse position'),
+    double: () => tr('Double position'),
+    close: () => tr(allPending ? 'Cancel order' : 'Close position'),
+  };
+  for (const [action, getTitle] of Object.entries(actionTitles)) {
+    const button = root.querySelector<HTMLButtonElement>(`.rtx-trade-control-btn--${action}`);
+    const getCompactHint = compactActionHints[action as keyof typeof compactActionHints];
+    if (button) bindChartUiTranslation(button, () => {
+      const labelText = getTitle();
+      button.removeAttribute('title');
+      button.setAttribute('aria-label', labelText);
+      button.dataset.hoverHint = getCompactHint ? getCompactHint() : labelText;
+    });
+  }
+
+  // Match the live trade bar's compact single-line hover tooltip (no large 2-row cluster popup).
+  const tooltipBg = isLightSurface ? '#ffffff' : '#111622';
+  const tooltipFooterBg = isLightSurface ? '#f8fafc' : '#161c2a';
+  const tooltipBorder = isLightSurface ? 'rgba(15, 23, 42, 0.14)' : 'rgba(148, 163, 184, 0.24)';
+  const tooltipDivider = isLightSurface ? 'rgba(15, 23, 42, 0.08)' : 'rgba(148, 163, 184, 0.14)';
+  const tooltipPrimaryColor = isLightSurface ? '#0f172a' : '#f8fafc';
+  const tooltipSecondaryColor = isLightSurface ? '#475569' : '#94a3b8';
+  const tooltipShadow = isLightSurface
+    ? '0 12px 28px -4px rgba(15, 23, 42, 0.15), 0 4px 10px -2px rgba(15, 23, 42, 0.08)'
+    : '0 12px 28px -4px rgba(0, 0, 0, 0.72), 0 4px 10px -2px rgba(0, 0, 0, 0.45)';
+  const compactTooltipBg = isLightSurface ? '#ffffff' : '#303030';
+  const compactTooltipText = isLightSurface ? '#0f172a' : '#f0f3fa';
+  const compactTooltipShadow = isLightSurface
+    ? '0 2px 8px rgba(15, 23, 42, 0.14)'
+    : '0 2px 6px rgba(0, 0, 0, 0.45)';
+
+  const tooltip = document.createElement('span');
+  tooltip.className = 'rtx-trade-level-tooltip';
+  tooltip.id = `rtx-level-tooltip-${++tradeLevelTooltipId}`;
+  tooltip.setAttribute('role', 'tooltip');
+  Object.assign(tooltip.style, {
+    position: 'absolute',
+    bottom: 'calc(100% + 5px)',
+    left: '0',
+    display: 'none',
+    width: 'max-content',
+    maxWidth: '320px',
+    minWidth: '0',
+    padding: '0',
+    borderRadius: '4px',
+    backgroundColor: compactTooltipBg,
+    color: compactTooltipText,
+    border: isLightSurface ? `1px solid ${tooltipBorder}` : '0',
+    fontFamily: 'var(--rtx-ui-font-family, "Segoe UI", Tahoma, Arial, sans-serif)',
+    fontSize: '12px',
+    fontWeight: '400',
+    lineHeight: '15px',
+    fontVariantNumeric: 'tabular-nums',
+    whiteSpace: 'nowrap',
+    pointerEvents: 'none',
+    textAlign: 'left',
+    boxShadow: compactTooltipShadow,
+    zIndex: '120',
+  });
+
+  const tooltipHint = document.createElement('span');
+  tooltipHint.style.cssText = `display:block;padding:4px 8px;font-size:12px;font-weight:400;line-height:15px;color:${compactTooltipText};background:${compactTooltipBg};border-radius:4px;`;
+
+  const tooltipArrow = document.createElement('span');
+  tooltipArrow.style.cssText = `position:absolute;top:100%;left:18px;border:5px solid transparent;border-top-color:${compactTooltipBg};`;
+
+  tooltip.append(tooltipHint, tooltipArrow);
+  root.appendChild(tooltip);
+  root.setAttribute('aria-describedby', tooltip.id);
+
+  const getVolumeHint = () => {
+    const sideSummary = isMixedSides
+      ? `${tr('BUY')} ${formatVolumeLots(buyVolume)} / ${tr('SELL')} ${formatVolumeLots(sellVolume)}`
+      : `${tr(singleOrderTypeLabel || first?.side || 'BUY')} ${tr('{{value0}} lots', { value0: formatVolumeLots(totalVolume) })}`;
+    return `${sideSummary} (x${count})`;
+  };
+  const getMoneyHint = () => {
+    if (allPending) return tr('Modify order');
+    const moneyVal = (moneyValueEl?.textContent || '0.00').trim();
+    return `${tr('Profit / Loss')}: ${moneyVal} ${currencyLabel}`;
+  };
+  const priceRangeText = minPriceLabel === maxPriceLabel
+    ? `@ ${maxPriceLabel}`
+    : `${minPriceLabel} – ${maxPriceLabel}`;
+  bindChartUiTranslation(tooltip, () => {
+    root.setAttribute('aria-label', `${getVolumeHint()} ${priceRangeText}`);
+  });
+
+  // Click-to-inspect popover for accessing individual trades in a cluster
+  let popoverEl: HTMLDivElement | null = null;
+  let popoverLiveValueEl: HTMLSpanElement | null = null;
+  let detachPopoverListeners: (() => void) | null = null;
+
+  const closePopover = () => {
+    if (detachPopoverListeners) {
+      detachPopoverListeners();
+      detachPopoverListeners = null;
+    }
+    if (popoverEl) {
+      popoverEl.remove();
+      popoverEl = null;
+      popoverLiveValueEl = null;
+    }
+    root.style.zIndex = '22';
+  };
+
+  const openPopover = () => {
+    closePopover();
+    tooltip.style.display = 'none';
+
+    const popover = document.createElement('div');
+    popover.className = 'rtx-trade-cluster-popover';
+    popover.style.cssText = `position:absolute;left:0;top:calc(100% + 6px);min-width:250px;max-width:340px;background-color:${tooltipBg};color:${tooltipPrimaryColor};border:1px solid ${tooltipBorder};border-top:2px solid ${accentColor};border-radius:6px;box-shadow:${tooltipShadow};z-index:140;pointer-events:auto;cursor:default;overflow:hidden;font-family:var(--rtx-ui-font-family, "Segoe UI", Tahoma, Arial, sans-serif);font-size:11.5px;line-height:16px;font-variant-numeric:tabular-nums;`;
+    popover.addEventListener('pointerdown', stopOverlayInteraction);
+    popover.addEventListener('mousedown', stopOverlayInteraction);
+    popover.addEventListener('wheel', stopOverlayInteraction);
+    popover.addEventListener('click', stopOverlayInteraction);
+
+    const header = document.createElement('div');
+    header.style.cssText = `display:flex;align-items:center;gap:6px;padding:6px 8px;background:${tooltipFooterBg};border-bottom:1px solid ${tooltipDivider};font-weight:600;`;
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = `${count} ${tr('Trades')} · ${formatVolumeLots(totalVolume)}`;
+    titleSpan.style.cssText = `color:${tooltipPrimaryColor};white-space:nowrap;`;
+    header.appendChild(titleSpan);
+
+    if (hasPositions) {
+      const pnlSpan = document.createElement('span');
+      pnlSpan.style.cssText = 'margin-left:auto;font-weight:600;white-space:nowrap;';
+      pnlSpan.textContent = lastMoneyText ? `${lastMoneyText} ${currencyLabel}` : '—';
+      if (lastLiveMoney != null && Number.isFinite(lastLiveMoney)) {
+        const rounded = Number(lastLiveMoney.toFixed(2));
+        pnlSpan.style.color = rounded > 0
+          ? (isLightSurface ? LIGHT_CHART_TRADE_COLORS.profit : DARK_CHART_TRADE_COLORS.profit)
+          : rounded < 0
+            ? (isLightSurface ? LIGHT_CHART_TRADE_COLORS.loss : DARK_CHART_TRADE_COLORS.loss)
+            : tooltipSecondaryColor;
+      }
+      popoverLiveValueEl = pnlSpan;
+      header.appendChild(pnlSpan);
+    }
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'rtx-trade-control-btn';
+    dismissBtn.setAttribute('aria-label', tr('Close'));
+    dismissBtn.innerHTML = webCloseSvg;
+    dismissBtn.style.cssText = `display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;margin-left:${hasPositions ? '4px' : 'auto'};border:0;border-radius:3px;background:transparent;color:${plainActionColor};cursor:pointer;`;
+    dismissBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      closePopover();
+    });
+    header.appendChild(dismissBtn);
+    popover.appendChild(header);
+
+    const list = document.createElement('div');
+    list.style.cssText = 'max-height:220px;overflow-y:auto;padding:2px 0;';
+    const visibleCount = Math.min(count, MAX_CLUSTER_POPOVER_ROWS);
+    for (let i = 0; i < visibleCount; i++) {
+      const item = trades[i];
+      const row = document.createElement('div');
+      row.className = 'rtx-trade-cluster-popover-row';
+      row.dataset.tradeKey = item.tradeKey;
+      row.style.cssText = `display:flex;align-items:center;gap:6px;padding:4px 8px;border-bottom:1px solid ${tooltipDivider};white-space:nowrap;`;
+      row.addEventListener('mouseenter', () => {
+        row.style.backgroundColor = isLightSurface ? '#f1f5f9' : 'rgba(148, 163, 184, 0.1)';
+      });
+      row.addEventListener('mouseleave', () => {
+        row.style.backgroundColor = 'transparent';
+      });
+
+      const itemSideColor = item.side === 'SELL' ? sellColor : buyColor;
+      const sideEl = document.createElement('span');
+      sideEl.textContent = tr(item.orderTypeLabel || item.side);
+      sideEl.style.cssText = `color:${itemSideColor};font-weight:600;min-width:34px;`;
+
+      const volEl = document.createElement('span');
+      volEl.textContent = formatVolumeLots(item.volume);
+      volEl.style.cssText = `color:${tooltipPrimaryColor};`;
+
+      const priceEl = document.createElement('span');
+      priceEl.textContent = `@ ${item.entryPriceLabel}`;
+      priceEl.style.cssText = `color:${tooltipSecondaryColor};font-family:Consolas,'Courier New',monospace;font-size:11px;`;
+
+      const ticketEl = document.createElement('span');
+      ticketEl.textContent = item.ticket > 0 ? `#${item.ticket}` : '';
+      ticketEl.style.cssText = `color:${tooltipSecondaryColor};font-family:Consolas,'Courier New',monospace;font-size:10.5px;`;
+
+      row.append(sideEl, volEl, priceEl, ticketEl);
+
+      if (item.kind !== 'pending' && item.getLiveProfit) {
+        const profitVal = item.getLiveProfit();
+        const profitEl = document.createElement('span');
+        const rounded = profitVal != null && Number.isFinite(profitVal) ? Number(profitVal.toFixed(2)) : 0;
+        const prefix = rounded > 0 ? '+' : '';
+        profitEl.textContent = `${prefix}${formatMoneyLabel(profitVal)}`;
+        profitEl.style.cssText = `margin-left:auto;font-weight:600;color:${rounded > 0 ? (isLightSurface ? LIGHT_CHART_TRADE_COLORS.profit : DARK_CHART_TRADE_COLORS.profit) : rounded < 0 ? (isLightSurface ? LIGHT_CHART_TRADE_COLORS.loss : DARK_CHART_TRADE_COLORS.loss) : tooltipSecondaryColor};`;
+        row.appendChild(profitEl);
+      }
+
+      if (item.onModify) {
+        row.style.cursor = 'pointer';
+        row.addEventListener('dblclick', (event) => {
+          event.stopPropagation();
+          closePopover();
+          item.onModify?.();
+        });
+      }
+
+      if (item.onClose || (item.kind !== 'pending' && item.ticket > 0)) {
+        const rowCloseBtn = document.createElement('button');
+        rowCloseBtn.type = 'button';
+        rowCloseBtn.className = 'rtx-trade-control-btn rtx-trade-control-btn--close';
+        const closeLabel = item.kind === 'pending' ? tr('Cancel order') : tr('Close position');
+        rowCloseBtn.setAttribute('aria-label', `${closeLabel} #${item.ticket}`);
+        rowCloseBtn.title = closeLabel;
+        rowCloseBtn.innerHTML = webCloseSvg;
+        rowCloseBtn.style.cssText = `display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;padding:0;margin-left:${item.kind === 'pending' ? 'auto' : '2px'};border:0;border-radius:2px;background:transparent;color:${plainActionColor};cursor:pointer;flex:0 0 auto;`;
+        rowCloseBtn.addEventListener('mouseenter', () => {
+          rowCloseBtn.style.backgroundColor = isLightSurface ? '#fff0f1' : '#3b2529';
+          rowCloseBtn.style.color = isLightSurface ? LIGHT_CHART_TRADE_COLORS.loss : DARK_CHART_TRADE_COLORS.loss;
+        });
+        rowCloseBtn.addEventListener('mouseleave', () => {
+          rowCloseBtn.style.backgroundColor = 'transparent';
+          rowCloseBtn.style.color = plainActionColor;
+        });
+        rowCloseBtn.addEventListener('click', (event) => {
+          event.stopPropagation();
+          event.preventDefault();
+          if (item.onClose) {
+            item.onClose();
+          } else if (item.ticket > 0) {
+            dispatchChartPositionAction({ action: 'close', ticket: item.ticket, symbol: item.symbol });
+          }
+          closePopover();
+        });
+        row.appendChild(rowCloseBtn);
+      }
+
+      list.appendChild(row);
+    }
+    popover.appendChild(list);
+
+    if (count > visibleCount) {
+      const moreFooter = document.createElement('div');
+      moreFooter.style.cssText = `padding:5px 8px;font-size:11px;color:${tooltipSecondaryColor};background:${tooltipFooterBg};border-top:1px solid ${tooltipDivider};text-align:center;`;
+      moreFooter.textContent = `+${count - visibleCount} ${tr('more')} · ${tr('Zoom price scale to separate')}`;
+      popover.appendChild(moreFooter);
+    }
+
+    root.appendChild(popover);
+    popoverEl = popover;
+    root.style.zIndex = '130';
+
+    // Flip popover above the bar if it would clip past the bottom of the chart host
+    const bounds = root.parentElement?.getBoundingClientRect();
+    const popRect = popover.getBoundingClientRect();
+    if (bounds && popRect.height > 0 && popRect.bottom > bounds.bottom - 8) {
+      popover.style.top = 'auto';
+      popover.style.bottom = 'calc(100% + 6px)';
+    }
+
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      if (!root.isConnected || !root.contains(event.target as Node | null)) {
+        closePopover();
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' || !root.isConnected) {
+        closePopover();
+      }
+    };
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    document.addEventListener('keydown', handleEscape, true);
+    detachPopoverListeners = () => {
+      document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+      document.removeEventListener('keydown', handleEscape, true);
+    };
+  };
+
+  const positionTooltip = (anchorEl?: HTMLElement | null) => {
+    tooltip.style.left = '0';
+    tooltip.style.bottom = 'calc(100% + 5px)';
+    tooltip.style.top = 'auto';
+    tooltipArrow.style.left = '18px';
+    tooltipArrow.style.top = '100%';
+    tooltipArrow.style.bottom = 'auto';
+    tooltipArrow.style.borderColor = 'transparent';
+    tooltipArrow.style.borderTopColor = compactTooltipBg;
+
+    const bounds = root.parentElement?.getBoundingClientRect();
+    const rootRect = root.getBoundingClientRect();
+    const rect = tooltip.getBoundingClientRect();
+    const anchorRect = anchorEl?.getBoundingClientRect();
+    if (anchorRect && anchorRect.width > 0 && bounds && rect.width > 0) {
+      const centerX = anchorRect.left + anchorRect.width / 2;
+      const desiredLeft = Math.min(
+        Math.max(8, centerX - bounds.left - rect.width / 2),
+        Math.max(8, bounds.width - rect.width - 8),
+      );
+      tooltip.style.left = `${Math.round(desiredLeft - (rootRect.left - bounds.left))}px`;
+      const arrowLeft = Math.min(
+        Math.max(8, centerX - (bounds.left + desiredLeft) - 5),
+        Math.max(8, rect.width - 18),
+      );
+      tooltipArrow.style.left = `${Math.round(arrowLeft)}px`;
+    } else if (bounds && rect.right > bounds.right - 8) {
+      tooltip.style.left = `${Math.min(0, bounds.right - 8 - rect.right)}px`;
+    }
+    const nearTopHud = bounds && rootRect.height > 0 && (rootRect.top - bounds.top) < 88;
+    if ((bounds && rect.top < bounds.top + 4) || nearTopHud) {
+      tooltip.style.bottom = 'auto';
+      tooltip.style.top = 'calc(100% + 5px)';
+      tooltipArrow.style.top = 'auto';
+      tooltipArrow.style.bottom = '100%';
+      tooltipArrow.style.borderTopColor = 'transparent';
+      tooltipArrow.style.borderBottomColor = compactTooltipBg;
+    }
+  };
+
+  const showTooltip = (
+    event?: Event,
+    customHint?: string,
+    anchorEl?: HTMLElement | null,
+  ) => {
+    if (popoverEl) return;
+    if (event instanceof MouseEvent && event.buttons !== 0) return;
+    if (!customHint) return;
+    tooltipHint.textContent = customHint;
+    tooltip.style.display = 'block';
+    root.style.zIndex = '100';
+    onHoverChange?.(true);
+    positionTooltip(anchorEl ?? null);
+  };
+  const hideTooltip = () => {
+    tooltip.style.display = 'none';
+    if (!popoverEl) root.style.zIndex = '22';
+    onHoverChange?.(false);
+  };
+
+  const showVolumeTooltip = (e: Event) => showTooltip(e, getVolumeHint(), sideVolGroup);
+  sideVolGroup.addEventListener('mouseenter', showVolumeTooltip);
+  sideVolGroup.addEventListener('mousemove', showVolumeTooltip);
+  sideVolGroup.addEventListener('mouseleave', hideTooltip);
+  countBadge.addEventListener('mouseenter', showVolumeTooltip);
+  countBadge.addEventListener('mousemove', showVolumeTooltip);
+  countBadge.addEventListener('mouseleave', hideTooltip);
+
+  if (moneyChip) {
+    const showMoneyTooltip = (e: Event) => showTooltip(e, getMoneyHint(), moneyChip);
+    moneyChip.addEventListener('mouseenter', showMoneyTooltip);
+    moneyChip.addEventListener('mousemove', showMoneyTooltip);
+    moneyChip.addEventListener('mouseleave', hideTooltip);
+  }
+
+  for (const btn of Array.from(root.querySelectorAll<HTMLElement>('.rtx-trade-control-btn'))) {
+    const showBtnTooltip = (e: Event) => showTooltip(
+      e,
+      btn.dataset.hoverHint || btn.getAttribute('aria-label') || undefined,
+      btn,
+    );
+    btn.addEventListener('mouseenter', showBtnTooltip);
+    btn.addEventListener('mousemove', showBtnTooltip);
+    btn.addEventListener('mouseleave', hideTooltip);
+  }
+  const handleDockChipHover = (e: Event) => {
+    const dockChip = (e.target as Element | null)?.closest?.('.rtx-trade-dock-chip') as HTMLElement | null;
+    if (!dockChip) return;
+    dockChip.removeAttribute('title');
+    const isSl = dockChip.dataset.role === 'SL';
+    showTooltip(e, isSl ? tr('Drag to add stop loss') : tr('Drag to add profit'), dockChip);
+  };
+  root.addEventListener('mouseover', handleDockChipHover);
+  root.addEventListener('mousemove', handleDockChipHover);
+  root.addEventListener('mouseout', (e) => {
+    const dockChip = (e.target as Element | null)?.closest?.('.rtx-trade-dock-chip') as HTMLElement | null;
+    if (dockChip && !dockChip.contains((e as MouseEvent).relatedTarget as Node | null)) {
+      hideTooltip();
+    }
+  });
+
+  primaryGroup.addEventListener('pointerdown', stopOverlayInteraction);
+  primaryGroup.addEventListener('mousedown', stopOverlayInteraction);
+  primaryGroup.addEventListener('click', (event) => {
+    if ((event.target as Element | null)?.closest('.rtx-trade-control-btn')) return;
+    event.stopPropagation();
+    event.preventDefault();
+    if (popoverEl) closePopover();
+    else openPopover();
+  });
+
+  root.addEventListener('mouseenter', () => {
+    if (!popoverEl) onHoverChange?.(true);
+  });
+  root.addEventListener('mouseleave', hideTooltip);
+  root.addEventListener('focusin', (event) => {
+    if (event.target === root) showTooltip(event, getVolumeHint(), sideVolGroup);
+  });
+  root.addEventListener('focusout', (event) => {
+    if (!root.contains(event.relatedTarget as Node | null)) hideTooltip();
+  });
+  root.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      hideTooltip();
+      closePopover();
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      if (popoverEl) closePopover();
+      else openPopover();
+    }
+  });
+
+  const setLiveProfit = (liveMoney: number | null) => {
+    lastLiveMoney = liveMoney;
+    if (!moneyChip || !moneyValueEl) return;
+    const positiveMoney = liveMoney != null && Number.isFinite(liveMoney) && Number(liveMoney.toFixed(2)) > 0;
+    const moneyText = `${positiveMoney ? '+' : ''}${formatMoneyLabel(liveMoney)}`;
+    if (moneyText !== lastMoneyText) {
+      lastMoneyText = moneyText;
+      moneyValueEl.textContent = moneyText;
+      const displayedValue = liveMoney != null && Number.isFinite(liveMoney) ? Number(liveMoney.toFixed(2)) : 0;
+      const color = displayedValue > 0
+        ? (isLightSurface ? LIGHT_CHART_TRADE_COLORS.profit : DARK_CHART_TRADE_COLORS.profit)
+        : displayedValue < 0
+          ? (isLightSurface ? LIGHT_CHART_TRADE_COLORS.loss : DARK_CHART_TRADE_COLORS.loss)
+          : plainNeutralColor;
+      moneyChip.style.color = color;
+      if (popoverLiveValueEl) {
+        popoverLiveValueEl.textContent = `${moneyText} ${currencyLabel}`;
+        popoverLiveValueEl.style.color = color;
+      }
+    }
+  };
+
+  return { root, setLiveProfit };
+};
+
+export interface ClusterLevelControlBarOptions {
+  clusterKey: string;
+  anchorTradeKey: string;
+  clusterTradeKeys: readonly string[];
+  role: ChartTradeLevelRole;
+  count: number;
+  totalMoney: number | null;
+  minPriceLabel: string;
+  maxPriceLabel: string;
+  isLightSurface: boolean;
+  leftInset: number;
+  currencyLabel?: string;
+  chartBackground?: string;
+  onRemove: () => void;
+  onHoverChange?: (active: boolean) => void;
+}
+
+/**
+ * Grouped right-aligned SL / TP control bar rendered when multiple stop-loss or
+ * take-profit levels collapse within the price scale's minimum vertical gap.
+ * Retains drag-to-reposition and remove (`✕`) controls across the cluster.
+ */
+export const createClusterLevelControlBar = (options: ClusterLevelControlBarOptions): HTMLDivElement => {
+  const {
+    clusterKey,
+    anchorTradeKey,
+    clusterTradeKeys,
+    role,
+    count,
+    totalMoney,
+    minPriceLabel,
+    maxPriceLabel,
+    isLightSurface,
+    leftInset,
+    currencyLabel = 'USD',
+    chartBackground,
+    onRemove,
+    onHoverChange,
+  } = options;
+
+  const levelAccent = role === 'TP'
+    ? (isLightSurface ? LIGHT_CHART_TRADE_COLORS.tp : DARK_CHART_TRADE_COLORS.tp)
+    : (isLightSurface ? LIGHT_CHART_TRADE_COLORS.sl : DARK_CHART_TRADE_COLORS.sl);
+
+  const root = document.createElement('div');
+  root.className = `rtx-trade-level-badge rtx-trade-controls rtx-trade-controls--level rtx-trade-controls--${role.toLowerCase()} rtx-trade-controls--cluster`;
+  root.dataset.clusterKey = clusterKey;
+  root.dataset.clusterCount = String(count);
+  root.dataset.tradeKey = anchorTradeKey;
+  root.dataset.clusterTradeKeys = clusterTradeKeys.join(',');
+  root.dataset.role = role;
+  root.dataset.align = 'right';
+  root.dataset.leftInset = String(leftInset);
+  root.dataset.display = 'inline-flex';
+  root.tabIndex = 0;
+  root.style.cssText = `position:absolute;left:${leftInset}px;display:none;align-items:center;gap:4px;z-index:21;pointer-events:auto;cursor:default;transform:translateY(-50%);width:max-content;min-height:18px;padding:0 4px 0 6px;box-sizing:border-box;overflow:visible;user-select:none;touch-action:none;background-color:${isLightSurface ? (chartBackground ?? '#fafbfc') : DARK_CHART_TRADE_COLORS.surface};border:1px dotted ${levelAccent};border-radius:3px;box-shadow:${isLightSurface ? '0 1px 4px rgba(15, 23, 42, 0.14)' : '0 2px 8px rgba(0, 0, 0, 0.58)'};color:${levelAccent};font-family:var(--rtx-ui-font-family, "Segoe UI", Tahoma, Arial, sans-serif);font-size:12px;font-weight:500;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap;`;
+  root.style.setProperty('--rtx-type-size', '12px');
+  root.style.setProperty('--rtx-type-weight', '500');
+
+  const roleChip = document.createElement('span');
+  roleChip.className = 'rtx-trade-chip rtx-trade-chip--role';
+  roleChip.style.cssText = 'display:inline-flex;align-items:center;font-weight:600;';
+  roleChip.style.setProperty('--rtx-type-weight', '600');
+  const roleDragLabel = document.createElement('span');
+  roleDragLabel.className = 'rtx-trade-level-drag-label';
+  roleDragLabel.style.cssText = 'cursor:grab;font-weight:600;';
+  roleDragLabel.style.setProperty('--rtx-type-weight', '600');
+  roleChip.appendChild(roleDragLabel);
+
+  const countSpan = document.createElement('span');
+  countSpan.className = 'rtx-trade-cluster-count';
+  countSpan.textContent = `(x${count})`;
+  countSpan.style.cssText = 'font-size:11px;font-weight:600;opacity:0.9;';
+  countSpan.style.setProperty('--rtx-type-weight', '600');
+
+  const moneySpan = document.createElement('span');
+  moneySpan.className = 'rtx-trade-chip rtx-trade-chip--money';
+  moneySpan.style.cssText = 'font-weight:600;';
+  moneySpan.style.setProperty('--rtx-type-weight', '600');
+  moneySpan.textContent = `${currencyLabel}: ${formatMoneyLabel(totalMoney)}`;
+
+  const removeTitle = role === 'SL' ? 'Remove Stop Loss' : 'Remove Take Profit';
+  const removeButton = createControlButton('remove', removeTitle, closeSvg, levelAccent, levelAccent, onRemove, levelAccent);
+  removeButton.style.width = '16px';
+  removeButton.style.height = '16px';
+  removeButton.style.marginLeft = '2px';
+  bindChartUiTranslation(removeButton, () => {
+    removeButton.title = tr('Delete {{value0}}', { value0: tr(role === 'SL' ? 'Stop loss' : 'Take profit') });
+    removeButton.setAttribute('aria-label', removeButton.title);
+  });
+
+  const handle = document.createElement('span');
+  handle.className = 'rtx-trade-level-hover-handle';
+  handle.style.cssText = 'position:absolute;right:-12px;top:50%;width:6px;height:6px;transform:translateY(-50%);border:1px solid #5b9bff;border-radius:50%;background:#91baff;box-shadow:0 0 0 3px rgba(91,155,255,0.16);pointer-events:none;display:none;';
+
+  const priceRangeText = minPriceLabel === maxPriceLabel
+    ? `@ ${maxPriceLabel}`
+    : `${minPriceLabel} – ${maxPriceLabel}`;
+
+  bindChartUiTranslation(root, () => {
+    roleDragLabel.textContent = tr(role);
+    const label = `${tr(role)} (x${count}) ${priceRangeText} · ${tr('Zoom price scale to separate')}`;
+    root.title = label;
+    root.setAttribute('aria-label', label);
+  });
+
+  root.append(roleChip, countSpan, moneySpan, removeButton, handle);
+
+  root.addEventListener('mouseenter', () => {
+    handle.style.display = 'block';
+    root.style.borderStyle = 'solid';
+    root.style.zIndex = '100';
+    onHoverChange?.(true);
+  });
+  root.addEventListener('mouseleave', () => {
+    handle.style.display = 'none';
+    root.style.borderStyle = 'dotted';
+    root.style.zIndex = '21';
+    onHoverChange?.(false);
+  });
+
   return root;
 };

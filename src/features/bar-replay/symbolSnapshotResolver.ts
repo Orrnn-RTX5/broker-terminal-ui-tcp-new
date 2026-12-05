@@ -214,32 +214,19 @@ const resolveCrossQuoteToAccountRate = (
   return undefined;
 };
 
-const resolveSpreadPoints = (
+/**
+ * Upper bound on auto-inherited spread as a fraction of reference Bid price (0.05% = 5 bps).
+ * Prevents a transient wide live-tick spread spike at replay start from permanently freezing
+ * oversized Buy fill gaps far above the chart candles (explicit user overrides remain uncapped).
+ */
+const MAX_AUTO_INHERITED_SPREAD_RATIO = 0.0005;
+
+const readInstrumentSpreadPoints = (
   digits: number,
-  tick: Tick | undefined,
+  pointSize: number,
   specSources: readonly UnknownRecord[],
-): number => {
-  const pointSize = 10 ** -digits;
-
-  // 1. Live tick Bid/Ask difference in points (most accurate active market spread).
-  if (
-    tick
-    && Number.isFinite(tick.bid)
-    && Number.isFinite(tick.ask)
-    && tick.bid > 0
-    && tick.ask >= tick.bid
-  ) {
-    return Math.max(0, Math.round((tick.ask - tick.bid) / pointSize));
-  }
-
-  // 2. Instrument Bid/Ask snapshot in points.
-  const instBid = readFirstNumber(specSources, ['bid'], toPositiveFinite);
-  const instAsk = readFirstNumber(specSources, ['ask'], toPositiveFinite);
-  if (instBid !== undefined && instAsk !== undefined && instAsk >= instBid) {
-    return Math.max(0, Math.round((instAsk - instBid) / pointSize));
-  }
-
-  // 3. Explicit spread-in-points fields on the instrument specification.
+): number | undefined => {
+  // Explicit spread-in-points fields on the instrument specification.
   const explicitSpreadPoints = readFirstNumber(
     specSources,
     ['spreadPoints', 'spread_points', 'fixedSpreadPoints', 'fixed_spread_points'],
@@ -249,7 +236,7 @@ const resolveSpreadPoints = (
     return Math.round(explicitSpreadPoints);
   }
 
-  // 4. Generic `spread` field on the instrument (price delta vs integer points).
+  // Generic `spread` field on the instrument (price delta vs integer points).
   const instrumentSpread = readFirstNumber(specSources, ['spread'], toNonNegativeFinite);
   if (instrumentSpread !== undefined) {
     if (instrumentSpread === 0) return 0;
@@ -259,10 +246,70 @@ const resolveSpreadPoints = (
     return Math.max(0, Math.round(instrumentSpread));
   }
 
-  // 5. Fallback to tick's price-unit spread if bid/ask were unavailable.
+  return undefined;
+};
+
+const clampAutoInheritedSpreadPoints = (
+  rawPoints: number,
+  referenceBid: number | undefined,
+  pointSize: number,
+  specSpreadPoints: number | undefined,
+): number => {
+  if (!referenceBid || !Number.isFinite(referenceBid) || referenceBid <= 0) {
+    return rawPoints;
+  }
+  const maxPoints = Math.max(
+    DEFAULT_REPLAY_SPREAD_POINTS,
+    Math.round((referenceBid * MAX_AUTO_INHERITED_SPREAD_RATIO) / pointSize),
+  );
+  if (rawPoints <= maxPoints) {
+    return rawPoints;
+  }
+  if (specSpreadPoints !== undefined && specSpreadPoints <= maxPoints) {
+    return specSpreadPoints;
+  }
+  return maxPoints;
+};
+
+const resolveSpreadPoints = (
+  digits: number,
+  tick: Tick | undefined,
+  specSources: readonly UnknownRecord[],
+): number => {
+  const pointSize = 10 ** -digits;
+  const specSpreadPoints = readInstrumentSpreadPoints(digits, pointSize, specSources);
+
+  // 1. Live tick Bid/Ask difference in points (most accurate active market spread),
+  // guarded against transient wide spikes that would push simulated BUY fills far off-candle.
+  if (
+    tick
+    && Number.isFinite(tick.bid)
+    && Number.isFinite(tick.ask)
+    && tick.bid > 0
+    && tick.ask >= tick.bid
+  ) {
+    const liveSpreadPoints = Math.max(0, Math.round((tick.ask - tick.bid) / pointSize));
+    return clampAutoInheritedSpreadPoints(liveSpreadPoints, tick.bid, pointSize, specSpreadPoints);
+  }
+
+  // 2. Instrument Bid/Ask snapshot in points.
+  const instBid = readFirstNumber(specSources, ['bid'], toPositiveFinite);
+  const instAsk = readFirstNumber(specSources, ['ask'], toPositiveFinite);
+  if (instBid !== undefined && instAsk !== undefined && instAsk >= instBid) {
+    const instSpreadPoints = Math.max(0, Math.round((instAsk - instBid) / pointSize));
+    return clampAutoInheritedSpreadPoints(instSpreadPoints, instBid, pointSize, specSpreadPoints);
+  }
+
+  // 3. Explicit or generic spread field on the instrument specification.
+  if (specSpreadPoints !== undefined) {
+    return specSpreadPoints;
+  }
+
+  // 4. Fallback to tick's price-unit spread if bid/ask were unavailable.
   const tickSpread = toNonNegativeFinite(tick?.spread);
   if (tickSpread !== undefined) {
-    return Math.max(0, Math.round(tickSpread / pointSize));
+    const tickSpreadPoints = Math.max(0, Math.round(tickSpread / pointSize));
+    return clampAutoInheritedSpreadPoints(tickSpreadPoints, toPositiveFinite(tick?.bid), pointSize, specSpreadPoints);
   }
 
   return DEFAULT_REPLAY_SPREAD_POINTS;

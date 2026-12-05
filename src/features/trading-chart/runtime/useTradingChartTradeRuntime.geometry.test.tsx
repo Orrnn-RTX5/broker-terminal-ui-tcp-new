@@ -114,4 +114,83 @@ describe('trade control geometry', () => {
     flushFrames();
     expect(line.style.right).toBe('60px');
   });
+
+  it('positions multiple cluster control bars independently by clusterKey without overwriting each other', () => {
+    const { bar: firstBar, runtime, repaint, flushFrames, priceToCoordinate } = fixture();
+    const wrapper = firstBar.parentElement!;
+    firstBar.remove();
+
+    const clusterA = document.createElement('div');
+    clusterA.className = 'rtx-trade-controls rtx-trade-level-badge rtx-trade-controls--cluster';
+    Object.assign(clusterA.dataset, { clusterKey: 'cluster:a', role: 'ENTRY', align: 'left', leftInset: '16', display: 'inline-flex' });
+    vi.spyOn(clusterA, 'offsetWidth', 'get').mockReturnValue(140);
+    vi.spyOn(clusterA, 'offsetHeight', 'get').mockReturnValue(18);
+
+    const clusterB = document.createElement('div');
+    clusterB.className = 'rtx-trade-controls rtx-trade-level-badge rtx-trade-controls--cluster';
+    Object.assign(clusterB.dataset, { clusterKey: 'cluster:b', role: 'ENTRY', align: 'left', leftInset: '16', display: 'inline-flex' });
+    vi.spyOn(clusterB, 'offsetWidth', 'get').mockReturnValue(140);
+    vi.spyOn(clusterB, 'offsetHeight', 'get').mockReturnValue(18);
+
+    wrapper.append(clusterA, clusterB);
+    priceToCoordinate.mockImplementation((price?: number) => (price === 45194.95 ? 120 : 160));
+    runtime.activeOverlayNodesRef.current = [clusterA, clusterB];
+    runtime.activeOverlayNodeDataRef.current = [
+      { kind: 'price-badge', price: 45194.95 },
+      { kind: 'price-badge', price: 45191.66 },
+    ];
+
+    flushFrames();
+    act(() => repaint.current());
+
+    expect(clusterA.style.display).toBe('inline-flex');
+    expect(clusterA.style.top).toBe('120px');
+    expect(clusterA.style.left).toBe('16px');
+    expect(clusterB.style.display).toBe('inline-flex');
+    expect(clusterB.style.top).toBe('160px');
+    expect(clusterB.style.left).toBe('16px');
+  });
+
+  it('separates colliding opposite-side entry bars vertically without overlapping and re-centers them when zoomed apart', () => {
+    const { bar: firstBar, runtime, repaint, flushFrames, priceToCoordinate } = fixture();
+    const wrapper = firstBar.parentElement!;
+    firstBar.remove();
+
+    const sellBar = document.createElement('div');
+    sellBar.className = 'rtx-trade-controls rtx-trade-level-badge';
+    Object.assign(sellBar.dataset, { tradeKey: 'trade:sell', role: 'ENTRY', align: 'left', leftInset: '16', display: 'inline-flex' });
+    vi.spyOn(sellBar, 'offsetWidth', 'get').mockReturnValue(220);
+    vi.spyOn(sellBar, 'offsetHeight', 'get').mockReturnValue(22);
+
+    const buyBar = document.createElement('div');
+    buyBar.className = 'rtx-trade-controls rtx-trade-level-badge';
+    Object.assign(buyBar.dataset, { tradeKey: 'trade:buy', role: 'ENTRY', align: 'left', leftInset: '16', display: 'inline-flex' });
+    vi.spyOn(buyBar, 'offsetWidth', 'get').mockReturnValue(220);
+    vi.spyOn(buyBar, 'offsetHeight', 'get').mockReturnValue(22);
+
+    wrapper.append(sellBar, buyBar);
+    priceToCoordinate.mockImplementation((price?: number) => (price === 44405.21 ? 200 : 201));
+    runtime.activeOverlayNodesRef.current = [sellBar, buyBar];
+    runtime.activeOverlayNodeDataRef.current = [
+      { kind: 'price-badge', price: 44405.21 },
+      { kind: 'price-badge', price: 44404.30 },
+    ];
+
+    flushFrames();
+    act(() => repaint.current());
+
+    const sellTop = Number.parseFloat(sellBar.style.top);
+    const buyTop = Number.parseFloat(buyBar.style.top);
+    expect(buyTop - sellTop).toBeGreaterThanOrEqual(24);
+    expect(Number(sellBar.dataset.priceAnchorOffsetY)).toBeLessThan(0);
+    expect(Number(buyBar.dataset.priceAnchorOffsetY)).toBeGreaterThan(0);
+
+    // Zoomed apart (>= 24px): both snap back to exact centered alignment (offsetY = 0).
+    priceToCoordinate.mockImplementation((price?: number) => (price === 44405.21 ? 160 : 220));
+    act(() => repaint.current());
+    expect(sellBar.style.top).toBe('160px');
+    expect(buyBar.style.top).toBe('220px');
+    expect(sellBar.dataset.priceAnchorOffsetY).toBe('0');
+    expect(buyBar.dataset.priceAnchorOffsetY).toBe('0');
+  });
 });

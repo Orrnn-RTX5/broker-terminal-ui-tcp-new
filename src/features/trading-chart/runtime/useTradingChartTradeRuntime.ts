@@ -33,6 +33,7 @@ import {
   type TradeHistoryCandleSubRect,
   type TradeSide,
 } from '../presentation/tradeOverlayPresentation';
+import { separateCollidingTradeControlPlacements } from '../presentation/tradeOverlayClustering';
 import { useTradingChartTradeLevelDrag } from './useTradingChartTradeLevelDrag';
 import { useTradingChartTradeOverlayRenderer } from './useTradingChartTradeOverlayRenderer';
 import { readStoredTradeLevelOverrides } from './tradeLevelOverrideStorage';
@@ -170,6 +171,9 @@ export const useTradingChartTradeRuntime = ({
 
   // Live Pips/USD refresh hooks for the on-line position control bars.
   const tradeControlLiveUpdatersRef = useRef<Array<(positionsByTicket?: ReadonlyMap<number, TradePositionRecord>) => void>>([]);
+  const syncActiveTradeClustersRef = useRef<() => boolean>(() => false);
+  const syncHistoryTradeClustersRef = useRef<() => boolean>(() => false);
+  const clusteredLevelKeysRef = useRef<Set<string>>(new Set());
   const tradeControlSizesRef = useRef<TradeControlSizeCache>(new WeakMap());
   const tradeOverlayContainerSizesRef = useRef<TradeOverlayContainerSizeCache>(new WeakMap());
   const tradeControlSizeObservationRef = useRef(false);
@@ -326,7 +330,7 @@ export const useTradingChartTradeRuntime = ({
     }
     const overlayHost = overlayRef.current?.parentElement ?? overlayRef.current;
     const staleSelector = layer === 'active'
-      ? '.rtx-trade-marker--active,.rtx-trade-active-segment,.rtx-trade-level-line,.rtx-trade-level-badge,.rtx-trade-level-hit-area,.rtx-trade-axis-price-badge,.rtx-trade-overflow,.rtx-trade-control-leader'
+      ? '.rtx-trade-marker--active,.rtx-trade-active-segment,.rtx-trade-level-line,.rtx-trade-level-badge,.rtx-trade-level-hit-area,.rtx-trade-axis-price-badge,.rtx-trade-overflow,.rtx-trade-control-leader,.rtx-trade-cluster-popover'
       : '.rtx-trade-marker--history,.rtx-trade-marker-hover-target,.rtx-trade-history-line';
     overlayHost?.querySelectorAll(staleSelector).forEach((node) => {
       try {
@@ -340,6 +344,7 @@ export const useTradingChartTradeRuntime = ({
     if (layer === 'active') {
       lastActiveTradeOverlaySignatureRef.current = '';
       tradeControlLiveUpdatersRef.current = [];
+      clusteredLevelKeysRef.current.clear();
     } else {
       lastHistoryTradeOverlaySignatureRef.current = '';
       historyViewportKeyRef.current = null;
@@ -429,16 +434,22 @@ export const useTradingChartTradeRuntime = ({
 
     const series = seriesRef.current;
     const chart = chartRef.current;
-    const overlayLayers = [
-      { nodes: historyOverlayNodesRef.current, data: historyOverlayNodeDataRef.current, isHistory: true },
-      { nodes: activeOverlayNodesRef.current, data: activeOverlayNodeDataRef.current, isHistory: false },
-    ];
     const { width: chartWidth, height: chartHeight } = readTradeOverlayContainerSize(
       tradeOverlayContainerSizesRef.current, containerRef.current, tradeControlSizeObservationRef.current,
     );
     // A collapsed/zero-size container has no valid geometry; leave nodes as
     // they are rather than culling the entire overlay against height 0.
     if (chartWidth <= 0 || chartHeight <= 0) return;
+
+    // Re-evaluate active and closed-trade clusters against the latest screen
+    // projection before reading overlay arrays so splits/merges paint in the same frame.
+    syncActiveTradeClustersRef.current();
+    syncHistoryTradeClustersRef.current();
+
+    const overlayLayers = [
+      { nodes: historyOverlayNodesRef.current, data: historyOverlayNodeDataRef.current, isHistory: true },
+      { nodes: activeOverlayNodesRef.current, data: activeOverlayNodeDataRef.current, isHistory: false },
+    ];
     const priceScaleWidth = series.priceScale().width();
     const timeScaleHeight = chart.timeScale().height();
     const plotHeight = Math.max(0, chartHeight - (Number.isFinite(timeScaleHeight) ? timeScaleHeight : 0));
@@ -730,7 +741,10 @@ export const useTradingChartTradeRuntime = ({
                   continue;
                 }
                 el.style.maxWidth = `${Math.max(0, chartWidth - priceScaleWidth - 32)}px`;
-                controlNodes.set(`${el.dataset.tradeKey}:${el.dataset.role}`, { element: el, anchorY: snappedY });
+                const controlKey = el.dataset.clusterKey
+                  ? `${el.dataset.clusterKey}:${el.dataset.role}`
+                  : `${el.dataset.tradeKey ?? i}:${el.dataset.role}`;
+                controlNodes.set(controlKey, { element: el, anchorY: snappedY });
               } else {
                 el.style.maxWidth = `${Math.max(96, chartWidth - priceScaleWidth - leftInset - 12)}px`;
                 if (el.dataset.align === 'right') {
@@ -932,7 +946,10 @@ export const useTradingChartTradeRuntime = ({
             : Number.parseFloat(element.dataset.leftInset ?? '') || 16,
         };
       });
-      const placements = layoutTradeControls(inputs, plotWidth);
+      const placements = separateCollidingTradeControlPlacements(
+        layoutTradeControls(inputs, plotWidth),
+        plotHeight,
+      );
       for (const placement of placements) {
         const element = controlNodes.get(placement.key)!.element;
         element.style.left = `${snapCssPixel(placement.left)}px`;
@@ -1130,6 +1147,7 @@ export const useTradingChartTradeRuntime = ({
     clearTradeOverlayLayer,
     clearTradeOverlayVisualRuntime,
     closeSuppressedTradeKeysRef,
+    clusteredLevelKeysRef,
     currentCandleRef,
     drawingRuntimeContextRef,
     frozenEntryPricesRef,
@@ -1158,6 +1176,8 @@ export const useTradingChartTradeRuntime = ({
     seriesRef,
     stableActiveMarkerTimesRef,
     symbol,
+    syncActiveTradeClustersRef,
+    syncHistoryTradeClustersRef,
     timeframe,
     tr,
     tradeControlLiveUpdatersRef,
@@ -1190,8 +1210,9 @@ export const useTradingChartTradeRuntime = ({
       if (!side || !lifecycle) return;
       const sourceHeader = `${side} ${lifecycle === 'open' ? 'OPEN' : 'CLOSE'}`;
       const translatedHeader = `${tr(side)} ${tr(lifecycle === 'open' ? 'Open' : 'Close')}`;
+      const clusterCount = marker.dataset.clusterCount;
       const header = marker.querySelector<HTMLElement>('.rtx-trade-marker__tooltip-header');
-      if (header) header.textContent = translatedHeader;
+      if (header) header.textContent = clusterCount ? `${translatedHeader} (x${clusterCount})` : translatedHeader;
       const accessibleLabel = marker.dataset.historyAccessibleLabel;
       if (accessibleLabel) marker.setAttribute('aria-label', accessibleLabel.replace(sourceHeader, translatedHeader));
     });
@@ -1212,6 +1233,7 @@ export const useTradingChartTradeRuntime = ({
     brokerAccountSessionScope,
     chartRef,
     chartSettingsRef,
+    clusteredLevelKeysRef,
     containerRef,
     isActive,
     isChartInteractionActiveRef,

@@ -67,6 +67,7 @@ interface UseTradingChartTradeLevelDragOptions {
   brokerAccountSessionScope: string;
   chartRef: RefObject<IChartApi | null>;
   chartSettingsRef: RefObject<ChartProperties>;
+  clusteredLevelKeysRef?: RefObject<Set<string>>;
   containerRef: RefObject<HTMLDivElement | null>;
   isActive: boolean;
   isChartInteractionActiveRef: RefObject<boolean>;
@@ -176,6 +177,7 @@ export const useTradingChartTradeLevelDrag = ({
   brokerAccountSessionScope,
   chartRef,
   chartSettingsRef,
+  clusteredLevelKeysRef,
   containerRef,
   isActive,
   isChartSurfaceLight,
@@ -204,6 +206,7 @@ export const useTradingChartTradeLevelDrag = ({
     let dragZoneOverlay: HTMLDivElement | null = null;
     let dragState: {
       tradeObj: ActiveTradeSnapshot;
+      clusterTrades: ActiveTradeSnapshot[];
       grabbedType: 'ENTRY' | 'SL' | 'TP';
       entryAnchorY: number;
       pointerDownY: number;
@@ -423,9 +426,11 @@ export const useTradingChartTradeLevelDrag = ({
         }
       }
 
-      // A shared line has no ticket ownership. Use its explicit ticket bar;
-      // do not fall through to a more distant level after rejecting this one.
+      // A shared or clustered line has no single ticket ownership. Use its
+      // explicit ticket bar (or zoom in to separate); do not fall through to
+      // a more distant level after rejecting this one.
       if (closest?.grabbedType === 'ENTRY' && (entryPriceCounts.get(closest.tradeObj.entryPrice) ?? 0) > 1) return null;
+      if (closest && clusteredLevelKeysRef?.current.has(`${closest.tradeObj.key}:${closest.grabbedType}`)) return null;
       return closest;
     };
 
@@ -498,6 +503,15 @@ export const useTradingChartTradeLevelDrag = ({
       // Position control buttons (reverse/double/close/remove) handle their own
       // clicks; this capture-phase handler must never turn them into drags.
       if (e.target instanceof Element && e.target.closest('.rtx-trade-control-btn')) return;
+      // Cluster inspect popovers and the clickable summary strip of a clustered
+      // entry bar handle their own click/scroll interactions; docked TP/SL chips
+      // and clustered SL/TP level bars remain draggable.
+      if (e.target instanceof Element && e.target.closest('.rtx-trade-cluster-popover')) return;
+      if (
+        e.target instanceof Element
+        && e.target.closest('.rtx-trade-controls--entry.rtx-trade-controls--cluster')
+        && !e.target.closest('.rtx-trade-dock-chip')
+      ) return;
       // Overlaid chart UI (one-click trading panel, menus, popovers) shares the
       // interaction root, so a BUY/SELL press must never become a level drag or
       // a Modify Position request. Only the chart surface and the trade-level
@@ -572,7 +586,18 @@ export const useTradingChartTradeLevelDrag = ({
           ? getFinitePriceCoordinate(closestTrade.entryPrice) ?? y
           : y;
         const initialOverlayY = grabbedType === 'ENTRY' ? entryAnchorY : y;
-        dragState = { tradeObj: closestTrade, grabbedType, entryAnchorY, pointerDownY: y, controlOffsetY, didDrag: false, pointerId: e.pointerId, painted: null };
+        const rawClusterKeys = targetLevel?.dataset.clusterTradeKeys;
+        const resolvedClusterTrades: ActiveTradeSnapshot[] = [];
+        if (rawClusterKeys) {
+          for (const key of rawClusterKeys.split(',')) {
+            const member = activeTradeSnapshotsRef.current.get(key);
+            if (member && member.side === closestTrade.side && (member.kind === 'pending') === (closestTrade.kind === 'pending')) {
+              resolvedClusterTrades.push(member);
+            }
+          }
+        }
+        const clusterTrades = resolvedClusterTrades.length > 0 ? resolvedClusterTrades : [closestTrade];
+        dragState = { tradeObj: closestTrade, clusterTrades, grabbedType, entryAnchorY, pointerDownY: y, controlOffsetY, didDrag: false, pointerId: e.pointerId, painted: null };
 
         dragLineOverlay = document.createElement('div');
         dragLineOverlay.style.cssText = `position:absolute;left:0;right:${getPriceScaleOffset()}px;top:0;height:0;border-top:1px dashed transparent;z-index:999;pointer-events:none;transform:translate3d(0, ${initialOverlayY}px, 0);will-change:transform;`;
@@ -992,22 +1017,29 @@ export const useTradingChartTradeLevelDrag = ({
               };
 
               if (update) {
-                const ticket = Number(tradeObj.key.replace('trade:', ''));
-                if (ticket) {
+                const targetTrades = dragState.clusterTrades.length > 0 ? dragState.clusterTrades : [tradeObj];
+                for (const targetTrade of targetTrades) {
+                  const ticket = Number(targetTrade.key.replace('trade:', ''));
+                  if (!ticket) continue;
                   // Pre-send check: a line whose position already closed must not reach the modify API.
                   if (isPositionKnownClosed(ticket)) {
                     window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
                       detail: { message: refuseSendForClosedPosition(ticket, { refresh: requestPositionsRefresh, tr }), type: 'error' },
                     }));
-                    return;
+                    continue;
                   }
-                  const { sl, tp } = update;
+                  if (targetTrade !== tradeObj && blockPendingTradeLevelChange(targetTrade)) continue;
+                  const targetCurrentLevels = targetTrade === tradeObj
+                    ? { sl: currentSl || 0, tp: currentTp || 0 }
+                    : getCurrentTradeLevels(targetTrade);
+                  const sl = update.role === 'SL' ? update.price : (targetCurrentLevels.sl || 0);
+                  const tp = update.role === 'TP' ? update.price : (targetCurrentLevels.tp || 0);
                   const previousLevels = {
-                    sl: currentSl || 0,
-                    tp: currentTp || 0,
+                    sl: targetCurrentLevels.sl || 0,
+                    tp: targetCurrentLevels.tp || 0,
                   };
                   const requestId = tradeLevelModifyRequestSeqRef.current + 1;
-                  const requestKeys = getTradeLevelStateKeys(tradeObj);
+                  const requestKeys = getTradeLevelStateKeys(targetTrade);
                   tradeLevelModifyRequestSeqRef.current = requestId;
                   const optimisticGraceUntil = Date.now() + TRADE_LEVEL_OPTIMISTIC_GRACE_MS;
                   requestKeys.forEach((key) => pendingTradeLevelModifyRequestsRef.current.set(key, requestId));
@@ -1024,24 +1056,23 @@ export const useTradingChartTradeLevelDrag = ({
                   };
 
                   // Optimistically set UI level overrides immediately
-                  setTradeLevelState(tradeLevelOverridesRef.current, tradeObj, { sl: sl || 0, tp: tp || 0 });
-                  setTradeLevelState(tradeLevelLastKnownLevelsRef.current, tradeObj, { sl: sl || 0, tp: tp || 0 });
+                  setTradeLevelState(tradeLevelOverridesRef.current, targetTrade, { sl: sl || 0, tp: tp || 0 });
+                  setTradeLevelState(tradeLevelLastKnownLevelsRef.current, targetTrade, { sl: sl || 0, tp: tp || 0 });
                   persistTradeLevelOverrides();
                   rememberTradeHistoryPositionLevels([
                     {
                       id: ticket,
                       symbol: tradeObj.symbol,
-                      side: tradeObj.side,
-                      volume: tradeObj.volume,
-                      entryPrice: tradeObj.entryPrice,
-                      entryTime: tradeObj.entryTime,
+                      side: targetTrade.side,
+                      volume: targetTrade.volume,
+                      entryPrice: targetTrade.entryPrice,
+                      entryTime: targetTrade.entryTime,
                       sl: sl || 0,
                       tp: tp || 0,
                       price_sl: sl || 0,
                       price_tp: tp || 0,
                     },
                   ], useAppStore.getState().accountId);
-                  window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay')); // flush instantly
                   window.dispatchEvent(new CustomEvent('rtx:trade-modified', {
                     detail: {
                       id: ticket,
@@ -1064,50 +1095,51 @@ export const useTradingChartTradeLevelDrag = ({
                       requestKeys.forEach((key) => tradeLevelOptimisticGraceUntilRef.current.delete(key));
                       console.error('[Chart] Failed to modify SL/TP:', err);
                       if ((previousLevels.sl || 0) > 0 || (previousLevels.tp || 0) > 0) {
-                        setTradeLevelState(tradeLevelOverridesRef.current, tradeObj, previousLevels);
-                        setTradeLevelState(tradeLevelLastKnownLevelsRef.current, tradeObj, previousLevels);
+                        setTradeLevelState(tradeLevelOverridesRef.current, targetTrade, previousLevels);
+                        setTradeLevelState(tradeLevelLastKnownLevelsRef.current, targetTrade, previousLevels);
                       } else {
-                        deleteTradeLevelState(tradeLevelOverridesRef.current, tradeObj);
-                      deleteTradeLevelState(tradeLevelLastKnownLevelsRef.current, tradeObj);
-                    }
-                    persistTradeLevelOverrides();
-                    window.dispatchEvent(new CustomEvent('rtx:trade-modified', {
-                      detail: {
-                        id: ticket,
-                        symbol: tradeObj.symbol,
-                        sl: previousLevels.sl,
-                        tp: previousLevels.tp,
-                        sessionScope: brokerAccountSessionScope,
-                      },
-                    }));
-                    window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay'));
-                    // Name the offending level against the live quote when the
-                    // server refused the geometry (never a bare "Failed").
-                    // Broker spec digits only; unknown precision degrades
-                    // the naming to side-only â€” never guessed.
-                    const staleMessage = handleStalePositionRefusal(err, ticket, { refresh: requestPositionsRefresh, tr });
-                    if (staleMessage) {
-                      window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
-                        detail: { message: staleMessage, type: 'error' },
+                        deleteTradeLevelState(tradeLevelOverridesRef.current, targetTrade);
+                        deleteTradeLevelState(tradeLevelLastKnownLevelsRef.current, targetTrade);
+                      }
+                      persistTradeLevelOverrides();
+                      window.dispatchEvent(new CustomEvent('rtx:trade-modified', {
+                        detail: {
+                          id: ticket,
+                          symbol: tradeObj.symbol,
+                          sl: previousLevels.sl,
+                          tp: previousLevels.tp,
+                          sessionScope: brokerAccountSessionScope,
+                        },
                       }));
-                      return;
-                    }
-                    const refusalSpec = readDragPriceSpec(tradeObj.symbol);
-                    const dragTick = refusalSpec.quote;
-                    const dragRefusal = describeProtectionRefusal(err, {
-                      side: String(tradeObj.side).toUpperCase() === 'SELL' ? 'SELL' : 'BUY',
-                      sl,
-                      tp,
-                      // Same fresh quote as the send path; no quote means no side naming (server text).
-                      bid: dragTick?.bid ?? 0,
-                      ask: dragTick?.ask ?? 0,
-                      digits: refusalSpec.digits,
-                    });
-                    window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
-                      detail: { message: dragRefusal ?? formatOrderError(err), type: 'error' },
-                    }));
+                      window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay'));
+                      // Name the offending level against the live quote when the
+                      // server refused the geometry (never a bare "Failed").
+                      // Broker spec digits only; unknown precision degrades
+                      // the naming to side-only — never guessed.
+                      const staleMessage = handleStalePositionRefusal(err, ticket, { refresh: requestPositionsRefresh, tr });
+                      if (staleMessage) {
+                        window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
+                          detail: { message: staleMessage, type: 'error' },
+                        }));
+                        return;
+                      }
+                      const refusalSpec = readDragPriceSpec(tradeObj.symbol);
+                      const dragTick = refusalSpec.quote;
+                      const dragRefusal = describeProtectionRefusal(err, {
+                        side: String(targetTrade.side).toUpperCase() === 'SELL' ? 'SELL' : 'BUY',
+                        sl,
+                        tp,
+                        // Same fresh quote as the send path; no quote means no side naming (server text).
+                        bid: dragTick?.bid ?? 0,
+                        ask: dragTick?.ask ?? 0,
+                        digits: refusalSpec.digits,
+                      });
+                      window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
+                        detail: { message: dragRefusal ?? formatOrderError(err), type: 'error' },
+                      }));
                     });
                 }
+                window.dispatchEvent(new CustomEvent('rtx:flush-trade-overlay')); // flush instantly
               }
             }
           }
@@ -1210,6 +1242,7 @@ export const useTradingChartTradeLevelDrag = ({
     brokerAccountSessionScope,
     chartRef,
     chartSettingsRef,
+    clusteredLevelKeysRef,
     containerRef,
     isActive,
     isChartSurfaceLight,

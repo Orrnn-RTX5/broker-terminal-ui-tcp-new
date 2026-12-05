@@ -11,6 +11,7 @@ import {
   getTradingChartShiftRightOffset,
 } from '../../../utils/chartTimeFormat';
 import { useChartZoomStore } from '../../../store/useChartZoomStore';
+import { requestChartTradeOverlayRefresh } from '../../../services/tradeOverlayRefreshEvents';
 import { computeAdaptiveVisibleBars, TARGET_BAR_PX } from './chartRuntime';
 
 interface UseTradingChartViewportResetOptions {
@@ -94,6 +95,7 @@ export function useTradingChartViewportReset({
       const totalBars = lastRenderedCandlesRef.current.length;
       seriesRef.current?.priceScale().applyOptions({ autoScale: true });
       applyInitialVisibleLogicalRange(chart, totalBars, timeframe);
+      requestChartTradeOverlayRefresh(contextId, 'geometry');
     };
 
     window.addEventListener('resetLayout', handleResetLayoutZoom);
@@ -101,6 +103,7 @@ export function useTradingChartViewportReset({
   }, [
     applyInitialVisibleLogicalRange,
     chartRef,
+    contextId,
     isDisposedRef,
     lastRenderedCandlesRef,
     seriesRef,

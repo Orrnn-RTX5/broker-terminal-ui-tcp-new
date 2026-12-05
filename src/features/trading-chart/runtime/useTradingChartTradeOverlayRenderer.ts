@@ -1,5 +1,5 @@
 import { useRef, type RefObject } from 'react';
-import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
+import type { IChartApi, ISeriesApi, SeriesType, Time } from 'lightweight-charts';
 import { useActiveChartRuntimeEffect } from '../../../hooks/useActiveChartRuntimeEffect';
 import type { TradingChartVisibleRuntime } from '../../../hooks/useTradingChartVisibleRuntime';
 import { getPositionsAuthoritativeSeq, isConfirmedClosedBySnapshot, isPositionMarkedClosed, useAppStore } from '../../../store/useAppStore';
@@ -32,6 +32,15 @@ import {
   TRADE_MISSING_POSITION_GRACE_MS,
   type TradeSide,
 } from '../presentation/tradeOverlayPresentation';
+import {
+  clusterClosedTradeSegmentsByScreen2D,
+  clusterTradeItemsByScreenY,
+  clusterTradePointsByScreen2D,
+  type ClusterClosedTradeSegmentsResult,
+  type ClusterTradeItemsResult,
+  type ClusterTradePoints2DResult,
+  type TradePoint2DCluster,
+} from '../presentation/tradeOverlayClustering';
 import { createTradeOverlayModelRuntime } from './createTradeOverlayModelRuntime';
 import { createTradeOverlayDomRuntime } from './createTradeOverlayDomRuntime';
 import { bindTradeOverlayRuntimeSubscriptions } from './bindTradeOverlayRuntimeSubscriptions';
@@ -74,6 +83,7 @@ interface UseTradingChartTradeOverlayRendererOptions {
   clearTradeOverlayLayer: (layer: TradeOverlayLayer) => void;
   clearTradeOverlayVisualRuntime: () => void;
   closeSuppressedTradeKeysRef: RefObject<Map<string, number>>;
+  clusteredLevelKeysRef?: RefObject<Set<string>>;
   currentCandleRef: RefObject<Candle | null>;
   drawingRuntimeContextRef: RefObject<{ contextId: string; accountScope?: string; symbol: string; timeframe: Timeframe }>;
   frozenEntryPricesRef: RefObject<Map<number | string, number>>;
@@ -102,6 +112,8 @@ interface UseTradingChartTradeOverlayRendererOptions {
   seriesRef: RefObject<ISeriesApi<SeriesType> | null>;
   stableActiveMarkerTimesRef: RefObject<Map<number | string, number>>;
   symbol: string;
+  syncActiveTradeClustersRef?: RefObject<() => boolean>;
+  syncHistoryTradeClustersRef?: RefObject<() => boolean>;
   timeframe: Timeframe;
   tr: <T>(source: T, values?: Record<string, unknown>) => T;
   tradeControlLiveUpdatersRef: RefObject<Array<(positionsByTicket?: ReadonlyMap<number, TradePositionRecord>) => void>>;
@@ -131,6 +143,7 @@ export const useTradingChartTradeOverlayRenderer = ({
   clearTradeOverlayLayer,
   clearTradeOverlayVisualRuntime,
   closeSuppressedTradeKeysRef,
+  clusteredLevelKeysRef,
   currentCandleRef,
   drawingRuntimeContextRef,
   frozenEntryPricesRef,
@@ -159,6 +172,8 @@ export const useTradingChartTradeOverlayRenderer = ({
   seriesRef,
   stableActiveMarkerTimesRef,
   symbol,
+  syncActiveTradeClustersRef,
+  syncHistoryTradeClustersRef,
   timeframe,
   tr,
   tradeControlLiveUpdatersRef,
@@ -238,6 +253,7 @@ export const useTradingChartTradeOverlayRenderer = ({
     const {
       createCollisionOffsetFactory,
       createTradeMarker,
+      createClusterTradeMarker,
       createTradeHistoryLine,
       createPriceLevel,
       getLocalizedTradeTitle,
@@ -246,6 +262,8 @@ export const useTradingChartTradeOverlayRenderer = ({
       createEntryPriceLevels,
       createEntryControlsForTrade,
       createLevelControlsForTrade,
+      createEntryClusterOverlay,
+      createLevelClusterOverlay,
     } = createTradeOverlayDomRuntime({
       activeOverlayNodeDataRef,
       activeOverlayNodesRef,
@@ -294,11 +312,263 @@ export const useTradingChartTradeOverlayRenderer = ({
     // Keyed history nodes (ticket key -> DOM nodes) so a close only adds/removes its own nodes.
     const historyEntries: HistoryOverlayEntries = new Map();
     let lastHistoryHeader: string | undefined;
-    // Keyed active nodes: `0|<first trade key>` shared entry-price line, `1|<trade key>` marker/controls/levels,
-    // `2|shared` share-link annotation. Same pattern as the history entries above.
+    // Keyed active nodes: `0|<first trade key>` singleton entry-price line, `1|<trade key>` singleton entry controls,
+    // `c-entry|<anchor>` / `c-sl|<anchor>` / `c-tp|<anchor>` price-scale clusters, `m|<trade key>` candle entry arrows,
+    // `sl|<trade key>` / `tp|<trade key>` singleton SL/TP lines & controls, `2|shared` share-link annotation.
     type ActiveOverlayItem = { key: string; build: () => void };
+    type ActiveLevelMember = { trade: ActiveTradeSnapshot; price: number; levels: TradeLevelOverride };
+    interface ActiveOverlayClusterModel {
+      showTradeLevels: boolean;
+      showTradeHistoryArrows: boolean;
+      sortedActiveSnapshots: ActiveTradeSnapshot[];
+      liveTradeKeys: Set<string>;
+      visuallyRetainedActiveTradeKeys: Set<string>;
+      tradeLevels: Map<string, TradeLevelOverride>;
+      themeKey: string;
+      sharedTrade: ReturnType<typeof getSharedChartTrade>;
+      sharedActive: boolean;
+    }
     const activeEntries: HistoryOverlayEntries = new Map();
     const activeUpdaters = new Map<string, Array<(positionsByTicket?: ReadonlyMap<number, TradePositionRecord>) => void>>();
+    let previousEntryClusterByKey = new Map<string, string>();
+    let previousSlClusterByKey = new Map<string, string>();
+    let previousTpClusterByKey = new Map<string, string>();
+    let previousActiveMarkerClusterByKey = new Map<string, string>();
+    let lastClusterPartitionSignature = '';
+    let latestActiveOverlayModel: ActiveOverlayClusterModel | null = null;
+    interface HistoryOverlayClusterModel {
+      showAnyTradeHistoryOverlay: boolean;
+      showTradeHistoryLine: boolean;
+      showTradeHistoryArrows: boolean;
+      tradeHistoryLineOpacity: number;
+      visibleClosedTrades: ClosedTradeSnapshot[];
+      themeKey: string;
+    }
+    let previousHistoryOpenClusterByKey = new Map<string, string>();
+    let previousHistoryCloseClusterByKey = new Map<string, string>();
+    let previousHistorySegmentClusterByKey = new Map<string, string>();
+    let lastHistoryClusterPartitionSignature = '';
+    let lastHistoryTransformFingerprint = '';
+    let latestHistoryOverlayModel: HistoryOverlayClusterModel | null = null;
+    const projectPriceToY = (price: number): number | null => {
+      if (!seriesRef.current || !Number.isFinite(price) || !(price > 0)) return null;
+      try {
+        const coord = seriesRef.current.priceToCoordinate(price);
+        return typeof coord === 'number' && Number.isFinite(coord) ? coord : null;
+      } catch {
+        return null;
+      }
+    };
+    const projectTimeToX = (time: number): number | null => {
+      if (!chartRef.current || !Number.isFinite(time) || !(time > 0)) return null;
+      try {
+        const timeScale = chartRef.current.timeScale();
+        const direct = timeScale.timeToCoordinate(time as Time);
+        if (typeof direct === 'number' && Number.isFinite(direct)) return direct;
+        const nearest = getNearestCandleByTime(time);
+        if (!nearest) return null;
+        const fallback = timeScale.timeToCoordinate(nearest.time as Time);
+        return typeof fallback === 'number' && Number.isFinite(fallback) ? fallback : null;
+      } catch {
+        return null;
+      }
+    };
+    const readHistoryTransformFingerprint = (model?: HistoryOverlayClusterModel | null): string => {
+      const candles = candlesRef.current;
+      const sampleCount = candles.length;
+      const trades = model?.visibleClosedTrades ?? [];
+      const firstTrade = trades[0];
+      const lastTrade = trades.length > 0 ? trades[trades.length - 1] : undefined;
+      const probePrice = (sampleCount > 0 && candles[0].close > 0)
+        ? candles[0].close
+        : (firstTrade && firstTrade.entryPrice > 0 ? firstTrade.entryPrice : 0);
+      let logicalRangePart = 'r:n';
+      try {
+        const range = chartRef.current?.timeScale().getVisibleLogicalRange?.();
+        if (range && Number.isFinite(range.from) && Number.isFinite(range.to)) {
+          logicalRangePart = `r:${range.from.toFixed(2)}:${range.to.toFixed(2)}`;
+        }
+      } catch {
+        logicalRangePart = 'r:n';
+      }
+      const yA = probePrice > 0 ? projectPriceToY(probePrice) : null;
+      const yB = probePrice > 0 ? projectPriceToY(probePrice * 1.1) : null;
+      const candleX0 = sampleCount > 0 ? projectTimeToX(candles[0].time) : null;
+      const candleX1 = sampleCount > 0 ? projectTimeToX(candles[sampleCount - 1].time) : null;
+      const tradeX0 = firstTrade ? projectTimeToX(firstTrade.entryTime) : null;
+      const tradeX1 = lastTrade ? projectTimeToX(lastTrade.exitTime) : null;
+      if (
+        logicalRangePart === 'r:n'
+        && yA === null && yB === null
+        && candleX0 === null && candleX1 === null
+        && tradeX0 === null && tradeX1 === null
+      ) {
+        return '';
+      }
+      return [
+        logicalRangePart,
+        yA !== null ? yA.toFixed(2) : 'n',
+        yB !== null ? yB.toFixed(2) : 'n',
+        candleX0 !== null ? candleX0.toFixed(2) : 'n',
+        candleX1 !== null ? candleX1.toFixed(2) : 'n',
+        tradeX0 !== null ? tradeX0.toFixed(2) : 'n',
+        tradeX1 !== null ? tradeX1.toFixed(2) : 'n',
+      ].join('|');
+    };
+    const computeActiveClusters = (model: ActiveOverlayClusterModel): {
+      entryResult: ClusterTradeItemsResult<ActiveTradeSnapshot>;
+      slResult: ClusterTradeItemsResult<ActiveLevelMember>;
+      tpResult: ClusterTradeItemsResult<ActiveLevelMember>;
+      activeMarkerResult: ClusterTradePoints2DResult<ActiveTradeSnapshot>;
+      partitionSignature: string;
+    } => {
+      const entryInputs = model.sortedActiveSnapshots.map((trade) => ({
+        key: trade.key,
+        // Never mix BUY and SELL (or positions and pending orders) on the same line.
+        groupKey: `${trade.kind === 'pending' ? 'pending' : 'position'}:${trade.side}`,
+        price: trade.entryPrice,
+        y: projectPriceToY(trade.entryPrice),
+        item: trade,
+      }));
+      const slInputs: Array<{ key: string; groupKey: string; price: number; y: number | null; item: ActiveLevelMember }> = [];
+      const tpInputs: Array<{ key: string; groupKey: string; price: number; y: number | null; item: ActiveLevelMember }> = [];
+      const activeMarkerInputs: Array<{
+        key: string;
+        groupKey: string;
+        time: number;
+        price: number;
+        x: number | null;
+        y: number | null;
+        item: ActiveTradeSnapshot;
+      }> = [];
+      for (let i = 0; i < model.sortedActiveSnapshots.length; i++) {
+        const trade = model.sortedActiveSnapshots[i];
+        const kindBucket = trade.kind === 'pending' ? 'pending' : 'position';
+        const levels = model.tradeLevels.get(trade.key);
+        if (levels) {
+          if (levels.sl > 0) {
+            slInputs.push({
+              key: trade.key,
+              groupKey: `sl:${kindBucket}:${trade.side}`,
+              price: levels.sl,
+              y: projectPriceToY(levels.sl),
+              item: { trade, price: levels.sl, levels },
+            });
+          }
+          if (levels.tp > 0) {
+            tpInputs.push({
+              key: trade.key,
+              groupKey: `tp:${kindBucket}:${trade.side}`,
+              price: levels.tp,
+              y: projectPriceToY(levels.tp),
+              item: { trade, price: levels.tp, levels },
+            });
+          }
+        }
+        if (model.showTradeHistoryArrows) {
+          activeMarkerInputs.push({
+            key: trade.key,
+            groupKey: `active:${trade.side}`,
+            time: trade.entryTime,
+            price: trade.entryPrice,
+            x: projectTimeToX(trade.entryTime),
+            y: projectPriceToY(trade.entryPrice),
+            item: trade,
+          });
+        }
+      }
+      const entryResult = clusterTradeItemsByScreenY(entryInputs, {
+        previousClusterByKey: previousEntryClusterByKey,
+      });
+      const slResult = clusterTradeItemsByScreenY(slInputs, {
+        previousClusterByKey: previousSlClusterByKey,
+      });
+      const tpResult = clusterTradeItemsByScreenY(tpInputs, {
+        previousClusterByKey: previousTpClusterByKey,
+      });
+      const activeMarkerResult = clusterTradePointsByScreen2D(activeMarkerInputs, {
+        previousClusterByKey: previousActiveMarkerClusterByKey,
+      });
+      return {
+        entryResult,
+        slResult,
+        tpResult,
+        activeMarkerResult,
+        partitionSignature: `${entryResult.partitionSignature}#${slResult.partitionSignature}#${tpResult.partitionSignature}#${activeMarkerResult.partitionSignature}`,
+      };
+    };
+    const computeHistoryClusters = (model: HistoryOverlayClusterModel): {
+      openResult: ClusterTradePoints2DResult<ClosedTradeSnapshot>;
+      closeResult: ClusterTradePoints2DResult<ClosedTradeSnapshot>;
+      segmentResult: ClusterClosedTradeSegmentsResult<ClosedTradeSnapshot> | null;
+      partitionSignature: string;
+    } => {
+      if (!model.showAnyTradeHistoryOverlay || model.visibleClosedTrades.length === 0) {
+        return {
+          openResult: { clusters: [], clusterByKey: new Map(), clusterIdByKey: new Map(), partitionSignature: '' },
+          closeResult: { clusters: [], clusterByKey: new Map(), clusterIdByKey: new Map(), partitionSignature: '' },
+          segmentResult: null,
+          partitionSignature: '',
+        };
+      }
+      if (model.showTradeHistoryArrows) {
+        const openInputs = model.visibleClosedTrades.map((trade) => ({
+          key: trade.key,
+          groupKey: `open:${trade.side}:${trade.side}`,
+          time: trade.entryTime,
+          price: trade.entryPrice,
+          x: projectTimeToX(trade.entryTime),
+          y: projectPriceToY(trade.entryPrice),
+          item: trade,
+        }));
+        const closeInputs = model.visibleClosedTrades.map((trade) => {
+          const exitSide = getTradeHistoryExecutionSide(trade.side, 'CLOSE');
+          return {
+            key: trade.key,
+            groupKey: `close:${trade.side}:${exitSide}`,
+            time: trade.exitTime,
+            price: trade.exitPrice,
+            x: projectTimeToX(trade.exitTime),
+            y: projectPriceToY(trade.exitPrice),
+            item: trade,
+          };
+        });
+        const openResult = clusterTradePointsByScreen2D(openInputs, {
+          previousClusterByKey: previousHistoryOpenClusterByKey,
+        });
+        const closeResult = clusterTradePointsByScreen2D(closeInputs, {
+          previousClusterByKey: previousHistoryCloseClusterByKey,
+        });
+        return {
+          openResult,
+          closeResult,
+          segmentResult: null,
+          partitionSignature: `A:${openResult.partitionSignature}#${closeResult.partitionSignature}`,
+        };
+      }
+      const segmentInputs = model.visibleClosedTrades.map((trade) => ({
+        key: trade.key,
+        groupKey: trade.side,
+        entryTime: trade.entryTime,
+        entryPrice: trade.entryPrice,
+        exitTime: trade.exitTime,
+        exitPrice: trade.exitPrice,
+        openX: projectTimeToX(trade.entryTime),
+        openY: projectPriceToY(trade.entryPrice),
+        closeX: projectTimeToX(trade.exitTime),
+        closeY: projectPriceToY(trade.exitPrice),
+        item: trade,
+      }));
+      const segmentResult = clusterClosedTradeSegmentsByScreen2D(segmentInputs, {
+        previousClusterByKey: previousHistorySegmentClusterByKey,
+      });
+      return {
+        openResult: { clusters: [], clusterByKey: new Map(), clusterIdByKey: new Map(), partitionSignature: '' },
+        closeResult: { clusters: [], clusterByKey: new Map(), clusterIdByKey: new Map(), partitionSignature: '' },
+        segmentResult,
+        partitionSignature: `L:${segmentResult.partitionSignature}`,
+      };
+    };
     // Tracks the raw broker/provisional open timestamp that produced each frozen candle entryTime,
     // so an authoritative broker openTime arriving after an optimistic click-time fill re-maps cleanly.
     const frozenEntryRawTimes = new Map<string, number>();
@@ -372,6 +642,691 @@ export const useTradingChartTradeOverlayRenderer = ({
       }
       return content;
     };
+    const reconcileActiveClusterOverlays = (
+      model: ActiveOverlayClusterModel,
+      options: {
+        computed?: ReturnType<typeof computeActiveClusters>;
+        trackNewNodes: boolean;
+      },
+    ) => {
+      const desiredActive: Array<HistoryOverlayDesiredTrade<ActiveOverlayItem>> = [];
+      clusteredLevelKeysRef?.current.clear();
+
+      if (model.showTradeLevels) {
+        const {
+          showTradeHistoryArrows,
+          sortedActiveSnapshots,
+          liveTradeKeys,
+          visuallyRetainedActiveTradeKeys,
+          tradeLevels,
+          themeKey,
+          sharedTrade,
+          sharedActive,
+        } = model;
+        const computed = options.computed ?? computeActiveClusters(model);
+        previousEntryClusterByKey = computed.entryResult.clusterByKey;
+        previousSlClusterByKey = computed.slResult.clusterByKey;
+        previousTpClusterByKey = computed.tpResult.clusterByKey;
+        previousActiveMarkerClusterByKey = computed.activeMarkerResult.clusterIdByKey;
+        lastClusterPartitionSignature = computed.partitionSignature;
+
+        // Track clustered (tradeKey:ROLE) members so chart canvas drag hit-testing
+        // never grabs a single arbitrary ticket out of a collapsed cluster.
+        if (clusteredLevelKeysRef) {
+          for (const cluster of computed.entryResult.clusters) {
+            if (cluster.items.length > 1) {
+              for (const key of cluster.memberKeys) clusteredLevelKeysRef.current.add(`${key}:ENTRY`);
+            }
+          }
+          for (const cluster of computed.slResult.clusters) {
+            if (cluster.items.length > 1) {
+              for (const key of cluster.memberKeys) clusteredLevelKeysRef.current.add(`${key}:SL`);
+            }
+          }
+          for (const cluster of computed.tpResult.clusters) {
+            if (cluster.items.length > 1) {
+              for (const key of cluster.memberKeys) clusteredLevelKeysRef.current.add(`${key}:TP`);
+            }
+          }
+        }
+
+        // Same stacking as before: ONE collision factory shared by all trades (SL then TP, sorted order),
+        // then the share-link annotation. Only built when something consumes the offsets.
+        let needsStacking = sharedActive;
+        if (!needsStacking) {
+          for (const trade of sortedActiveSnapshots) {
+            if (!liveTradeKeys.has(trade.key) && !visuallyRetainedActiveTradeKeys.has(trade.key)) {
+              needsStacking = true;
+              break;
+            }
+          }
+        }
+        const stackOffset = needsStacking ? createCollisionOffsetFactory() : null;
+        const slOffsetByKey = new Map<string, number>();
+        const tpOffsetByKey = new Map<string, number>();
+        for (const trade of sortedActiveSnapshots) {
+          const levels = tradeLevels.get(trade.key)!;
+          if (stackOffset) {
+            if (levels.sl > 0) slOffsetByKey.set(trade.key, stackOffset('SL', levels.sl));
+            if (levels.tp > 0) tpOffsetByKey.set(trade.key, stackOffset('TP', levels.tp));
+          }
+          const activeMarkerTimeKey = getActiveMarkerTimeKey(trade.key);
+          // Track only the real resolved entry candle time; never substitute
+          // trade.currentTime (live candle) for an off-window entry arrow.
+          if (trade.entryTime > 0 && canResolveOverlayTime(trade.entryTime)) {
+            stableActiveMarkerTimesRef.current.set(activeMarkerTimeKey, trade.entryTime);
+          } else {
+            stableActiveMarkerTimesRef.current.delete(activeMarkerTimeKey);
+          }
+        }
+
+        if (showTradeHistoryArrows) {
+          for (const cluster of computed.activeMarkerResult.clusters) {
+            if (cluster.items.length === 1) {
+              const trade = cluster.items[0];
+              const markerKey = `m|${trade.key}`;
+              desiredActive.push({
+                key: markerKey,
+                contentKey: `${trade.key}:${trade.side}:${trade.volume}:${trade.entryPrice}:${trade.entryTime}`,
+                item: {
+                  key: markerKey,
+                  build: () => {
+                    const ticketLabel = getTradeTicketLabel(trade.key);
+                    const entryPriceLabel = formatTradeLevelBadgePrice(trade.entryPrice);
+                    const markerTitle = `${trade.side} ${trade.volume} ${ticketLabel} @ ${entryPriceLabel}`.trim();
+                    createTradeMarker(
+                      trade.side,
+                      trade.entryPrice,
+                      trade.entryTime,
+                      markerTitle,
+                      'active',
+                      1,
+                    );
+                  },
+                },
+              });
+            } else {
+              const first = cluster.items[0];
+              const markerKey = `mc|${cluster.groupKey}|${first.key}`;
+              let totalVolume = 0;
+              let minExecTime = first.entryExecutionTime;
+              let maxExecTime = first.entryExecutionTime;
+              for (const trade of cluster.items) {
+                totalVolume += Number.isFinite(trade.volume) ? trade.volume : 0;
+                if (trade.entryExecutionTime < minExecTime) minExecTime = trade.entryExecutionTime;
+                if (trade.entryExecutionTime > maxExecTime) maxExecTime = trade.entryExecutionTime;
+              }
+              desiredActive.push({
+                key: markerKey,
+                contentKey: `${themeKey}|${cluster.clusterId}|${totalVolume.toFixed(4)}|${cluster.minPrice}|${cluster.maxPrice}`,
+                item: {
+                  key: markerKey,
+                  build: () => createClusterTradeMarker({
+                    executionSide: first.side,
+                    historyPositionSide: first.side,
+                    lifecycle: 'open',
+                    layer: 'active',
+                    anchorPrice: cluster.anchorPrice,
+                    anchorTime: cluster.anchorTime,
+                    count: cluster.items.length,
+                    totalVolume,
+                    minPrice: cluster.minPrice,
+                    maxPrice: cluster.maxPrice,
+                    minExecutionTime: minExecTime,
+                    maxExecutionTime: maxExecTime,
+                    opacity: 1,
+                  }),
+                },
+              });
+            }
+          }
+        }
+
+        // Entry clusters: singleton trades keep full per-ticket lines, hit-areas & controls;
+        // compressed overlapping trades collapse into a single grouped line, axis pill & cluster bar.
+        for (const cluster of computed.entryResult.clusters) {
+          if (cluster.items.length === 1) {
+            const trade = cluster.items[0];
+            const group = [trade];
+            const groupContentKey = `${themeKey}|${trade.entryPrice}|${trade.key}/${trade.side}/${trade.kind ?? ''}/${trade.volume}/${liveTradeKeys.has(trade.key) ? 1 : 0}`;
+            const groupHash = hashString32(groupContentKey);
+            const groupKey = `0|${trade.key}`;
+            desiredActive.push({
+              key: groupKey,
+              contentKey: groupContentKey,
+              item: { key: groupKey, build: () => createEntryPriceLevels(group, liveTradeKeys) },
+            });
+
+            const isLiveActiveTrade = liveTradeKeys.has(trade.key);
+            const isVisuallyRetainedTrade = visuallyRetainedActiveTradeKeys.has(trade.key);
+            const levels = tradeLevels.get(trade.key)!;
+            const showTradeControls = isLiveActiveTrade || isVisuallyRetainedTrade;
+            const entryControlKey = `1|${trade.key}`;
+            const entryControlContentKey = [
+              themeKey, trade.key, trade.side, trade.volume, trade.kind ?? '', trade.orderType ?? '',
+              trade.entryPrice, trade.entryTime, trade.limitPrice ?? '', trade.stateVersion ?? '',
+              levels.sl > 0 ? 1 : 0, levels.tp > 0 ? 1 : 0,
+              isLiveActiveTrade ? 1 : 0, isVisuallyRetainedTrade ? 1 : 0,
+              groupHash,
+            ].join(':');
+            desiredActive.push({
+              key: entryControlKey,
+              contentKey: entryControlContentKey,
+              item: {
+                key: entryControlKey,
+                build: () => {
+                  // Keep the control bars rendered while a position momentarily
+                  // drops out of the store (REST refresh / WS reconnect gaps). A
+                  // live<->retained flap must not blink the on-chart controls; only
+                  // the settings toggle or a real close removes them.
+                  if (showTradeControls) {
+                    createEntryControlsForTrade(trade, levels, { showAxisPriceLine: false });
+                  }
+                },
+              },
+            });
+          } else {
+            const clusterKey = `c-entry|${cluster.items[0].key}`;
+            const clusterContentKey = [
+              themeKey,
+              cluster.anchorPrice,
+              cluster.minPrice,
+              cluster.maxPrice,
+              cluster.items.map((trade) => {
+                const levels = tradeLevels.get(trade.key);
+                const hasSl = (levels?.sl ?? 0) > 0 ? 1 : 0;
+                const hasTp = (levels?.tp ?? 0) > 0 ? 1 : 0;
+                return `${trade.key}/${trade.side}/${trade.kind ?? ''}/${trade.orderType ?? ''}/${trade.volume}/${trade.entryPrice}/${hasSl}/${hasTp}/${liveTradeKeys.has(trade.key) ? 1 : 0}`;
+              }).join(','),
+            ].join('|');
+            desiredActive.push({
+              key: clusterKey,
+              contentKey: clusterContentKey,
+              item: {
+                key: clusterKey,
+                build: () => createEntryClusterOverlay(cluster, tradeLevels),
+              },
+            });
+          }
+        }
+
+        // SL clusters: singletons keep draggable/removable SL bars; crowded SLs collapse to `SL (xN)`.
+        for (const cluster of computed.slResult.clusters) {
+          if (cluster.items.length === 1) {
+            const { trade, levels } = cluster.items[0];
+            const isLiveActiveTrade = liveTradeKeys.has(trade.key);
+            const isVisuallyRetainedTrade = visuallyRetainedActiveTradeKeys.has(trade.key);
+            const showTradeControls = isLiveActiveTrade || isVisuallyRetainedTrade;
+            const slOffset = slOffsetByKey.get(trade.key) ?? 0;
+            const slKey = `sl|${trade.key}`;
+            const slContentKey = [
+              themeKey, trade.key, trade.side, trade.volume, trade.entryPrice, levels.sl, levels.tp,
+              isLiveActiveTrade ? 1 : 0, isVisuallyRetainedTrade ? 1 : 0, slOffset,
+            ].join(':');
+            desiredActive.push({
+              key: slKey,
+              contentKey: slContentKey,
+              item: {
+                key: slKey,
+                build: () => {
+                  const ticketLabel = getTradeTicketLabel(trade.key);
+                  const stopLossPriceLabel = formatTradeLevelBadgePrice(levels.sl);
+                  createPriceLevel(`SL ${ticketLabel} ${stopLossPriceLabel}`.trim(), levels.sl, TRADE_SELL_COLOR, {
+                    tradeKey: isLiveActiveTrade ? trade.key : undefined,
+                    role: isLiveActiveTrade ? 'SL' : undefined,
+                    badgeOffsetIndex: showTradeControls ? 0 : slOffset,
+                    title: isVisuallyRetainedTrade
+                      ? `Stop Loss for ${ticketLabel || trade.key} @ ${stopLossPriceLabel}. Waiting for position refresh.`
+                      : `Stop Loss for ${ticketLabel || trade.key} @ ${stopLossPriceLabel}`,
+                    getTitle: () => `${getLocalizedTradeTitle(trade, 'SL', levels.sl)}${isVisuallyRetainedTrade ? ` · ${tr('Loading open positions...')}` : ''}`,
+                    getLabel: () => `${tr('SL')} ${ticketLabel} ${stopLossPriceLabel}`,
+                    labelVariant: showTradeControls ? 'none' : 'lineText',
+                  });
+                  if (showTradeControls) {
+                    createLevelControlsForTrade(trade, 'SL', levels);
+                  }
+                },
+              },
+            });
+          } else {
+            const clusterKey = `c-sl|${cluster.items[0].trade.key}`;
+            const clusterContentKey = [
+              themeKey,
+              cluster.anchorPrice,
+              cluster.minPrice,
+              cluster.maxPrice,
+              cluster.items.map(({ trade, price }) => `${trade.key}/${trade.side}/${trade.volume}/${trade.entryPrice}/${price}`).join(','),
+            ].join('|');
+            desiredActive.push({
+              key: clusterKey,
+              contentKey: clusterContentKey,
+              item: {
+                key: clusterKey,
+                build: () => createLevelClusterOverlay(cluster, 'SL'),
+              },
+            });
+          }
+        }
+
+        // TP clusters: singletons keep draggable/removable TP bars; crowded TPs collapse to `TP (xN)`.
+        for (const cluster of computed.tpResult.clusters) {
+          if (cluster.items.length === 1) {
+            const { trade, levels } = cluster.items[0];
+            const isLiveActiveTrade = liveTradeKeys.has(trade.key);
+            const isVisuallyRetainedTrade = visuallyRetainedActiveTradeKeys.has(trade.key);
+            const showTradeControls = isLiveActiveTrade || isVisuallyRetainedTrade;
+            const tpOffset = tpOffsetByKey.get(trade.key) ?? 0;
+            const tpKey = `tp|${trade.key}`;
+            const tpContentKey = [
+              themeKey, trade.key, trade.side, trade.volume, trade.entryPrice, levels.sl, levels.tp,
+              isLiveActiveTrade ? 1 : 0, isVisuallyRetainedTrade ? 1 : 0, tpOffset,
+            ].join(':');
+            desiredActive.push({
+              key: tpKey,
+              contentKey: tpContentKey,
+              item: {
+                key: tpKey,
+                build: () => {
+                  const ticketLabel = getTradeTicketLabel(trade.key);
+                  const takeProfitPriceLabel = formatTradeLevelBadgePrice(levels.tp);
+                  createPriceLevel(`TP ${ticketLabel} ${takeProfitPriceLabel}`.trim(), levels.tp, TRADE_BUY_COLOR, {
+                    tradeKey: isLiveActiveTrade ? trade.key : undefined,
+                    role: isLiveActiveTrade ? 'TP' : undefined,
+                    badgeOffsetIndex: showTradeControls ? 0 : tpOffset,
+                    title: isVisuallyRetainedTrade
+                      ? `Take Profit for ${ticketLabel || trade.key} @ ${takeProfitPriceLabel}. Waiting for position refresh.`
+                      : `Take Profit for ${ticketLabel || trade.key} @ ${takeProfitPriceLabel}`,
+                    getTitle: () => `${getLocalizedTradeTitle(trade, 'TP', levels.tp)}${isVisuallyRetainedTrade ? ` · ${tr('Loading open positions...')}` : ''}`,
+                    getLabel: () => `${tr('TP')} ${ticketLabel} ${takeProfitPriceLabel}`,
+                    labelVariant: showTradeControls ? 'none' : 'lineText',
+                  });
+                  if (showTradeControls) {
+                    createLevelControlsForTrade(trade, 'TP', levels);
+                  }
+                },
+              },
+            });
+          } else {
+            const clusterKey = `c-tp|${cluster.items[0].trade.key}`;
+            const clusterContentKey = [
+              themeKey,
+              cluster.anchorPrice,
+              cluster.minPrice,
+              cluster.maxPrice,
+              cluster.items.map(({ trade, price }) => `${trade.key}/${trade.side}/${trade.volume}/${trade.entryPrice}/${price}`).join(','),
+            ].join('|');
+            desiredActive.push({
+              key: clusterKey,
+              contentKey: clusterContentKey,
+              item: {
+                key: clusterKey,
+                build: () => createLevelClusterOverlay(cluster, 'TP'),
+              },
+            });
+          }
+        }
+
+        // A trade opened from a share link renders as an annotation drawn
+        // purely from the URL payload, so the shared view keeps showing the
+        // trade even after the position closes. Suppressed while the same
+        // ticket is still live (the live control bar already shows it).
+        if (sharedActive && sharedTrade) {
+          const entryOffset = stackOffset!('ENTRY', sharedTrade.entryPrice);
+          const sharedSlOffset = sharedTrade.sl > 0 ? stackOffset!('SL', sharedTrade.sl) : 0;
+          const sharedTpOffset = sharedTrade.tp > 0 ? stackOffset!('TP', sharedTrade.tp) : 0;
+          desiredActive.push({
+            key: '2|shared',
+            contentKey: [
+              themeKey, sharedTrade.ticket, sharedTrade.side, sharedTrade.volume, sharedTrade.entryPrice,
+              sharedTrade.entryTime, sharedTrade.sl, sharedTrade.tp, showTradeHistoryArrows ? 1 : 0, entryOffset, sharedSlOffset, sharedTpOffset,
+            ].join(':'),
+            item: {
+              key: '2|shared',
+              build: () => {
+                const sharedColor = getEntryLineColor(sharedTrade.side);
+                const sharedTicketLabel = sharedTrade.ticket > 0 ? `#${sharedTrade.ticket} ` : '';
+                const sharedLabel = `Shared ${sharedTrade.side} ${sharedTicketLabel}${sharedTrade.volume} at ${formatTradeLevelBadgePrice(sharedTrade.entryPrice)}`.trim();
+                createPriceLevel(sharedLabel, sharedTrade.entryPrice, sharedColor, {
+                  badgeOffsetIndex: entryOffset,
+                  title: `${sharedLabel} (from share link)`,
+                  labelVariant: 'lineText',
+                  lineColor: sharedColor,
+                });
+                addTradeAxisPriceLine(`shared:${sharedTrade.ticket}:entry`, sharedTrade.entryPrice, sharedColor);
+                if (showTradeHistoryArrows && sharedTrade.entryTime > 0) {
+                  createTradeMarker(sharedTrade.side, sharedTrade.entryPrice, sharedTrade.entryTime, sharedLabel, 'active', 0.9);
+                }
+                if (sharedTrade.sl > 0) {
+                  createPriceLevel(`SL ${formatTradeLevelBadgePrice(sharedTrade.sl)}`, sharedTrade.sl, TRADE_SELL_COLOR, {
+                    badgeOffsetIndex: sharedSlOffset,
+                    title: `Shared Stop Loss @ ${formatTradeLevelBadgePrice(sharedTrade.sl)}`,
+                    labelVariant: 'lineText',
+                  });
+                }
+                if (sharedTrade.tp > 0) {
+                  createPriceLevel(`TP ${formatTradeLevelBadgePrice(sharedTrade.tp)}`, sharedTrade.tp, TRADE_BUY_COLOR, {
+                    badgeOffsetIndex: sharedTpOffset,
+                    title: `Shared Take Profit @ ${formatTradeLevelBadgePrice(sharedTrade.tp)}`,
+                    labelVariant: 'lineText',
+                  });
+                }
+              },
+            },
+          });
+        }
+      } else {
+        previousEntryClusterByKey = new Map();
+        previousSlClusterByKey = new Map();
+        previousTpClusterByKey = new Map();
+        previousActiveMarkerClusterByKey = new Map();
+        lastClusterPartitionSignature = '';
+      }
+
+      const createActiveItem = ({ key, build }: ActiveOverlayItem) => {
+        // A rebuilt entry replaces its previous live-metric refreshers.
+        dropActiveUpdaters(key);
+        const updatersBefore = tradeControlLiveUpdatersRef.current.length;
+        build();
+        const added = tradeControlLiveUpdatersRef.current.slice(updatersBefore);
+        if (added.length > 0) activeUpdaters.set(key, added);
+      };
+      reconcileHistoryOverlayNodes({
+        desired: desiredActive,
+        entries: activeEntries,
+        nodesRef: activeOverlayNodesRef,
+        dataRef: activeOverlayNodeDataRef,
+        create: options.trackNewNodes ? trackCreated(activeOverlayNodesRef, createActiveItem) : createActiveItem,
+      });
+      // Entries removed outright (closed trades / merged clusters) drop their refreshers too.
+      for (const key of Array.from(activeUpdaters.keys())) {
+        if (!activeEntries.has(key)) dropActiveUpdaters(key);
+      }
+    };
+
+    const reconcileHistoryClusterOverlays = (
+      model: HistoryOverlayClusterModel,
+      options: {
+        computed?: ReturnType<typeof computeHistoryClusters>;
+        trackNewNodes: boolean;
+      },
+    ) => {
+      const desiredItems: Array<HistoryOverlayDesiredTrade<ActiveOverlayItem>> = [];
+      if (model.showAnyTradeHistoryOverlay && model.visibleClosedTrades.length > 0) {
+        const computed = options.computed ?? computeHistoryClusters(model);
+        previousHistoryOpenClusterByKey = computed.openResult.clusterIdByKey;
+        previousHistoryCloseClusterByKey = computed.closeResult.clusterIdByKey;
+        previousHistorySegmentClusterByKey = computed.segmentResult?.clusterIdByKey ?? new Map();
+        lastHistoryClusterPartitionSignature = computed.partitionSignature;
+        lastHistoryTransformFingerprint = readHistoryTransformFingerprint(model);
+
+        const { showTradeHistoryLine, showTradeHistoryArrows, tradeHistoryLineOpacity, themeKey } = model;
+
+        if (showTradeHistoryLine) {
+          if (showTradeHistoryArrows) {
+            // Connect each unique (open-arrow cluster -> close-arrow cluster, side) edge once
+            // so overlapping open->close lines collapse into one crisp tip-to-tip dotted line
+            // colored by the edge's net P/L.
+            const groupedEdges = new Map<string, {
+              openCluster: TradePoint2DCluster<ClosedTradeSnapshot>;
+              closeCluster: TradePoint2DCluster<ClosedTradeSnapshot>;
+              repTrade: ClosedTradeSnapshot;
+              netProfit: number;
+              count: number;
+            }>();
+            for (const trade of model.visibleClosedTrades) {
+              const openCluster = computed.openResult.clusterByKey.get(trade.key);
+              const closeCluster = computed.closeResult.clusterByKey.get(trade.key);
+              if (!openCluster || !closeCluster) continue;
+              const edgeKey = `hl|${openCluster.clusterId}|${closeCluster.clusterId}|${trade.side}`;
+              const tradePnl = trade.profit ?? (
+                trade.side === 'BUY'
+                  ? trade.exitPrice - trade.entryPrice
+                  : trade.entryPrice - trade.exitPrice
+              );
+              const existing = groupedEdges.get(edgeKey);
+              if (existing) {
+                existing.netProfit += Number.isFinite(tradePnl) ? tradePnl : 0;
+                existing.count += 1;
+              } else {
+                groupedEdges.set(edgeKey, {
+                  openCluster,
+                  closeCluster,
+                  repTrade: trade,
+                  netProfit: Number.isFinite(tradePnl) ? tradePnl : 0,
+                  count: 1,
+                });
+              }
+            }
+            for (const [edgeKey, edge] of groupedEdges) {
+              const trade = edge.repTrade;
+              const lineColor = edge.count === 1
+                ? getClosedTradeLineColor(trade)
+                : getClosedTradeLineColor({ ...trade, profit: edge.netProfit });
+              const exitSide = getTradeHistoryExecutionSide(trade.side, 'CLOSE');
+              desiredItems.push({
+                key: edgeKey,
+                contentKey: `${themeKey}|${edge.openCluster.anchorPrice}|${edge.openCluster.anchorTime}|${edge.closeCluster.anchorPrice}|${edge.closeCluster.anchorTime}|${lineColor}|${tradeHistoryLineOpacity}`,
+                item: {
+                  key: edgeKey,
+                  build: () => {
+                    createTradeHistoryLine(
+                      edge.openCluster.anchorPrice,
+                      edge.openCluster.anchorTime,
+                      edge.closeCluster.anchorPrice,
+                      edge.closeCluster.anchorTime,
+                      lineColor,
+                      tradeHistoryLineOpacity,
+                      // Join the arrow tips when arrows are drawn; otherwise the raw fill prices.
+                      showTradeHistoryArrows ? { start: trade.side, end: exitSide } : undefined,
+                    );
+                  },
+                },
+              });
+            }
+          } else if (computed.segmentResult) {
+            for (const segCluster of computed.segmentResult.clusters) {
+              const trade = segCluster.items[0];
+              let netProfit = 0;
+              if (segCluster.items.length > 1) {
+                for (const member of segCluster.items) {
+                  const memberPnl = member.profit ?? (
+                    member.side === 'BUY'
+                      ? member.exitPrice - member.entryPrice
+                      : member.entryPrice - member.exitPrice
+                  );
+                  if (Number.isFinite(memberPnl)) netProfit += memberPnl;
+                }
+              }
+              const lineColor = segCluster.items.length === 1
+                ? getClosedTradeLineColor(trade)
+                : getClosedTradeLineColor({ ...trade, profit: netProfit });
+              const exitSide = getTradeHistoryExecutionSide(trade.side, 'CLOSE');
+              const segKey = `hl|${segCluster.clusterKey}`;
+              desiredItems.push({
+                key: segKey,
+                contentKey: `${themeKey}|${segCluster.clusterId}|${segCluster.entryPrice}|${segCluster.entryTime}|${segCluster.exitPrice}|${segCluster.exitTime}|${lineColor}|${tradeHistoryLineOpacity}`,
+                item: {
+                  key: segKey,
+                  build: () => {
+                    createTradeHistoryLine(
+                      segCluster.entryPrice,
+                      segCluster.entryTime,
+                      segCluster.exitPrice,
+                      segCluster.exitTime,
+                      lineColor,
+                      tradeHistoryLineOpacity,
+                      showTradeHistoryArrows ? { start: trade.side, end: exitSide } : undefined,
+                    );
+                  },
+                },
+              });
+            }
+          }
+        }
+
+        if (showTradeHistoryArrows) {
+          for (const cluster of computed.openResult.clusters) {
+            if (cluster.items.length === 1) {
+              const trade = cluster.items[0];
+              const openKey = `ho|${trade.key}`;
+              desiredItems.push({
+                key: openKey,
+                contentKey: `${themeKey}|${getClosedTradeContent(trade).key}`,
+                item: {
+                  key: openKey,
+                  build: () => {
+                    const entryPriceLabel = formatTradeLevelBadgePrice(trade.entryPrice);
+                    createTradeMarker(trade.side, trade.entryPrice, trade.entryTime, entryPriceLabel, 'history', 1, undefined, 'open', trade.side, trade.entryExecutionTime);
+                  },
+                },
+              });
+            } else {
+              const first = cluster.items[0];
+              let totalVolume = 0;
+              let minExecTime = first.entryExecutionTime;
+              let maxExecTime = first.entryExecutionTime;
+              for (const trade of cluster.items) {
+                totalVolume += Number.isFinite(trade.volume) ? trade.volume : 0;
+                if (trade.entryExecutionTime < minExecTime) minExecTime = trade.entryExecutionTime;
+                if (trade.entryExecutionTime > maxExecTime) maxExecTime = trade.entryExecutionTime;
+              }
+              const openKey = `hoc|${cluster.groupKey}|${first.key}`;
+              desiredItems.push({
+                key: openKey,
+                contentKey: `${themeKey}|${cluster.clusterId}|${totalVolume.toFixed(4)}|${cluster.minPrice}|${cluster.maxPrice}|${minExecTime}|${maxExecTime}`,
+                item: {
+                  key: openKey,
+                  build: () => createClusterTradeMarker({
+                    executionSide: first.side,
+                    historyPositionSide: first.side,
+                    lifecycle: 'open',
+                    layer: 'history',
+                    anchorPrice: cluster.anchorPrice,
+                    anchorTime: cluster.anchorTime,
+                    count: cluster.items.length,
+                    totalVolume,
+                    minPrice: cluster.minPrice,
+                    maxPrice: cluster.maxPrice,
+                    minExecutionTime: minExecTime,
+                    maxExecutionTime: maxExecTime,
+                    opacity: 1,
+                  }),
+                },
+              });
+            }
+          }
+
+          for (const cluster of computed.closeResult.clusters) {
+            if (cluster.items.length === 1) {
+              const trade = cluster.items[0];
+              const exitSide = getTradeHistoryExecutionSide(trade.side, 'CLOSE');
+              const closeKey = `hc|${trade.key}`;
+              desiredItems.push({
+                key: closeKey,
+                contentKey: `${themeKey}|${getClosedTradeContent(trade).key}`,
+                item: {
+                  key: closeKey,
+                  build: () => {
+                    const closePriceLabel = formatTradeLevelBadgePrice(trade.exitPrice);
+                    createTradeMarker(exitSide, trade.exitPrice, trade.exitTime, closePriceLabel, 'history', 1, undefined, 'close', trade.side, trade.exitExecutionTime);
+                  },
+                },
+              });
+            } else {
+              const first = cluster.items[0];
+              const exitSide = getTradeHistoryExecutionSide(first.side, 'CLOSE');
+              let totalVolume = 0;
+              let totalProfit = 0;
+              let hasProfit = false;
+              let minExecTime = first.exitExecutionTime;
+              let maxExecTime = first.exitExecutionTime;
+              for (const trade of cluster.items) {
+                totalVolume += Number.isFinite(trade.volume) ? trade.volume : 0;
+                if (typeof trade.profit === 'number' && Number.isFinite(trade.profit)) {
+                  totalProfit += trade.profit;
+                  hasProfit = true;
+                }
+                if (trade.exitExecutionTime < minExecTime) minExecTime = trade.exitExecutionTime;
+                if (trade.exitExecutionTime > maxExecTime) maxExecTime = trade.exitExecutionTime;
+              }
+              const closeKey = `hcc|${cluster.groupKey}|${first.key}`;
+              desiredItems.push({
+                key: closeKey,
+                contentKey: `${themeKey}|${cluster.clusterId}|${totalVolume.toFixed(4)}|${cluster.minPrice}|${cluster.maxPrice}|${minExecTime}|${maxExecTime}|${hasProfit ? totalProfit.toFixed(2) : 'n'}`,
+                item: {
+                  key: closeKey,
+                  build: () => createClusterTradeMarker({
+                    executionSide: exitSide,
+                    historyPositionSide: first.side,
+                    lifecycle: 'close',
+                    layer: 'history',
+                    anchorPrice: cluster.anchorPrice,
+                    anchorTime: cluster.anchorTime,
+                    count: cluster.items.length,
+                    totalVolume,
+                    minPrice: cluster.minPrice,
+                    maxPrice: cluster.maxPrice,
+                    minExecutionTime: minExecTime,
+                    maxExecutionTime: maxExecTime,
+                    totalProfit: hasProfit ? totalProfit : null,
+                    opacity: 1,
+                  }),
+                },
+              });
+            }
+          }
+        }
+      } else {
+        previousHistoryOpenClusterByKey = new Map();
+        previousHistoryCloseClusterByKey = new Map();
+        previousHistorySegmentClusterByKey = new Map();
+        lastHistoryClusterPartitionSignature = '';
+        lastHistoryTransformFingerprint = '';
+      }
+
+      const createHistoryItem = ({ build }: ActiveOverlayItem) => {
+        build();
+      };
+      reconcileHistoryOverlayNodes({
+        desired: desiredItems,
+        entries: historyEntries,
+        nodesRef: historyOverlayNodesRef,
+        dataRef: historyOverlayNodeDataRef,
+        create: options.trackNewNodes ? trackCreated(historyOverlayNodesRef, createHistoryItem) : createHistoryItem,
+      });
+    };
+
+    const syncActiveTradeClusters = (): boolean => {
+      if (isDisposedRef.current || !seriesRef.current || !overlayRef.current) return false;
+      if (lastActiveTradeOverlaySignatureRef.current === '') return false;
+      const model = latestActiveOverlayModel;
+      if (!model || !model.showTradeLevels || model.sortedActiveSnapshots.length <= 1) return false;
+      const computed = computeActiveClusters(model);
+      if (computed.partitionSignature === lastClusterPartitionSignature) return false;
+      reconcileActiveClusterOverlays(model, { computed, trackNewNodes: false });
+      return true;
+    };
+    if (syncActiveTradeClustersRef) {
+      syncActiveTradeClustersRef.current = syncActiveTradeClusters;
+    }
+
+    const syncHistoryTradeClusters = (): boolean => {
+      if (isDisposedRef.current || !seriesRef.current || !overlayRef.current) return false;
+      if (lastHistoryTradeOverlaySignatureRef.current === '') return false;
+      const model = latestHistoryOverlayModel;
+      if (!model || !model.showAnyTradeHistoryOverlay || model.visibleClosedTrades.length <= 1) return false;
+      const nextTransform = readHistoryTransformFingerprint(model);
+      if (nextTransform !== '' && nextTransform === lastHistoryTransformFingerprint) return false;
+      lastHistoryTransformFingerprint = nextTransform;
+      const computed = computeHistoryClusters(model);
+      if (computed.partitionSignature === lastHistoryClusterPartitionSignature) return false;
+      reconcileHistoryClusterOverlays(model, { computed, trackNewNodes: false });
+      return true;
+    };
+    if (syncHistoryTradeClustersRef) {
+      syncHistoryTradeClustersRef.current = syncHistoryTradeClusters;
+    }
+
     const renderTradeOverlay = (options: boolean | { forceActive?: boolean; forceHistory?: boolean } = false) => {
       if (isDisposedRef.current || !seriesRef.current || !overlayRef.current) return;
       const forceActive = typeof options === 'boolean' ? options : Boolean(options.forceActive);
@@ -936,23 +1891,24 @@ export const useTradingChartTradeOverlayRenderer = ({
       if (activeChanged) {
         // A settings/theme/rebuild request (explicit `true`) or an externally cleared layer rebuilds every
         // active node. Everything else (a fill, a close, an SL/TP edit, a grace-timer pass) is reconciled
-        // per trade key: unchanged trades keep their DOM nodes, listeners and size-cache entries.
+        // per trade/cluster key: unchanged nodes keep their DOM, listeners and size-cache entries.
         if (explicitActiveRebuild || lastActiveTradeOverlaySignatureRef.current === '') {
           clearTradeOverlayLayer('active');
           activeEntries.clear();
           activeUpdaters.clear();
+          previousEntryClusterByKey = new Map();
+          previousSlClusterByKey = new Map();
+          previousTpClusterByKey = new Map();
+          previousActiveMarkerClusterByKey = new Map();
+          lastClusterPartitionSignature = '';
           fullRebuild = true;
         }
         lastActiveTradeOverlaySignatureRef.current = nextActiveSignature;
 
-        const desiredActive: Array<HistoryOverlayDesiredTrade<ActiveOverlayItem>> = [];
+        const themeKey = `${isChartSurfaceLight() ? 'L' : 'D'}${chartThemeRef.current.background ?? ''}|${tr('SL')}|${tr('TP')}`;
+        const liveTradeKeys = new Set(nextActiveSnapshots.keys());
+        const tradeLevels = new Map<string, TradeLevelOverride>();
         if (showTradeLevels) {
-          // The translated SL/TP words fingerprint the UI language, so a language switch rebuilds kept trades'
-          // titles on the next pass exactly like the old full rebuild did (2 lookups per pass, never per tick).
-          const themeKey = `${isChartSurfaceLight() ? 'L' : 'D'}${chartThemeRef.current.background ?? ''}|${tr('SL')}|${tr('TP')}`;
-          const liveTradeKeys = new Set(nextActiveSnapshots.keys());
-          const tradeLevels = new Map<string, TradeLevelOverride>();
-          const entryGroups = new Map<number, ActiveTradeSnapshot[]>();
           for (const trade of sortedActiveSnapshots) {
             tradeLevels.set(
               trade.key,
@@ -960,206 +1916,31 @@ export const useTradingChartTradeOverlayRenderer = ({
                 ? resolveTradeLevels(trade)
                 : { sl: 0, tp: 0 },
             );
-            if (!Number.isFinite(trade.entryPrice) || !(trade.entryPrice > 0)) continue;
-            const group = entryGroups.get(trade.entryPrice);
-            if (group) group.push(trade);
-            else entryGroups.set(trade.entryPrice, [trade]);
-          }
-          // Entry price lines are shared per exact price; a trade's hover binding depends on its group.
-          const entryGroupHash = new Map<number, number>();
-          for (const [price, group] of entryGroups) {
-            const groupContentKey = `${themeKey}|${price}|${group.map((trade) => (
-              `${trade.key}/${trade.side}/${trade.kind ?? ''}/${trade.volume}/${liveTradeKeys.has(trade.key) ? 1 : 0}`
-            )).join(',')}`;
-            entryGroupHash.set(price, hashString32(groupContentKey));
-            // Keyed by the group's first trade so groups are created in the same (trade key) order as before.
-            const groupKey = `0|${group[0].key}`;
-            desiredActive.push({
-              key: groupKey,
-              contentKey: groupContentKey,
-              item: { key: groupKey, build: () => createEntryPriceLevels(group, liveTradeKeys) },
-            });
-          }
-          // Same stacking as before: ONE collision factory shared by all trades (SL then TP, sorted order),
-          // then the share-link annotation. Only built when something consumes the offsets.
-          const sharedTrade = getSharedChartTrade();
-          const sharedActive = Boolean(
-            sharedTrade
-            && sharedTrade.symbol === normalizedChartSymbol
-            && !activeTradeKeys.has(`trade:${sharedTrade.ticket}`),
-          );
-          let needsStacking = sharedActive;
-          if (!needsStacking) {
-            for (const trade of sortedActiveSnapshots) {
-              if (!liveTradeKeys.has(trade.key) && !visuallyRetainedActiveTradeKeys.has(trade.key)) {
-                needsStacking = true;
-                break;
-              }
-            }
-          }
-          const stackOffset = needsStacking ? createCollisionOffsetFactory() : null;
-          sortedActiveSnapshots.forEach((trade) => {
-            const isLiveActiveTrade = liveTradeKeys.has(trade.key);
-            const isVisuallyRetainedTrade = visuallyRetainedActiveTradeKeys.has(trade.key);
-            const levels = tradeLevels.get(trade.key)!;
-            const slOffset = stackOffset && levels.sl > 0 ? stackOffset('SL', levels.sl) : 0;
-            const tpOffset = stackOffset && levels.tp > 0 ? stackOffset('TP', levels.tp) : 0;
-            const contentKey = [
-              themeKey, trade.key, trade.side, trade.volume, trade.kind ?? '', trade.orderType ?? '',
-              trade.entryPrice, trade.entryTime, trade.limitPrice ?? '', trade.stateVersion ?? '',
-              levels.sl, levels.tp, isLiveActiveTrade ? 1 : 0, isVisuallyRetainedTrade ? 1 : 0,
-              showTradeHistoryArrows ? 1 : 0,
-              entryGroupHash.get(trade.entryPrice) ?? '', slOffset, tpOffset,
-            ].join(':');
-            desiredActive.push({
-              key: `1|${trade.key}`,
-              contentKey,
-              item: {
-                key: `1|${trade.key}`,
-                build: () => {
-                  const ticketLabel = getTradeTicketLabel(trade.key);
-                  const entryPriceLabel = formatTradeLevelBadgePrice(trade.entryPrice);
-                  const markerTitle = `${trade.side} ${trade.volume} ${ticketLabel} @ ${entryPriceLabel}`.trim();
-                  const activeMarkerTimeKey = getActiveMarkerTimeKey(trade.key);
-                  // Track only the real resolved entry candle time; never substitute
-                  // trade.currentTime (live candle) for an off-window entry arrow.
-                  if (trade.entryTime > 0 && canResolveOverlayTime(trade.entryTime)) {
-                    stableActiveMarkerTimesRef.current.set(activeMarkerTimeKey, trade.entryTime);
-                  } else {
-                    stableActiveMarkerTimesRef.current.delete(activeMarkerTimeKey);
-                  }
-                  if (showTradeHistoryArrows) {
-                    createTradeMarker(
-                      trade.side,
-                      trade.entryPrice,
-                      trade.entryTime,
-                      markerTitle,
-                      'active',
-                      1,
-                    );
-                  }
-
-                  // Keep the control bars rendered while a position momentarily
-                  // drops out of the store (REST refresh / WS reconnect gaps). A
-                  // live<->retained flap must not blink the on-chart controls; only
-                  // the settings toggle or a real close removes them.
-                  const showTradeControls = isLiveActiveTrade || isVisuallyRetainedTrade;
-                  if (showTradeControls) {
-                    createEntryControlsForTrade(trade, levels, { showAxisPriceLine: false });
-                  }
-
-                  if (levels.sl && levels.sl > 0) {
-                    const stopLossPriceLabel = formatTradeLevelBadgePrice(levels.sl);
-                    createPriceLevel(`SL ${ticketLabel} ${stopLossPriceLabel}`.trim(), levels.sl, TRADE_SELL_COLOR, {
-                      tradeKey: isLiveActiveTrade ? trade.key : undefined,
-                      role: isLiveActiveTrade ? 'SL' : undefined,
-                      badgeOffsetIndex: showTradeControls ? 0 : slOffset,
-                      title: isVisuallyRetainedTrade
-                        ? `Stop Loss for ${ticketLabel || trade.key} @ ${stopLossPriceLabel}. Waiting for position refresh.`
-                        : `Stop Loss for ${ticketLabel || trade.key} @ ${stopLossPriceLabel}`,
-                      getTitle: () => `${getLocalizedTradeTitle(trade, 'SL', levels.sl)}${isVisuallyRetainedTrade ? ` · ${tr('Loading open positions...')}` : ''}`,
-                      getLabel: () => `${tr('SL')} ${ticketLabel} ${stopLossPriceLabel}`,
-                      labelVariant: showTradeControls ? 'none' : 'lineText',
-                    });
-                    if (showTradeControls) {
-                      createLevelControlsForTrade(trade, 'SL', levels);
-                    }
-                  }
-                  if (levels.tp && levels.tp > 0) {
-                    const takeProfitPriceLabel = formatTradeLevelBadgePrice(levels.tp);
-                    createPriceLevel(`TP ${ticketLabel} ${takeProfitPriceLabel}`.trim(), levels.tp, TRADE_BUY_COLOR, {
-                      tradeKey: isLiveActiveTrade ? trade.key : undefined,
-                      role: isLiveActiveTrade ? 'TP' : undefined,
-                      badgeOffsetIndex: showTradeControls ? 0 : tpOffset,
-                      title: isVisuallyRetainedTrade
-                        ? `Take Profit for ${ticketLabel || trade.key} @ ${takeProfitPriceLabel}. Waiting for position refresh.`
-                        : `Take Profit for ${ticketLabel || trade.key} @ ${takeProfitPriceLabel}`,
-                      getTitle: () => `${getLocalizedTradeTitle(trade, 'TP', levels.tp)}${isVisuallyRetainedTrade ? ` · ${tr('Loading open positions...')}` : ''}`,
-                      getLabel: () => `${tr('TP')} ${ticketLabel} ${takeProfitPriceLabel}`,
-                      labelVariant: showTradeControls ? 'none' : 'lineText',
-                    });
-                    if (showTradeControls) {
-                      createLevelControlsForTrade(trade, 'TP', levels);
-                    }
-                  }
-                },
-              },
-            });
-          });
-
-          // A trade opened from a share link renders as an annotation drawn
-          // purely from the URL payload, so the shared view keeps showing the
-          // trade even after the position closes. Suppressed while the same
-          // ticket is still live (the live control bar already shows it).
-          if (sharedActive && sharedTrade) {
-            const entryOffset = stackOffset!('ENTRY', sharedTrade.entryPrice);
-            const sharedSlOffset = sharedTrade.sl > 0 ? stackOffset!('SL', sharedTrade.sl) : 0;
-            const sharedTpOffset = sharedTrade.tp > 0 ? stackOffset!('TP', sharedTrade.tp) : 0;
-            desiredActive.push({
-              key: '2|shared',
-              contentKey: [
-                themeKey, sharedTrade.ticket, sharedTrade.side, sharedTrade.volume, sharedTrade.entryPrice,
-                sharedTrade.entryTime, sharedTrade.sl, sharedTrade.tp, showTradeHistoryArrows ? 1 : 0, entryOffset, sharedSlOffset, sharedTpOffset,
-              ].join(':'),
-              item: {
-                key: '2|shared',
-                build: () => {
-                  const sharedColor = getEntryLineColor(sharedTrade.side);
-                  const sharedTicketLabel = sharedTrade.ticket > 0 ? `#${sharedTrade.ticket} ` : '';
-                  const sharedLabel = `Shared ${sharedTrade.side} ${sharedTicketLabel}${sharedTrade.volume} at ${formatTradeLevelBadgePrice(sharedTrade.entryPrice)}`.trim();
-                  createPriceLevel(sharedLabel, sharedTrade.entryPrice, sharedColor, {
-                    badgeOffsetIndex: entryOffset,
-                    title: `${sharedLabel} (from share link)`,
-                    labelVariant: 'lineText',
-                    lineColor: sharedColor,
-                  });
-                  addTradeAxisPriceLine(`shared:${sharedTrade.ticket}:entry`, sharedTrade.entryPrice, sharedColor);
-                  if (showTradeHistoryArrows && sharedTrade.entryTime > 0) {
-                    createTradeMarker(sharedTrade.side, sharedTrade.entryPrice, sharedTrade.entryTime, sharedLabel, 'active', 0.9);
-                  }
-                  if (sharedTrade.sl > 0) {
-                    createPriceLevel(`SL ${formatTradeLevelBadgePrice(sharedTrade.sl)}`, sharedTrade.sl, TRADE_SELL_COLOR, {
-                      badgeOffsetIndex: sharedSlOffset,
-                      title: `Shared Stop Loss @ ${formatTradeLevelBadgePrice(sharedTrade.sl)}`,
-                      labelVariant: 'lineText',
-                    });
-                  }
-                  if (sharedTrade.tp > 0) {
-                    createPriceLevel(`TP ${formatTradeLevelBadgePrice(sharedTrade.tp)}`, sharedTrade.tp, TRADE_BUY_COLOR, {
-                      badgeOffsetIndex: sharedTpOffset,
-                      title: `Shared Take Profit @ ${formatTradeLevelBadgePrice(sharedTrade.tp)}`,
-                      labelVariant: 'lineText',
-                    });
-                  }
-                },
-              },
-            });
           }
         }
-
-        reconcileHistoryOverlayNodes({
-          desired: desiredActive,
-          entries: activeEntries,
-          nodesRef: activeOverlayNodesRef,
-          dataRef: activeOverlayNodeDataRef,
-          create: trackCreated(activeOverlayNodesRef, ({ key, build }: ActiveOverlayItem) => {
-            // A rebuilt entry replaces its previous live-metric refreshers.
-            dropActiveUpdaters(key);
-            const updatersBefore = tradeControlLiveUpdatersRef.current.length;
-            build();
-            const added = tradeControlLiveUpdatersRef.current.slice(updatersBefore);
-            if (added.length > 0) activeUpdaters.set(key, added);
-          }),
-        });
-        // Entries removed outright (closed trades) drop their refreshers too.
-        for (const key of Array.from(activeUpdaters.keys())) {
-          if (!activeEntries.has(key)) dropActiveUpdaters(key);
-        }
+        const sharedTrade = getSharedChartTrade();
+        const sharedActive = Boolean(
+          sharedTrade
+          && sharedTrade.symbol === normalizedChartSymbol
+          && !activeTradeKeys.has(`trade:${sharedTrade.ticket}`),
+        );
+        latestActiveOverlayModel = {
+          showTradeLevels,
+          showTradeHistoryArrows,
+          sortedActiveSnapshots,
+          liveTradeKeys,
+          visuallyRetainedActiveTradeKeys,
+          tradeLevels,
+          themeKey,
+          sharedTrade,
+          sharedActive,
+        };
+        reconcileActiveClusterOverlays(latestActiveOverlayModel, { trackNewNodes: true });
       }
 
       if (historyChanged) {
         // Presentation changes, explicit rebuilds and an externally cleared layer rebuild everything;
-        // otherwise only the added/removed/changed trades touch the DOM.
+        // otherwise only the added/removed/changed trades/clusters touch the DOM.
         if (
           explicitHistoryRebuild
           || lastHistoryHeader !== historyHeader
@@ -1167,41 +1948,34 @@ export const useTradingChartTradeOverlayRenderer = ({
         ) {
           clearTradeOverlayLayer('history');
           historyEntries.clear();
+          previousHistoryOpenClusterByKey = new Map();
+          previousHistoryCloseClusterByKey = new Map();
+          previousHistorySegmentClusterByKey = new Map();
+          lastHistoryClusterPartitionSignature = '';
+          lastHistoryTransformFingerprint = '';
           fullRebuild = true;
         }
         lastHistoryTradeOverlaySignatureRef.current = nextHistorySignature;
         lastHistoryHeader = historyHeader;
 
+        const historyThemeKey = `${isChartSurfaceLight() ? 'L' : 'D'}${chartThemeRef.current.background ?? ''}|${chartThemeRef.current.candleUp}|${chartThemeRef.current.candleDown}`;
+        latestHistoryOverlayModel = {
+          showAnyTradeHistoryOverlay,
+          showTradeHistoryLine,
+          showTradeHistoryArrows,
+          tradeHistoryLineOpacity,
+          visibleClosedTrades: showAnyTradeHistoryOverlay ? visibleClosedTrades : [],
+          themeKey: historyThemeKey,
+        };
         if (showAnyTradeHistoryOverlay) {
-          reconcileHistoryOverlayNodes({
-            desired: desiredHistory,
-            entries: historyEntries,
-            nodesRef: historyOverlayNodesRef,
-            dataRef: historyOverlayNodeDataRef,
-            create: trackCreated(historyOverlayNodesRef, (trade: ClosedTradeSnapshot) => {
-            const exitSide = getTradeHistoryExecutionSide(trade.side, 'CLOSE');
-            if (showTradeHistoryLine) {
-              createTradeHistoryLine(
-                trade.entryPrice,
-                trade.entryTime,
-                trade.exitPrice,
-                trade.exitTime,
-                getClosedTradeLineColor(trade),
-                tradeHistoryLineOpacity,
-                // Join the arrow tips when arrows are drawn; otherwise the raw fill prices.
-                showTradeHistoryArrows ? { start: trade.side, end: exitSide } : undefined,
-              );
-            }
-            if (showTradeHistoryArrows) {
-              const entryPriceLabel = formatTradeLevelBadgePrice(trade.entryPrice);
-              createTradeMarker(trade.side, trade.entryPrice, trade.entryTime, entryPriceLabel, 'history', 1, undefined, 'open', trade.side, trade.entryExecutionTime);
-              const closePriceLabel = formatTradeLevelBadgePrice(trade.exitPrice);
-              createTradeMarker(exitSide, trade.exitPrice, trade.exitTime, closePriceLabel, 'history', 1, undefined, 'close', trade.side, trade.exitExecutionTime);
-            }
-            }),
-          });
+          reconcileHistoryClusterOverlays(latestHistoryOverlayModel, { trackNewNodes: true });
         } else {
           historyEntries.clear();
+          previousHistoryOpenClusterByKey = new Map();
+          previousHistoryCloseClusterByKey = new Map();
+          previousHistorySegmentClusterByKey = new Map();
+          lastHistoryClusterPartitionSignature = '';
+          lastHistoryTransformFingerprint = '';
         }
       }
 
@@ -1246,6 +2020,13 @@ export const useTradingChartTradeOverlayRenderer = ({
       tradeLevelCrossRefreshPendingRef,
     });
     return () => {
+      if (syncActiveTradeClustersRef) {
+        syncActiveTradeClustersRef.current = () => false;
+      }
+      if (syncHistoryTradeClustersRef) {
+        syncHistoryTradeClustersRef.current = () => false;
+      }
+      clusteredLevelKeysRef?.current.clear();
       if (placementFrame !== null) window.cancelAnimationFrame(placementFrame);
       placementFrame = null;
       unbindSubscriptions();
