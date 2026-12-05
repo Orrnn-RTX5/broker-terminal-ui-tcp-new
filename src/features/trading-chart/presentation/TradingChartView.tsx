@@ -1124,7 +1124,8 @@ export const TradingChartView = (props: TradingChartViewProps) => {
                 zIndex: 10001,
                 left: menuLeft,
                 top: menuTop,
-                minWidth: 184,
+                width: 'max-content',
+                maxWidth: 'calc(100vw - 16px)',
                 padding: '4px 0',
                 background: 'var(--ctx-bg, rgba(19, 19, 22, 0.92))',
                 border: '1px solid var(--ctx-border, rgba(255, 255, 255, 0.1))',
@@ -1145,10 +1146,10 @@ export const TradingChartView = (props: TradingChartViewProps) => {
                   openIndicatorProperties(activeIndicator.id);
                 }}
                 style={{
-                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '5px 12px',
+                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '3px 10px', minHeight: 26,
                   border: 'none', background: 'transparent',
                   color: indicatorsLocked ? 'var(--ctx-disabled, rgba(161,161,170,0.35))' : 'inherit',
-                  cursor: indicatorsLocked ? 'not-allowed' : 'pointer', textAlign: 'left',
+                  cursor: indicatorsLocked ? 'not-allowed' : 'pointer', textAlign: 'left', whiteSpace: 'nowrap',
                 }}
               >
                 <Settings size={13} aria-hidden="true" />
@@ -1163,10 +1164,10 @@ export const TradingChartView = (props: TradingChartViewProps) => {
                   toggleIndicatorFromHud(activeIndicator.id);
                 }}
                 style={{
-                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '5px 12px',
+                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '3px 10px', minHeight: 26,
                   border: 'none', background: 'transparent',
                   color: indicatorsLocked || indicatorsHidden ? 'var(--ctx-disabled, rgba(161,161,170,0.35))' : 'inherit',
-                  cursor: indicatorsLocked || indicatorsHidden ? 'not-allowed' : 'pointer', textAlign: 'left',
+                  cursor: indicatorsLocked || indicatorsHidden ? 'not-allowed' : 'pointer', textAlign: 'left', whiteSpace: 'nowrap',
                 }}
               >
                 {isVisible ? <EyeOff size={13} aria-hidden="true" /> : <Eye size={13} aria-hidden="true" />}
@@ -1181,10 +1182,10 @@ export const TradingChartView = (props: TradingChartViewProps) => {
                   removeIndicatorFromHud(activeIndicator.id);
                 }}
                 style={{
-                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '5px 12px',
+                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '3px 10px', minHeight: 26,
                   border: 'none', background: 'transparent',
                   color: indicatorsLocked ? 'var(--ctx-disabled, rgba(161,161,170,0.35))' : 'inherit',
-                  cursor: indicatorsLocked ? 'not-allowed' : 'pointer', textAlign: 'left',
+                  cursor: indicatorsLocked ? 'not-allowed' : 'pointer', textAlign: 'left', whiteSpace: 'nowrap',
                 }}
               >
                 <Trash2 size={13} aria-hidden="true" />
@@ -1199,8 +1200,8 @@ export const TradingChartView = (props: TradingChartViewProps) => {
                   openIndicatorListFromHud();
                 }}
                 style={{
-                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '5px 12px',
-                  border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left',
+                  display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '3px 10px', minHeight: 26,
+                  border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left', whiteSpace: 'nowrap',
                 }}
               >
                 <SlidersHorizontal size={13} aria-hidden="true" />

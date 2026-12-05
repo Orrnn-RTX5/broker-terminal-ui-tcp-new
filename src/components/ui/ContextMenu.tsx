@@ -407,7 +407,7 @@ const MenuItem: React.FC<MenuItemProps> = ({
   } : undefined;
 
   const rowStyle: React.CSSProperties = {
-    height: isCheckableColumnItem ? 27 : (isCompact ? 26 : 30),
+    height: isCheckableColumnItem ? 26 : (isCompact ? 24 : 27),
     color: skin === 'theme'
       ? (item.disabled ? 'var(--text-tertiary)' : 'var(--text-primary)')
       : item.disabled
@@ -430,7 +430,7 @@ const MenuItem: React.FC<MenuItemProps> = ({
   return (
     <div
       ref={itemRef}
-      className={`rtx-context-menu__item group relative flex cursor-default select-none items-center px-2.5 py-0.5 text-[12px] font-normal${isActive ? ' is-active' : ''}${isChecked ? ' is-checked' : ''}${item.disabled ? ' is-disabled' : ''}`}
+      className={`rtx-context-menu__item group relative flex cursor-default select-none items-center px-2 py-0.5 text-[12px] font-normal${isActive ? ' is-active' : ''}${isChecked ? ' is-checked' : ''}${item.disabled ? ' is-disabled' : ''}`}
       data-checked={typeof item.checked === 'boolean' ? String(isChecked) : undefined}
       style={rowStyle}
       onClick={handleClick}
@@ -472,13 +472,13 @@ const MenuItem: React.FC<MenuItemProps> = ({
           </span>
         ) : null}
       </span>
-      <span className="rtx-context-menu__label min-w-0 flex-1 whitespace-nowrap pr-3 text-[12px] font-normal tracking-normal select-none leading-none">
+      <span className="rtx-context-menu__label min-w-0 flex-1 whitespace-nowrap pr-1 text-[12px] font-normal tracking-normal select-none leading-none">
         {tr(item.label)}
       </span>
       {item.shortcut && (
         <span
           aria-hidden="true"
-          className="rtx-context-menu__shortcut ml-auto whitespace-nowrap pl-6 pr-0.5 text-[11.5px] font-normal tabular-nums select-none leading-none transition-colors"
+          className="rtx-context-menu__shortcut ml-auto whitespace-nowrap pl-4 pr-0.5 text-[11.5px] font-normal tabular-nums select-none leading-none transition-colors"
           style={{ color: shortcutColor }}
         >
           {formatShortcutString(item.shortcut)}
@@ -486,7 +486,7 @@ const MenuItem: React.FC<MenuItemProps> = ({
       )}
       {hasSubmenu && (
         <span
-          className={`rtx-context-menu__chevron ${item.shortcut ? 'ml-1.5' : 'ml-auto pl-4'} flex items-center justify-center transition-opacity`}
+          className={`rtx-context-menu__chevron ${item.shortcut ? 'ml-1.5' : 'ml-auto pl-2.5'} flex items-center justify-center transition-opacity`}
           style={{
             color: glyphColor,
             opacity: item.disabled ? 0.5 : isActive ? 1 : 0.75,
@@ -777,7 +777,7 @@ const Menu: React.FC<MenuProps> = ({ items, position, onClose, zIndex, variant, 
     <>
       <div
         ref={menuRef}
-        className={`rtx-context-menu${density === 'compact' ? ' rtx-context-menu--compact' : ''}${isSubmenu ? ' rtx-context-menu--submenu' : ''}${isMultiColumn ? ' rtx-context-menu--multicolumn' : ''} fixed w-max ${density === 'compact' ? 'min-w-[212px]' : 'min-w-[232px]'} ${isMultiColumn ? 'max-w-[calc(100vw-16px)] overflow-x-auto p-1' : 'max-w-[min(440px,calc(100vw-16px))] overflow-x-hidden p-1'} max-h-[calc(100vh-16px)] rounded-[6px] border text-[12px] font-normal outline-none transition-opacity duration-75 overflow-y-auto scrollbar-thin scrollbar-thumb-zinc-600 scrollbar-track-transparent shadow-2xl`}
+        className={`rtx-context-menu${density === 'compact' ? ' rtx-context-menu--compact' : ''}${isSubmenu ? ' rtx-context-menu--submenu' : ''}${isMultiColumn ? ' rtx-context-menu--multicolumn' : ''} fixed w-max ${isMultiColumn ? 'max-w-[calc(100vw-16px)] overflow-x-auto p-1' : 'max-w-[min(440px,calc(100vw-16px))] overflow-x-hidden p-1'} max-h-[calc(100vh-16px)] rounded-[6px] border text-[12px] font-normal outline-none transition-opacity duration-75 overflow-y-auto scrollbar-thin scrollbar-thumb-zinc-600 scrollbar-track-transparent shadow-2xl`}
         style={{
           ...menuPanelStyle(panelSkin),
           left: `${adjustedPosition.x}px`,
@@ -797,7 +797,7 @@ const Menu: React.FC<MenuProps> = ({ items, position, onClose, zIndex, variant, 
             {itemColumns.map((columnEntries, colIndex) => (
               <div
                 key={`col-${colIndex}`}
-                className="rtx-context-menu__column flex flex-col gap-0 min-w-[126px] py-0"
+                className="rtx-context-menu__column flex flex-col gap-0 py-0"
                 style={colIndex > 0 ? {
                   borderLeft: `1px solid ${columnSeparatorColor}`,
                   paddingLeft: 4,
@@ -939,7 +939,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     <div ref={menuRef}>
       {triggerSymbol && (
         <div
-          className="fixed w-max min-w-[256px] rounded-lg border p-1 text-[12px] font-normal shadow-2xl"
+          className="fixed w-max max-w-[calc(100vw-16px)] rounded-lg border p-1 text-[12px] font-normal shadow-2xl"
           style={{
             ...menuPanelStyle(resolveMenuSkin(variant)),
             top: position.y,

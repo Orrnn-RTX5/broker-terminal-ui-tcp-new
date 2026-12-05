@@ -378,7 +378,9 @@ export const MenuBar = ({
             if (event?.type === 'scroll' && event.target instanceof Node && menuPopupRef.current?.contains(event.target)) return;
             const rect = menuButtonRef.current?.getBoundingClientRect();
             if (!rect) return;
+            const menuWidth = menuPopupRef.current?.offsetWidth || 256;
             const menuHeight = menuPopupRef.current?.offsetHeight || 0;
+            const maxLeft = Math.max(4, window.innerWidth - menuWidth - 8);
             const maxTop = menuHeight > 0
                 ? Math.max(4, window.innerHeight - menuHeight - 8)
                 : Math.max(4, window.innerHeight - 250);
@@ -387,14 +389,14 @@ export const MenuBar = ({
             if (isRailPlacement) {
                 setMenuPosition({
                     top: Math.max(4, Math.min(rect.top, maxTop)),
-                    left: Math.max(4, Math.min(rect.right + 4, window.innerWidth - 264)),
+                    left: Math.max(4, Math.min(rect.right + 4, maxLeft)),
                     inRail: true,
                 });
                 return;
             }
             setMenuPosition({
                 top: Math.min(rect.bottom + 2, maxTop),
-                left: Math.max(4, Math.min(rect.left, window.innerWidth - 264)),
+                left: Math.max(4, Math.min(rect.left, maxLeft)),
                 inRail: false,
             });
         };
@@ -1364,7 +1366,7 @@ export const MenuBar = ({
                                             {menuKey === 'File' ? (
                                                 fileMenu
                                             ) : (
-                                                <div className="rtx-menu-surface min-w-[260px] py-1">
+                                                <div className="rtx-menu-surface w-max max-w-[calc(100vw-16px)] py-1">
                                                     <MenuList items={desktopMenuItems[menuKey]} onClose={closeMenu} openPath={revealedSubmenuPath} />
                                                 </div>
                                             )}
@@ -1427,7 +1429,7 @@ export const MenuBar = ({
                 <div
                     ref={menuPopupRef}
                     data-placement={placement === 'rail' || menuPosition.inRail ? 'rail' : 'toolbar'}
-                    className="rtx-application-menu fixed z-[9999] w-[256px] text-[14px] font-normal"
+                    className="rtx-application-menu fixed z-[9999] w-max max-w-[min(320px,calc(100vw-16px))] text-[14px] font-normal"
                     style={{ top: menuPosition.top, left: menuPosition.left }}
                     role="menu"
                     aria-label={tr("Application menu")}
@@ -1682,7 +1684,7 @@ const ApplicationRootMenuItem = ({
                         {item.opensFileMenu ? (
                             fileMenu
                         ) : (
-                            <div className={`rtx-menu-surface min-w-[260px] w-max py-1 ${item.id === 'language' ? 'max-h-[min(400px,calc(100vh-16px))] overflow-y-auto no-scrollbar' : ''}`}>
+                            <div className={`rtx-menu-surface w-max max-w-[calc(100vw-16px)] py-1 ${item.id === 'language' ? 'max-h-[min(400px,calc(100vh-16px))] overflow-y-auto no-scrollbar' : ''}`}>
                                 <MenuList items={item.children || []} onClose={onClose} onPinMenu={onPinMenu} openPath={revealedSubmenuPath} />
                             </div>
                         )}
@@ -1810,7 +1812,7 @@ const MenuItem = ({
         <div ref={submenuRef} role="menu" aria-label={tr("{{value0}} menu", { value0: item.label })}
             data-rtx-desktop-submenu={desktop ? 'true' : undefined}
             data-submenu-side={!desktop ? (inlinePlacement.alignLeft ? 'left' : 'right') : undefined}
-            className={`rtx-menu-surface min-w-[240px] w-max py-1 ${
+            className={`rtx-menu-surface w-max max-w-[calc(100vw-16px)] py-1 ${
                 desktop
                     ? 'fixed z-[10010]'
                     : `absolute z-[101] ${inlinePlacement.alignLeft ? 'right-full mr-[-1px]' : 'left-full ml-[-1px]'}`
@@ -1877,7 +1879,7 @@ const MenuItem = ({
                     <Icon name="chevron-right" size="xs" className="rtx-menu-row__chevron" />
                 ) : (
                     <span className="flex items-center gap-2">
-                        {item.shortcut && <span className="rtx-menu-row__shortcut pl-4">{item.shortcut}</span>}
+                        {item.shortcut && <span className="rtx-menu-row__shortcut pl-3">{item.shortcut}</span>}
                         {item.checkRole && (
                             item.checked
                                 ? <Icon name="check-circle" size="xs" className="rtx-menu-row__check" />

@@ -1435,3 +1435,58 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modi
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-partial-close-btn:hover {
   background: transparent;
 }
+
+/* Validation highlight & live volume-change delta indicator */
+.rtx-modify-input--invalid,
+.rtx-modify-input--invalid:hover:not(:disabled),
+.rtx-modify-volume-compound--invalid,
+.rtx-modify-volume-compound--invalid:focus-within {
+  border-color: #ef4444 !important;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.24) !important;
+}
+
+.rtx-modify-input--invalid:focus {
+  border-color: #ef4444 !important;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.34) !important;
+}
+
+.rtx-modify-volume-delta {
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px !important;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600 !important;
+  line-height: 1.2;
+  padding: 4px 7px;
+  white-space: nowrap;
+}
+
+.rtx-modify-volume-delta--increase {
+  background: rgba(69, 151, 255, 0.14);
+  border: 1px solid rgba(69, 151, 255, 0.42);
+  color: #93c5fd;
+}
+
+.rtx-modify-volume-delta--decrease {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: #fcd34d;
+}
+
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog :is(.rtx-modify-input--invalid, .rtx-modify-volume-compound--invalid) {
+  border-color: var(--color-loss, #b42318) !important;
+  box-shadow: 0 0 0 2px rgba(180, 35, 24, 0.18) !important;
+}
+
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-volume-delta--increase {
+  background: rgba(36, 87, 167, 0.1);
+  border-color: var(--rtx-light-accent, #2457a7);
+  color: var(--rtx-light-accent, #2457a7);
+}
+
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-volume-delta--decrease {
+  background: rgba(180, 83, 9, 0.1);
+  border-color: #b45309;
+  color: #92400e;
+}
+

@@ -254,14 +254,14 @@ html.theme-light .rtx-calendar-tab {
   border-radius: 2px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   color: var(--calendar-text);
-  min-width: 196px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
   padding: 4px 0;
   z-index: 50;
 }
 
 .rtx-calendar-menu {
   position: fixed;
-  width: 208px;
 }
 
 .rtx-calendar-menu__submenu {
@@ -271,7 +271,6 @@ html.theme-light .rtx-calendar-tab {
   overflow-y: auto;
   position: absolute;
   top: 0;
-  width: 168px;
 }
 
 .rtx-calendar-menu__item {
@@ -286,10 +285,11 @@ html.theme-light .rtx-calendar-tab {
   gap: 8px;
   justify-content: space-between;
   line-height: 18px;
-  min-height: 28px;
-  padding: 0 12px;
+  min-height: 26px;
+  padding: 2px 10px;
   position: relative;
   text-align: left;
+  white-space: nowrap;
   width: 100%;
 }
 
@@ -324,7 +324,7 @@ html.theme-light .rtx-calendar-tab {
 }
 
 .rtx-calendar-menu__option[data-checked='false'] {
-  padding-left: 32px;
+  padding-left: 30px;
 }
 
 .rtx-calendar-menu__divider {

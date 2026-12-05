@@ -253,9 +253,10 @@ html.rtx-advanced-view.rtx-skin-untitled-light .rtx-theme-preset-menu,
   top: calc(100% + 4px);
   right: 0;
   z-index: 60;
-  min-width: 190px;
-  max-width: 240px;
-  padding: 5px;
+  width: max-content;
+  min-width: 100%;
+  max-width: min(280px, calc(100vw - 24px));
+  padding: 4px;
   border-radius: 9px;
   background: var(--rtx-ta-menu-bg) !important;
   border: 1px solid var(--rtx-ta-card-border) !important;
@@ -288,15 +289,16 @@ html.rtx-advanced-view.rtx-skin-untitled-light .rtx-theme-preset-option,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  min-height: 30px;
-  padding: 4px 10px;
+  min-height: 26px;
+  padding: 3px 8px;
   border: 0 !important;
   border-radius: 6px;
   background: transparent !important;
   color: var(--rtx-ta-text-muted) !important;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
 

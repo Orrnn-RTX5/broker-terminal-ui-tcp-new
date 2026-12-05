@@ -118,7 +118,7 @@ export const DrawingContextMenu: React.FC<DrawingContextMenuProps> = ({ onClose,
     });
     const pendingColor = useRef<{ drawing: Drawing; originalColor: Drawing['color']; contextId?: string } | null>(null);
     const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
-    const [menuHeight, setMenuHeight] = useState(340);
+    const [menuSize, setMenuSize] = useState({ width: 200, height: 340 });
 
     const commitColor = useCallback(() => {
         const pending = pendingColor.current;
@@ -138,7 +138,13 @@ export const DrawingContextMenu: React.FC<DrawingContextMenuProps> = ({ onClose,
 
     useLayoutEffect(() => {
         if (!menuRef.current) return;
-        const measure = () => setMenuHeight(menuRef.current?.getBoundingClientRect().height ?? 340);
+        const measure = () => {
+            const rect = menuRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            const nextWidth = rect.width || 200;
+            const nextHeight = rect.height || 340;
+            setMenuSize(prev => (prev.width === nextWidth && prev.height === nextHeight ? prev : { width: nextWidth, height: nextHeight }));
+        };
         measure();
         if (typeof ResizeObserver === 'undefined') return;
         const observer = new ResizeObserver(measure);
@@ -269,12 +275,12 @@ export const DrawingContextMenu: React.FC<DrawingContextMenuProps> = ({ onClose,
     };
 
     // ── Screen position clamping ──────────────────────────────────────────────
-    const panelWidth = subPanel === 'color' ? 360 : 240;
+    const panelWidth = subPanel === 'color' ? 360 : 220;
     const stacked = Boolean(subPanel) && viewport.width < 230 + panelWidth + 18;
-    const menuW = Math.min(stacked ? panelWidth : 230 + (subPanel ? panelWidth + 2 : 0), viewport.width - 16);
+    const menuW = Math.min(menuSize.width || (stacked ? panelWidth : 200 + (subPanel ? panelWidth + 2 : 0)), viewport.width - 16);
     const pixelScale = window.devicePixelRatio || 1;
     const menuX = Math.round(Math.max(8, Math.min(menuState.x, viewport.width - menuW - 8)) * pixelScale) / pixelScale;
-    const menuY = Math.round(Math.max(8, Math.min(menuState.y, viewport.height - menuHeight - 8)) * pixelScale) / pixelScale;
+    const menuY = Math.round(Math.max(8, Math.min(menuState.y, viewport.height - menuSize.height - 8)) * pixelScale) / pixelScale;
 
     const previewColor = (color: string) => {
         const targetDrawing = drawingManager.getDrawings(menuState.contextId).find(d => d.id === menuState.drawingId);
@@ -295,22 +301,22 @@ export const DrawingContextMenu: React.FC<DrawingContextMenuProps> = ({ onClose,
             ref={menuRef}
             data-testid="drawing-context-menu"
             className="drawing-context-menu fixed z-[9999] flex"
-            style={{ left: menuX, top: menuY, width: menuW, maxHeight: viewport.height - 16, overflowY: 'auto', flexDirection: stacked ? 'column' : 'row', alignItems: 'flex-start', gap: 2 }}
+            style={{ left: menuX, top: menuY, width: stacked ? Math.min(panelWidth, viewport.width - 16) : 'max-content', maxWidth: viewport.width - 16, maxHeight: viewport.height - 16, overflowY: 'auto', flexDirection: stacked ? 'column' : 'row', alignItems: 'flex-start', gap: 2 }}
             onClick={e => e.stopPropagation()}
             onPointerDown={e => e.stopPropagation()}
             onMouseDown={e => e.stopPropagation()}
             onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') close(); }}
         >
             {/* ── Primary context menu ─────────────────────────────────────── */}
-            <div className="rtx-menu-surface" style={{ ...menuStyle, width: stacked ? '100%' : 230, minWidth: 0, flexShrink: 0 }}>
+            <div className="rtx-menu-surface" style={{ ...menuStyle, width: stacked ? '100%' : 'max-content', maxWidth: '100%', minWidth: 0, flexShrink: 0 }}>
                 {/* Header */}
                 <div
                     data-testid="drawing-context-menu-drag-handle"
                     style={{ ...headerStyle, cursor: isDragging ? 'grabbing' : 'grab', touchAction: 'none', userSelect: 'none' }}
                     {...dragHandleProps}
                 >
-                    <span style={{ color: 'var(--text-primary)', fontSize: 12, fontWeight: 500 }}>{drawingLabel}</span>
-                    {shortId && <span style={{ color: 'var(--text-secondary)', fontSize: 12, fontWeight: 400 }}>#{shortId}</span>}
+                    <span style={{ color: 'var(--text-primary)', fontSize: 12, fontWeight: 500, whiteSpace: 'nowrap' }}>{drawingLabel}</span>
+                    {shortId && <span style={{ color: 'var(--text-secondary)', fontSize: 12, fontWeight: 400, whiteSpace: 'nowrap' }}>#{shortId}</span>}
                 </div>
 
                 <Separator />
@@ -392,7 +398,7 @@ export const DrawingContextMenu: React.FC<DrawingContextMenuProps> = ({ onClose,
             )}
             {/* ── Line Style Sub-Panel ─────────────────────────────────────── */}
             {subPanel === 'style' && (
-                <div className="rtx-menu-surface" style={{ ...subPanelStyle, width: stacked ? '100%' : panelWidth, minWidth: 0, flexShrink: 0, marginLeft: 0 }}>
+                <div className="rtx-menu-surface" style={{ ...subPanelStyle, width: stacked ? '100%' : 'max-content', maxWidth: '100%', minWidth: 0, flexShrink: 0, marginLeft: 0 }}>
                     {/* Line Style */}
                     <div style={subHeaderStyle}>{tr("Line Style")}</div>
                     <div style={{ padding: '0 12px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -515,7 +521,6 @@ const menuStyle: React.CSSProperties = {
     borderRadius: 6,
     boxShadow: 'var(--shadow-xl)',
     padding: '4px 0',
-    minWidth: 230,
     fontFamily: 'var(--font-sans)',
     fontSize: 14,
     fontWeight: 400,
@@ -526,7 +531,6 @@ const subPanelStyle: React.CSSProperties = {
     border: '1px solid var(--border-secondary)',
     borderRadius: 6,
     boxShadow: 'var(--shadow-xl)',
-    minWidth: 220,
     fontFamily: 'var(--font-sans)',
     fontSize: 14,
     fontWeight: 400,
@@ -538,7 +542,8 @@ const headerStyle: React.CSSProperties = {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: '5px 10px 4px',
+    gap: 12,
+    padding: '4px 10px 3px',
 };
 
 const subHeaderStyle: React.CSSProperties = {
@@ -547,7 +552,7 @@ const subHeaderStyle: React.CSSProperties = {
     letterSpacing: '0.08em',
     textTransform: 'uppercase' as const,
     color: 'var(--text-secondary)',
-    padding: '8px 12px 5px',
+    padding: '6px 10px 4px',
 };
 
 // ─── MenuItem ────────────────────────────────────────────────────────────────
@@ -568,8 +573,8 @@ const MenuItem: React.FC<MenuItemProps> = ({ icon, label, shortcut, onClick, dan
             display: 'flex',
             alignItems: 'center',
             gap: 8,
-            padding: '5px 10px 5px 8px',
-            minHeight: 30,
+            padding: '3px 10px 3px 8px',
+            minHeight: 26,
             fontWeight: 400,
             cursor: disabled ? 'default' : 'pointer',
             opacity: disabled ? 0.4 : 1,
@@ -587,7 +592,7 @@ const MenuItem: React.FC<MenuItemProps> = ({ icon, label, shortcut, onClick, dan
             {tr(label)}
         </span>
         {shortcut && (
-            <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--text-secondary)', marginLeft: 16, whiteSpace: 'nowrap' }}>
+            <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--text-secondary)', marginLeft: 12, whiteSpace: 'nowrap' }}>
                 {formatShortcutString(shortcut)}
             </span>
         )}

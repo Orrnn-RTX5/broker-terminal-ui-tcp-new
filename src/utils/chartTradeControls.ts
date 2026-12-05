@@ -858,7 +858,7 @@ export const createEntryTradeControlBar = (options: EntryTradeControlBarOptions)
     tooltip.setAttribute('role', 'tooltip');
     Object.assign(tooltip.style, {
       position: 'absolute', bottom: 'calc(100% + 9px)', left: '0', display: 'none',
-      width: 'max-content', minWidth: '224px', maxWidth: '320px', padding: '0', borderRadius: '6px',
+      width: 'max-content', maxWidth: '320px', padding: '0', borderRadius: '6px',
       backgroundColor: tooltipBg, color: tooltipPrimaryColor,
       border: `1px solid ${tooltipBorder}`, borderTop: `2px solid ${plainSideColor}`,
       fontFamily: 'var(--rtx-ui-font-family, "Segoe UI", Tahoma, Arial, sans-serif)',

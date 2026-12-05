@@ -20,6 +20,7 @@ beforeEach(() => {
 
 const mocks = vi.hoisted(() => ({
     closePosition: vi.fn(),
+    commitPartialPositionClose: vi.fn(),
     modifyPendingOrder: vi.fn(),
     modifyPosition: vi.fn(),
     placeMarketOrder: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock('../store/useMarketDataStore', () => ({
 
 vi.mock('../store/useAppStore', () => ({
     // Shared Market Watch tick source (useTick / resolveTickFromLookup).
+    commitPartialPositionClose: mocks.commitPartialPositionClose,
     useTick: () => mocks.tick,
     resolveTickFromLookup: () => mocks.tick,
     useAppStore: {
@@ -573,13 +575,20 @@ describe('ModifyPositionDialog chart toolbar', () => {
         expect(incBtn).toBeEnabled();
         expect(decBtn).toBeEnabled();
 
-        // Stepper works in Modify Position mode (even above position.volume for market orders)
+        // Stepper works in Modify Position mode and enables Modify # for volume changes
         await user.click(incBtn);
         expect(volInput.value).toBe('0.11');
-        // Changing only volume does not enable Modify # (SL/TP/Comment only)
+        expect(screen.getByRole('button', { name: /modify #176 buy 0\.11 gbpusd/i })).toBeEnabled();
+        expect(screen.getByText('+0.01')).toBeInTheDocument();
+
+        // Stepping back to the original position volume disables Modify # again
+        await user.click(decBtn);
+        expect(volInput.value).toBe('0.10');
         expect(screen.getByRole('button', { name: /modify #176/i })).toBeDisabled();
 
-        // Switching to Partial Close when edited volume > position.volume clamps to position.volume
+        // Step above position.volume again, then switching to Partial Close clamps to position.volume
+        await user.click(incBtn);
+        expect(volInput.value).toBe('0.11');
         await user.click(screen.getByRole('button', { name: 'Switch to Partial Close' }));
         expect(typeSelect.value).toBe('close');
         expect(volInput.value).toBe('0.10');
@@ -779,5 +788,277 @@ describe('ModifyPositionDialog chart toolbar', () => {
             176,
             expect.objectContaining({ comment: '1234567890123456789012345678901' }),
         );
+    });
+
+    it('reduces position lot size (e.g. 1.00 -> 0.50) via Modify Position with or without SL/TP edits', async () => {
+        const user = userEvent.setup();
+        const onClosePosition = vi.fn().mockResolvedValue(true);
+        const position = { ...makePosition(180), volume: 1.0, sl: 1.31, tp: 1.37, comment: '' };
+        mocks.positions = [position];
+
+        render(
+            <ModifyPositionDialog
+                isOpen
+                onClose={vi.fn()}
+                onClosePosition={onClosePosition}
+                position={position}
+            />,
+        );
+
+        const volInput = screen.getByLabelText(/Volume:/i) as HTMLInputElement;
+        const slInput = screen.getByLabelText(/stop loss:$/i) as HTMLInputElement;
+        const tpInput = screen.getByLabelText(/take profit:$/i) as HTMLInputElement;
+
+        // Reduce 1.00 -> 0.50 AND update SL/TP
+        await user.clear(volInput);
+        await user.type(volInput, '0.50');
+        expect(screen.getByText('-0.50')).toBeInTheDocument();
+
+        await user.clear(slInput);
+        await user.type(slInput, '1.32000');
+        await user.clear(tpInput);
+        await user.type(tpInput, '1.38000');
+
+        const modifyBtn = screen.getByRole('button', { name: /modify #180 buy 0\.50 gbpusd/i });
+        expect(modifyBtn).toBeEnabled();
+        await user.click(modifyBtn);
+
+        await waitFor(() => {
+            expect(mocks.modifyPosition).toHaveBeenCalledWith(180, {
+                price_sl: 1.32,
+                price_tp: 1.38,
+                comment: '',
+            });
+            expect(onClosePosition).toHaveBeenCalledWith(180, 0.5);
+        });
+        expect(mocks.modifyPosition.mock.invocationCallOrder[0]).toBeLessThan(
+            onClosePosition.mock.invocationCallOrder[0],
+        );
+        expect(mocks.placeMarketOrder).not.toHaveBeenCalled();
+        await waitFor(() => expect(screen.getByText('Position modified successfully')).toBeInTheDocument());
+    });
+
+    it('reduces position lot size via direct closePosition fallback when onClosePosition is omitted and SL/TP are unchanged', async () => {
+        const user = userEvent.setup();
+        mocks.closePosition.mockResolvedValueOnce({ status: 'partial_closed', closed_volume: 0.4 });
+        const position = { ...makePosition(181), volume: 1.0, sl: 1.31, tp: 1.37, comment: '' };
+        mocks.positions = [position];
+
+        render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={position} />);
+
+        const volInput = screen.getByLabelText(/Volume:/i) as HTMLInputElement;
+        await user.clear(volInput);
+        await user.type(volInput, '0.60');
+        expect(screen.getByText('-0.40')).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: /modify #181 buy 0\.60 gbpusd/i }));
+
+        await waitFor(() => expect(mocks.closePosition).toHaveBeenCalledWith(181, 0.4));
+        expect(mocks.modifyPosition).not.toHaveBeenCalled();
+        expect(mocks.commitPartialPositionClose).toHaveBeenCalledWith(181, 0.6);
+        await waitFor(() => expect(screen.getByText('Position modified successfully')).toBeInTheDocument());
+    });
+
+    it('increases position lot size (e.g. 1.00 -> 1.30) via Modify Position and applies SL/TP on both existing and added volume', async () => {
+        const user = userEvent.setup();
+        const position = { ...makePosition(182), volume: 1.0, sl: 1.31, tp: 1.37, comment: 'Core' };
+        mocks.positions = [position];
+
+        render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={position} />);
+
+        const volInput = screen.getByLabelText(/Volume:/i) as HTMLInputElement;
+        const slInput = screen.getByLabelText(/stop loss:$/i) as HTMLInputElement;
+        const tpInput = screen.getByLabelText(/take profit:$/i) as HTMLInputElement;
+
+        await user.clear(volInput);
+        await user.type(volInput, '1.30');
+        expect(screen.getByText('+0.30')).toBeInTheDocument();
+
+        await user.clear(slInput);
+        await user.type(slInput, '1.32500');
+        await user.clear(tpInput);
+        await user.type(tpInput, '1.38500');
+
+        const modifyBtn = screen.getByRole('button', { name: /modify #182 buy 1\.30 gbpusd/i });
+        expect(modifyBtn).toBeEnabled();
+        await user.click(modifyBtn);
+
+        await waitFor(() => {
+            expect(mocks.modifyPosition).toHaveBeenCalledWith(182, {
+                price_sl: 1.325,
+                price_tp: 1.385,
+                comment: 'Core',
+            });
+            expect(mocks.placeMarketOrder).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    symbol: 'GBPUSD',
+                    side: 'BUY',
+                    volume: 0.3,
+                    price_sl: 1.325,
+                    price_tp: 1.385,
+                    comment: 'Core',
+                }),
+                expect.anything(),
+            );
+        });
+        expect(mocks.modifyPosition.mock.invocationCallOrder[0]).toBeLessThan(
+            mocks.placeMarketOrder.mock.invocationCallOrder[0],
+        );
+        expect(mocks.closePosition).not.toHaveBeenCalled();
+        await waitFor(() => expect(screen.getByText('Position modified successfully')).toBeInTheDocument());
+    });
+
+    it('increases position lot size only without redundant modifyPosition call while carrying existing SL/TP', async () => {
+        const user = userEvent.setup();
+        const position = { ...makePosition(183), side: 'SELL' as const, volume: 1.0, sl: 1.36, tp: 1.31, comment: '' };
+        mocks.positions = [position];
+
+        render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={position} />);
+
+        const volInput = screen.getByLabelText(/Volume:/i) as HTMLInputElement;
+        await user.clear(volInput);
+        await user.type(volInput, '1.50');
+
+        await user.click(screen.getByRole('button', { name: /modify #183 sell 1\.50 gbpusd/i }));
+
+        await waitFor(() => {
+            expect(mocks.placeMarketOrder).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    symbol: 'GBPUSD',
+                    side: 'SELL',
+                    volume: 0.5,
+                    price_sl: 1.36,
+                    price_tp: 1.31,
+                }),
+                expect.anything(),
+            );
+        });
+        expect(mocks.modifyPosition).not.toHaveBeenCalled();
+        await waitFor(() => expect(screen.getByText('Position modified successfully')).toBeInTheDocument());
+    });
+
+    it('does not execute partial close or volume addition when modifyPosition fails first', async () => {
+        const user = userEvent.setup();
+        const onClosePosition = vi.fn().mockResolvedValue(true);
+        mocks.modifyPosition.mockRejectedValueOnce(new Error('Invalid stops from broker'));
+        const position = { ...makePosition(184), volume: 1.0, sl: 1.31, tp: 1.37 };
+        mocks.positions = [position];
+
+        render(
+            <ModifyPositionDialog
+                isOpen
+                onClose={vi.fn()}
+                onClosePosition={onClosePosition}
+                position={position}
+            />,
+        );
+
+        const volInput = screen.getByLabelText(/Volume:/i) as HTMLInputElement;
+        const slInput = screen.getByLabelText(/stop loss:$/i) as HTMLInputElement;
+        await user.clear(volInput);
+        await user.type(volInput, '0.50');
+        await user.clear(slInput);
+        await user.type(slInput, '1.32000');
+
+        await user.click(screen.getByRole('button', { name: /modify #184/i }));
+
+        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/invalid stops from broker/i));
+        expect(onClosePosition).not.toHaveBeenCalled();
+        expect(mocks.closePosition).not.toHaveBeenCalled();
+        expect(mocks.placeMarketOrder).not.toHaveBeenCalled();
+    });
+
+    it('reports partial failure clearly and avoids resending saved SL/TP on retry when volume increase fails', async () => {
+        const user = userEvent.setup();
+        mocks.modifyPosition.mockResolvedValueOnce(undefined);
+        mocks.placeMarketOrder
+            .mockRejectedValueOnce(new Error('Insufficient margin'))
+            .mockResolvedValueOnce(undefined);
+        const position = { ...makePosition(185), volume: 1.0, sl: 1.31, tp: 1.37 };
+        mocks.positions = [position];
+
+        render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={position} />);
+
+        const volInput = screen.getByLabelText(/Volume:/i) as HTMLInputElement;
+        const slInput = screen.getByLabelText(/stop loss:$/i) as HTMLInputElement;
+        await user.clear(volInput);
+        await user.type(volInput, '1.30');
+        await user.clear(slInput);
+        await user.type(slInput, '1.32000');
+
+        await user.click(screen.getByRole('button', { name: /modify #185/i }));
+        await waitFor(() => {
+            expect(screen.getByRole('alert')).toHaveTextContent(
+                /SL\/TP updated, but failed to increase position volume:.*Insufficient margin/i,
+            );
+        });
+        expect(mocks.modifyPosition).toHaveBeenCalledTimes(1);
+
+        // Retry with smaller increase 1.10 -> should NOT resend modifyPosition
+        await user.clear(volInput);
+        await user.type(volInput, '1.10');
+        await user.click(screen.getByRole('button', { name: /modify #185 buy 1\.10 gbpusd/i }));
+
+        await waitFor(() => expect(mocks.placeMarketOrder).toHaveBeenCalledTimes(2));
+        expect(mocks.placeMarketOrder).toHaveBeenLastCalledWith(
+            expect.objectContaining({ volume: 0.1, price_sl: 1.32, price_tp: 1.37 }),
+            expect.anything(),
+        );
+        expect(mocks.modifyPosition).toHaveBeenCalledTimes(1);
+    });
+
+    it('blocks invalid volume values in Modify Position mode with inline alert and aria-invalid', async () => {
+        const user = userEvent.setup();
+        const position = { ...makePosition(186), volume: 1.0, sl: 1.31, tp: 1.37 };
+        mocks.positions = [position];
+
+        render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={position} />);
+
+        const volInput = screen.getByLabelText(/Volume:/i) as HTMLInputElement;
+        await user.clear(volInput);
+        await user.type(volInput, '0.555');
+
+        expect(volInput.getAttribute('aria-invalid')).toBe('true');
+        expect(screen.getByRole('alert')).toHaveTextContent(/must be a multiple of 0\.01/i);
+        expect(screen.getByRole('button', { name: /modify #186/i })).toBeDisabled();
+
+        await user.clear(volInput);
+        await user.type(volInput, '0');
+        expect(screen.getByRole('alert')).toHaveTextContent(/Volume must be greater than zero/i);
+        expect(screen.getByRole('button', { name: /modify #186/i })).toBeDisabled();
+    });
+
+    it('re-seeds untouched auto-seeded SL/TP when live quotes cross them so Modify stays enabled', () => {
+        registerDailyChangePriceModes([{ symbol: 'BTCUSD', digits: 2 }]);
+        mocks.tick = { symbol: 'BTCUSD', bid: 45133.31, ask: 45141.35, spread: 804, timestamp: 1_797_341_377_000 };
+        const position = {
+            ...makePosition(187),
+            symbol: 'BTCUSD',
+            volume: 1.0,
+            openPrice: 45129.53,
+            sl: 0,
+            tp: 0,
+        };
+        mocks.positions = [position];
+
+        const { rerender } = render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={position} />);
+        const slInput = screen.getByLabelText(/stop loss:$/i) as HTMLInputElement;
+        expect(slInput.value).toBe('45125.27');
+        expect(screen.getByRole('button', { name: /modify #187/i })).toBeEnabled();
+
+        // Live Bid drops sharply below the initial auto-seeded SL (45125.27)
+        mocks.tick = { symbol: 'BTCUSD', bid: 45059.25, ask: 45067.29, spread: 804, timestamp: 1_797_341_380_000 };
+        rerender(<ModifyPositionDialog isOpen onClose={vi.fn()} position={{ ...position }} />);
+
+        // Untouched auto-seeded SL automatically shifts below the live Bid (45059.25 - 8.04 = 45051.21)
+        expect(slInput.value).toBe('45051.21');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /modify #187/i })).toBeEnabled();
+
+        // Once the user manually types an invalid SL, it is NOT overwritten and disables Modify
+        fireEvent.change(slInput, { target: { value: '45125.27' } });
+        expect(slInput.value).toBe('45125.27');
+        expect(screen.getByRole('alert')).toHaveTextContent(/SL 45,125\.27 must be below Bid 45,059\.25/);
+        expect(screen.getByRole('button', { name: /modify #187/i })).toBeDisabled();
     });
 });

@@ -1626,16 +1626,18 @@ textarea {
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-xl);
   padding: var(--space-1);
-  min-width: 180px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
   z-index: var(--z-popover);
 }
 
 .context-menu-item {
-  padding: var(--space-2) var(--space-3);
+  padding: 4px 10px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   font-size: var(--text-sm);
   color: var(--text-primary);
+  white-space: nowrap;
   transition: background-color var(--transition-fast);
 }
 
@@ -1722,9 +1724,9 @@ textarea {
   border-bottom: 1px solid var(--border-primary);
   color: var(--text-primary);
   display: flex;
-  gap: 10px;
-  min-height: 44px;
-  padding: 10px 14px;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 10px;
   user-select: none;
 }
 
@@ -1760,11 +1762,11 @@ textarea {
   font-family: "Segoe UI", Tahoma, Arial, sans-serif;
   font-size: var(--rtx-advanced-dense-font-size, 13px);
   font-weight: var(--font-weight-normal);
-  gap: 10px;
+  gap: 8px;
   line-height: 19.5px;
-  min-height: 38px;
+  min-height: 28px;
   outline: none;
-  padding: 7px 10px;
+  padding: 4px 10px;
   text-align: left;
   transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
   width: 100%;
@@ -1872,10 +1874,10 @@ textarea {
   display: flex;
   font-size: 14px;
   font-weight: var(--font-weight-normal);
-  gap: 10px;
-  min-height: 32px;
+  gap: 8px;
+  min-height: 26px;
   outline: none;
-  padding: 5px 8px;
+  padding: 3px 8px;
   text-align: left;
   transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
   width: 100%;
@@ -1974,6 +1976,10 @@ textarea {
 
 .rtx-menu-row__check {
   color: var(--color-info);
+}
+
+.rtx-file-menu button {
+  white-space: nowrap;
 }
 
 .rtx-file-menu button:not(:disabled) {
@@ -2639,6 +2645,8 @@ html.rtx-desktop-shell-active .rtx-desktop-ping-indicator.is-offline {
 }
 
 html.rtx-desktop-shell-active .rtx-desktop-quick-menu {
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
   overflow-x: hidden;
   overflow-y: auto;
   border: 1px solid var(--border-secondary);
@@ -2661,16 +2669,17 @@ html.rtx-desktop-shell-active .rtx-desktop-quick-menu__heading {
 html.rtx-desktop-shell-active .rtx-desktop-quick-menu__item {
   display: flex;
   width: 100%;
-  min-height: 34px;
+  min-height: 28px;
   align-items: center;
-  gap: 9px;
-  padding: 6px 12px;
+  gap: 8px;
+  padding: 4px 10px;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--text-primary);
   font-size: 13px;
   text-align: left;
+  white-space: nowrap;
 }
 
 html.rtx-desktop-shell-active .rtx-desktop-quick-menu__item:hover,
@@ -2699,7 +2708,7 @@ html.rtx-desktop-shell-active :is(.rtx-desktop-quick-menu__account, .rtx-desktop
 
 html.rtx-desktop-shell-active .rtx-desktop-quick-menu__account {
   align-items: flex-start;
-  padding: 10px 12px 8px;
+  padding: 7px 10px 6px;
 }
 
 html.rtx-desktop-shell-active .rtx-desktop-quick-menu__account > svg,
@@ -2851,7 +2860,8 @@ html.rtx-desktop-shell-active .rtx-toolbar-command-cluster {
   --rtx-type-family: "Segoe UI", Tahoma, Arial, sans-serif;
   --rtx-type-size: calc(var(--rtx-ui-font-size, 14px) - 1px);
   --rtx-type-weight: 400;
-  width: min(288px, calc(100vw - 16px));
+  width: max-content;
+  max-width: calc(100vw - 16px);
   overflow-x: hidden;
   overflow-y: auto;
   background: var(--bg-secondary);
@@ -2870,10 +2880,10 @@ html.rtx-desktop-shell-active .rtx-toolbar-command-cluster {
 .rtx-history-overlay-menu__header {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) auto;
-  min-height: 58px;
+  min-height: 44px;
   align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
+  gap: 8px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--border-primary);
   background: var(--bg-tertiary);
 }
@@ -2976,16 +2986,16 @@ html.rtx-desktop-shell-active .rtx-toolbar-command-cluster {
 }
 
 .rtx-history-overlay-menu__options {
-  padding: 8px;
+  padding: 6px;
 }
 
 .rtx-history-overlay-menu__option {
   display: grid;
-  min-height: 50px;
+  min-height: 38px;
   grid-template-columns: 32px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
-  padding: 7px 8px;
+  gap: 8px;
+  padding: 5px 8px;
   border: 1px solid transparent;
   border-radius: 6px;
   color: var(--text-primary);

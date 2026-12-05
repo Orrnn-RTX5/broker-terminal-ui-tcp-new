@@ -1,5 +1,5 @@
 import { useUiTranslation } from '../../hooks/useUiTranslation';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom';
 import { Icon } from '../ui/Icon';
 import { formatDesktopAccountBadge } from './desktopToolbarStatus';
@@ -16,16 +16,17 @@ interface DesktopQuickActionsProps {
     onLogout: () => void;
 }
 
-const menuPosition = (anchor: React.RefObject<HTMLElement | null>, width: number): React.CSSProperties => {
+const menuPosition = (anchor: React.RefObject<HTMLElement | null>, fallbackWidth: number): React.CSSProperties => {
     const rect = anchor.current?.getBoundingClientRect();
-    const viewportWidth = typeof window === 'undefined' ? width + 16 : window.innerWidth;
-    const menuWidth = Math.min(width, Math.max(0, viewportWidth - 16));
+    const viewportWidth = typeof window === 'undefined' ? fallbackWidth + 16 : window.innerWidth;
+    const menuWidth = Math.min(fallbackWidth, Math.max(0, viewportWidth - 16));
     const right = rect?.right ?? viewportWidth - 8;
     const top = (rect?.bottom ?? 54) + 4;
     return {
         top,
         left: Math.max(8, Math.min(right - menuWidth, viewportWidth - menuWidth - 8)),
-        width: menuWidth,
+        width: 'max-content',
+        maxWidth: 'min(320px, calc(100vw - 16px))',
         maxHeight: typeof window === 'undefined' ? undefined : Math.max(0, window.innerHeight - top - 8),
     };
 };
@@ -63,6 +64,17 @@ export const DesktopQuickActions: React.FC<DesktopQuickActionsProps> = ({
         ? brokerDisplayName(accountServer || '', accountBrokerName)
         : '';
 
+
+    useLayoutEffect(() => {
+        if (!openMenu || !menuRef.current) return;
+        const rect = accountAnchorRef.current?.getBoundingClientRect();
+        const menuWidth = menuRef.current.offsetWidth || menuRef.current.getBoundingClientRect().width;
+        if (menuWidth <= 0) return;
+        const viewportWidth = window.innerWidth;
+        const right = rect?.right ?? viewportWidth - 8;
+        const left = Math.max(8, Math.min(right - menuWidth, viewportWidth - menuWidth - 8));
+        menuRef.current.style.left = `${Math.round(left)}px`;
+    }, [openMenu, accountId, accountName, brokerName]);
 
     useEffect(() => {
         if (!openMenu) return;

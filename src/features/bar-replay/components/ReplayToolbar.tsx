@@ -49,7 +49,7 @@ const PILL_BTN_BASE =
   'inline-flex h-7 items-center gap-1 rounded px-2 text-xs font-medium transition-colors select-none whitespace-nowrap tabular-nums focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--drawing-tool-accent)]';
 
 const MENU_ITEM_BASE =
-  'flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-[var(--bg-tertiary)] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--drawing-tool-accent)]';
+  'flex w-full cursor-pointer items-center justify-between gap-3 whitespace-nowrap rounded px-2 py-1 text-left text-xs transition-colors hover:bg-[var(--bg-tertiary)] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--drawing-tool-accent)]';
 
 const SHORT_MONTHS = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -434,11 +434,11 @@ export const ReplayToolbar: React.FC<ReplayToolbarProps> = ({
               role="menu"
               aria-label={tr('Select starting point')}
               data-testid="bar-replay-start-menu"
-              className="absolute bottom-full left-0 mb-2 min-w-[200px] rounded-lg border p-1"
+              className="absolute bottom-full left-0 mb-2 w-max max-w-[calc(100vw-16px)] rounded-lg border p-1"
               style={popoverStyle}
             >
               <div
-                className="px-2.5 py-1 text-[10px] font-semibold tracking-wider uppercase"
+                className="px-2 py-0.5 text-[10px] font-semibold tracking-wider uppercase whitespace-nowrap"
                 style={{ color: 'var(--text-tertiary)' }}
               >
                 {tr('SELECT STARTING POINT')}
@@ -635,11 +635,11 @@ export const ReplayToolbar: React.FC<ReplayToolbarProps> = ({
               role="menu"
               aria-label={tr('Playback speed')}
               data-testid="bar-replay-speed-menu"
-              className="absolute bottom-full left-1/2 mb-2 min-w-[160px] -translate-x-1/2 rounded-lg border p-1"
+              className="absolute bottom-full left-1/2 mb-2 w-max max-w-[calc(100vw-16px)] -translate-x-1/2 rounded-lg border p-1"
               style={popoverStyle}
             >
               <div
-                className="px-2.5 py-1 text-[10px] font-semibold tracking-wider uppercase"
+                className="px-2 py-0.5 text-[10px] font-semibold tracking-wider uppercase whitespace-nowrap"
                 style={{ color: 'var(--text-tertiary)' }}
               >
                 {tr('REPLAY SPEED')}
@@ -710,11 +710,11 @@ export const ReplayToolbar: React.FC<ReplayToolbarProps> = ({
               role="menu"
               aria-label={tr('Update interval')}
               data-testid="bar-replay-interval-menu"
-              className="absolute bottom-full left-1/2 mb-2 min-w-[192px] -translate-x-1/2 rounded-lg border p-1"
+              className="absolute bottom-full left-1/2 mb-2 w-max max-w-[calc(100vw-16px)] -translate-x-1/2 rounded-lg border p-1"
               style={popoverStyle}
             >
               <div
-                className="px-2.5 py-1 text-[10px] font-semibold tracking-wider uppercase"
+                className="px-2 py-0.5 text-[10px] font-semibold tracking-wider uppercase whitespace-nowrap"
                 style={{ color: 'var(--text-tertiary)' }}
               >
                 {tr('UPDATE INTERVAL')}

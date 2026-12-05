@@ -239,6 +239,8 @@ const normalizeChartTimestamp = (timestamp: number | undefined, fallbackTimestam
     return rawTimestamp > 1_000_000_000_000 ? rawTimestamp : rawTimestamp * 1000;
 };
 
+const isFutureEpochMs = (timestampMs: number) => Number.isFinite(timestampMs) && timestampMs > Date.now();
+
 const buildMiniMarketDepthLevels = (
     bid: number,
     ask: number,
@@ -400,8 +402,30 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
     const fmtExisting = (value: number): string => (specDigits === null ? String(value) : value.toFixed(specDigits));
     const existingSlStr = position.sl > 0 ? fmtExisting(position.sl) : '';
     const existingTpStr = position.tp > 0 ? fmtExisting(position.tp) : '';
-    const [sl, setSl] = useState(() => position.sl > 0 ? existingSlStr : seedProtectionLevel('SL'));
-    const [tp, setTp] = useState(() => position.tp > 0 ? existingTpStr : seedProtectionLevel('TP'));
+    const [slDraft, setSlDraft] = useState<string | null>(() => (position.sl > 0 ? existingSlStr : null));
+    const [tpDraft, setTpDraft] = useState<string | null>(() => (position.tp > 0 ? existingTpStr : null));
+    const [slAutoSeed] = useState<string>(() => (position.sl > 0 ? '' : seedProtectionLevel('SL')));
+    const [tpAutoSeed] = useState<string>(() => (position.tp > 0 ? '' : seedProtectionLevel('TP')));
+    const dialogSideInitial: 'BUY' | 'SELL' = String(position.side).toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+    const resolveEffectiveAutoSeed = (role: 'SL' | 'TP', initialSeed: string): string => {
+        if (!initialSeed) return '';
+        if (kind !== 'position' || isCloseMode || !liveQuote || specDigits === null) return initialSeed;
+        const parsedSeed = Number.parseFloat(initialSeed) || 0;
+        if (!(parsedSeed > 0)) return initialSeed;
+        const staleViolation = protectionLevelViolation({
+            side: dialogSideInitial,
+            role,
+            price: parsedSeed,
+            bid: liveQuote.bid,
+            ask: liveQuote.ask,
+            digits: specDigits,
+            tickSize: specTickSize,
+        });
+        if (!staleViolation) return initialSeed;
+        return seedProtectionLevel(role) || initialSeed;
+    };
+    const sl = slDraft !== null ? slDraft : resolveEffectiveAutoSeed('SL', slAutoSeed);
+    const tp = tpDraft !== null ? tpDraft : resolveEffectiveAutoSeed('TP', tpAutoSeed);
     // Pending-order entry price + expiry (pending kind only; positions keep
     // their fill price and have no expiry).
     const [priceStr, setPriceStr] = useState(() => position.openPrice > 0 ? fmtExisting(position.openPrice) : '');
@@ -430,6 +454,17 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [successMessage, setSuccessMessage] = useState<string | null>(null);
+    const clearTransientError = () => {
+        setError((prev) => (prev && prev !== STALE_MODIFY_DIALOG_ERROR ? null : prev));
+    };
+    const setSl = (nextValue: string) => {
+        setSlDraft(nextValue);
+        clearTransientError();
+    };
+    const setTp = (nextValue: string) => {
+        setTpDraft(nextValue);
+        clearTransientError();
+    };
     const [showMiniChart, setShowMiniChart] = useState(true);
     const [showMiniMarketDepth, setShowMiniMarketDepth] = useState(false);
     const [showMiniChartGrid, setShowMiniChartGrid] = useState(true);
@@ -446,7 +481,9 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
     const initialLevelsRef = useRef({
         sl: existingSlNum,
         tp: existingTpNum,
+        comment: (position.comment ?? '').trim().slice(0, 31),
     });
+    const committedProtectionInDialogRef = useRef(false);
     const [initialDialogState] = useState(() => ({
         sl: existingSlStr,
         tp: existingTpStr,
@@ -818,6 +855,98 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
         if (!Number.isFinite(parsed) || parsed < 0) return null;
         return roundProtectionLevel(parsed);
     };
+    const isVolumeReadOnly = kind === 'pending-order';
+    const displayedVolumeStr = isVolumeReadOnly ? formatPositionVolume(position.volume) : volumeStr;
+    const parsedVolume = Number.parseFloat(displayedVolumeStr);
+    const actionVolume = Number.isFinite(parsedVolume) && parsedVolume > 0 ? parsedVolume : 0;
+    const contractSpec = resolvePositionContractSpec(position);
+    const volumeDescription = formatPositionVolumeDescription(actionVolume, contractSpec.contractSize, contractSpec.contractUnit);
+    const volumeStep = resolvedVolumeStep;
+    const roundVolumeValue = (value: number): number => Math.round(value * 1e8) / 1e8;
+    const modifyVolumeConstraints = dialogVolumeConstraints.max !== undefined
+        ? { ...dialogVolumeConstraints, max: roundVolumeValue(position.volume + dialogVolumeConstraints.max) }
+        : dialogVolumeConstraints;
+    const positionVolumeDelta = kind === 'position' && !isCloseMode && Number.isFinite(parsedVolume) && parsedVolume > 0
+        ? roundVolumeValue(parsedVolume - position.volume)
+        : 0;
+    const isPositionVolumeDecrease = positionVolumeDelta < -1e-8;
+    const isPositionVolumeIncrease = positionVolumeDelta > 1e-8;
+    const positionCloseDelta = isPositionVolumeDecrease ? roundVolumeValue(position.volume - parsedVolume) : 0;
+    const positionAddDelta = isPositionVolumeIncrease ? roundVolumeValue(parsedVolume - position.volume) : 0;
+    const hasPositionVolumeChange = isPositionVolumeDecrease || isPositionVolumeIncrease;
+
+    const modifyVolumeError = (() => {
+        if (kind !== 'position' || isCloseMode) return null;
+        if (!Number.isFinite(parsedVolume) || parsedVolume <= 0) {
+            return 'Volume must be greater than zero';
+        }
+        if (Math.abs(parsedVolume - position.volume) <= 1e-8) {
+            return null;
+        }
+        if (dialogVolumeConstraints.min > 0 && parsedVolume < dialogVolumeConstraints.min - 1e-8) {
+            return `Volume must be at least ${formatPositionVolume(dialogVolumeConstraints.min)}`;
+        }
+        if (volumeStep > 0) {
+            const nearest = normalizeTradeVolume(parsedVolume, { ...dialogVolumeConstraints, max: undefined });
+            const tolerance = 1 / (10 ** (dialogVolumeConstraints.precision + 2));
+            if (Math.abs(nearest - parsedVolume) > tolerance) {
+                return `Volume must be a multiple of ${volumeStep}`;
+            }
+        }
+        const absDelta = roundVolumeValue(Math.abs(parsedVolume - position.volume));
+        if (dialogVolumeConstraints.min > 0 && absDelta < dialogVolumeConstraints.min - 1e-8) {
+            return parsedVolume < position.volume
+                ? `Volume reduction must be at least ${formatPositionVolume(dialogVolumeConstraints.min)}`
+                : `Volume increase must be at least ${formatPositionVolume(dialogVolumeConstraints.min)}`;
+        }
+        if (
+            parsedVolume > position.volume
+            && dialogVolumeConstraints.max !== undefined
+            && dialogVolumeConstraints.max > 0
+            && absDelta > dialogVolumeConstraints.max + 1e-8
+        ) {
+            return `Volume increase cannot exceed ${formatPositionVolume(dialogVolumeConstraints.max)}`;
+        }
+        if (volumeStep > 0) {
+            const nearestDelta = normalizeTradeVolume(absDelta, { ...dialogVolumeConstraints, max: undefined });
+            const tolerance = 1 / (10 ** (dialogVolumeConstraints.precision + 2));
+            if (Math.abs(nearestDelta - absDelta) > tolerance) {
+                return `Volume change must be a multiple of ${volumeStep}`;
+            }
+        }
+        return null;
+    })();
+
+    const closeVolumeError = (() => {
+      if (!isCloseMode) return null;
+      if (!Number.isFinite(parsedVolume) || parsedVolume <= 0) {
+        return 'Close volume must be greater than zero';
+      }
+      if (parsedVolume > position.volume + 1e-8) {
+        return `Close volume cannot exceed position volume (${formatPositionVolume(position.volume)})`;
+      }
+      const isExactFull = Math.abs(parsedVolume - position.volume) <= 1e-8;
+      if (!isExactFull && dialogVolumeConstraints.min > 0 && parsedVolume < dialogVolumeConstraints.min - 1e-8) {
+        return `Close volume must be at least ${formatPositionVolume(dialogVolumeConstraints.min)}`;
+      }
+      if (!isExactFull && volumeStep > 0) {
+        const nearest = normalizeTradeVolume(parsedVolume, dialogVolumeConstraints);
+        const tolerance = 1 / (10 ** (dialogVolumeConstraints.precision + 2));
+        if (Math.abs(nearest - parsedVolume) > tolerance) {
+          return `Close volume must be a multiple of ${volumeStep}`;
+        }
+      }
+      return null;
+    })();
+    const activeVolumeError = isCloseMode ? closeVolumeError : modifyVolumeError;
+
+    const refreshPositionsAfterTrade = () => {
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('rtx:force-refresh-positions'));
+            window.dispatchEvent(new CustomEvent('rtx:new-trade-placed'));
+        }
+    };
+
     const normalizedSlLevel = normalizeProtectionInputLevel(sl);
     const normalizedTpLevel = normalizeProtectionInputLevel(tp);
     const slDirty = normalizedSlLevel === null
@@ -844,6 +973,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
             || tpDirty
             || hasPositionSlChange
             || hasPositionTpChange
+            || hasPositionVolumeChange
             || comment.trim() !== initialDialogState.comment
         );
     const dialogTitleId = `modify-position-${position.id}-title`;
@@ -873,22 +1003,35 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
             setError(slNegativeError ?? tpNegativeError);
             return;
         }
-        // Re-validate every changed level against the latest fresh quote at send time.
-        // Local refusal only with a fresh quote: without one the changed levels are sent
+        if (kind === 'position' && modifyVolumeError) {
+            setError(modifyVolumeError);
+            return;
+        }
+        // Re-validate every changed level (and any active level forwarded on a
+        // volume increase) against the latest fresh quote at send time.
+        // Local refusal only with a fresh quote: without one the levels are sent
         // and the server decides. Removing a level (0) needs no quote.
         if (kind === 'position') {
             const checkSl = roundProtectionLevel(parseFloat(sl) || 0);
             const checkTp = roundProtectionLevel(parseFloat(tp) || 0);
-            const changedLevels = [
-                { role: 'SL' as const, price: checkSl, changed: checkSl !== initialLevelsRef.current.sl },
-                { role: 'TP' as const, price: checkTp, changed: checkTp !== initialLevelsRef.current.tp },
-            ].filter(level => level.changed && level.price > 0);
-            if (changedLevels.length > 0) {
+            const levelsToValidate = [
+                {
+                    role: 'SL' as const,
+                    price: checkSl,
+                    shouldCheck: checkSl > 0 && (checkSl !== initialLevelsRef.current.sl || isPositionVolumeIncrease),
+                },
+                {
+                    role: 'TP' as const,
+                    price: checkTp,
+                    shouldCheck: checkTp > 0 && (checkTp !== initialLevelsRef.current.tp || isPositionVolumeIncrease),
+                },
+            ].filter(level => level.shouldCheck);
+            if (levelsToValidate.length > 0) {
                 // Only a fresh quote validates locally. Without one the levels are sent
                 // and the server decides (no local refusal, no local price in the text).
                 const sendQuote = readTradeValidationQuote(position.symbol);
                 const refusal = sendQuote
-                    ? changedLevels
+                    ? levelsToValidate
                         .map(level => protectionLevelViolation({
                             side: dialogSide,
                             role: level.role,
@@ -917,12 +1060,17 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
         const roundLevel = roundProtectionLevel;
         const slVal = roundLevel(parseFloat(sl) || 0);
         const tpVal = roundLevel(parseFloat(tp) || 0);
+        let appliedProtectionModify = false;
         try {
             const nextComment = comment.trim().slice(0, 31);
             const levelChanges = {
                 ...(slVal !== initialLevelsRef.current.sl ? { price_sl: slVal } : {}),
                 ...(tpVal !== initialLevelsRef.current.tp ? { price_tp: tpVal } : {}),
             };
+            const hasLevelOrCommentChanges =
+                levelChanges.price_sl !== undefined
+                || levelChanges.price_tp !== undefined
+                || nextComment !== initialLevelsRef.current.comment;
 
             if (kind === 'pending-order') {
                 const priceVal = parseFloat(priceStr) || 0;
@@ -1004,7 +1152,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                 } else if (pendingExpiryMode === 'SPECIFIED' && trimmedExpiry) {
                     const numeric = /^\d+$/.test(trimmedExpiry) ? Number.parseInt(trimmedExpiry, 10) : Number.NaN;
                     const parsedMs = Number.isFinite(numeric) ? numeric * 1000 : Date.parse(trimmedExpiry);
-                    if (!Number.isFinite(parsedMs) || parsedMs <= Date.now()) {
+                    if (!isFutureEpochMs(parsedMs)) {
                         setError('Expiration must be in the future');
                         setIsSubmitting(false);
                         return;
@@ -1030,30 +1178,100 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                 } catch {
                     // The success message stands; the next poll refreshes.
                 }
-            } else {
+                if (!isCurrentDialogSession(mutationContext)) return;
+                setSuccessMessage('Pending order modified successfully');
+                if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new Event('rtx:force-refresh-positions'));
+                }
+                const latest = useAppStore.getState().positions.find(p => p.id === position.id);
+                const savedSl = levelChanges.price_sl ?? latest?.sl ?? position.sl;
+                const savedTp = levelChanges.price_tp ?? latest?.tp ?? position.tp;
+                scheduleClose(mutationContext, () => onCloseRef.current(savedSl, savedTp, nextComment));
+                return;
+            }
+
+            if (!hasLevelOrCommentChanges && !isPositionVolumeDecrease && !isPositionVolumeIncrease) {
+                return;
+            }
+
+            // Apply SL/TP/comment first so a rejected protection level never
+            // triggers an irreversible partial close or volume addition.
+            if (hasLevelOrCommentChanges) {
                 await api.positions.modifyPosition(position.id, { ...levelChanges, comment: nextComment });
+                if (!isCurrentDialogSession(mutationContext)) return;
+                appliedProtectionModify = true;
+                committedProtectionInDialogRef.current = true;
+                initialLevelsRef.current = { sl: slVal, tp: tpVal, comment: nextComment };
+                const store = useAppStore.getState();
+                store.setPositions(store.positions.map(p =>
+                    p.id === position.id ? {
+                        ...p,
+                        ...(levelChanges.price_sl !== undefined
+                            ? { sl: slVal, price_sl: slVal, stopLoss: slVal, stop_loss: slVal } : {}),
+                        ...(levelChanges.price_tp !== undefined
+                            ? { tp: tpVal, price_tp: tpVal, takeProfit: tpVal, take_profit: tpVal } : {}),
+                        comment: nextComment,
+                    } : p
+                ));
+            }
+
+            if (isPositionVolumeDecrease) {
+                if (onClosePosition) {
+                    const ok = await onClosePosition(position.id, positionCloseDelta);
+                    if (!isCurrentDialogSession(mutationContext)) return;
+                    if (ok === false) {
+                        setError(
+                            appliedProtectionModify
+                                ? tr('SL/TP updated, but failed to reduce position volume')
+                                : tr('Failed to reduce position volume'),
+                        );
+                        return;
+                    }
+                } else {
+                    const closeResult = await api.positions.closePosition(position.id, positionCloseDelta);
+                    if (!isCurrentDialogSession(mutationContext)) return;
+                    const resultObj = closeResult && typeof closeResult === 'object'
+                        ? (closeResult as { status?: string; closed_volume?: number; volume?: number })
+                        : undefined;
+                    const closedVol = Number(resultObj?.closed_volume ?? resultObj?.volume ?? positionCloseDelta ?? 0);
+                    const existingVol = Number(position.volume ?? (position as { quantity?: number }).quantity ?? 0);
+                    const appliedCloseVol = closedVol > 0 && closedVol < existingVol ? closedVol : positionCloseDelta;
+                    const remainingVol = Math.max(0, Math.round((existingVol - appliedCloseVol) * 1e8) / 1e8);
+                    if (remainingVol > 1e-8 && typeof commitPartialPositionClose === 'function') {
+                        commitPartialPositionClose(position.id, remainingVol);
+                    }
+                    refreshHistoryAfterFill(Number(useAppStore.getState().accountId));
+                }
+            } else if (isPositionVolumeIncrease) {
+                const intentAtMs = captureTradeOrderIntent();
+                await api.orders.placeMarketOrder({
+                    symbol: position.symbol,
+                    side: dialogSide,
+                    volume: positionAddDelta,
+                    price_sl: slVal > 0 ? slVal : undefined,
+                    price_tp: tpVal > 0 ? tpVal : undefined,
+                    comment: nextComment || undefined,
+                }, { intentAtMs });
+                if (!isCurrentDialogSession(mutationContext)) return;
+                import('../utils/audio').then((m) => m.playSystemSound(dialogSide === 'SELL' ? 'sell' : 'buy')).catch(() => undefined);
+                refreshHistoryAfterFill(Number(useAppStore.getState().accountId));
+                refreshPositionsAfterTrade();
             }
 
             if (!isCurrentDialogSession(mutationContext)) return;
-            setSuccessMessage(kind === 'pending-order' ? 'Pending order modified successfully' : 'Position modified successfully');
-            const store = useAppStore.getState();
-            store.setPositions(store.positions.map(p =>
-                p.id === position.id ? {
-                    ...p,
-                    ...(levelChanges.price_sl !== undefined
-                        ? { sl: slVal, price_sl: slVal, stopLoss: slVal, stop_loss: slVal } : {}),
-                    ...(levelChanges.price_tp !== undefined
-                        ? { tp: tpVal, price_tp: tpVal, takeProfit: tpVal, take_profit: tpVal } : {}),
-                    comment: nextComment,
-                } : p
-            ));
-            if (typeof window !== 'undefined') {
+            setSuccessMessage('Position modified successfully');
+            if (!isPositionVolumeIncrease && typeof window !== 'undefined') {
                 window.dispatchEvent(new Event('rtx:force-refresh-positions'));
             }
-            const latest = store.positions.find(p => p.id === position.id);
+            const latest = useAppStore.getState().positions.find(p => p.id === position.id);
             const savedSl = levelChanges.price_sl ?? latest?.sl ?? position.sl;
             const savedTp = levelChanges.price_tp ?? latest?.tp ?? position.tp;
-            scheduleClose(mutationContext, () => onCloseRef.current(savedSl, savedTp, nextComment));
+            scheduleClose(
+                mutationContext,
+                () => (hasLevelOrCommentChanges || committedProtectionInDialogRef.current
+                    ? onCloseRef.current(savedSl, savedTp, nextComment)
+                    : onCloseRef.current()),
+            );
         } catch (err: unknown) {
             if (!isCurrentDialogSession(mutationContext)) return;
             console.error('[Modify] Error:', err);
@@ -1067,7 +1285,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
             }
             // Name the offending level against the live quote when the
             // server refused the geometry (never a bare failure message).
-            const refusal = kind === 'position' ? describeProtectionRefusal(err, {
+            const refusal = kind === 'position' && !appliedProtectionModify ? describeProtectionRefusal(err, {
                 side: String(position.side).toUpperCase() === 'SELL' ? 'SELL' : 'BUY',
                 sl: slVal,
                 tp: tpVal,
@@ -1075,7 +1293,15 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                 ask: readTradeValidationQuote(position.symbol)?.ask ?? 0,
                 digits: specDigits,
             }) : null;
-            setError(refusal ?? getErrorMessage(err));
+            const baseMessage = refusal ?? getErrorMessage(err);
+            if (appliedProtectionModify && (isPositionVolumeDecrease || isPositionVolumeIncrease)) {
+                const actionText = isPositionVolumeDecrease
+                    ? tr('SL/TP updated, but failed to reduce position volume')
+                    : tr('SL/TP updated, but failed to increase position volume');
+                setError(baseMessage ? `${actionText}: ${baseMessage}` : actionText);
+            } else {
+                setError(baseMessage);
+            }
         } finally {
             if (isCurrentDialogSession(mutationContext)) {
                 setIsSubmitting(false);
@@ -1083,44 +1309,16 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
         }
     };
 
-    const isVolumeReadOnly = kind === 'pending-order';
-    const displayedVolumeStr = isVolumeReadOnly ? formatPositionVolume(position.volume) : volumeStr;
-    const parsedVolume = Number.parseFloat(displayedVolumeStr);
-    const actionVolume = Number.isFinite(parsedVolume) && parsedVolume > 0 ? parsedVolume : 0;
-    const contractSpec = resolvePositionContractSpec(position);
-    const volumeDescription = formatPositionVolumeDescription(actionVolume, contractSpec.contractSize, contractSpec.contractUnit);
-    const volumeStep = resolvedVolumeStep;
-    const closeVolumeError = (() => {
-      if (!isCloseMode) return null;
-      if (!Number.isFinite(parsedVolume) || parsedVolume <= 0) {
-        return 'Close volume must be greater than zero';
-      }
-      if (parsedVolume > position.volume + 1e-8) {
-        return `Close volume cannot exceed position volume (${formatPositionVolume(position.volume)})`;
-      }
-      const isExactFull = Math.abs(parsedVolume - position.volume) <= 1e-8;
-      if (!isExactFull && dialogVolumeConstraints.min > 0 && parsedVolume < dialogVolumeConstraints.min - 1e-8) {
-        return `Close volume must be at least ${formatPositionVolume(dialogVolumeConstraints.min)}`;
-      }
-      if (!isExactFull && volumeStep > 0) {
-        const nearest = normalizeTradeVolume(parsedVolume, dialogVolumeConstraints);
-        const tolerance = 1 / (10 ** (dialogVolumeConstraints.precision + 2));
-        if (Math.abs(nearest - parsedVolume) > tolerance) {
-          return `Close volume must be a multiple of ${volumeStep}`;
-        }
-      }
-      return null;
-    })();
-
     const normalizeVolume = (value: string) => {
         const parsed = Number.parseFloat(value);
         if (!Number.isFinite(parsed) || parsed <= 0) {
-            return formatPositionVolume(isCloseMode ? position.volume : dialogVolumeConstraints.min);
+            return formatPositionVolume(position.volume);
         }
         if (isCloseMode && parsed >= position.volume - 1e-8) {
             return formatPositionVolume(position.volume);
         }
-        const stepped = normalizeTradeVolume(parsed, dialogVolumeConstraints);
+        const constraints = isCloseMode ? dialogVolumeConstraints : modifyVolumeConstraints;
+        const stepped = normalizeTradeVolume(parsed, constraints);
         const bounded = isCloseMode ? Math.min(position.volume, stepped) : stepped;
         return formatPositionVolume(bounded);
     };
@@ -1134,9 +1332,11 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
             : (isCloseMode ? position.volume : dialogVolumeConstraints.min);
         const signedDelta = delta >= 0 ? volumeStep : -volumeStep;
         const candidate = hasPositiveCurrent ? base + signedDelta : base;
-        const stepped = normalizeTradeVolume(candidate, dialogVolumeConstraints);
+        const constraints = isCloseMode ? dialogVolumeConstraints : modifyVolumeConstraints;
+        const stepped = normalizeTradeVolume(candidate, constraints);
         const next = isCloseMode ? Math.min(position.volume, stepped) : stepped;
         setVolumeStr(formatPositionVolume(next));
+        setError((prev) => (prev && prev !== STALE_MODIFY_DIALOG_ERROR ? null : prev));
     };
 
     const switchDialogMode = (nextMode: 'modify' | 'close') => {
@@ -1184,7 +1384,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                 if (isPartialClosed && existingVol > 0) {
                   const appliedCloseVol = closedVol > 0 && closedVol < existingVol ? closedVol : (partialVolume ?? 0);
                   const remainingVol = Math.max(0, Math.round((existingVol - appliedCloseVol) * 1e8) / 1e8);
-                  if (remainingVol > 1e-8) {
+                  if (remainingVol > 1e-8 && typeof commitPartialPositionClose === 'function') {
                     commitPartialPositionClose(position.id, remainingVol);
                   }
                 }
@@ -1197,13 +1397,6 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
             if (!isCurrentDialogSession(mutationContext)) return;
             setError(getErrorMessage(err));
             setIsSubmitting(false);
-        }
-    };
-
-    const refreshPositionsAfterTrade = () => {
-        if (typeof window !== 'undefined') {
-            window.dispatchEvent(new Event('rtx:force-refresh-positions'));
-            window.dispatchEvent(new CustomEvent('rtx:new-trade-placed'));
         }
     };
 
@@ -1878,7 +2071,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                         <div className="rtx-modify-field-row">
                             <label htmlFor={volumeFieldId} className="rtx-modify-label text-[14px] font-normal">{tr("Volume:")}</label>
                             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                                <div className={`rtx-modify-volume-compound${isVolumeReadOnly ? ' rtx-modify-volume-compound--locked' : ''}`}>
+                                <div className={`rtx-modify-volume-compound${isVolumeReadOnly ? ' rtx-modify-volume-compound--locked' : ''}${activeVolumeError ? ' rtx-modify-volume-compound--invalid' : ''}`}>
                                     <input
                                         id={volumeFieldId}
                                         type="text"
@@ -1886,11 +2079,14 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                                         value={displayedVolumeStr}
                                         readOnly={isVolumeReadOnly}
                                         aria-readonly={isVolumeReadOnly ? true : undefined}
+                                        aria-invalid={activeVolumeError ? true : undefined}
+                                        title={activeVolumeError ?? undefined}
                                         onChange={(e) => {
                                             if (isVolumeReadOnly) return;
                                             const value = e.target.value;
                                             if (value === '' || /^\d*\.?\d*$/.test(value)) {
                                                 setVolumeStr(value);
+                                                setError((prev) => (prev && prev !== STALE_MODIFY_DIALOG_ERROR ? null : prev));
                                             }
                                         }}
                                         onBlur={() => {
@@ -1921,6 +2117,20 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                                     </div>
                                 </div>
                                 <span className="rtx-modify-volume-desc text-[12px] font-normal">{volumeDescription}</span>
+                                {kind === 'position' && !isCloseMode && hasPositionVolumeChange && !modifyVolumeError && (
+                                    <span
+                                        className={`rtx-modify-volume-delta text-[12px] font-normal ${isPositionVolumeIncrease ? 'rtx-modify-volume-delta--increase' : 'rtx-modify-volume-delta--decrease'}`}
+                                        title={
+                                            isPositionVolumeIncrease
+                                                ? tr("Adds {{value0}} lots at market", { value0: formatPositionVolume(positionAddDelta) })
+                                                : tr("Partially closes {{value0}} lots", { value0: formatPositionVolume(positionCloseDelta) })
+                                        }
+                                    >
+                                        {isPositionVolumeIncrease
+                                            ? `+${formatPositionVolume(positionAddDelta)}`
+                                            : `-${formatPositionVolume(positionCloseDelta)}`}
+                                    </span>
+                                )}
                                 {kind === 'position' && !isCloseMode && (
                                     <button
                                         type="button"
@@ -2087,7 +2297,10 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                                 maxLength={31}
                                 value={comment}
                                 placeholder="Optional comment"
-                                onChange={(e) => setComment(e.target.value.slice(0, 31))}
+                                onChange={(e) => {
+                                    setComment(e.target.value.slice(0, 31));
+                                    setError((prev) => (prev && prev !== STALE_MODIFY_DIALOG_ERROR ? null : prev));
+                                }}
                                 className="rtx-modify-input"
                             />
                         </div>
@@ -2133,6 +2346,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                                             isSubmitting
                                             || !isDirty
                                             || (kind === 'position' && !hasProtectionReference)
+                                            || (kind === 'position' && Boolean(modifyVolumeError))
                                             || Boolean(slViolation || tpViolation)
                                             || (kind === 'pending-order' && Boolean(pendingPriceViolation))
                                         }
@@ -2140,7 +2354,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                                     >
                                         {isSubmitting
                                             ? tr("Processing...")
-                                            : tr("Modify #{{value0}} {{value1}} {{value2}} {{value3}} {{value4}}", { value0: position.id, value1: position.side.toLowerCase(), value2: formatPositionVolume(position.volume), value3: position.symbol, value4: fmtPrice(position.openPrice) })}
+                                            : tr("Modify #{{value0}} {{value1}} {{value2}} {{value3}} {{value4}}", { value0: position.id, value1: position.side.toLowerCase(), value2: formatPositionVolume(actionVolume > 0 ? actionVolume : position.volume), value3: position.symbol, value4: fmtPrice(position.openPrice) })}
                                     </button>
                                     {kind === 'position' && (
                                         <div className="rtx-modify-market-grid">
@@ -2167,9 +2381,9 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                         </div>
 
                         {/* Error / Success */}
-                        {(error ?? (kind === 'pending-order' ? pendingPriceViolation : null) ?? slViolation ?? tpViolation) && (
+                        {(error ?? (isCloseMode ? null : modifyVolumeError) ?? (kind === 'pending-order' ? pendingPriceViolation : null) ?? (isCloseMode ? null : slViolation) ?? (isCloseMode ? null : tpViolation)) && (
                             <div className="rtx-modify-alert rtx-modify-alert--error" role="alert">
-                                {error ?? (kind === 'pending-order' ? pendingPriceViolation : null) ?? slViolation ?? tpViolation}
+                                {error ?? (isCloseMode ? null : modifyVolumeError) ?? (kind === 'pending-order' ? pendingPriceViolation : null) ?? (isCloseMode ? null : slViolation) ?? (isCloseMode ? null : tpViolation)}
                             </div>
                         )}
                         {successMessage && (

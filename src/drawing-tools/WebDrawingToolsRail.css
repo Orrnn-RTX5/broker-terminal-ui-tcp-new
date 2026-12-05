@@ -435,10 +435,14 @@ html.rtx-desktop-shell-active .rtx-desktop-quick-menu__item,
   --web-drawing-accent: #3b82f6;
   position: fixed;
   z-index: 10020;
-  width: 288px;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  max-width: calc(100vw - 16px);
   max-height: calc(100vh - 16px);
+  overflow-x: hidden;
   overflow-y: auto;
-  padding: 8px 0;
+  padding: 4px;
   border: 1px solid var(--border-secondary);
   border-radius: 6px;
   background: var(--bg-elevated);
@@ -498,37 +502,35 @@ html:root .web-drawing-tools-menu[data-menu='emojis'] .drawing-emoji-picker__tab
   color-scheme: light;
 }
 
-.web-drawing-tools-menu[data-menu='cursors'] {
-  width: 300px;
-}
-
 .web-drawing-tools-menu[data-menu='cursors'] .web-drawing-tools-menu__toggle-row {
   cursor: pointer;
-}
-
-.web-drawing-tools-menu[data-menu='patterns'] {
-  width: min(370px, calc(100vw - 56px));
 }
 
 .web-drawing-tools-menu[data-menu='annotations'] .web-drawing-tools-menu__heading {
   color: var(--text-secondary);
 }
 
+.web-drawing-tools-menu__group {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
 .web-drawing-tools-menu__heading {
-  height: 26px;
-  padding: 8px 14px 4px;
+  padding: 4px 10px 2px;
   color: var(--text-secondary);
   font-size: 10px;
   font-weight: 600;
   line-height: 14px;
   letter-spacing: 0.055em;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .web-drawing-tools-menu__row {
   display: flex;
-  width: calc(100% - 8px);
-  margin: 0 4px;
+  width: 100%;
   align-items: center;
   border-radius: 4px;
   transition: background-color var(--transition-fast);
@@ -556,10 +558,10 @@ html:root .web-drawing-tools-menu[data-menu='emojis'] .drawing-emoji-picker__tab
 
 .web-drawing-tools-menu__star {
   display: inline-flex;
-  width: 28px;
-  height: 28px;
-  margin-right: 4px;
-  flex: 0 0 28px;
+  width: 24px;
+  height: 24px;
+  margin-right: 2px;
+  flex: 0 0 24px;
   align-items: center;
   justify-content: center;
   border: 0;
@@ -595,12 +597,11 @@ html:root .web-drawing-tools-menu[data-menu='emojis'] .drawing-emoji-picker__tab
 
 .web-drawing-tools-menu__item {
   display: flex;
-  width: calc(100% - 8px);
-  height: 40px;
-  margin: 0 4px;
-  padding: 0 12px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 10px;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   border: 0;
   border-radius: 4px;
   background: transparent;
@@ -635,27 +636,32 @@ html:root .web-drawing-tools-menu[data-menu='emojis'] .drawing-emoji-picker__tab
 .web-drawing-tools-menu__label {
   min-width: 0;
   flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .web-drawing-tools-menu__item kbd {
   flex: 0 0 auto;
+  padding-left: 8px;
   color: var(--text-secondary);
   font: 400 var(--rtx-advanced-dense-font-size, 13px)/18px "Segoe UI", Tahoma, Arial, sans-serif;
+  white-space: nowrap;
 }
 
 .web-drawing-tools-menu__separator {
   height: 1px;
-  margin: 8px 10px 4px;
+  margin: 4px 6px;
   background: var(--border-primary);
 }
 
 .web-drawing-tools-menu__toggle-row {
   display: flex;
-  height: 40px;
-  margin: 0 4px;
-  padding: 0 12px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 10px;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   border-radius: 4px;
   color: var(--text-primary);
   font: var(--font-weight-normal, 400) var(--rtx-advanced-dense-font-size, 13px)/19.5px "Segoe UI", Tahoma, Arial, sans-serif;
@@ -769,17 +775,19 @@ html:root .web-drawing-tools-menu[data-menu='emojis'] .drawing-emoji-picker__tab
   }
 
   .web-drawing-tools-menu__item {
-    height: 32px;
+    min-height: 26px;
+    padding: 3px 10px;
   }
 
   .web-drawing-tools-menu__star {
-    width: 24px;
-    height: 24px;
-    flex: 0 0 24px;
+    width: 22px;
+    height: 22px;
+    flex: 0 0 22px;
   }
 
   .web-drawing-tools-menu__toggle-row {
-    height: 32px;
+    min-height: 26px;
+    padding: 3px 10px;
   }
 }
 

@@ -96,13 +96,14 @@ const TRADE_HISTORY_OVERLAY_DIALOG_ID = 'rtx-trade-history-overlay-dialog';
 const TRADE_HISTORY_OVERLAY_TITLE_ID = 'rtx-trade-history-overlay-title';
 const TRADE_HISTORY_OVERLAY_WIDTH = 288;
 
-const getTradeHistoryOverlayPosition = (anchor: HTMLElement | null): React.CSSProperties => {
+const getTradeHistoryOverlayPosition = (anchor: HTMLElement | null, dropdown?: HTMLElement | null): React.CSSProperties => {
     if (typeof window === 'undefined') return {};
 
     const viewportPadding = 8;
     const anchorRect = anchor?.getBoundingClientRect();
     const availableWidth = Math.max(0, window.innerWidth - viewportPadding * 2);
-    const panelWidth = Math.min(TRADE_HISTORY_OVERLAY_WIDTH, availableWidth);
+    const measuredWidth = dropdown?.offsetWidth || TRADE_HISTORY_OVERLAY_WIDTH;
+    const panelWidth = Math.min(measuredWidth, availableWidth);
     const maximumLeft = Math.max(viewportPadding, window.innerWidth - panelWidth - viewportPadding);
     const top = (anchorRect?.bottom ?? 0) + 6;
 
@@ -728,6 +729,16 @@ const MainToolbar = ({
         };
     }, [showHistoryOverlayMenu]);
 
+    useLayoutEffect(() => {
+        if (!showHistoryOverlayMenu) return;
+        const dropdown = historyOverlayDropdownRef.current;
+        if (!dropdown) return;
+        const pos = getTradeHistoryOverlayPosition(historyOverlayRef.current, dropdown);
+        if (typeof pos.left === 'number') {
+            dropdown.style.left = `${pos.left}px`;
+        }
+    }, [showHistoryOverlayMenu]);
+
     useEffect(() => {
         if (!showHistoryOverlayMenu) return;
 
@@ -1033,7 +1044,7 @@ const MainToolbar = ({
                                         ref={historyOverlayDropdownRef}
                                         className="rtx-menu-surface rtx-history-overlay-menu fixed z-[9999]"
                                         // eslint-disable-next-line react-hooks/refs -- anchor ref is mounted before the overlay toggle opens; reading it during render computes initial portal placement without a pre-layout flash
-                                        style={{ ...getTradeHistoryOverlayPosition(historyOverlayRef.current), ...historyOverlayDrag.dragStyle }}
+                                        style={{ ...getTradeHistoryOverlayPosition(historyOverlayRef.current, historyOverlayDropdownRef.current), ...historyOverlayDrag.dragStyle }}
                                         role="dialog"
                                         aria-labelledby={TRADE_HISTORY_OVERLAY_TITLE_ID}
                                     >

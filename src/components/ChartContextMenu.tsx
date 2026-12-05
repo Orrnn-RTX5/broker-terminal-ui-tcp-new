@@ -166,7 +166,7 @@ const C_TEXT = 'var(--ctx-text, #e4e4e7)';
 const C_HEADER = 'var(--ctx-header, #a1a1aa)';
 const C_DISABLED = 'var(--ctx-disabled, rgba(161, 161, 170, 0.3))';
 const MENU_VIEWPORT_MARGIN = 8;
-const MENU_MIN_WIDTH = 250;
+const MENU_FALLBACK_WIDTH = 200;
 const MENU_ESTIMATED_HEIGHT = 460;
 const MENU_MIN_MAX_HEIGHT = 180;
 
@@ -224,7 +224,7 @@ const clampChartContextMenuLayout = (
         boundsHeight - MENU_VIEWPORT_MARGIN * 2,
     );
     const visibleHeight = Math.min(Math.max(menuHeight, 0), maxHeight);
-    const effectiveWidth = Math.max(menuWidth, MENU_MIN_WIDTH);
+    const effectiveWidth = menuWidth > 0 ? menuWidth : MENU_FALLBACK_WIDTH;
     const left = Math.max(
         bounds.left + MENU_VIEWPORT_MARGIN,
         Math.min(anchorX, bounds.right - effectiveWidth - MENU_VIEWPORT_MARGIN),
@@ -248,7 +248,7 @@ const clampChartContextMenuLayout = (
 const Shortcut = ({ keys }: { keys: string }) => (
     <span style={{
         marginLeft: 'auto',
-        paddingLeft: 20,
+        paddingLeft: 14,
         fontSize: 12,
         fontWeight: 400,
         fontFamily: MENU_FONT,
@@ -301,8 +301,8 @@ const MenuItem = React.forwardRef<HTMLDivElement, MenuItemProps>((
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
-                padding: '2px 12px 2px 10px',
-                minHeight: 26,
+                padding: '2px 10px',
+                minHeight: 24,
                 fontSize: 12.5,
                 lineHeight: '18px',
                 fontFamily: MENU_FONT,
@@ -373,7 +373,7 @@ const Submenu = ({ children, label, icon, disabled }: {
         const rect = ref.current.getBoundingClientRect();
         const bounds = resolveChartMenuBounds(targetContextId);
         const submenuRect = submenuRef.current?.getBoundingClientRect();
-        const submenuWidth = Math.max(200, submenuRect?.width || 0);
+        const submenuWidth = submenuRect?.width || 160;
         const maxHeight = Math.max(0, (bounds.bottom - bounds.top) - MENU_VIEWPORT_MARGIN * 2);
         const submenuHeight = Math.min(submenuRef.current?.scrollHeight || submenuRect?.height || 320, maxHeight);
         const left = Math.max(bounds.left + MENU_VIEWPORT_MARGIN, Math.min(
@@ -443,7 +443,7 @@ const Submenu = ({ children, label, icon, disabled }: {
                 }}
                 style={{
                     display: 'flex', alignItems: 'center', gap: 8,
-                    padding: '2px 12px 2px 10px', minHeight: 26,
+                    padding: '2px 10px', minHeight: 24,
                     fontSize: 12.5, lineHeight: '18px',
                     fontFamily: MENU_FONT, fontWeight: 400, letterSpacing: '0.01em',
                     color: disabled ? C_DISABLED : open ? C_ACTIVE_FG : C_TEXT,
@@ -477,7 +477,8 @@ const Submenu = ({ children, label, icon, disabled }: {
                         position: 'fixed',
                         zIndex: 10002,
                         padding: '4px 0',
-                        minWidth: 200,
+                        width: 'max-content',
+                        maxWidth: 'calc(100vw - 16px)',
                         background: C_BG,
                         backdropFilter: 'none',
                         border: `1px solid ${C_BORDER}`,
@@ -558,7 +559,7 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
     const templates = useTemplates();
     const menuRef = useRef<HTMLDivElement>(null);
     const [menuLayout, setMenuLayout] = useState<MenuLayout | null>(null);
-    const fallbackLayout = clampChartContextMenuLayout(x, y, MENU_MIN_WIDTH, MENU_ESTIMATED_HEIGHT, targetContextId);
+    const fallbackLayout = clampChartContextMenuLayout(x, y, MENU_FALLBACK_WIDTH, MENU_ESTIMATED_HEIGHT, targetContextId);
     const activeLayout = menuLayout?.anchorX === x && menuLayout?.anchorY === y
         ? menuLayout
         : fallbackLayout;
@@ -571,7 +572,7 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
         const nextLayout = clampChartContextMenuLayout(
             x,
             y,
-            rect.width || MENU_MIN_WIDTH,
+            rect.width || MENU_FALLBACK_WIDTH,
             menuRef.current.scrollHeight || rect.height || MENU_ESTIMATED_HEIGHT,
             targetContextId,
         );
@@ -765,7 +766,8 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
                 zIndex: 10000,
                 top: activeLayout.top,
                 left: activeLayout.left,
-                minWidth: MENU_MIN_WIDTH,
+                width: 'max-content',
+                maxWidth: 'calc(100vw - 16px)',
                 maxHeight: activeLayout.maxHeight,
                 padding: '4px 0',
                 background: C_BG,
@@ -785,12 +787,13 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
             <div style={{
                 display: 'flex',
                 alignItems: 'center',
-                padding: '4px 12px',
-                minHeight: 26,
+                padding: '3px 10px',
+                minHeight: 24,
                 fontSize: 11.5,
                 fontWeight: 600,
                 letterSpacing: '0.08em',
                 textTransform: 'uppercase',
+                whiteSpace: 'nowrap',
                 color: C_HEADER,
                 borderBottom: `1px solid ${C_BORDER}`,
                 marginBottom: 2,

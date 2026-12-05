@@ -601,11 +601,11 @@ export const FileMenu: React.FC<FileMenuProps> = ({
 
     return (
         <>
-            {!shortcutsOnly && <div ref={fileMenuRef} className="rtx-file-menu rtx-menu-surface min-w-[268px] py-1">
+            {!shortcutsOnly && <div ref={fileMenuRef} className="rtx-file-menu rtx-menu-surface w-max max-w-[calc(100vw-16px)] py-1">
                 {(accountId || onLogout) && (
                     <>
                         <div
-                            className="mx-1 flex min-h-[50px] items-center gap-2 rounded-sm px-2 py-1.5 text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151]"
+                            className="mx-1 flex min-h-[40px] items-center gap-2 rounded-sm px-2 py-1 text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151]"
                             aria-label={tr('Current trading account {{value0}}', { value0: accountId || '' }).trim()}
                             data-testid="file-menu-account-header"
                             role="presentation"
@@ -648,7 +648,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                 />
                             </div>
                             <div className="min-w-0 flex-1">
-                                <div className="text-[11px] font-normal text-zinc-500 [.rtx-advanced-view_&]:text-[#667085]">{tr("Current account")}</div>
+                                <div className="whitespace-nowrap text-[11px] font-normal text-zinc-500 [.rtx-advanced-view_&]:text-[#667085]">{tr("Current account")}</div>
                                 <div className="truncate font-mono text-[13px] font-medium text-zinc-200 [.rtx-advanced-view_&]:text-[#101828]">{accountId || '---'}</div>
                             </div>
                             {onLogout && (
@@ -674,7 +674,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                 data-file-menu-item="logout-all"
                                 onMouseEnter={closeFileSubmenus}
                                 onClick={onLogoutAll}
-                                className="mx-1 flex min-h-[30px] items-center gap-3 rounded-sm px-2 py-1.5 text-left text-[14px] text-rose-400 hover:bg-[#2a2e39] [.rtx-advanced-view_&]:text-[#b42318] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6]"
+                                className="mx-1 flex min-h-[26px] items-center gap-2 rounded-sm px-2 py-1 text-left text-[14px] text-rose-400 hover:bg-[#2a2e39] [.rtx-advanced-view_&]:text-[#b42318] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6]"
                             >
                                 <Icon name="log-out" size="sm" />
                                 <span>{tr('Log out and forget saved passwords')}</span>
@@ -723,7 +723,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                 setOpenDeletedOpen(true);
                             }
                         }}
-                        className={`w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left ${recentlyClosedCharts.length > 0
+                        className={`w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left ${recentlyClosedCharts.length > 0
                             ? (openDeletedOpen
                                 ? 'bg-[#2a2e39] [.rtx-advanced-view_&]:bg-[#f3f4f6] text-white [.rtx-advanced-view_&]:text-[#111827] cursor-default'
                                 : 'text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default')
@@ -743,7 +743,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                             aria-label={tr("{{value0}} menu", { value0: t('menu.file.openDeleted') })}
                             data-submenu-side={openDeletedPlacement.alignLeft ? 'left' : 'right'}
                             style={{ top: openDeletedPlacement.topOffset }}
-                            className={`rtx-menu-surface submenu absolute min-w-[190px] max-w-[280px] py-1 z-[101] ${
+                            className={`rtx-menu-surface submenu absolute w-max max-w-[min(280px,calc(100vw-16px))] py-1 z-[101] ${
                                 openDeletedPlacement.alignLeft ? 'right-full -mr-px' : 'left-full -ml-px'
                             } ${openDeletedOpen ? 'block' : 'hidden'}`}
                         >
@@ -752,7 +752,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                     key={panel.id}
                                     type="button"
                                     onClick={() => handleRestoreChart(panel.id)}
-                                    className="w-full flex min-h-[30px] items-center gap-2 px-3 py-1.5 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default"
+                                    className="w-full flex min-h-[26px] items-center gap-2 px-2.5 py-0.5 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default"
                                     title={tr("Restore {{value0}}", { value0: panel.title || panel.props?.symbol || 'chart' })}
                                 >
                                     <Icon name="candlestick" size="sm" className="rtx-menu-icon--neutral shrink-0" />
@@ -791,7 +791,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                 setProfilesOpen(true);
                             }
                         }}
-                        className={`w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left cursor-default ${
+                        className={`w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left cursor-default ${
                             profilesOpen
                                 ? 'bg-[#2a2e39] [.rtx-advanced-view_&]:bg-[#f3f4f6] text-white [.rtx-advanced-view_&]:text-[#111827]'
                                 : 'text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827]'
@@ -811,7 +811,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                         aria-label={tr("{{value0}} menu", { value0: t('menu.file.profiles') })}
                         data-submenu-side={profilesPlacement.alignLeft ? 'left' : 'right'}
                         style={{ top: profilesPlacement.topOffset }}
-                        className={`rtx-menu-surface submenu absolute min-w-[220px] w-max py-1 z-[101] ${profilesPlacement.alignLeft ? 'right-full -mr-px' : 'left-full -ml-px'} ${
+                        className={`rtx-menu-surface submenu absolute w-max max-w-[calc(100vw-16px)] py-1 z-[101] ${profilesPlacement.alignLeft ? 'right-full -mr-px' : 'left-full -ml-px'} ${
                             profilesOpen ? 'block' : 'hidden'
                         }`}
                     >
@@ -826,7 +826,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                 handleNextProfile();
                                 setProfilesOpen(false);
                             }}
-                            className="w-full flex min-h-[28px] items-center gap-2 px-3 py-1 text-[13px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default"
+                            className="w-full flex min-h-[26px] items-center gap-2 px-2.5 py-0.5 text-[13px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default"
                             title={tr("Switch to next profile")}
                         >
                             <span className="w-3.5" />
@@ -845,7 +845,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                 handlePreviousProfile();
                                 setProfilesOpen(false);
                             }}
-                            className="w-full flex min-h-[28px] items-center gap-2 px-3 py-1 text-[13px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default"
+                            className="w-full flex min-h-[26px] items-center gap-2 px-2.5 py-0.5 text-[13px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default"
                             title={tr("Switch to previous profile")}
                         >
                             <span className="w-3.5" />
@@ -867,7 +867,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                 setProfilesOpen(false);
                                 setShowSaveDialog(true);
                             }}
-                            className="w-full flex min-h-[28px] items-center gap-2 px-3 py-1 text-[13px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default"
+                            className="w-full flex min-h-[26px] items-center gap-2 px-2.5 py-0.5 text-[13px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default"
                             title={tr("Save current workspace as a new profile")}
                         >
                             <span className="w-3.5" />
@@ -900,7 +900,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                     }
                                 }}
                                 aria-expanded={deleteSubmenuOpen}
-                                className={`w-full flex min-h-[28px] items-center gap-2 px-3 py-1 text-[13px] font-normal rounded-sm text-left ${
+                                className={`w-full flex min-h-[26px] items-center gap-2 px-2.5 py-0.5 text-[13px] font-normal rounded-sm text-left ${
                                     customProfiles.length > 0
                                         ? (deleteSubmenuOpen
                                             ? 'bg-[#2a2e39] [.rtx-advanced-view_&]:bg-[#f3f4f6] text-white [.rtx-advanced-view_&]:text-[#111827] cursor-default'
@@ -921,7 +921,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                     aria-label={tr("{{value0}} menu", { value0: tr("Delete") })}
                                     data-submenu-side={deletePlacement.alignLeft ? 'left' : 'right'}
                                     style={{ top: deletePlacement.topOffset }}
-                                    className={`rtx-menu-surface submenu absolute min-w-[160px] py-1 z-[102] ${deletePlacement.alignLeft ? 'right-full -mr-px' : 'left-full -ml-px'} ${
+                                    className={`rtx-menu-surface submenu absolute w-max max-w-[calc(100vw-16px)] py-1 z-[102] ${deletePlacement.alignLeft ? 'right-full -mr-px' : 'left-full -ml-px'} ${
                                         deleteSubmenuOpen ? 'block' : 'hidden'
                                     }`}
                                 >
@@ -930,7 +930,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                             key={`delete-${p.id}`}
                                             type="button"
                                             onClick={() => handleDeleteProfile(p.name)}
-                                            className="w-full flex min-h-[28px] items-center gap-2 px-3 py-1 text-[13px] font-normal rounded-sm text-left text-rose-400 hover:bg-rose-500/10 hover:text-rose-300 [.rtx-advanced-view_&]:text-[#b42318] [.rtx-advanced-view_&]:hover:bg-[#fef3f2] cursor-default"
+                                            className="w-full flex min-h-[26px] items-center gap-2 px-2.5 py-0.5 text-[13px] font-normal rounded-sm text-left text-rose-400 hover:bg-rose-500/10 hover:text-rose-300 [.rtx-advanced-view_&]:text-[#b42318] [.rtx-advanced-view_&]:hover:bg-[#fef3f2] cursor-default"
                                             title={tr("Delete profile {{value0}}", { value0: p.name })}
                                             aria-label={tr("Delete profile {{value0}}", { value0: p.name })}
                                         >
@@ -957,7 +957,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                                         setDeleteSubmenuOpen(false);
                                     }}
                                     onClick={() => handleRestoreProfile(profileName)}
-                                    className={`rtx-file-menu__profile w-full flex min-h-[28px] items-center gap-2 px-3 py-1 text-[13px] font-normal rounded-sm text-left cursor-default transition-colors duration-75 ${
+                                    className={`rtx-file-menu__profile w-full flex min-h-[26px] items-center gap-2 px-2.5 py-0.5 text-[13px] font-normal rounded-sm text-left cursor-default transition-colors duration-75 ${
                                         isActive
                                             ? 'font-medium'
                                             : 'text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827]'
@@ -984,7 +984,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                     data-file-menu-item="close"
                     onMouseEnter={closeFileSubmenus}
                     onClick={handleCloseActiveChart}
-                    className="w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
+                    className="w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
                     title={tr("Close current chart")}
                 >
                     <div className="rtx-menu-icon--neutral w-4 flex items-center justify-center">
@@ -1001,7 +1001,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                     data-file-menu-item="save"
                     onMouseEnter={closeFileSubmenus}
                     onClick={handleSave}
-                    className="w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
+                    className="w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
                     title={tr("Save workspace configuration")}
                 >
                     <div className="rtx-menu-icon--neutral w-4 flex items-center justify-center">
@@ -1016,7 +1016,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                     data-file-menu-item="save-picture"
                     onMouseEnter={closeFileSubmenus}
                     onClick={handleSaveAsPicture}
-                    className="w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
+                    className="w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
                     title={tr("Export chart as image")}
                 >
                     <div className="rtx-menu-icon--neutral w-4 flex items-center justify-center">
@@ -1034,7 +1034,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                     onMouseEnter={closeFileSubmenus}
                     onClick={handleOpenDataFolder}
                     disabled={!onOpenDataFolder}
-                    className={`w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left group ${onOpenDataFolder
+                    className={`w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left group ${onOpenDataFolder
                         ? 'text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default'
                         : 'text-zinc-600 [.rtx-advanced-view_&]:text-gray-400 cursor-not-allowed'}`}
                     title={onOpenDataFolder ? tr("Open application data directory") : tr("Available in the desktop app")}
@@ -1056,7 +1056,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                     onMouseEnter={closeFileSubmenus}
                     onClick={() => { void handleDirectPrint(); }}
                     disabled={preparingPrint}
-                    className="w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
+                    className="w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
                     title={tr("Print chart")}
                 >
                     <div className="rtx-menu-icon--neutral w-4 flex items-center justify-center">
@@ -1071,7 +1071,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                     data-file-menu-item="print-preview"
                     onMouseEnter={closeFileSubmenus}
                     onClick={handlePrintPreview}
-                    className="w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
+                    className="w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
                     title={tr("Preview before printing")}
                 >
                     <div className="rtx-menu-icon--neutral w-4 flex items-center justify-center">
@@ -1086,7 +1086,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                     data-file-menu-item="print-setup"
                     onMouseEnter={closeFileSubmenus}
                     onClick={handlePrintSetup}
-                    className="w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
+                    className="w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
                     title={tr("Configure print settings")}
                 >
                     <div className="rtx-menu-icon--neutral w-4 flex items-center justify-center">
@@ -1103,7 +1103,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                         data-file-menu-item="open-account"
                         onMouseEnter={closeFileSubmenus}
                         onClick={() => setOpenAccountDialogMode('default')}
-                        className="w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
+                        className="w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
                         title={tr("Register new trading account")}
                     >
                         <div className="w-4 flex items-center justify-center">
@@ -1122,7 +1122,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                         onInteractPin?.();
                         setOpenAccountDialogMode('demo');
                     }}
-                    className={`w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left cursor-default group ${
+                    className={`w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left cursor-default group ${
                         openAccountDialogMode === 'demo'
                             ? 'bg-[#2a2e39] [.rtx-advanced-view_&]:bg-[#f3f4f6] text-white [.rtx-advanced-view_&]:text-[#111827]'
                             : 'text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827]'
@@ -1141,7 +1141,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                     onMouseEnter={closeFileSubmenus}
                     onClick={onLoginTrade}
                     disabled={!onLoginTrade}
-                    className={`w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left ${onLoginTrade
+                    className={`w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left ${onLoginTrade
                         ? 'text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default'
                         : 'text-zinc-600 [.rtx-advanced-view_&]:text-gray-400 cursor-not-allowed'}`}
                     title={onLoginTrade ? tr("Connect to another trading account") : tr("Trade account login is unavailable")}
@@ -1156,7 +1156,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                 <button
                     onMouseEnter={closeFileSubmenus}
                     onClick={handleOpenTcpServerDialog}
-                    className="w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
+                    className="w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
                     title="Configure Broker Access Server"
                 >
                     <div className="w-4 flex items-center justify-center">
@@ -1172,7 +1172,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                     onMouseEnter={closeFileSubmenus}
                     onClick={onLoginWebTrader}
                     disabled={!onLoginWebTrader}
-                    className={`w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left ${onLoginWebTrader
+                    className={`w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left ${onLoginWebTrader
                         ? 'text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default'
                         : 'text-zinc-600 [.rtx-advanced-view_&]:text-gray-400 cursor-not-allowed'}`}
                     title={onLoginWebTrader ? tr("Open this broker in Web Trader") : tr("Web Trader URL is not configured")}
@@ -1188,7 +1188,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                     data-file-menu-item="login-community"
                     onMouseEnter={closeFileSubmenus}
                     disabled
-                    className="w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left text-zinc-600 [.rtx-advanced-view_&]:text-gray-400 cursor-not-allowed"
+                    className="w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left text-zinc-600 [.rtx-advanced-view_&]:text-gray-400 cursor-not-allowed"
                     title={tr("RTX5 Community is not configured for this deployment")}
                 >
                     <div className="w-4 flex items-center justify-center">
@@ -1205,7 +1205,7 @@ export const FileMenu: React.FC<FileMenuProps> = ({
                             data-file-menu-item="exit"
                             onMouseEnter={closeFileSubmenus}
                             onClick={handleExit}
-                            className="w-full flex min-h-[30px] items-center gap-3 px-2 py-1.5 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
+                            className="w-full flex min-h-[26px] items-center gap-2 px-2 py-1 text-[14px] font-normal rounded-sm text-left text-zinc-300 [.rtx-advanced-view_&]:text-[#374151] hover:bg-[#2a2e39] [.rtx-advanced-view_&]:hover:bg-[#f3f4f6] hover:text-white [.rtx-advanced-view_&]:hover:text-[#111827] cursor-default group"
                             title={tr("Close application")}
                         >
                             <div className="w-4 flex items-center justify-center text-rose-400 group-hover:text-rose-300">

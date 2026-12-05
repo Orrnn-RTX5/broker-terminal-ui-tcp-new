@@ -1428,7 +1428,8 @@
   flex-direction: column;
   gap: 1px;
   left: 0;
-  min-width: 154px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
   padding: 4px;
   position: absolute;
   top: calc(100% + 3px);
@@ -1445,10 +1446,11 @@
   display: flex;
   font-family: "Segoe UI", Tahoma, var(--font-sans);
   font-size: 12.5px;
-  gap: 9px;
-  height: 28px;
-  padding: 0 10px;
+  gap: 7px;
+  height: 26px;
+  padding: 0 8px;
   text-align: left;
+  white-space: nowrap;
   transition: background-color 120ms ease, color 120ms ease;
   width: 100%;
 }

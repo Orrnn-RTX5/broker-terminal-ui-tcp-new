@@ -166,7 +166,7 @@ export function AlertCard({ alert, onAcknowledge, onSnooze, onDismiss }: AlertCa
 
           {showSnoozeMenu && (
             <div
-              className="rtx-menu-surface absolute bottom-full right-0 mb-1 rounded shadow-lg overflow-hidden z-10 min-w-[110px]"
+              className="rtx-menu-surface absolute bottom-full right-0 mb-1 rounded shadow-lg overflow-hidden z-10 w-max max-w-[calc(100vw-16px)]"
               style={{
                 background: 'var(--bg-elevated, #191a1e)',
                 border: '1px solid var(--border-secondary, #333338)',
@@ -181,7 +181,7 @@ export function AlertCard({ alert, onAcknowledge, onSnooze, onDismiss }: AlertCa
                   key={option.minutes}
                   type="button"
                   onClick={() => handleSnooze(option.minutes)}
-                  className="block w-full px-3 py-1.5 text-left text-[12px] hover:bg-blue-500/15 transition-colors whitespace-nowrap"
+                  className="block w-full px-2.5 py-1 text-left text-[12px] hover:bg-blue-500/15 transition-colors whitespace-nowrap"
                   style={{ color: 'var(--text-primary, #e2e2e8)' }}
                 >
                   {tr(option.label)}
