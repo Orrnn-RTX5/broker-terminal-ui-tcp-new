@@ -18,29 +18,9 @@ const REVALIDATION_DEBOUNCE_MS = 1_500;
 const REVALIDATION_BUSY_DEFER_MS = 2_000;
 let lastRevalidationAt = 0;
 let trailingRevalidationTimer: ReturnType<typeof setTimeout> | null = null;
-let bulkOrderBurstsActive = 0;
-let deferredRevalidationDuringBurst = false;
-
-export const isBulkOrderBurstActive = (): boolean => bulkOrderBurstsActive > 0;
-
-export const markBulkOrderBurstStarted = (): void => {
-  bulkOrderBurstsActive += 1;
-};
-
-export const markBulkOrderBurstSettled = (): void => {
-  bulkOrderBurstsActive = Math.max(0, bulkOrderBurstsActive - 1);
-  if (bulkOrderBurstsActive === 0 && deferredRevalidationDuringBurst) {
-    deferredRevalidationDuringBurst = false;
-    requestPositionSnapshotRevalidation({ quietWindowMs: 400 });
-  }
-};
 
 const dispatchPositionSnapshotRevalidation = (): void => {
   if (typeof window === 'undefined') return;
-  if (bulkOrderBurstsActive > 0) {
-    deferredRevalidationDuringBurst = true;
-    return;
-  }
   if (positionsReadsInFlight > 0) {
     if (trailingRevalidationTimer === null) {
       trailingRevalidationTimer = setTimeout(() => {
@@ -71,11 +51,6 @@ export const requestPositionSnapshotRevalidation = (
   options?: RequestPositionSnapshotRevalidationOptions,
 ): boolean => {
   if (typeof window === 'undefined') return false;
-
-  if (bulkOrderBurstsActive > 0) {
-    deferredRevalidationDuringBurst = true;
-    return false;
-  }
 
   const quietWindowMs = options?.quietWindowMs ?? 0;
   if (quietWindowMs > 0) {

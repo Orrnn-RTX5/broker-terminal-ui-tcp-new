@@ -22,7 +22,6 @@ import {
 } from '../store/useAppStore';
 import { TRADE_OVERLAY_CLOSE_STATE_EVENT } from '../services/tradeOverlayHistory';
 import {
-  isBulkOrderBurstActive,
   requestPositionSnapshotRevalidation,
   shouldDeferEmptyPositionSnapshot,
 } from '../services/positionSnapshotSafety';
@@ -1111,7 +1110,7 @@ export function useToolboxTradeData() {
       if (activeRefreshControllerRef.current === controller) {
         activeRefreshControllerRef.current = null;
         activeRefreshSessionKeyRef.current = null;
-        if (pendingRefreshRef.current && !controller.signal.aborted && !isBulkOrderBurstActive()) {
+        if (pendingRefreshRef.current && !controller.signal.aborted) {
           pendingRefreshRef.current = false;
           if (pendingRefreshTimerRef.current !== null) {
             clearTimeout(pendingRefreshTimerRef.current);
@@ -1119,9 +1118,7 @@ export function useToolboxTradeData() {
           const delayMs = positionsRef.current.length >= 200 ? 1_000 : 250;
           pendingRefreshTimerRef.current = setTimeout(() => {
             pendingRefreshTimerRef.current = null;
-            if (!isBulkOrderBurstActive()) {
-              void refreshLatestRef.current();
-            }
+            void refreshLatestRef.current();
           }, delayMs);
         }
       }
@@ -1316,13 +1313,7 @@ export function useToolboxTradeData() {
   }, [sessionKey, storeAccountId, storeAuthToken]);
 
   useEffect(() => {
-    const handleManualRefresh = () => {
-      if (isBulkOrderBurstActive()) {
-        pendingRefreshRef.current = true;
-        return;
-      }
-      void refresh();
-    };
+    const handleManualRefresh = () => void refresh();
     window.addEventListener('rtx:toolbox-trade-refresh', handleManualRefresh);
     return () => {
       window.removeEventListener('rtx:toolbox-trade-refresh', handleManualRefresh);

@@ -2,15 +2,15 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  isBulkOrderBurstActive,
-  markBulkOrderBurstSettled,
-  markBulkOrderBurstStarted,
+  arePositionsReadsInFlight,
+  markPositionsReadSettled,
+  markPositionsReadStarted,
   requestPositionSnapshotRevalidation,
   shouldDeferEmptyPositionSnapshot,
 } from './positionSnapshotSafety';
 
 afterEach(() => {
-  while (isBulkOrderBurstActive()) markBulkOrderBurstSettled();
+  while (arePositionsReadsInFlight()) markPositionsReadSettled();
   vi.useRealTimers();
 });
 
@@ -25,25 +25,25 @@ describe('shouldDeferEmptyPositionSnapshot', () => {
   });
 });
 
-describe('bulk order burst revalidation throttling', () => {
-  it('defers snapshot revalidation storms while a bulk burst is active and flushes once settled', () => {
+describe('snapshot revalidation throttling', () => {
+  it('coalesces rapid quiet-window revalidations and defers while a positions read is in flight', () => {
     vi.useFakeTimers();
     const toolboxSpy = vi.fn();
     const forceSpy = vi.fn();
     window.addEventListener('rtx:toolbox-trade-refresh', toolboxSpy);
     window.addEventListener('rtx:force-refresh-positions', forceSpy);
     try {
-      markBulkOrderBurstStarted();
-      expect(isBulkOrderBurstActive()).toBe(true);
-      expect(requestPositionSnapshotRevalidation()).toBe(false);
+      markPositionsReadStarted();
+      expect(arePositionsReadsInFlight()).toBe(true);
       expect(requestPositionSnapshotRevalidation({ quietWindowMs: 500 })).toBe(false);
-      vi.advanceTimersByTime(5_000);
+      expect(requestPositionSnapshotRevalidation({ quietWindowMs: 500 })).toBe(false);
+      vi.advanceTimersByTime(3_000);
       expect(toolboxSpy).not.toHaveBeenCalled();
       expect(forceSpy).not.toHaveBeenCalled();
 
-      markBulkOrderBurstSettled();
-      expect(isBulkOrderBurstActive()).toBe(false);
-      vi.advanceTimersByTime(2_000);
+      markPositionsReadSettled();
+      expect(arePositionsReadsInFlight()).toBe(false);
+      vi.advanceTimersByTime(2_500);
       expect(toolboxSpy).toHaveBeenCalledTimes(1);
       expect(forceSpy).toHaveBeenCalledTimes(1);
     } finally {

@@ -13,7 +13,6 @@ import { isEnhancedStoreHandledTickFrame, type WebSocketMessage } from '../../se
 import { isTradeSubscriptionControlFrame, normalizeTradeChannelName } from '../../services/tradeStreamMessage';
 import { decodePositionStreamMessage, getPositionStreamTicket } from '../../services/tradePositionStream';
 import {
-  isBulkOrderBurstActive,
   markPositionsStreamFrameIfStructural,
   requestPositionSnapshotRevalidation,
 } from '../../services/positionSnapshotSafety';
@@ -514,7 +513,6 @@ export const useTradeStreamRuntime = ({
             let batchClosedTickets: number[] = [];
             const nowMs = Date.now();
             const isBurstingPositionStream = pendingPositionRecords.size > 0
-              || isBulkOrderBurstActive()
               || (nowMs - lastStreamPositionCommitAt < STREAM_POSITION_BURST_WINDOW_MS && useAppStore.getState().positions.length >= 25);
             if ((POSITION_CLOSED_EVENTS.has(eventName) || POSITION_CLOSED_EVENTS.has(decoded.event)) && ticket) {
               flushPendingPositionDeltas();

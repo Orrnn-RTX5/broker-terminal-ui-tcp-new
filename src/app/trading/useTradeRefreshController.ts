@@ -20,7 +20,6 @@ import {
 import { beginPositionsRead, useAppStore, type Order, type Position } from '../../store/useAppStore';
 import {
   arePositionsReadsInFlight,
-  isBulkOrderBurstActive,
   markPositionsReadSettled,
   markPositionsReadStarted,
 } from '../../services/positionSnapshotSafety';
@@ -229,7 +228,7 @@ export const useTradeRefreshController = ({
           refreshMetricsInFlightLoginRef.current = null;
           const pendingLogin = refreshMetricsPendingLoginRef.current;
           refreshMetricsPendingLoginRef.current = null;
-          if (pendingLogin && isAuthenticatedRef.current && !isBulkOrderBurstActive()) {
+          if (pendingLogin && isAuthenticatedRef.current) {
             const largeBook = useAppStore.getState().positions.length >= 200;
             if (largeBook) {
               if (refreshMetricsFollowUpTimerRef.current !== null) {
@@ -237,7 +236,7 @@ export const useTradeRefreshController = ({
               }
               refreshMetricsFollowUpTimerRef.current = window.setTimeout(() => {
                 refreshMetricsFollowUpTimerRef.current = null;
-                if (isAuthenticatedRef.current && !isBulkOrderBurstActive()) {
+                if (isAuthenticatedRef.current) {
                   void refreshAccountMetrics(pendingLogin);
                 }
               }, 1_000);
@@ -305,7 +304,7 @@ export const useTradeRefreshController = ({
           refreshPositionsInFlightLoginRef.current = null;
           const pendingRefresh = refreshPositionsPendingRef.current;
           refreshPositionsPendingRef.current = null;
-          if (pendingRefresh && isAuthenticatedRef.current && !isBulkOrderBurstActive()) {
+          if (pendingRefresh && isAuthenticatedRef.current) {
             const largeBook = useAppStore.getState().positions.length >= 200;
             if (largeBook) {
               if (refreshPositionsFollowUpTimerRef.current !== null) {
@@ -313,7 +312,7 @@ export const useTradeRefreshController = ({
               }
               refreshPositionsFollowUpTimerRef.current = window.setTimeout(() => {
                 refreshPositionsFollowUpTimerRef.current = null;
-                if (isAuthenticatedRef.current && !isBulkOrderBurstActive()) {
+                if (isAuthenticatedRef.current) {
                   void refreshPositions(pendingRefresh.login, pendingRefresh.options);
                 }
               }, 1_500);
@@ -715,7 +714,7 @@ export const useTradeRefreshController = ({
           pendingLogin = null;
           return;
         }
-        if (getActiveBinaryTcpOrderCount() > 0 || isBulkOrderBurstActive()) {
+        if (getActiveBinaryTcpOrderCount() > 0) {
           schedulePositionSync(400);
           return;
         }
