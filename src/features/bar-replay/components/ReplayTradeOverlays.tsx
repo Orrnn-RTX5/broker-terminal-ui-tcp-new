@@ -20,6 +20,7 @@ import {
 import {
   formatTradeHistoryGmtTime,
   getTradeHistoryExecutionSide,
+  getTradeHistoryMarkerPrice,
 } from '../../../utils/chartTradeHistoryPresentation';
 import { buildTradeShareUrl, copyTextToClipboard } from '../../../utils/tradeShareLink';
 import {
@@ -1354,8 +1355,7 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
       barOffsetYByKey.set(placement.key, Math.round(placement.offsetY));
     }
 
-    // Map visible replay candles by timestamp so execution arrows clamp cleanly onto their
-    // candle's [low, high] range and never float detached in empty air on wide Ask spreads.
+    // Map visible replay candles by timestamp as fallback range when an execution price is missing.
     const tfSeconds = TIMEFRAME_SECONDS[effectiveTimeframe] ?? 60;
     const candleRangeByTime = new Map<number, { low: number; high: number }>();
     const recordCandleRange = (key: number, low: number, high: number) => {
@@ -1385,14 +1385,17 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
         recordCandleRange(aligned, candle.low, candle.high);
       }
     }
-    const resolveMarkerAnchorPrice = (rawPrice: number, timeSec: number): number => {
+    const resolveMarkerAnchorPrice = (
+      executionSide: 'BUY' | 'SELL',
+      rawPrice: number,
+      timeSec: number,
+    ): number => {
       if (candleRangeByTime.size === 0 || !Number.isFinite(rawPrice) || !Number.isFinite(timeSec) || timeSec <= 0) {
         return rawPrice;
       }
       const aligned = alignTimeframeBoundarySeconds(timeSec, effectiveTimeframe, tfSeconds, 0);
       const range = candleRangeByTime.get(aligned) ?? candleRangeByTime.get(timeSec);
-      if (!range) return rawPrice;
-      return Math.min(range.high, Math.max(range.low, rawPrice));
+      return getTradeHistoryMarkerPrice(executionSide, rawPrice, range);
     };
 
     // 2D screen-space clustering for active entry arrows (no `xN` pill on candles).
@@ -1408,7 +1411,7 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
     if (showTradeHistoryArrows) {
       for (const pos of simPositions) {
         const x = toX(pos.openTimeSec, plotWidth);
-        const anchoredPrice = resolveMarkerAnchorPrice(pos.openPrice, pos.openTimeSec);
+        const anchoredPrice = resolveMarkerAnchorPrice(pos.side, pos.openPrice, pos.openTimeSec);
         const y = toY(anchoredPrice, plotHeight);
         if (x !== null && y !== null) {
           activeEntryPointInputs.push({
@@ -1461,9 +1464,16 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
     if (showTradeHistoryLine || showTradeHistoryArrows) {
       for (const trade of simClosedTrades) {
         const openX = toX(trade.openTimeSec, plotWidth);
-        const openY = toY(resolveMarkerAnchorPrice(trade.openPrice, trade.openTimeSec), plotHeight);
+        const openAnchorPrice = showTradeHistoryArrows
+          ? resolveMarkerAnchorPrice(trade.side, trade.openPrice, trade.openTimeSec)
+          : trade.openPrice;
+        const openY = toY(openAnchorPrice, plotHeight);
         const closeX = toX(trade.closeTimeSec, plotWidth);
-        const closeY = toY(resolveMarkerAnchorPrice(trade.closePrice, trade.closeTimeSec), plotHeight);
+        const exitSide = getTradeHistoryExecutionSide(trade.side, 'CLOSE');
+        const closeAnchorPrice = showTradeHistoryArrows
+          ? resolveMarkerAnchorPrice(exitSide, trade.closePrice, trade.closeTimeSec)
+          : trade.closePrice;
+        const closeY = toY(closeAnchorPrice, plotHeight);
         if (openX === null && closeX === null) continue;
         visibleClosed.push({ trade, openX, openY, closeX, closeY });
       }
@@ -1544,6 +1554,7 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
       for (const cluster of closedCloseResult.clusters) {
         if (cluster.anchorX === null || cluster.anchorY === null) continue;
         const first = cluster.items[0];
+        const exitSide = getTradeHistoryExecutionSide(first.side, 'CLOSE');
         const totalVol = cluster.items.reduce((sum, t) => sum + (Number.isFinite(t.volume) ? t.volume : 0), 0);
         const netPnL = cluster.items.reduce((sum, t) => sum + (Number.isFinite(t.realizedPnL) ? t.realizedPnL : 0), 0);
         const minLabel = formatPriceFixed(cluster.minPrice, first.digits);
@@ -1551,7 +1562,7 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
         historyHoverMarkers.push({
           key: `close:${cluster.clusterKey}`,
           positionSide: first.side,
-          executionSide: getTradeHistoryExecutionSide(first.side, 'CLOSE'),
+          executionSide: exitSide,
           lifecycle: 'close',
           x: cluster.anchorX,
           y: cluster.anchorY,

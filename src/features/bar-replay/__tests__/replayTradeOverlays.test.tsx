@@ -547,7 +547,7 @@ describe('ReplayTradeOverlays', () => {
     }
   });
 
-  it('clamps playback execution arrows to their candle [low, high] range so wide Ask spreads never float arrows in empty space', () => {
+  it('clamps playback MT5 execution triangles (▶ open, ◀ close) to their candle [low, high] range so wide spreads never float in empty space', () => {
     const chart = {
       timeScale: () => ({
         subscribeVisibleLogicalRangeChange: vi.fn(),
@@ -568,7 +568,6 @@ describe('ReplayTradeOverlays', () => {
     const containerRef = { current: containerDiv };
 
     const candleTime = 1_700_000_040;
-    // Candle spans [44720, 44870], while BUY position opened above candle high at 44984.69 (wide Ask spread).
     const highSpreadBuy: SimulatedPosition = {
       id: 'buy-spread',
       symbol: 'BTCUSD',
@@ -585,12 +584,28 @@ describe('ReplayTradeOverlays', () => {
       digits: 2,
       contractSize: 1,
     };
+    const lowSpreadSell: SimulatedPosition = {
+      id: 'sell-spread',
+      symbol: 'BTCUSD',
+      side: 'SELL',
+      volume: 0.01,
+      openPrice: 44650,
+      currentPrice: 44800,
+      openTimeSec: candleTime,
+      sl: null,
+      tp: null,
+      commission: 0,
+      unrealizedPnL: -1.5,
+      margin: 6,
+      digits: 2,
+      contractSize: 1,
+    };
 
     useReplayStore.setState({
       activePanelId: PANEL_ID,
       status: 'playing',
       candles: [{ time: candleTime, open: 44740, high: 44870, low: 44720, close: 44864 }],
-      simPositions: [highSpreadBuy],
+      simPositions: [highSpreadBuy, lowSpreadSell],
       simPendingOrders: [],
       simClosedTrades: [],
       simRevision: 1,
@@ -615,12 +630,17 @@ describe('ReplayTradeOverlays', () => {
     const posRow = screen.getByTestId('replay-overlay-pos-buy-spread');
     expect(posRow.style.top).toBe('15px');
 
-    // Execution arrow clamps to candle high (44870 -> y = 130 -> translate(254, 129)), NOT floating at y = 15!
-    const markerGroup = screen.getByTestId('replay-entry-marker-open-buy-spread');
-    const transformGroup = markerGroup.querySelector('g[transform]');
-    expect(transformGroup?.getAttribute('transform')).toBe('translate(254, 129)');
-    // Tooltip still reports the exact real fill price (44984.69).
-    expect(markerGroup.querySelector('title')?.textContent).toContain('44984.69');
+    // BUY arrow clamps to candle high (44870 -> y = 130 -> translate(260 - 6, 130 - 1) = translate(254, 129)), NOT floating at y = 15.
+    const buyMarkerGroup = screen.getByTestId('replay-entry-marker-open-buy-spread');
+    expect(buyMarkerGroup.querySelector('path')?.getAttribute('d')).toBe('M6 1L10.5 6H7.75V10.5H4.25V6H1.5Z');
+    expect(buyMarkerGroup.querySelector('g[transform]')?.getAttribute('transform')).toBe('translate(254, 129)');
+    expect(buyMarkerGroup.querySelector('title')?.textContent).toContain('44984.69');
+
+    // SELL arrow clamps to candle low (44720 -> y = 280 -> translate(260 - 6, 280 - 11) = translate(254, 269)), NOT floating at y = 350.
+    const sellMarkerGroup = screen.getByTestId('replay-entry-marker-open-sell-spread');
+    expect(sellMarkerGroup.querySelector('path')?.getAttribute('d')).toBe('M6 11L1.5 6H4.25V1.5H7.75V6H10.5Z');
+    expect(sellMarkerGroup.querySelector('g[transform]')?.getAttribute('transform')).toBe('translate(254, 269)');
+    expect(sellMarkerGroup.querySelector('title')?.textContent).toContain('44650.00');
   });
 
   it('shows live-chart compact single-line hover tooltips on playback trade bar controls without a 2-row cluster popup', () => {

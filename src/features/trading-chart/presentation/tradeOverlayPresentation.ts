@@ -20,7 +20,7 @@ export const TRADE_LEVEL_BADGE_LEFT_INSET_PX = 16;
 export const TRADE_LEVEL_BADGE_STACK_OFFSET_PX = 76;
 export const TRADE_MISSING_POSITION_GRACE_MS = 30_000;
 
-/** Chevron tip sits directly on the anchored candle trade point. */
+/** MT5 execution triangle tip sits directly on the exact (candle, execution price) point. */
 export const TRADE_MARKER_TIP_OFFSET_PX = 0;
 
 export interface TradeControlRect {

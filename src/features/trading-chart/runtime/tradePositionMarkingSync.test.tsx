@@ -244,12 +244,74 @@ describe('trade execution and position-marking synchronization across the chart 
     act(() => { rt.hook.rerender({ rev: 2, tf: 'M1' }); });
     rt.flush();
 
-    // Index 1 in `prepended` => x = 40 + 1 * 12 = 52px; price 1650.76 => y = 420 - (1650.76 - 1630) * 10 = 212.4px + 1px offset.
+    // Index 1 in `prepended` => x = 40 + 1 * 12 = 52px; price 1650.76 (inside [1648.5, 1653.5]) => y = 212.4px + 1px offset.
     const markersInWindow = rt.getActiveMarkers();
     expect(markersInWindow).toHaveLength(1);
     expect(markersInWindow[0].style.display).toBe('block');
     expect(markersInWindow[0].style.left).toBe('52px');
     expect(markersInWindow[0].style.top).toBe('213.4px');
+    expect(markersInWindow[0].style.transform).toBe('translate(-50%, -100%)');
+  });
+
+  it('places vertical filled arrows right on the traded candle, clamped to candle [low, high] so wide spreads never float in empty space', () => {
+    const t0 = Math.floor(Date.UTC(2026, 11, 7, 11, 6, 0) / 1000);
+    const t1 = t0 + 60;
+    const prevCandle: Candle = { time: t0, open: 1645, high: 1646, low: 1642, close: 1643 };
+    const liveCandle: Candle = { time: t1, open: 1642.5, high: 1642.8, low: 1642.4, close: 1642.5 };
+
+    // Two BUYs above candle high (wide Ask spread: 1644.1 & 1643.9 > 1642.8), one SELL below candle low (1642.3 < 1642.4),
+    // plus a closed SELL exiting inside the candle at 1642.6.
+    const positions = normalizePositions([
+      { position_ticket: 39128236, symbol: SYMBOL, side: 'buy', volume: 0.01, price_open: 1644.1, time_create: t1 + 16 },
+      { position_ticket: 39128234, symbol: SYMBOL, side: 'buy', volume: 0.01, price_open: 1643.9, time_create: t1 + 12 },
+      { position_ticket: 39128232, symbol: SYMBOL, side: 'sell', volume: 0.01, price_open: 1642.3, time_create: t1 + 10 },
+    ]);
+    useAppStore.setState({
+      positions,
+      trades: [{
+        id: 39128200,
+        positionId: 39128200,
+        symbol: SYMBOL,
+        type: 'closed',
+        status: 'closed',
+        side: 'SELL',
+        volume: 0.01,
+        openPrice: 1645.2,
+        closePrice: 1642.6,
+        openTime: t0 + 5,
+        closeTime: t1 + 20,
+        profit: 0.26,
+        historySource: 'deal',
+      }] as never,
+    });
+
+    const rt = mountRealTradeOverlayRuntime({ candles: [prevCandle, liveCandle], currentCandle: liveCandle, timeframe: 'M1' });
+
+    // Index 1 (t1) => x = 40 + 1 * 12 = 52px.
+    // Both wide-spread BUYs clamp to candle high 1642.8 => y = 292px (top = 292 - 1 = 291px, tip at 292px) and cluster cleanly into 1 blue ↑.
+    // SELL below candle low clamps to candle low 1642.4 => y = 296px (top = 296 + 1 = 297px, tip at 296px, red ↓).
+    const activeMarkers = rt.getActiveMarkers();
+    expect(activeMarkers).toHaveLength(2);
+    const buyArrow = activeMarkers.find((el) => el.querySelector('path')?.getAttribute('fill') === '#2962ff')!;
+    const sellArrow = activeMarkers.find((el) => el.querySelector('path')?.getAttribute('fill') === '#f23645')!;
+    expect(buyArrow.querySelector('path')?.getAttribute('d')).toBe('M6 1L10.5 6H7.75V10.5H4.25V6H1.5Z');
+    expect(sellArrow.querySelector('path')?.getAttribute('d')).toBe('M6 11L1.5 6H4.25V1.5H7.75V6H10.5Z');
+    expect(buyArrow.dataset.clusterCount).toBe('2');
+    expect(buyArrow.style.left).toBe('52px');
+    expect(buyArrow.style.top).toBe('291px');
+    expect(buyArrow.style.transform).toMatch(/^translate\(-50%(?:,\s*0(?:px)?)?\)$/);
+    expect(sellArrow.style.left).toBe('52px');
+    expect(sellArrow.style.top).toBe('297px');
+    expect(sellArrow.style.transform).toBe('translate(-50%, -100%)');
+
+    // Closed SELL's closing BUY ↑ sits inside [1642.4, 1642.8] at exact 1642.6 => y = 294px (top = 293px).
+    const closeHistoryArrow = rt.wrapper.querySelector<HTMLElement>('.rtx-trade-marker--history.rtx-trade-marker--close')!;
+    expect(closeHistoryArrow).not.toBeNull();
+    expect(closeHistoryArrow.querySelector('path')?.getAttribute('d')).toBe('M6 1L10.5 6H7.75V10.5H4.25V6H1.5Z');
+    expect(closeHistoryArrow.querySelector('path')?.getAttribute('fill')).toBe('#2962ff');
+    expect(closeHistoryArrow.style.left).toBe('52px');
+    expect(closeHistoryArrow.style.top).toBe('293px');
+    expect(closeHistoryArrow.style.transform).toMatch(/^translate\(-50%(?:,\s*0(?:px)?)?\)$/);
   });
 
   it('replaces provisional click-time entry timestamp and quote with authoritative broker fill price and timestamp', () => {

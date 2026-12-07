@@ -327,14 +327,14 @@ html:is(.theme-light, .rtx-skin-untitled-light) .rtx-action-feedback--warning {
   width: 20px;
   height: 20px;
   color: var(--rtx-action-feedback-accent-text);
-  background: var(--rtx-action-feedback-accent-soft);
-  border: 1px solid var(--rtx-action-feedback-accent-border);
-  border-radius: 4px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
 }
 
 .rtx-action-feedback__icon svg {
-  width: 12.5px;
-  height: 12.5px;
+  width: 14px;
+  height: 14px;
 }
 
 .rtx-action-feedback__title {
@@ -738,6 +738,8 @@ html:is(.theme-light, .rtx-skin-untitled-light) .rtx-action-feedback--report {
   width: 32px;
   height: 32px;
   margin: 0;
+  background: var(--rtx-action-feedback-accent-soft);
+  border: 1px solid var(--rtx-action-feedback-accent-border);
   border-radius: 6px;
 }
 

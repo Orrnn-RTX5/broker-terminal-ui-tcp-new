@@ -111,18 +111,26 @@ export const getTradeHistoryExecutionSide = (
     : positionSide === 'BUY' ? 'SELL' : 'BUY'
 );
 
-/** Anchors execution markers to the exact trade price point on their candle. */
+/**
+ * Anchors MT5 execution triangles to their exact trade fill price, clamped to
+ * the candle's `[low, high]` range so wide Ask/Bid spreads never leave arrows
+ * floating detached in empty space above or below their candle.
+ */
 export const getTradeHistoryMarkerPrice = (
   executionSide: TradeHistoryPositionSide,
   executionPrice: number,
   candle?: { high: number; low: number } | null,
 ): number => {
-  if (Number.isFinite(executionPrice) && executionPrice > 0) {
-    return executionPrice;
-  }
   const hasCandleRange = candle != null
     && Number.isFinite(candle.low)
-    && Number.isFinite(candle.high);
+    && Number.isFinite(candle.high)
+    && candle.high >= candle.low;
+  if (Number.isFinite(executionPrice) && executionPrice > 0) {
+    if (hasCandleRange) {
+      return Math.min(candle.high, Math.max(candle.low, executionPrice));
+    }
+    return executionPrice;
+  }
   if (hasCandleRange) {
     return executionSide === 'BUY' ? candle.low : candle.high;
   }

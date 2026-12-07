@@ -634,7 +634,7 @@ describe('active trade overlay is reconciled incrementally per trade key', () =>
       expect(host.querySelectorAll('.rtx-trade-history-line')).toHaveLength(2);
 
       // Zoom deeply on the right price scale (0.01 step -> 20px, 0.005 step -> 10px -> 4000px/price makes 0.005 = 20px):
-      // every single trade splits cleanly into individual open/close arrows (no x1 cluster badge) + 40 lines!
+      // every single trade splits cleanly into individual open/close MT5 triangles (no x1 cluster badge) + 40 lines!
       pxPerPrice = 4000;
       expect(options.syncHistoryTradeClustersRef!.current()).toBe(true);
       expect(host.querySelectorAll('.rtx-trade-marker--history.rtx-trade-marker--open')).toHaveLength(40);

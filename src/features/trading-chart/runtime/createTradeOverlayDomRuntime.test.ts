@@ -519,9 +519,9 @@ describe('SL/TP chart controls', () => {
   });
 
   it.each([
-    { side: 'BUY' as const, fill: '#2962ff', pixelOffsetY: -1 },
-    { side: 'SELL' as const, fill: '#f23645', pixelOffsetY: 1 },
-  ])('renders a compact 12x12 MT5-style filled execution arrow with a white outline for $side fills', ({ side, fill, pixelOffsetY }) => {
+    { side: 'BUY' as const, fill: '#2962ff', pathD: 'M6 1L10.5 6H7.75V10.5H4.25V6H1.5Z', pixelOffsetY: -1 },
+    { side: 'SELL' as const, fill: '#f23645', pathD: 'M6 11L1.5 6H4.25V1.5H7.75V6H10.5Z', pixelOffsetY: 1 },
+  ])('renders a compact 12x12 MT5-style filled execution arrow with a white outline for $side fills', ({ side, fill, pathD, pixelOffsetY }) => {
     const { overlay, options, runtime } = createRuntime();
     runtime.createTradeMarker(side, 78389.08, 1_730_263_080, '78389.08', 'active');
 
@@ -531,6 +531,7 @@ describe('SL/TP chart controls', () => {
     expect(marker!.style.height).toBe('12px');
     const path = marker!.querySelector('svg path');
     expect(path).not.toBeNull();
+    expect(path!.getAttribute('d')).toBe(pathD);
     expect(path!.getAttribute('fill')).toBe(fill);
     expect(path!.getAttribute('stroke')).toBe('#ffffff');
     expect(options.activeOverlayNodeDataRef.current).toEqual([

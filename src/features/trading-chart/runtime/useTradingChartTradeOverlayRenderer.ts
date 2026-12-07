@@ -10,7 +10,7 @@ import {
   useChartSettingsStore,
 } from '../../../store/useChartSettingsStore';
 import { getChartObjectState, useChartObjectStateStore } from '../../../store/useChartObjectStateStore';
-import { getTradeHistoryExecutionSide } from '../../../utils/chartTradeHistoryPresentation';
+import { getTradeHistoryExecutionSide, getTradeHistoryMarkerPrice } from '../../../utils/chartTradeHistoryPresentation';
 import { getSharedChartTrade } from '../../../utils/tradeShareLink';
 import { getTradeHistoryTimeRange, isTradeHistoryInTimeRange } from '../../../utils/tradeHistoryViewport';
 import { getTimeframeSeconds, type Timeframe as AggTimeframe } from '../../../services/candleAggregationService';
@@ -67,7 +67,7 @@ import type {
   TradePositionRecord,
 } from './tradeRuntimeContracts';
 
-const TRADE_HISTORY_PRESENTATION_VERSION = 'visibility-v21-mt5-execution-arrows';
+const TRADE_HISTORY_PRESENTATION_VERSION = 'visibility-v25-mt5-clamped-arrows';
 
 interface UseTradingChartTradeOverlayRendererOptions {
   activeOverlayNodeDataRef: RefObject<OverlayNodeData[]>;
@@ -415,6 +415,29 @@ export const useTradingChartTradeOverlayRenderer = ({
         tradeX1 !== null ? tradeX1.toFixed(2) : 'n',
       ].join('|');
     };
+    const buildMarkerCandleMap = (): Map<number, Candle> => {
+      const candleMap = new Map<number, Candle>();
+      const candles = candlesRef.current;
+      for (let i = 0; i < candles.length; i++) {
+        candleMap.set(candles[i].time, candles[i]);
+      }
+      const liveCandle = currentCandleRef.current;
+      if (liveCandle) candleMap.set(liveCandle.time, liveCandle);
+      return candleMap;
+    };
+    const projectMarkerY = (
+      executionSide: TradeSide,
+      price: number,
+      time: number,
+      candleMap: ReadonlyMap<number, Candle>,
+    ): number | null => {
+      let candle = candleMap.get(time) ?? null;
+      if (!candle && candleMap.size > 0 && Number.isFinite(time) && time > 0) {
+        const nearest = getNearestCandleByTime(time);
+        if (nearest) candle = candleMap.get(nearest.time) ?? nearest;
+      }
+      return projectPriceToY(getTradeHistoryMarkerPrice(executionSide, price, candle));
+    };
     const computeActiveClusters = (model: ActiveOverlayClusterModel): {
       entryResult: ClusterTradeItemsResult<ActiveTradeSnapshot>;
       slResult: ClusterTradeItemsResult<ActiveLevelMember>;
@@ -422,6 +445,7 @@ export const useTradingChartTradeOverlayRenderer = ({
       activeMarkerResult: ClusterTradePoints2DResult<ActiveTradeSnapshot>;
       partitionSignature: string;
     } => {
+      const markerCandleMap = model.showTradeHistoryArrows ? buildMarkerCandleMap() : null;
       const entryInputs = model.sortedActiveSnapshots.map((trade) => ({
         key: trade.key,
         // Never mix BUY and SELL (or positions and pending orders) on the same line.
@@ -472,7 +496,7 @@ export const useTradingChartTradeOverlayRenderer = ({
             time: trade.entryTime,
             price: trade.entryPrice,
             x: projectTimeToX(trade.entryTime),
-            y: projectPriceToY(trade.entryPrice),
+            y: projectMarkerY(trade.side, trade.entryPrice, trade.entryTime, markerCandleMap!),
             item: trade,
           });
         }
@@ -512,13 +536,14 @@ export const useTradingChartTradeOverlayRenderer = ({
         };
       }
       if (model.showTradeHistoryArrows) {
+        const markerCandleMap = buildMarkerCandleMap();
         const openInputs = model.visibleClosedTrades.map((trade) => ({
           key: trade.key,
           groupKey: `open:${trade.side}:${trade.side}`,
           time: trade.entryTime,
           price: trade.entryPrice,
           x: projectTimeToX(trade.entryTime),
-          y: projectPriceToY(trade.entryPrice),
+          y: projectMarkerY(trade.side, trade.entryPrice, trade.entryTime, markerCandleMap),
           item: trade,
         }));
         const closeInputs = model.visibleClosedTrades.map((trade) => {
@@ -529,7 +554,7 @@ export const useTradingChartTradeOverlayRenderer = ({
             time: trade.exitTime,
             price: trade.exitPrice,
             x: projectTimeToX(trade.exitTime),
-            y: projectPriceToY(trade.exitPrice),
+            y: projectMarkerY(exitSide, trade.exitPrice, trade.exitTime, markerCandleMap),
             item: trade,
           };
         });

@@ -73,14 +73,16 @@ describe('chart trade-history presentation', () => {
     expect(getTradeHistoryExecutionSide('SELL', 'CLOSE')).toBe('BUY');
   });
 
-  it('anchors buy and sell executions to the exact trade price point so zooming the price scale separates dense trades', () => {
+  it('anchors executions to exact fill price inside the candle and clamps wide spreads to candle [low, high]', () => {
     const candle = { high: 81300, low: 81200 };
     expect(getTradeHistoryMarkerPrice('BUY', 81250, candle)).toBe(81250);
     expect(getTradeHistoryMarkerPrice('SELL', 81250, candle)).toBe(81250);
     expect(getTradeHistoryMarkerPrice(getTradeHistoryExecutionSide('BUY', 'CLOSE'), 81260, candle)).toBe(81260);
-    expect(getTradeHistoryExecutionSide('SELL', 'CLOSE') && getTradeHistoryMarkerPrice(getTradeHistoryExecutionSide('SELL', 'CLOSE'), 81260, candle)).toBe(81260);
-    expect(getTradeHistoryMarkerPrice('BUY', 81340, candle)).toBe(81340);
-    expect(getTradeHistoryMarkerPrice('SELL', 81150, candle)).toBe(81150);
+    expect(getTradeHistoryMarkerPrice(getTradeHistoryExecutionSide('SELL', 'CLOSE'), 81260, candle)).toBe(81260);
+    // Wide Ask spread above candle high clamps onto candle.high (never floats in empty air).
+    expect(getTradeHistoryMarkerPrice('BUY', 81340, candle)).toBe(81300);
+    // Fill below candle low clamps onto candle.low.
+    expect(getTradeHistoryMarkerPrice('SELL', 81150, candle)).toBe(81200);
   });
 
   it('uses the execution price while the candle is unavailable', () => {

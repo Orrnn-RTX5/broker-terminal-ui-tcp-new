@@ -1268,7 +1268,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
       refreshHistoryAfterFill(login, undefined, { skipHistory: true });
       if (!isTradeOperationContextCurrent(operationContext)) return;
       publishOrderFeedback(
-        [feedbackValue(`#${ticket} · `), feedbackLabel(position.side), feedbackValue(` +${position.volume} ${position.symbol}`)],
+        [feedbackValue(`#${ticket} `), feedbackLabel(position.side), feedbackValue(` +${position.volume} ${position.symbol}`)],
         'success',
       );
       postTradeRefresh.refreshPositions(login, { allowWsCommit: true });
