@@ -151,6 +151,7 @@ import { ChartModifyPositionDialogHost } from './components/ChartModifyPositionD
 import { TopToolbar } from './components/layout/TopToolbar';
 import { AnnotationEditor } from './drawing-tools/AnnotationEditor';
 import { AnnotationTableCellEditor } from './drawing-tools/AnnotationTableCellEditor';
+import { useKeepDrawingController } from './drawing-tools/keepDrawingController';
 import {
   FavoriteDrawingToolsToolbar,
   WebDrawingSelectionToolbar,
@@ -256,6 +257,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
   const guestMarketAccess = true;
   const drawingSidebarVisible = useDrawingSidebarStore((state) => state.visible);
   const [webRailMenuSlot, setWebRailMenuSlot] = useState<HTMLDivElement | null>(null);
+  useKeepDrawingController(!isFramelessElectronDesktopShell());
 
   // A fresh handoff exists only in memory and only after WelcomeTerminal has
   // validated the response and committed the token. It is never restored from

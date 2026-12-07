@@ -7,6 +7,20 @@ import type { Drawing } from './model/drawing';
 import { ANNOTATION_TOOLS, annotationTable, isAnnotationImage, isAnnotationLink } from './annotationToolCatalog';
 import './AnnotationEditor.css';
 import { commandBus } from '../services/commandBus';
+import { ANNOTATION_EDITOR_CLOSED_EVENT, type AnnotationEditorClosedDetail } from './keepDrawingController';
+
+const emitAnnotationEditorClosed = (detail: AnnotationEditDetail, saved: boolean): void => {
+  window.dispatchEvent(new CustomEvent<AnnotationEditorClosedDetail>(ANNOTATION_EDITOR_CLOSED_EVENT, {
+    detail: {
+      drawingId: detail.drawing.id,
+      contextId: detail.contextId,
+      type: detail.drawing.type,
+      subtype: detail.drawing.subtype,
+      isNew: Boolean(detail.isNew),
+      saved,
+    },
+  }));
+};
 
 export interface AnnotationEditDetail {
   drawing: Drawing;
@@ -46,18 +60,21 @@ export function AnnotationEditor() {
       const tool = ANNOTATION_TOOLS.find(item => item.id === (detail.drawing.subtype || 'text'));
       setText(detail.isNew && detail.drawing.text === tool?.label ? '' : detail.drawing.text ?? '');
     };
-    const close = () => {
+    const close = (notifyClosed = false) => {
       const current = editRef.current;
       editRef.current = null; fileRequest.current += 1;
       if (current?.isNew) drawingManager.deleteDrawing(current.drawing.id, current.contextId);
       setEdit(null);
+      if (notifyClosed && current) emitAnnotationEditorClosed(current, false);
     };
+    const handleSymbolChanged = () => close(true);
+    const handleSelectTool = () => close(false);
     window.addEventListener('drawing:edit-annotation', open);
-    window.addEventListener('chartSymbolChanged', close);
-    const unsubscribeTool = commandBus.subscribe('SELECT_TOOL', close);
+    window.addEventListener('chartSymbolChanged', handleSymbolChanged);
+    const unsubscribeTool = commandBus.subscribe('SELECT_TOOL', handleSelectTool);
     return () => {
       window.removeEventListener('drawing:edit-annotation', open);
-      window.removeEventListener('chartSymbolChanged', close);
+      window.removeEventListener('chartSymbolChanged', handleSymbolChanged);
       unsubscribeTool();
     };
   }, []);
@@ -95,18 +112,30 @@ export function AnnotationEditor() {
   };
   const cells = annotationTable(style?.tableData);
   const cancel = () => {
-    if (edit.isNew) drawingManager.deleteDrawing(edit.drawing.id, edit.contextId);
-    editRef.current = null; fileRequest.current += 1; setEdit(null);
+    const current = editRef.current;
+    if (!current) return;
+    editRef.current = null; fileRequest.current += 1;
+    if (current.isNew) drawingManager.deleteDrawing(current.drawing.id, current.contextId);
+    setEdit(null);
+    emitAnnotationEditorClosed(current, false);
   };
   const resizeTable = (rows: number, columns: number) => setStyle({ ...style, tableData: Array.from({ length: Math.max(1, Math.min(10, rows)) }, (_, row) =>
     Array.from({ length: Math.max(1, Math.min(10, columns)) }, (_, col) => cells[row]?.[col] ?? '')) });
   const save = () => {
+    const current = editRef.current;
+    if (!current) return;
     if (isImage && !isAnnotationImage(style?.imageUrl ?? '')) { setError('Choose an image or enter a valid image URL.'); return; }
-    if (isLink && !isAnnotationLink(style?.url ?? '', edit.drawing.subtype!)) { setError(isIdea ? 'Enter a published TradingView idea link.' : 'Enter a valid link to an X post.'); return; }
-    if (drawingManager.getDrawings(edit.contextId).find(drawing => drawing.id === edit.drawing.id)?.locked) { setEdit(null); return; }
-    drawingManager.updateDrawingProperties(edit.drawing.id, { text: text.trim(), annotation: style, color, fillColor: background }, edit.contextId);
+    if (isLink && !isAnnotationLink(style?.url ?? '', current.drawing.subtype!)) { setError(isIdea ? 'Enter a published TradingView idea link.' : 'Enter a valid link to an X post.'); return; }
+    if (drawingManager.getDrawings(current.contextId).find(drawing => drawing.id === current.drawing.id)?.locked) {
+      editRef.current = null; fileRequest.current += 1;
+      setEdit(null);
+      emitAnnotationEditorClosed(current, false);
+      return;
+    }
+    drawingManager.updateDrawingProperties(current.drawing.id, { text: text.trim(), annotation: style, color, fillColor: background }, current.contextId);
     editRef.current = null; fileRequest.current += 1;
     setEdit(null);
+    emitAnnotationEditorClosed(current, true);
   };
   if (edit.isNew && (edit.drawing.subtype || 'text') === 'text' && !expanded) {
     const fontSize = style?.fontSize ?? 14;

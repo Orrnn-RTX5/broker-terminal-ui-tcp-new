@@ -7,6 +7,7 @@ import { runTerminalShortcutAction } from '../../services/shortcutCatalog';
 import { formatShortcutInTooltip, formatShortcutString, getShortcutPlatform } from '../../utils/platformShortcut';
 import { useAppStore } from '../../store/useAppStore';
 import { getChartPropertiesForSymbol, useChartSettingsStore } from '../../store/useChartSettingsStore';
+import { useDrawingToolPreferencesStore } from '../../store/useDrawingToolPreferencesStore';
 import { TREND_LINE_TOOLS } from '../../drawing-tools/toolCatalog';
 import { GANN_FIBONACCI_TOOLS } from '../../drawing-tools/gannFibonacciToolCatalog';
 import { CHART_PATTERN_TOOLS } from '../../drawing-tools/chartPatternToolCatalog';
@@ -1528,11 +1529,22 @@ export const TopToolbarSearch: React.FC<TopToolbarSearchProps> = ({
           {
             path: 'Left Drawing Rail → Keep drawing',
             hasActionSheet: false,
-            findElements: () => queryVisibleElements(['.web-drawing-tools-rail [aria-label="Keep drawing"]']),
+            findElements: () => queryVisibleElements([
+              '.web-drawing-tools-rail [data-rail-action="keep-drawing"]',
+              '.web-drawing-tools-rail [aria-label="Keep drawing"]',
+            ]),
           },
         ],
         execute: () => {
-          document.querySelector<HTMLButtonElement>('.web-drawing-tools-rail [aria-label="Keep drawing"]')?.click();
+          const btn = document.querySelector<HTMLButtonElement>(
+            '.web-drawing-tools-rail [data-rail-action="keep-drawing"], .web-drawing-tools-rail [aria-label="Keep drawing"]',
+          );
+          if (btn) {
+            btn.click();
+          } else {
+            const prefs = useDrawingToolPreferencesStore.getState();
+            prefs.setKeepDrawing(!prefs.keepDrawing);
+          }
         },
       },
       {

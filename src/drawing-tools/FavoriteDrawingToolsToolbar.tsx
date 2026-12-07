@@ -16,6 +16,12 @@ import { useDrawingToolPreferencesStore } from '../store/useDrawingToolPreferenc
 import { useFavoriteDrawingToolsStore } from '../store/useFavoriteDrawingToolsStore';
 import { subscribeWorkspaceViewReset } from '../services/sessionViewState';
 import { formatShortcutString } from '../utils/platformShortcut';
+import { isFramelessElectronDesktopShell } from '../utils/webRuntime';
+import {
+  ANNOTATION_EDITOR_CLOSED_EVENT,
+  useKeepDrawingController,
+  type AnnotationEditorClosedDetail,
+} from './keepDrawingController';
 import { FavoriteDrawingToolIcon } from './FavoriteDrawingToolIcon';
 import { FavoriteDrawingToolsPicker } from './FavoriteDrawingToolsPicker';
 import {
@@ -182,6 +188,7 @@ export function FavoriteDrawingToolsToolbar() {
   const toolbarRef = useRef<HTMLDivElement>(null);
   const pickerTriggerRef = useRef<HTMLButtonElement>(null);
   const pendingToolRef = useRef<ActiveFavoriteToolState | null>(null);
+  useKeepDrawingController(!isFramelessElectronDesktopShell());
   const wasReplayActiveRef = useRef(isReplayActive);
   const dragStartRef = useRef<{
     clientX: number;
@@ -471,8 +478,8 @@ export function FavoriteDrawingToolsToolbar() {
       if (activeTargetContextId && detail?.contextId && activeTargetContextId !== detail.contextId) {
         return;
       }
-      if (event.type === 'drawing:saved' && detail?.type === 'freehand') return;
-      if (event.type === 'drawing:saved' && useDrawingToolPreferencesStore.getState().keepDrawing) {
+      if (!isFramelessElectronDesktopShell() && event.type === 'drawing:saved' && detail?.type === 'freehand') return;
+      if (!isFramelessElectronDesktopShell() && event.type === 'drawing:saved' && useDrawingToolPreferencesStore.getState().keepDrawing) {
         return;
       }
       pendingToolRef.current = null;
@@ -489,12 +496,32 @@ export function FavoriteDrawingToolsToolbar() {
       });
     };
 
+    const handleAnnotationEditorClosed = (event: Event) => {
+      const detail = (event as CustomEvent<AnnotationEditorClosedDetail>).detail;
+      if (!detail?.isNew) return;
+      if (activeTargetContextId && detail.contextId && activeTargetContextId !== detail.contextId) {
+        return;
+      }
+      if (
+        !isFramelessElectronDesktopShell()
+        && detail.saved
+        && useDrawingToolPreferencesStore.getState().keepDrawing
+      ) {
+        return;
+      }
+      pendingToolRef.current = null;
+      setActiveTool(null);
+      setActiveTargetContextId(null);
+    };
+
     window.addEventListener('drawing:saved', handleDrawingFinished);
     window.addEventListener('drawing:cancelled', handleDrawingCancelled);
+    window.addEventListener(ANNOTATION_EDITOR_CLOSED_EVENT, handleAnnotationEditorClosed);
     return () => {
       unsubscribeSelectTool();
       window.removeEventListener('drawing:saved', handleDrawingFinished);
       window.removeEventListener('drawing:cancelled', handleDrawingCancelled);
+      window.removeEventListener(ANNOTATION_EDITOR_CLOSED_EVENT, handleAnnotationEditorClosed);
     };
   }, [activeTargetContextId]);
 

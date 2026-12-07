@@ -28,6 +28,8 @@ import {
 import type { SymbolMarketStatusState } from '../../../hooks/useSymbolMarketStatus';
 import { getChartDirectionalQuoteColors, type ChartProperties } from '../../../store/useChartSettingsStore';
 import { useOneClickTradingActive } from '../../../store/useOneClickDisclaimerStore';
+import { useDrawingToolPreferencesStore } from '../../../store/useDrawingToolPreferencesStore';
+import { isFramelessElectronDesktopShell } from '../../../utils/webRuntime';
 import { isChartBackgroundLogoVisible } from '../../../utils/brokerWatermark';
 import { DEFAULT_TEMPLATE_COLORS, type ChartTemplate } from '../../../store/useTemplateStore';
 import type {
@@ -358,11 +360,13 @@ export const TradingChartView = (props: TradingChartViewProps) => {
                 }
                 setTextInputOverlay(null);
                 setTextInputValue('');
-                // Auto-reset to cursor
-                commandBus.dispatch({
-                  type: 'SELECT_TOOL',
-                  payload: { tool: 'cursor', targetContextId: contextId },
-                });
+                if (isFramelessElectronDesktopShell() || !useDrawingToolPreferencesStore.getState().keepDrawing) {
+                  // Auto-reset to cursor when Keep drawing is disabled.
+                  commandBus.dispatch({
+                    type: 'SELECT_TOOL',
+                    payload: { tool: 'cursor', targetContextId: contextId },
+                  });
+                }
               } else if (e.key === 'Escape') {
                 const contextId = drawingRuntimeContextRef.current.contextId;
                 drawingManager.cancelDrawing(contextId);
@@ -380,7 +384,8 @@ export const TradingChartView = (props: TradingChartViewProps) => {
           <div className="flex gap-1">
             <button
               onClick={() => {
-                if (textInputValue.trim()) {
+                const saved = Boolean(textInputValue.trim());
+                if (saved) {
                   const contextId = drawingRuntimeContextRef.current.contextId;
                   if (!bindDrawingManagerToChart() || !drawingManager.ownsActiveDrawing(contextId)) return;
                   drawingManager.updateActiveDrawing({ text: textInputValue.trim() });
@@ -398,13 +403,15 @@ export const TradingChartView = (props: TradingChartViewProps) => {
                 }
                 setTextInputOverlay(null);
                 setTextInputValue('');
-                commandBus.dispatch({
-                  type: 'SELECT_TOOL',
-                  payload: {
-                    tool: 'cursor',
-                    targetContextId: drawingRuntimeContextRef.current.contextId,
-                  },
-                });
+                if (!saved || isFramelessElectronDesktopShell() || !useDrawingToolPreferencesStore.getState().keepDrawing) {
+                  commandBus.dispatch({
+                    type: 'SELECT_TOOL',
+                    payload: {
+                      tool: 'cursor',
+                      targetContextId: drawingRuntimeContextRef.current.contextId,
+                    },
+                  });
+                }
               }}
               className="flex-1 px-2 py-1 rounded text-xs bg-blue-600 hover:bg-blue-500 text-white"
             >

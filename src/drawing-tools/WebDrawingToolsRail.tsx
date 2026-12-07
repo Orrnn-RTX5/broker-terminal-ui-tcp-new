@@ -51,6 +51,12 @@ import {
   type TrendLineToolId,
 } from './toolCatalog';
 import { isWebDrawingToolsRuntime } from './runtime';
+import { isFramelessElectronDesktopShell } from '../utils/webRuntime';
+import {
+  ANNOTATION_EDITOR_CLOSED_EVENT,
+  useKeepDrawingController,
+  type AnnotationEditorClosedDetail,
+} from './keepDrawingController';
 import './WebDrawingToolsRail.css';
 import { AnnotationToolIcon } from './AnnotationToolIcon';
 import { ANNOTATION_TOOLS as TEXT_NOTE_TOOLS } from './annotationToolCatalog';
@@ -201,7 +207,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
   const menuRef = useRef<HTMLDivElement>(null);
   const tooltipControllerRef = useRef<DrawingRailTooltipHandle>(null);
   const pendingDrawingToolRef = useRef<ActiveTool | null>(null);
-  const activeToolRef = useRef<ActiveTool | null>(null);
+  useKeepDrawingController(orientation !== 'horizontal' && !isFramelessElectronDesktopShell());
   useEffect(() => {
     if (canZoomOut) return;
     tooltipControllerRef.current?.dismissOwner('zoom-out');
@@ -265,7 +271,6 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
     // SELECT_TOOL target stale, leaving the rail highlighted but the chart
     // unable to accept drawing points.
     pendingDrawingToolRef.current = pendingTool;
-    activeToolRef.current = pendingTool;
     setMenuOpen(null);
     tooltipControllerRef.current?.hide();
     setActiveTool(pendingTool);
@@ -286,7 +291,6 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
   const selectCursor = useCallback(() => {
     const targetContextId = getActiveChartSource()?.id;
     pendingDrawingToolRef.current = null;
-    activeToolRef.current = null;
     setMenuOpen(null);
     tooltipControllerRef.current?.hide();
     setActiveTool(null);
@@ -405,7 +409,6 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
       commandBus.dispatch({ type: 'REMOVE_ALL_INDICATORS', payload: { targetContextId } });
     }
     pendingDrawingToolRef.current = null;
-    activeToolRef.current = null;
     setActiveTool(null);
     setActiveTargetContextId(null);
     commandBus.dispatch({
@@ -413,10 +416,6 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
       payload: { tool: 'cursor', targetContextId },
     });
   };
-
-  useEffect(() => {
-    activeToolRef.current = activeTool;
-  }, [activeTool]);
 
   const applyLockScope = (scope: LockScope) => {
     const contextId = getActiveChartSource()?.id;
@@ -592,7 +591,6 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
 
       if (payload.tool === 'cursor') {
         pendingDrawingToolRef.current = null;
-        activeToolRef.current = null;
         setActiveTool(null);
         setActiveTargetContextId(null);
         return;
@@ -601,7 +599,6 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
       const nextToolId = resolveCommandTool(payload);
       if (nextToolId) persistTrendTool(nextToolId);
       const nextActiveTool = { tool: payload.tool, subtype: payload.subtype };
-      activeToolRef.current = nextActiveTool;
       setActiveTool(nextActiveTool);
       setActiveTargetContextId(payload.targetContextId ?? currentTargetContextId ?? null);
     });
@@ -618,27 +615,20 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
 
   useEffect(() => {
     let disposed = false;
+    const clearActiveToolState = () => {
+      pendingDrawingToolRef.current = null;
+      setActiveTool(null);
+      setActiveTargetContextId(null);
+    };
     const handleDrawingSaved = (event: Event) => {
       const contextId = (event as CustomEvent<{ contextId?: string }>).detail?.contextId;
       if (activeTargetContextId && contextId && activeTargetContextId !== contextId) return;
-      if (orientation !== 'horizontal' && event.type === 'drawing:saved' && (event as CustomEvent<{ type?: string }>).detail?.type === 'freehand') return;
-      if (orientation !== 'horizontal' && event.type === 'drawing:saved' && useDrawingToolPreferencesStore.getState().keepDrawing) {
-        // Keep drawing arms the same tool again once the save has fully
-        // settled, so the replay cannot race the completion cleanup.
-        const keptTool = activeToolRef.current;
-        if (!keptTool) return;
-        queueMicrotask(() => {
-          commandBus.dispatch({
-            type: 'SELECT_TOOL',
-            payload: { ...keptTool, targetContextId: getActiveChartSource()?.id },
-          });
-        });
+      const allowKeepDrawing = orientation !== 'horizontal' && !isFramelessElectronDesktopShell();
+      if (allowKeepDrawing && event.type === 'drawing:saved' && (event as CustomEvent<{ type?: string }>).detail?.type === 'freehand') return;
+      if (allowKeepDrawing && event.type === 'drawing:saved' && useDrawingToolPreferencesStore.getState().keepDrawing) {
         return;
       }
-      pendingDrawingToolRef.current = null;
-      activeToolRef.current = null;
-      setActiveTool(null);
-      setActiveTargetContextId(null);
+      clearActiveToolState();
     };
     const handleDrawingCancelled = (event: Event) => {
       const contextId = (event as CustomEvent<{ contextId?: string }>).detail?.contextId;
@@ -650,12 +640,28 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
         if (!disposed && !drawingManager.getActiveDrawing(contextId)) handleDrawingSaved(event);
       });
     };
+    const handleAnnotationEditorClosed = (event: Event) => {
+      const detail = (event as CustomEvent<AnnotationEditorClosedDetail>).detail;
+      if (!detail?.isNew) return;
+      if (activeTargetContextId && detail.contextId && activeTargetContextId !== detail.contextId) return;
+      if (
+        orientation !== 'horizontal'
+        && !isFramelessElectronDesktopShell()
+        && detail.saved
+        && useDrawingToolPreferencesStore.getState().keepDrawing
+      ) {
+        return;
+      }
+      clearActiveToolState();
+    };
     window.addEventListener('drawing:saved', handleDrawingSaved);
     window.addEventListener('drawing:cancelled', handleDrawingCancelled);
+    window.addEventListener(ANNOTATION_EDITOR_CLOSED_EVENT, handleAnnotationEditorClosed);
     return () => {
       disposed = true;
       window.removeEventListener('drawing:saved', handleDrawingSaved);
       window.removeEventListener('drawing:cancelled', handleDrawingCancelled);
+      window.removeEventListener(ANNOTATION_EDITOR_CLOSED_EVENT, handleAnnotationEditorClosed);
     };
   }, [activeTargetContextId, orientation]);
 
@@ -1453,6 +1459,7 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
         {orientation !== 'horizontal' && (
         <button
           className="web-drawing-tools-rail__button"
+          data-rail-action="keep-drawing"
           data-active={keepDrawing ? 'true' : 'false'}
           type="button"
           aria-label={tr("Keep drawing")}

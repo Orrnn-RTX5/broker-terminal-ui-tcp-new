@@ -7,6 +7,10 @@ import { getActiveChartSource } from '../services/activeChartSource';
 import { useDrawingToolPreferencesStore } from '../store/useDrawingToolPreferencesStore';
 import { chartCursorShowsCrosshair, useChartCursorStore } from '../store/useChartCursorStore';
 import { isFramelessElectronDesktopShell } from '../utils/webRuntime';
+import {
+  ANNOTATION_EDITOR_CLOSED_EVENT,
+  type AnnotationEditorClosedDetail,
+} from '../drawing-tools/keepDrawingController';
 
 export function useToolbarState(initialTimeframe?: string) {
   const [state, dispatchLocal] = useReducer(
@@ -111,8 +115,29 @@ export function useToolbarState(initialTimeframe?: string) {
       drawingTargetContextRef.current = null;
       dispatchLocal({ type: 'SELECT_TOOL', tool: 'cursor' });
     };
+    const handleAnnotationEditorClosed = (event: Event) => {
+      const detail = (event as CustomEvent<AnnotationEditorClosedDetail>).detail;
+      if (!detail?.isNew) return;
+      const activeContextId = getActiveChartSource()?.id;
+      const targetContextId = drawingTargetContextRef.current;
+      if (detail.contextId && targetContextId && detail.contextId !== targetContextId) return;
+      if (detail.contextId && activeContextId && detail.contextId !== activeContextId) return;
+      if (
+        !isFramelessElectronDesktopShell()
+        && detail.saved
+        && useDrawingToolPreferencesStore.getState().keepDrawing
+      ) {
+        return;
+      }
+      drawingTargetContextRef.current = null;
+      dispatchLocal({ type: 'SELECT_TOOL', tool: 'cursor' });
+    };
     window.addEventListener('drawing:saved', handleDrawingSaved);
-    return () => window.removeEventListener('drawing:saved', handleDrawingSaved);
+    window.addEventListener(ANNOTATION_EDITOR_CLOSED_EVENT, handleAnnotationEditorClosed);
+    return () => {
+      window.removeEventListener('drawing:saved', handleDrawingSaved);
+      window.removeEventListener(ANNOTATION_EDITOR_CLOSED_EVENT, handleAnnotationEditorClosed);
+    };
   }, []);
 
   // Wrapper to dispatch both locally and to command bus
