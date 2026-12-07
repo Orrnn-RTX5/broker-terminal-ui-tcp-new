@@ -24,13 +24,45 @@ import {
   onCommittedBrokerAccountSessionScopeChange,
 } from './brokerSession';
 import { isReadOnlyAccountSession } from './readOnlySession';
+import { markBulkOrderBurstSettled, markBulkOrderBurstStarted } from './positionSnapshotSafety';
 import { formatOrderError } from '../utils/orderError';
 
 export const ONE_CR_TRADE_TARGET = 10_000_000;
 export const TEN_LAKH_TRADE_STEP = 1_000_000;
 export const ONE_CR_MILESTONE_LAKHS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100] as const;
 
-export const DEFAULT_ONE_CR_CONCURRENCY = 32;
+export interface OneCrTargetPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly trades: number;
+}
+
+export const ONE_CR_COUNT_TARGET_PRESETS: readonly OneCrTargetPreset[] = [
+  { id: '1L', label: '1 Lakh', shortLabel: '1 Lakh', trades: 100_000 },
+  { id: '5L', label: '5 Lakh', shortLabel: '5 Lakh', trades: 500_000 },
+  { id: '10L', label: '10 Lakh', shortLabel: '10 Lakh', trades: 1_000_000 },
+  { id: '20L', label: '20 Lakh', shortLabel: '20 Lakh', trades: 2_000_000 },
+  { id: '30L', label: '30 Lakh', shortLabel: '30 Lakh', trades: 3_000_000 },
+  { id: '40L', label: '40 Lakh', shortLabel: '40 Lakh', trades: 4_000_000 },
+  { id: '50L', label: '50 Lakh', shortLabel: '50 Lakh', trades: 5_000_000 },
+  { id: '60L', label: '60 Lakh', shortLabel: '60 Lakh', trades: 6_000_000 },
+  { id: '70L', label: '70 Lakh', shortLabel: '70 Lakh', trades: 7_000_000 },
+  { id: '80L', label: '80 Lakh', shortLabel: '80 Lakh', trades: 8_000_000 },
+  { id: '90L', label: '90 Lakh', shortLabel: '90 Lakh', trades: 9_000_000 },
+  { id: '100L', label: '100 Lakh (1 Cr)', shortLabel: '100 Lakh', trades: 10_000_000 },
+] as const;
+
+export const formatOneCrTargetLabel = (targetCount: number): string => {
+  const matched = ONE_CR_COUNT_TARGET_PRESETS.find((preset) => preset.trades === targetCount);
+  if (matched) return matched.label;
+  if (targetCount >= 100_000 && targetCount % 100_000 === 0) {
+    return `${targetCount / 100_000} Lakh`;
+  }
+  return targetCount.toLocaleString('en-US');
+};
+
+export const DEFAULT_ONE_CR_CONCURRENCY = 12;
 export const MIN_ONE_CR_CONCURRENCY = 1;
 export const MAX_ONE_CR_CONCURRENCY = 256;
 export const DEFAULT_ONE_CR_MAX_CONSECUTIVE_ERRORS = 20;
@@ -38,7 +70,8 @@ export const DEFAULT_ONE_CR_MAX_CONSECUTIVE_ERRORS = 20;
 const UI_NOTIFY_THROTTLE_MS = 100;
 const BUSY_BACKOFF_BASE_MS = 60;
 const BUSY_BACKOFF_MAX_MS = 400;
-const WORKER_YIELD_INTERVAL = 32;
+const WORKER_YIELD_INTERVAL = 8;
+const WORKER_YIELD_BUDGET_MS = 12;
 
 export type OneCrTradeSide = 'buy' | 'sell';
 export type OneCrSideMode = 'buy' | 'sell' | 'alternate';
@@ -329,7 +362,20 @@ export function createOneCrTradeRunner(): OneCrTradeRunner {
   let notifyTimer: ReturnType<typeof setTimeout> | null = null;
   let dirtyForNotify = false;
   let disposed = false;
+  let burstActive = false;
   let unsubscribeSession: (() => void) | null = null;
+
+  const acquireBurstLock = () => {
+    if (burstActive) return;
+    burstActive = true;
+    markBulkOrderBurstStarted();
+  };
+
+  const releaseBurstLock = () => {
+    if (!burstActive) return;
+    burstActive = false;
+    markBulkOrderBurstSettled();
+  };
 
   const detachSessionGuard = () => {
     if (unsubscribeSession) {
@@ -422,6 +468,7 @@ export function createOneCrTradeRunner(): OneCrTradeRunner {
       if (activeWorkers > 0) return;
 
       freezeElapsed();
+      releaseBurstLock();
       if (state.status === 'running' && nextClaimIndex >= targetCount) {
         detachSessionGuard();
         state = {
@@ -448,6 +495,7 @@ export function createOneCrTradeRunner(): OneCrTradeRunner {
     const runWorker = async () => {
       activeWorkers += 1;
       let localProcessed = 0;
+      let lastYieldAt = Date.now();
       try {
         while (
           !disposed
@@ -509,7 +557,9 @@ export function createOneCrTradeRunner(): OneCrTradeRunner {
           scheduleEmit();
 
           localProcessed += 1;
-          if (localProcessed % WORKER_YIELD_INTERVAL === 0) {
+          const now = Date.now();
+          if (localProcessed % WORKER_YIELD_INTERVAL === 0 || now - lastYieldAt >= WORKER_YIELD_BUDGET_MS) {
+            lastYieldAt = now;
             await yieldToEventLoop();
           }
         }
@@ -536,6 +586,7 @@ export function createOneCrTradeRunner(): OneCrTradeRunner {
 
   const stop = () => {
     detachSessionGuard();
+    releaseBurstLock();
     if (state.status !== 'running' && state.status !== 'paused') return;
     runGeneration += 1;
     activeWorkers = 0;
@@ -563,6 +614,7 @@ export function createOneCrTradeRunner(): OneCrTradeRunner {
   const pause = (reason?: string) => {
     if (state.status !== 'running') return;
     freezeElapsed();
+    releaseBurstLock();
     state = {
       ...state,
       status: 'paused',
@@ -594,6 +646,7 @@ export function createOneCrTradeRunner(): OneCrTradeRunner {
     };
     emitNow();
     attachSessionGuard();
+    acquireBurstLock();
     launchWorkers(runGeneration);
   };
 
@@ -652,11 +705,13 @@ export function createOneCrTradeRunner(): OneCrTradeRunner {
 
     emitNow();
     attachSessionGuard();
+    acquireBurstLock();
     launchWorkers(runGeneration);
   };
 
   const reset = () => {
     detachSessionGuard();
+    releaseBurstLock();
     runGeneration += 1;
     activeWorkers = 0;
     abortController?.abort();
@@ -680,6 +735,7 @@ export function createOneCrTradeRunner(): OneCrTradeRunner {
       notifyTimer = null;
     }
     detachSessionGuard();
+    releaseBurstLock();
     listeners.clear();
   };
 

@@ -22,6 +22,7 @@ import {
 } from '../store/useAppStore';
 import { TRADE_OVERLAY_CLOSE_STATE_EVENT } from '../services/tradeOverlayHistory';
 import {
+  isBulkOrderBurstActive,
   requestPositionSnapshotRevalidation,
   shouldDeferEmptyPositionSnapshot,
 } from '../services/positionSnapshotSafety';
@@ -850,6 +851,10 @@ export function useToolboxTradeData() {
   ));
   const refreshSeqRef = useRef(0);
   const activeRefreshControllerRef = useRef<AbortController | null>(null);
+  const activeRefreshSessionKeyRef = useRef<string | null>(null);
+  const pendingRefreshRef = useRef(false);
+  const pendingRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshLatestRef = useRef<() => Promise<void>>(() => Promise.resolve());
 
   const sessionKey = useMemo(() => {
     return [
@@ -918,6 +923,18 @@ export function useToolboxTradeData() {
   const refresh = useCallback(async () => {
     const login = readLogin();
     const restBaseUrl = getBrokerRestBaseUrl();
+    const currentSessionKey = stateSessionKeyRef.current;
+    // Never abort an in-flight same-session refresh just because another
+    // revalidation event fired — aborting created a storm of ERR_ABORTED
+    // /account/{login}/metrics requests under rapid trade streams.
+    if (
+      activeRefreshControllerRef.current
+      && !activeRefreshControllerRef.current.signal.aborted
+      && activeRefreshSessionKeyRef.current === currentSessionKey
+    ) {
+      pendingRefreshRef.current = true;
+      return;
+    }
     const seq = ++refreshSeqRef.current;
     activeRefreshControllerRef.current?.abort();
     const controller = new AbortController();
@@ -926,6 +943,8 @@ export function useToolboxTradeData() {
     const startedPositions = useAppStore.getState().positions;
     const startedAuthToken = useAppStore.getState().authToken;
     activeRefreshControllerRef.current = controller;
+    activeRefreshSessionKeyRef.current = currentSessionKey;
+    pendingRefreshRef.current = false;
 
     setState((prev) => ({
       ...prev,
@@ -1091,9 +1110,27 @@ export function useToolboxTradeData() {
     } finally {
       if (activeRefreshControllerRef.current === controller) {
         activeRefreshControllerRef.current = null;
+        activeRefreshSessionKeyRef.current = null;
+        if (pendingRefreshRef.current && !controller.signal.aborted && !isBulkOrderBurstActive()) {
+          pendingRefreshRef.current = false;
+          if (pendingRefreshTimerRef.current !== null) {
+            clearTimeout(pendingRefreshTimerRef.current);
+          }
+          const delayMs = positionsRef.current.length >= 200 ? 1_000 : 250;
+          pendingRefreshTimerRef.current = setTimeout(() => {
+            pendingRefreshTimerRef.current = null;
+            if (!isBulkOrderBurstActive()) {
+              void refreshLatestRef.current();
+            }
+          }, delayMs);
+        }
       }
     }
   }, [commitAccount, commitPositions, pushDebug]);
+
+  useEffect(() => {
+    refreshLatestRef.current = refresh;
+  }, [refresh]);
 
   const removePosition = useCallback((ticket: number) => {
     retainedImmediatePositionsRef.current.delete(ticket);
@@ -1150,7 +1187,13 @@ export function useToolboxTradeData() {
       setState((prev) => ({ ...prev, pendingPositions: [] }));
     }
     return () => {
+      pendingRefreshRef.current = false;
+      if (pendingRefreshTimerRef.current !== null) {
+        clearTimeout(pendingRefreshTimerRef.current);
+        pendingRefreshTimerRef.current = null;
+      }
       activeRefreshControllerRef.current?.abort();
+      activeRefreshSessionKeyRef.current = null;
     };
   }, [sessionKey]);
 
@@ -1159,7 +1202,11 @@ export function useToolboxTradeData() {
     let observedAccount: Account | null | undefined;
     let observedPositions: Position[] | undefined;
     let disposed = false;
-    const syncStore = (snapshot: ReturnType<typeof useAppStore.getState>) => {
+    let lastHeavyPositionsSyncAt = 0;
+    let pendingHeavySyncTimer: ReturnType<typeof setTimeout> | null = null;
+    const HEAVY_SYNC_COALESCE_MS = 150;
+
+    const syncStore = (snapshot: ReturnType<typeof useAppStore.getState>, fromTimer = false) => {
       if (disposed) return;
       const accountChanged = observedAccount !== snapshot.account;
       const positionsChanged = observedPositions !== snapshot.positions;
@@ -1172,6 +1219,31 @@ export function useToolboxTradeData() {
       const login = readLogin();
       const storeLogin = Number.parseInt(String(snapshot.accountId ?? ''), 10);
       if (!login || storeLogin !== login) return;
+
+      // Coalesce rapid updates when holding a large open-position book (>= 200 rows)
+      // so TradeTable and signature hashing never block the UI thread 60x/sec.
+      const incomingCount = Array.isArray(snapshot.positions) ? snapshot.positions.length : 0;
+      if (positionsChanged && !fromTimer && (incomingCount >= 200 || positionsRef.current.length >= 200)) {
+        const now = Date.now();
+        const elapsed = now - lastHeavyPositionsSyncAt;
+        if (elapsed < HEAVY_SYNC_COALESCE_MS) {
+          if (pendingHeavySyncTimer === null) {
+            pendingHeavySyncTimer = setTimeout(() => {
+              pendingHeavySyncTimer = null;
+              syncStore(useAppStore.getState(), true);
+            }, Math.max(16, HEAVY_SYNC_COALESCE_MS - elapsed));
+          }
+          return;
+        }
+        lastHeavyPositionsSyncAt = now;
+      } else if (positionsChanged && fromTimer) {
+        lastHeavyPositionsSyncAt = Date.now();
+      }
+      if (pendingHeavySyncTimer !== null && !fromTimer) {
+        clearTimeout(pendingHeavySyncTimer);
+        pendingHeavySyncTimer = null;
+      }
+
       observedAccount = snapshot.account;
       observedPositions = snapshot.positions;
 
@@ -1231,16 +1303,26 @@ export function useToolboxTradeData() {
         return { ...prev, account, positions, loading: false, error: null, login, restBaseUrl, wsState: 'connected' };
       });
     };
-    const unsubscribe = useAppStore.subscribe(syncStore);
+    const unsubscribe = useAppStore.subscribe((snapshot) => syncStore(snapshot));
     syncStore(useAppStore.getState());
     return () => {
       disposed = true;
+      if (pendingHeavySyncTimer !== null) {
+        clearTimeout(pendingHeavySyncTimer);
+        pendingHeavySyncTimer = null;
+      }
       unsubscribe();
     };
   }, [sessionKey, storeAccountId, storeAuthToken]);
 
   useEffect(() => {
-    const handleManualRefresh = () => void refresh();
+    const handleManualRefresh = () => {
+      if (isBulkOrderBurstActive()) {
+        pendingRefreshRef.current = true;
+        return;
+      }
+      void refresh();
+    };
     window.addEventListener('rtx:toolbox-trade-refresh', handleManualRefresh);
     return () => {
       window.removeEventListener('rtx:toolbox-trade-refresh', handleManualRefresh);

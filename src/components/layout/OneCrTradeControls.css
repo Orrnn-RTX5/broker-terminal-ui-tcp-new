@@ -241,6 +241,60 @@
   color: #bbf7d0;
 }
 
+.rtx-one-cr-presets-section {
+  margin-top: 10px;
+}
+
+.rtx-one-cr-presets-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-secondary, #a1a1aa);
+  margin-bottom: 5px;
+}
+
+.rtx-one-cr-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.rtx-one-cr-preset-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 5px;
+  border: 1px solid var(--border-primary, rgba(255, 255, 255, 0.1));
+  background: var(--bg-tertiary, rgba(255, 255, 255, 0.03));
+  color: var(--text-secondary, #a1a1aa);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.rtx-one-cr-preset-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: var(--text-primary, #f4f4f5);
+}
+
+.rtx-one-cr-preset-btn[data-selected='true'] {
+  border-color: rgba(52, 211, 153, 0.72);
+  background: rgba(16, 185, 129, 0.22);
+  color: #d1fae5;
+  font-weight: 600;
+}
+
+.rtx-one-cr-preset-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .rtx-one-cr-stats {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -458,6 +512,23 @@ html.rtx-skin-untitled-light .rtx-one-cr-milestone[data-state='completed'] {
   border-color: #abefc6;
   background: #ecfdf3;
   color: #067647;
+}
+
+html.rtx-skin-untitled-light .rtx-one-cr-preset-btn {
+  background: #f9fafb;
+  border-color: #d0d5dd;
+  color: #475467;
+}
+
+html.rtx-skin-untitled-light .rtx-one-cr-preset-btn:hover:not(:disabled) {
+  background: #f2f4f7;
+  color: #101828;
+}
+
+html.rtx-skin-untitled-light .rtx-one-cr-preset-btn[data-selected='true'] {
+  border-color: #10b981;
+  background: #ecfdf3;
+  color: #065f46;
 }
 
 html.rtx-skin-untitled-light .rtx-one-cr-alert {

@@ -2,11 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   computeLakhMilestones,
   createOneCrTradeRunner,
+  formatOneCrTargetLabel,
+  ONE_CR_COUNT_TARGET_PRESETS,
   ONE_CR_MILESTONE_LAKHS,
   ONE_CR_TRADE_TARGET,
   TEN_LAKH_TRADE_STEP,
   type OneCrOrderRequest,
 } from './oneCrTradeService';
+import { isBulkOrderBurstActive } from './positionSnapshotSafety';
 
 const waitForCondition = async (predicate: () => boolean, timeoutMs = 2000): Promise<void> => {
   const started = Date.now();
@@ -137,6 +140,49 @@ describe('createOneCrTradeRunner', () => {
     await waitForCondition(() => runner.getSnapshot().status === 'paused');
     expect(runner.getSnapshot().failed).toBe(3);
     expect(runner.getSnapshot().pauseReason).toContain('Auto-paused after 3 consecutive errors');
+    expect(isBulkOrderBurstActive()).toBe(false);
+    runner.dispose();
+  });
+
+  it('exposes Lakh counting target presets (1L, 5L, 10L..100L) and tracks bulk burst lock symmetrically', async () => {
+    expect(ONE_CR_COUNT_TARGET_PRESETS.map((p) => p.trades)).toEqual([
+      100_000,
+      500_000,
+      1_000_000,
+      2_000_000,
+      3_000_000,
+      4_000_000,
+      5_000_000,
+      6_000_000,
+      7_000_000,
+      8_000_000,
+      9_000_000,
+      10_000_000,
+    ]);
+    expect(formatOneCrTargetLabel(100_000)).toBe('1 Lakh');
+    expect(formatOneCrTargetLabel(500_000)).toBe('5 Lakh');
+    expect(formatOneCrTargetLabel(10_000_000)).toBe('100 Lakh (1 Cr)');
+
+    const runner = createOneCrTradeRunner();
+    let release!: () => void;
+    expect(isBulkOrderBurstActive()).toBe(false);
+    runner.start({
+      symbol: 'XAUUSD',
+      accountLogin: 200034,
+      volume: 0.01,
+      targetCount: 1,
+      concurrency: 1,
+      onSettledSync: vi.fn(),
+      executeOrder: () => new Promise<void>((resolve) => { release = resolve; }),
+    });
+    expect(isBulkOrderBurstActive()).toBe(true);
+    runner.pause();
+    expect(isBulkOrderBurstActive()).toBe(false);
+    runner.resume();
+    expect(isBulkOrderBurstActive()).toBe(true);
+    release();
+    await waitForCondition(() => runner.getSnapshot().status === 'completed');
+    expect(isBulkOrderBurstActive()).toBe(false);
     runner.dispose();
   });
 });

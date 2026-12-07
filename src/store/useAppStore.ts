@@ -1313,11 +1313,16 @@ export const useAppStore: AppStore = create<AppState>()(
             // for every incoming row and blocking the next Buy/Sell click.
             const existingById = new Map(state.positions.map((position) => [position.id, position]));
             const nowMs = Date.now();
-            const nextPositions = positions.flatMap((incoming): Position[] => {
+            const nextPositions: Position[] = [];
+            for (let i = 0; i < positions.length; i += 1) {
+              const incoming = positions[i];
               const incomingTicket = Number(incoming.id);
-              if (closedPositionTickets.has(incomingTicket) || removed.has(incomingTicket)) return [];
+              if (closedPositionTickets.has(incomingTicket) || removed.has(incomingTicket)) continue;
               const existing = existingById.get(incoming.id);
-              if (existing && isOlderPositionVersion(incoming, existing)) return [existing];
+              if (existing && isOlderPositionVersion(incoming, existing)) {
+                nextPositions.push(existing);
+                continue;
+              }
               const guard = partialCloseGuard.get(incomingTicket);
               if (guard) {
                 if (guard.expiresAt <= nowMs || (readStartedAt !== undefined && readStartedAt > guard.stamp)) {
@@ -1335,7 +1340,8 @@ export const useAppStore: AppStore = create<AppState>()(
                       incoming.volume_lots ?? incoming.lots ?? incoming.volume ?? incoming.quantity ?? 0,
                     );
                     if (incomingVol > guard.targetVolume + 1e-8) {
-                      return [existing];
+                      nextPositions.push(existing);
+                      continue;
                     }
                   }
                 }
@@ -1344,7 +1350,7 @@ export const useAppStore: AppStore = create<AppState>()(
               if (existing && readStartedAt !== undefined) {
                 const touched = touchedAt.get(Number(incoming.id));
                 if (touched !== undefined && touched > readStartedAt) {
-                  return [{
+                  nextPositions.push({
                     ...existing,
                     ...(existing.margin === undefined && incoming.margin !== undefined ? {
                       margin: incoming.margin,
@@ -1365,7 +1371,8 @@ export const useAppStore: AppStore = create<AppState>()(
                       price_current: incoming.price_current,
                       hasBackendCurrentPrice: true,
                     } : {}),
-                  }];
+                  });
+                  continue;
                 }
               }
               if (!existing) {
@@ -1384,9 +1391,15 @@ export const useAppStore: AppStore = create<AppState>()(
                   || !Number.isFinite(incomingVol)
                   || incomingVol <= 0
                 ) {
-                  return [];
+                  continue;
                 }
-                return [incoming];
+                nextPositions.push(incoming);
+                continue;
+              }
+              // Fast path: unchanged object reference from a delta batch (common at 10k+ positions).
+              if (incoming === existing) {
+                nextPositions.push(existing);
+                continue;
               }
 
               // A full update always has non-zero openPrice/open_price and volume/quantity.
@@ -1395,18 +1408,18 @@ export const useAppStore: AppStore = create<AppState>()(
               const isFullUpdate = incomingOpen > 0 && incomingVol > 0;
 
               if (isFullUpdate) {
-                return [{
+                nextPositions.push({
                   ...existing,
                   ...mergePositionRecord(incoming, existing),
                   symbol: incoming.symbol || existing.symbol,
                   chartEntryPrice: incoming.chartEntryPrice ?? existing.chartEntryPrice,
                   chartEntryTime: incoming.chartEntryTime ?? existing.chartEntryTime,
-                }];
+                });
               } else {
                 // Partial P&L or quote updates — preserve all other existing properties!
                 const incomingCurPrice = Number(incoming.price_current ?? incoming.currentPrice ?? incoming.current_price ?? 0);
                 const hasIncomingProfit = incoming.profit !== undefined || incoming.unrealizedPnL !== undefined || incoming.unrealized_pl !== undefined;
-                return [{
+                nextPositions.push({
                   ...existing,
                   currentPrice: incomingCurPrice > 0
                     ? incomingCurPrice
@@ -1446,9 +1459,9 @@ export const useAppStore: AppStore = create<AppState>()(
                   } : {}),
                   time_update: incoming.time_update || existing.time_update,
                   time_create: incoming.time_create || existing.time_create,
-                }];
+                });
               }
-            });
+            }
 
             // A P&L packet must not parse/sort the whole persisted history cache.
             // Re-seed after account/broker changes or external state replacement.
@@ -1575,11 +1588,13 @@ export const useAppStore: AppStore = create<AppState>()(
             // per-tick patch did). Writes that only echo the same values keep the live quote.
             // Quotes of symbols that no open position holds are dropped.
             const heldSymbols = new Set<string>();
+            const invalidatedSymbols = new Set<string>();
             for (let i = 0; i < nextPositions.length; i += 1) {
               const next = nextPositions[i];
               const sym = String(next?.symbol ?? '').trim().toUpperCase();
               if (!sym) continue;
               heldSymbols.add(sym);
+              if (invalidatedSymbols.has(sym)) continue;
               const prev = existingById.get(next.id);
               if (
                 !prev
@@ -1591,6 +1606,7 @@ export const useAppStore: AppStore = create<AppState>()(
                   || next.unrealizedPnL !== prev.unrealizedPnL
                 ))
               ) {
+                invalidatedSymbols.add(sym);
                 invalidateLiveQuote(sym);
               }
             }

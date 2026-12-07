@@ -24,6 +24,7 @@ import {
   estimateTradeLevelMoney,
   estimateTradeMoneyAtPrice,
   type ClusterEntryTradeItemSummary,
+  type ClusterEntryTradeSummaryStats,
 } from '../../../utils/chartTradeControls';
 import { buildTradeHistoryBadgeText, formatTradeHistoryGmtTime } from '../../../utils/chartTradeHistoryPresentation';
 import { buildTradeShareUrl, copyTextToClipboard } from '../../../utils/tradeShareLink';
@@ -111,6 +112,16 @@ type CreateTradeOverlayDomRuntimeOptions = {
   | 'resolveSymbolTick'
   | 'setTradeLevelState'
 >;
+
+export interface EntryClusterOverlayHandle {
+  update: (
+    cluster: TradePriceCluster<ActiveTradeSnapshot>,
+    tradeLevels?: ReadonlyMap<string, TradeLevelOverride>,
+  ) => boolean;
+}
+
+const MAX_CLUSTER_POPOVER_BUILD_ROWS = 50;
+const EAGER_CLUSTER_DRAG_KEY_LIMIT = 200;
 
 export const createTradeOverlayDomRuntime = ({
   activeOverlayNodeDataRef,
@@ -1001,9 +1012,10 @@ export const createTradeOverlayDomRuntime = ({
     const resolveTradeLiveMoney = (
       trade: ActiveTradeSnapshot,
       positionsByTicket?: ReadonlyMap<number, TradePositionRecord>,
+      preparsedTicket?: number,
     ): number | null => {
       if (trade.kind === 'pending') return null;
-      const ticket = getTradeTicket(trade.key);
+      const ticket = preparsedTicket !== undefined ? preparsedTicket : getTradeTicket(trade.key);
       const position = findStorePosition(ticket, positionsByTicket);
       const closePrice = (position ? getLivePositionPrice(position) : null) ?? getTradeClosePrice(trade);
       const livePnl = position ? getLivePositionProfit(position) : null;
@@ -1021,36 +1033,97 @@ export const createTradeOverlayDomRuntime = ({
       return pips === 0 ? 0 : null;
     };
 
-    const createEntryClusterOverlay = (
+    const formatAxisPriceText = (price: number): string => {
+      if (digits !== null && Math.abs(price) >= 1000) {
+        return formatChartAxisPrice(price, digits);
+      }
+      return seriesRef.current ? seriesRef.current.priceFormatter().format(price) : formatTradeLevelBadgePrice(price);
+    };
+
+    const inspectEntryCluster = (
       cluster: TradePriceCluster<ActiveTradeSnapshot>,
       tradeLevels?: ReadonlyMap<string, TradeLevelOverride>,
     ) => {
-      if (cluster.items.length < 2) return;
-      const first = cluster.items[0];
-      const anchorTrade = cluster.items.find(trade => trade.kind !== 'pending') ?? first;
-      const anchorTicket = getTradeTicket(anchorTrade.key);
-      const anchorTicketLabel = getTradeTicketLabel(anchorTrade.key);
-      const anchorLevels = tradeLevels?.get(anchorTrade.key) ?? { sl: anchorTrade.sl || 0, tp: anchorTrade.tp || 0 };
-      const lightSurface = isChartSurfaceLight();
-      const sameSideAndKind = cluster.items.every(
-        trade => trade.side === first.side && (trade.kind === 'pending') === (first.kind === 'pending'),
-      );
-      const color = sameSideAndKind
-        ? getEntryLineColor(first.side, first.kind)
-        : chartThemeRef.current.axisText || (lightSurface ? '#475569' : '#b9bcc6');
+      const items = cluster.items;
+      const first = items[0];
+      let anchorTrade: ActiveTradeSnapshot | null = null;
+      let buyVolume = 0;
+      let sellVolume = 0;
+      let buyCount = 0;
+      let sellCount = 0;
+      let hasPositions = false;
+      let hasPending = false;
+      let sameSideAndKind = true;
+      let anyMissingSl = false;
+      let anyMissingTp = false;
+      const firstIsPending = first.kind === 'pending';
+      const firstOrderType = first.orderType ? first.orderType.replace(/_/g, ' ').toUpperCase() : undefined;
+      let sameOrderType = Boolean(firstOrderType);
 
-      const lineIndex = activeOverlayNodesRef.current.length;
-      createPriceLevel('', cluster.anchorPrice, color, {
-        role: 'ENTRY',
-        labelVariant: 'none',
-        lineColor: color,
-      });
-      const clusterLine = activeOverlayNodesRef.current[lineIndex];
-      addTradeAxisPriceLine(`entry-cluster:${cluster.clusterKey}`, cluster.anchorPrice, color);
+      for (let i = 0; i < items.length; i += 1) {
+        const trade = items[i];
+        const isPending = trade.kind === 'pending';
+        if (!isPending && !anchorTrade) anchorTrade = trade;
+        const vol = Number.isFinite(trade.volume) ? trade.volume : 0;
+        if (trade.side === 'SELL') {
+          sellVolume += vol;
+          sellCount += 1;
+        } else {
+          buyVolume += vol;
+          buyCount += 1;
+        }
+        if (isPending) hasPending = true;
+        else hasPositions = true;
+        if (trade.side !== first.side || isPending !== firstIsPending) {
+          sameSideAndKind = false;
+        }
+        if (sameOrderType) {
+          const ot = trade.orderType ? trade.orderType.replace(/_/g, ' ').toUpperCase() : undefined;
+          if (ot !== firstOrderType) sameOrderType = false;
+        }
+        if (!anyMissingSl || !anyMissingTp) {
+          const levels = tradeLevels?.get(trade.key);
+          if (!anyMissingSl && !((levels ? levels.sl : trade.sl || 0) > 0)) anyMissingSl = true;
+          if (!anyMissingTp && !((levels ? levels.tp : trade.tp || 0) > 0)) anyMissingTp = true;
+        }
+      }
 
-      const summaries: ClusterEntryTradeItemSummary[] = cluster.items.map((trade) => {
+      const resolvedAnchor = anchorTrade ?? first;
+      const allPending = hasPending && !hasPositions;
+      const summaryStats: ClusterEntryTradeSummaryStats = {
+        count: items.length,
+        buyVolume,
+        sellVolume,
+        buyCount,
+        sellCount,
+        hasPositions,
+        hasPending,
+        singleOrderTypeLabel: allPending && sameOrderType ? firstOrderType : undefined,
+        anchorSide: first.side,
+        anchorVolume: first.volume,
+      };
+      return {
+        first,
+        anchorTrade: resolvedAnchor,
+        anchorTicket: getTradeTicket(resolvedAnchor.key),
+        anchorTicketLabel: getTradeTicketLabel(resolvedAnchor.key),
+        sameSideAndKind,
+        allPending,
+        anyMissingSl,
+        anyMissingTp,
+        summaryStats,
+      };
+    };
+
+    const buildClusterTradeSummaries = (
+      items: readonly ActiveTradeSnapshot[],
+    ): ClusterEntryTradeItemSummary[] => {
+      const limit = Math.min(items.length, MAX_CLUSTER_POPOVER_BUILD_ROWS);
+      const summaries: ClusterEntryTradeItemSummary[] = new Array(limit);
+      for (let i = 0; i < limit; i += 1) {
+        const trade = items[i];
         const ticket = getTradeTicket(trade.key);
-        return {
+        summaries[i] = {
           tradeKey: trade.key,
           ticket,
           symbol: trade.symbol,
@@ -1060,7 +1133,7 @@ export const createTradeOverlayDomRuntime = ({
           volume: trade.volume,
           entryPrice: trade.entryPrice,
           entryPriceLabel: formatTradeLevelBadgePrice(trade.entryPrice),
-          getLiveProfit: () => resolveTradeLiveMoney(trade),
+          getLiveProfit: () => resolveTradeLiveMoney(trade, undefined, ticket),
           onClose: ticket > 0
             ? () => {
               if (trade.kind === 'pending') {
@@ -1094,18 +1167,99 @@ export const createTradeOverlayDomRuntime = ({
             }
             : undefined,
         };
-      });
+      }
+      return summaries;
+    };
 
-      const allPending = cluster.items.every(trade => trade.kind === 'pending');
+    const createEntryClusterOverlay = (
+      cluster: TradePriceCluster<ActiveTradeSnapshot>,
+      tradeLevels?: ReadonlyMap<string, TradeLevelOverride>,
+    ): EntryClusterOverlayHandle | null => {
+      if (cluster.items.length < 2) return null;
+      let currentCluster = cluster;
+      let currentTradeLevels = tradeLevels;
+      let info = inspectEntryCluster(cluster, tradeLevels);
+      const initialLightSurface = isChartSurfaceLight();
+      const initialSameSideAndKind = info.sameSideAndKind;
+      const initialAnyMissingSl = info.anyMissingSl;
+      const initialAnyMissingTp = info.anyMissingTp;
+      const color = info.sameSideAndKind
+        ? getEntryLineColor(info.first.side, info.first.kind)
+        : chartThemeRef.current.axisText || (initialLightSurface ? '#475569' : '#b9bcc6');
+
+      const lineIndex = activeOverlayNodesRef.current.length;
+      createPriceLevel('', cluster.anchorPrice, color, {
+        role: 'ENTRY',
+        labelVariant: 'none',
+        lineColor: color,
+      });
+      const clusterLine = activeOverlayNodesRef.current[lineIndex];
+      const lineNodeData = activeOverlayNodeDataRef.current[lineIndex];
+
+      const axisIndex = activeOverlayNodesRef.current.length;
+      addTradeAxisPriceLine(`entry-cluster:${cluster.clusterKey}`, cluster.anchorPrice, color);
+      const axisBadge = activeOverlayNodesRef.current[axisIndex];
+      const axisNodeData = activeOverlayNodeDataRef.current[axisIndex];
+
+      const buildShareHandler = () => {
+        const { anchorTrade, anchorTicket, anchorTicketLabel } = info;
+        if (!(anchorTicket > 0)) return undefined;
+        return () => {
+          const levels = currentTradeLevels?.get(anchorTrade.key) ?? { sl: anchorTrade.sl || 0, tp: anchorTrade.tp || 0 };
+          const shareUrl = buildTradeShareUrl({
+            version: 1,
+            ticket: anchorTicket,
+            symbol: anchorTrade.symbol,
+            timeframe: String(prevTimeframeRef.current || timeframe),
+            side: anchorTrade.side,
+            volume: anchorTrade.volume,
+            entryPrice: anchorTrade.entryPrice,
+            entryTime: anchorTrade.entryTime,
+            sl: levels.sl || 0,
+            tp: levels.tp || 0,
+          });
+          void copyTextToClipboard(shareUrl).then((copied) => {
+            window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
+              detail: copied
+                ? { message: `${tr('Copied')} · ${tr('Trade')} URL: ${anchorTicketLabel || anchorTrade.symbol}`, type: 'success' }
+                : { message: `${tr('Copy')} · ${tr('Failed')}`, type: 'error' },
+            }));
+          });
+        };
+      };
+
+      const handleAction = (action: 'close' | 'reverse' | 'double') => {
+        if (info.allPending && action === 'close' && info.anchorTicket > 0) {
+          void api.orders.cancelOrder(String(info.anchorTicket))
+            .then(() => {
+              const loginId = Number.parseInt(String(useAppStore.getState().accountId ?? ''), 10);
+              if (Number.isFinite(loginId) && loginId > 0) {
+                return api.orders.getPendingOrders(loginId).then((orders) => {
+                  useAppStore.getState().setOrders(orders as unknown as Order[]);
+                });
+              }
+            })
+            .catch((err) => {
+              window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
+                detail: { message: formatOrderError(err), type: 'error' },
+              }));
+            });
+        }
+      };
+
+      const getPopoverTrades = () => buildClusterTradeSummaries(currentCluster.items);
+
       const clusterBar = createClusterEntryTradeControlBar({
         clusterKey: cluster.clusterKey,
-        anchorTradeKey: anchorTrade.key,
-        anchorTicket,
-        symbol: anchorTrade.symbol,
-        trades: summaries,
+        anchorTradeKey: info.anchorTrade.key,
+        anchorTicket: info.anchorTicket,
+        symbol: info.anchorTrade.symbol,
+        trades: [],
+        getTrades: getPopoverTrades,
+        summaryStats: info.summaryStats,
         minPriceLabel: formatTradeLevelBadgePrice(cluster.minPrice),
         maxPriceLabel: formatTradeLevelBadgePrice(cluster.maxPrice),
-        isLightSurface: lightSurface,
+        isLightSurface: initialLightSurface,
         leftInset: TRADE_LEVEL_BADGE_LEFT_INSET_PX,
         chartBackground: chartThemeRef.current.background,
         currencyLabel: getAccountCurrencyLabel(),
@@ -1114,56 +1268,17 @@ export const createTradeOverlayDomRuntime = ({
             clusterLine.style.opacity = active ? '1' : '0.9';
           }
         },
-        onAction: (action) => {
-          if (allPending && action === 'close' && anchorTicket > 0) {
-            void api.orders.cancelOrder(String(anchorTicket))
-              .then(() => {
-                const loginId = Number.parseInt(String(useAppStore.getState().accountId ?? ''), 10);
-                if (Number.isFinite(loginId) && loginId > 0) {
-                  return api.orders.getPendingOrders(loginId).then((orders) => {
-                    useAppStore.getState().setOrders(orders as unknown as Order[]);
-                  });
-                }
-              })
-              .catch((err) => {
-                window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
-                  detail: { message: formatOrderError(err), type: 'error' },
-                }));
-              });
-          }
-        },
-        onShare: anchorTicket > 0
-          ? () => {
-            const shareUrl = buildTradeShareUrl({
-              version: 1,
-              ticket: anchorTicket,
-              symbol: anchorTrade.symbol,
-              timeframe: String(prevTimeframeRef.current || timeframe),
-              side: anchorTrade.side,
-              volume: anchorTrade.volume,
-              entryPrice: anchorTrade.entryPrice,
-              entryTime: anchorTrade.entryTime,
-              sl: anchorLevels.sl || 0,
-              tp: anchorLevels.tp || 0,
-            });
-            void copyTextToClipboard(shareUrl).then((copied) => {
-              window.dispatchEvent(new CustomEvent('rtx:order-feedback', {
-                detail: copied
-                  ? { message: `${tr('Copied')} · ${tr('Trade')} URL: ${anchorTicketLabel || anchorTrade.symbol}`, type: 'success' }
-                  : { message: `${tr('Copy')} · ${tr('Failed')}`, type: 'error' },
-              }));
-            });
-          }
-          : undefined,
+        onAction: handleAction,
+        onShare: buildShareHandler(),
       });
 
       // Keep the docked TP / SL drag chips on the clustered bar just like single-trade bars.
       const appendClusterDockChip = (chip: HTMLElement, role: 'SL' | 'TP') => {
         const accent = role === 'TP'
-          ? (lightSurface ? LIGHT_CHART_TRADE_COLORS.tp : '#089981')
-          : (lightSurface ? LIGHT_CHART_TRADE_COLORS.sl : '#ff9800');
+          ? (initialLightSurface ? LIGHT_CHART_TRADE_COLORS.tp : '#089981')
+          : (initialLightSurface ? LIGHT_CHART_TRADE_COLORS.sl : '#ff9800');
         const restingBackground = 'transparent';
-        const hoverBackground = lightSurface
+        const hoverBackground = initialLightSurface
           ? LIGHT_CHART_TRADE_COLORS.actionHover
           : DARK_CHART_TRADE_COLORS.actionHover;
         Object.assign(chip.style, {
@@ -1197,47 +1312,60 @@ export const createTradeOverlayDomRuntime = ({
         brackets.insertBefore(chip, before);
       };
 
-      const matchingSideKeys = cluster.items
-        .filter(trade => trade.side === anchorTrade.side && (trade.kind === 'pending') === (anchorTrade.kind === 'pending'))
-        .map(trade => trade.key);
-      const anyMissingSl = cluster.items.some((trade) => {
-        const levels = tradeLevels?.get(trade.key);
-        return !((levels ? levels.sl : trade.sl || 0) > 0);
-      });
-      const anyMissingTp = cluster.items.some((trade) => {
-        const levels = tradeLevels?.get(trade.key);
-        return !((levels ? levels.tp : trade.tp || 0) > 0);
-      });
+      const syncDockChipTradeKeys = (chip: HTMLElement | null, force = false) => {
+        if (!chip) return;
+        chip.dataset.tradeKey = info.anchorTrade.key;
+        if (!force && currentCluster.items.length > EAGER_CLUSTER_DRAG_KEY_LIMIT) {
+          // Huge clusters hydrate clusterTradeKeys lazily on pointerdown to avoid
+          // serializing hundreds of kilobytes into DOM attributes on every fill.
+          delete chip.dataset.clusterTradeKeys;
+          return;
+        }
+        const keys: string[] = [];
+        const anchorSide = info.anchorTrade.side;
+        const anchorPending = info.anchorTrade.kind === 'pending';
+        for (let i = 0; i < currentCluster.items.length; i += 1) {
+          const trade = currentCluster.items[i];
+          if (trade.side === anchorSide && (trade.kind === 'pending') === anchorPending) {
+            keys.push(trade.key);
+          }
+        }
+        chip.dataset.clusterTradeKeys = keys.join(',');
+      };
 
-      if (anyMissingSl) {
-        const slChip = createDockedLevelChip({
-          tradeKey: anchorTrade.key,
+      let slChip: HTMLElement | null = null;
+      let tpChip: HTMLElement | null = null;
+      if (info.anyMissingSl) {
+        slChip = createDockedLevelChip({
+          tradeKey: info.anchorTrade.key,
           role: 'SL',
           label: 'SL',
-          isLightSurface: lightSurface,
+          isLightSurface: initialLightSurface,
           leftInset: TRADE_LEVEL_BADGE_LEFT_INSET_PX,
           title: 'Drag to add stop loss',
         });
-        slChip.dataset.clusterTradeKeys = matchingSideKeys.join(',');
+        syncDockChipTradeKeys(slChip);
+        slChip.addEventListener('pointerdown', () => syncDockChipTradeKeys(slChip, true), true);
         bindChartUiTranslation(slChip, () => {
-          slChip.removeAttribute('title');
-          slChip.setAttribute('aria-label', getLocalizedTradeTitle(anchorTrade, 'SL'));
+          slChip!.removeAttribute('title');
+          slChip!.setAttribute('aria-label', getLocalizedTradeTitle(info.anchorTrade, 'SL'));
         });
         appendClusterDockChip(slChip, 'SL');
       }
-      if (anyMissingTp) {
-        const tpChip = createDockedLevelChip({
-          tradeKey: anchorTrade.key,
+      if (info.anyMissingTp) {
+        tpChip = createDockedLevelChip({
+          tradeKey: info.anchorTrade.key,
           role: 'TP',
           label: 'TP',
-          isLightSurface: lightSurface,
+          isLightSurface: initialLightSurface,
           leftInset: TRADE_LEVEL_BADGE_LEFT_INSET_PX,
           title: 'Drag to add profit',
         });
-        tpChip.dataset.clusterTradeKeys = matchingSideKeys.join(',');
+        syncDockChipTradeKeys(tpChip);
+        tpChip.addEventListener('pointerdown', () => syncDockChipTradeKeys(tpChip, true), true);
         bindChartUiTranslation(tpChip, () => {
-          tpChip.removeAttribute('title');
-          tpChip.setAttribute('aria-label', getLocalizedTradeTitle(anchorTrade, 'TP'));
+          tpChip!.removeAttribute('title');
+          tpChip!.setAttribute('aria-label', getLocalizedTradeTitle(info.anchorTrade, 'TP'));
         });
         appendClusterDockChip(tpChip, 'TP');
       }
@@ -1247,25 +1375,90 @@ export const createTradeOverlayDomRuntime = ({
       }
 
       clusterBar.root.dataset.entryPrice = String(cluster.anchorPrice);
+      const barIndex = activeOverlayNodesRef.current.length;
       appendTradeControls(clusterBar.root, cluster.anchorPrice);
+      const barNodeData = activeOverlayNodeDataRef.current[barIndex];
 
-      const positionMembers = cluster.items.filter(trade => trade.kind !== 'pending');
-      if (positionMembers.length > 0) {
-        const refreshClusterLiveMetrics = (positionsByTicket?: ReadonlyMap<number, TradePositionRecord>) => {
-          let totalMoney = 0;
-          let hasAnyValue = false;
-          for (let i = 0; i < positionMembers.length; i++) {
-            const money = resolveTradeLiveMoney(positionMembers[i], positionsByTicket);
-            if (money !== null && Number.isFinite(money)) {
-              totalMoney += money;
-              hasAnyValue = true;
-            }
+      const buildPositionMembers = (items: readonly ActiveTradeSnapshot[]) => {
+        const list: Array<{ ticket: number; trade: ActiveTradeSnapshot }> = [];
+        for (let i = 0; i < items.length; i += 1) {
+          const trade = items[i];
+          if (trade.kind !== 'pending') {
+            list.push({ ticket: getTradeTicket(trade.key), trade });
           }
-          clusterBar.setLiveProfit(hasAnyValue ? totalMoney : null);
-        };
+        }
+        return list;
+      };
+
+      let positionMembers = buildPositionMembers(cluster.items);
+      const refreshClusterLiveMetrics = (positionsByTicket?: ReadonlyMap<number, TradePositionRecord>) => {
+        if (positionMembers.length === 0) return;
+        let totalMoney = 0;
+        let hasAnyValue = false;
+        for (let i = 0; i < positionMembers.length; i += 1) {
+          const member = positionMembers[i];
+          const money = resolveTradeLiveMoney(member.trade, positionsByTicket, member.ticket);
+          if (money !== null && Number.isFinite(money)) {
+            totalMoney += money;
+            hasAnyValue = true;
+          }
+        }
+        clusterBar.setLiveProfit(hasAnyValue ? totalMoney : null);
+      };
+      if (positionMembers.length > 0) {
         tradeControlLiveUpdatersRef.current.push(refreshClusterLiveMetrics);
         refreshClusterLiveMetrics();
       }
+
+      return {
+        update: (
+          nextCluster: TradePriceCluster<ActiveTradeSnapshot>,
+          nextTradeLevels?: ReadonlyMap<string, TradeLevelOverride>,
+        ): boolean => {
+          if (nextCluster.items.length < 2) return false;
+          if (isChartSurfaceLight() !== initialLightSurface) return false;
+          const nextInfo = inspectEntryCluster(nextCluster, nextTradeLevels);
+          if (
+            nextInfo.sameSideAndKind !== initialSameSideAndKind
+            || nextInfo.anyMissingSl !== initialAnyMissingSl
+            || nextInfo.anyMissingTp !== initialAnyMissingTp
+          ) {
+            return false;
+          }
+          const updatedBar = clusterBar.updateCluster({
+            anchorTradeKey: nextInfo.anchorTrade.key,
+            anchorTicket: nextInfo.anchorTicket,
+            minPriceLabel: formatTradeLevelBadgePrice(nextCluster.minPrice),
+            maxPriceLabel: formatTradeLevelBadgePrice(nextCluster.maxPrice),
+            summaryStats: nextInfo.summaryStats,
+            getTrades: getPopoverTrades,
+            onAction: handleAction,
+            onShare: buildShareHandler(),
+          });
+          if (!updatedBar) return false;
+
+          currentCluster = nextCluster;
+          currentTradeLevels = nextTradeLevels;
+          info = nextInfo;
+
+          if (lineNodeData) lineNodeData.price = nextCluster.anchorPrice;
+          if (axisNodeData) axisNodeData.price = nextCluster.anchorPrice;
+          if (axisBadge) {
+            const nextAxisPrice = formatAxisPriceText(nextCluster.anchorPrice);
+            if (axisBadge.textContent !== nextAxisPrice) {
+              axisBadge.textContent = nextAxisPrice;
+            }
+          }
+          if (barNodeData) barNodeData.price = nextCluster.anchorPrice;
+          clusterBar.root.dataset.entryPrice = String(nextCluster.anchorPrice);
+          syncDockChipTradeKeys(slChip);
+          syncDockChipTradeKeys(tpChip);
+
+          positionMembers = buildPositionMembers(nextCluster.items);
+          refreshClusterLiveMetrics();
+          return true;
+        },
+      };
     };
 
     const createLevelClusterOverlay = (

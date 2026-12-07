@@ -81,6 +81,9 @@ export const bindTradeOverlayRuntimeSubscriptions = ({
     // Reconcile their latest state once before paint, alongside viewport work,
     // instead of rebuilding every active control several times in that task.
     let renderFrame: number | null = null;
+    let heavyRenderTimer: number | null = null;
+    let lastHeavyTradeRenderAt = 0;
+    const HEAVY_OVERLAY_RENDER_MIN_INTERVAL_MS = 120;
     let forceRefreshTimer: number | null = null;
     let tradeReconcilePending = false;
     let initialRenderPending = true;
@@ -88,15 +91,31 @@ export const bindTradeOverlayRuntimeSubscriptions = ({
     const renderTradeOverlayNow: RenderTradeOverlay = (...args) => {
       if (disposed) return;
       if (renderFrame !== null) window.cancelAnimationFrame(renderFrame);
+      if (heavyRenderTimer !== null) window.clearTimeout(heavyRenderTimer);
       renderFrame = null;
+      heavyRenderTimer = null;
       tradeReconcilePending = false;
       initialRenderPending = false;
+      lastHeavyTradeRenderAt = Date.now();
       renderTradeOverlay(...args);
     };
     const queueTradeOverlayRender = (tradeChanged = false) => {
       if (disposed) return;
       tradeReconcilePending ||= tradeChanged;
-      if (renderFrame !== null) return;
+      if (renderFrame !== null || heavyRenderTimer !== null) return;
+      // Under heavy open-position volume (>= 200 trades on this chart), pace
+      // repeated trade-burst reconciliations to ~8/sec so the main thread stays
+      // completely responsive while normal/small trade counts paint every frame.
+      if (tradeChanged && !initialRenderPending && activeTradeSnapshotsRef.current.size >= 200) {
+        const elapsed = Date.now() - lastHeavyTradeRenderAt;
+        if (elapsed < HEAVY_OVERLAY_RENDER_MIN_INTERVAL_MS) {
+          heavyRenderTimer = window.setTimeout(() => {
+            heavyRenderTimer = null;
+            queueTradeOverlayRender(true);
+          }, Math.max(16, HEAVY_OVERLAY_RENDER_MIN_INTERVAL_MS - elapsed));
+          return;
+        }
+      }
       renderFrame = window.requestAnimationFrame(() => {
         renderFrame = null;
         // Retained inactive panes still receive trade state. Only viewport-only
@@ -290,6 +309,7 @@ export const bindTradeOverlayRuntimeSubscriptions = ({
     return () => {
       disposed = true;
       if (renderFrame !== null) window.cancelAnimationFrame(renderFrame);
+      if (heavyRenderTimer !== null) window.clearTimeout(heavyRenderTimer);
       if (forceRefreshTimer !== null) window.clearTimeout(forceRefreshTimer);
       unsubscribeLiveQuotes();
       unsubscribeAppStore();

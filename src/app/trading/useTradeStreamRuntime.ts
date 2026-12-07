@@ -12,7 +12,11 @@ import { enqueueLiveTick } from '../../services/liveTickDispatcher';
 import { isEnhancedStoreHandledTickFrame, type WebSocketMessage } from '../../services/websocket-enhanced';
 import { isTradeSubscriptionControlFrame, normalizeTradeChannelName } from '../../services/tradeStreamMessage';
 import { decodePositionStreamMessage, getPositionStreamTicket } from '../../services/tradePositionStream';
-import { markPositionsStreamFrameIfStructural, requestPositionSnapshotRevalidation } from '../../services/positionSnapshotSafety';
+import {
+  isBulkOrderBurstActive,
+  markPositionsStreamFrameIfStructural,
+  requestPositionSnapshotRevalidation,
+} from '../../services/positionSnapshotSafety';
 import {
   isDeletedPositionStreamMessage,
   POSITION_CLOSED_EVENTS,
@@ -221,6 +225,98 @@ export const useTradeStreamRuntime = ({
     });
     const streamMountedAtMs = Date.now();
 
+    // High-frequency position delta coalescing: single trades and closes apply synchronously
+    // with 0ms latency, while bursts (>1 frame per 100ms or during bulk order execution) batch
+    // into a single reconcile + store commit to avoid O(N*M) main-thread freezes at 10k+ rows.
+    const STREAM_POSITION_BURST_WINDOW_MS = 100;
+    let lastStreamPositionCommitAt = 0;
+    let pendingPositionBatchLogin: number | null = null;
+    let pendingPositionBatchTimer: number | null = null;
+    const pendingPositionRecords = new Map<number, UnknownRecord>();
+    const pendingTouchedTickets = new Set<number>();
+    let pendingNeedsRevalidation = false;
+    let pendingQuietRevalidation = false;
+
+    const flushPendingPositionDeltas = () => {
+      if (pendingPositionBatchTimer !== null) {
+        window.clearTimeout(pendingPositionBatchTimer);
+        pendingPositionBatchTimer = null;
+      }
+      if (pendingPositionRecords.size === 0) {
+        pendingPositionBatchLogin = null;
+        return;
+      }
+      const targetLogin = pendingPositionBatchLogin;
+      const queuedRecords = Array.from(pendingPositionRecords.values());
+      const queuedTouched = Array.from(pendingTouchedTickets);
+      const needsRevalidation = pendingNeedsRevalidation;
+      const quietRevalidation = pendingQuietRevalidation;
+      pendingPositionRecords.clear();
+      pendingTouchedTickets.clear();
+      pendingPositionBatchLogin = null;
+      pendingNeedsRevalidation = false;
+      pendingQuietRevalidation = false;
+
+      if (!targetLogin || !isSessionActive() || getLiveTradingLogin() !== targetLogin) return;
+
+      lastStreamPositionCommitAt = Date.now();
+      const result = reconcilePositionStreamBatch(useAppStore.getState().positions, {
+        mode: 'delta',
+        positions: queuedRecords,
+      });
+      markPositionsClosed(result.closedTickets);
+      const normalized = reconcileOptimisticClosedPositions(result.positions as Position[]);
+      if (!isSessionActive() || getLiveTradingLogin() !== targetLogin) return;
+      useAppStore.getState().setPositions(normalized, {
+        closedTickets: result.closedTickets,
+        touchedTickets: queuedTouched,
+      });
+      if (needsRevalidation || result.needsRevalidation) {
+        requestPositionSnapshotRevalidation();
+      } else if (quietRevalidation) {
+        requestPositionSnapshotRevalidation({ quietWindowMs: 2_500 });
+      }
+      if (result.closedTickets.length > 0) {
+        const openTickets = new Set((useAppStore.getState().positions as Position[]).map((pos) => pos.id));
+        const confirmedClosed = result.closedTickets.filter((closedTicket) => (
+          !hasServerClosedTicket(closedTicket) && !openTickets.has(closedTicket)
+        ));
+        if (confirmedClosed.length > 0) {
+          markServerClosedTickets(confirmedClosed);
+          dispatchTradeOverlayCloseState(confirmedClosed, 'confirmed');
+          scheduleStreamHistoryRefresh(targetLogin, 'close');
+        }
+      }
+    };
+
+    const queuePositionDeltaRecords = (
+      targetLogin: number,
+      records: UnknownRecord[],
+      touched: number[],
+      options: { needsRevalidation?: boolean; quietRevalidation?: boolean } = {},
+    ) => {
+      if (pendingPositionBatchLogin !== null && pendingPositionBatchLogin !== targetLogin) {
+        flushPendingPositionDeltas();
+      }
+      pendingPositionBatchLogin = targetLogin;
+      for (let i = 0; i < records.length; i += 1) {
+        const rec = records[i];
+        const recTicket = getPositionStreamTicket(rec);
+        if (recTicket !== null) {
+          const prev = pendingPositionRecords.get(recTicket);
+          pendingPositionRecords.set(recTicket, prev ? { ...prev, ...rec } : rec);
+        }
+      }
+      for (let i = 0; i < touched.length; i += 1) {
+        pendingTouchedTickets.add(touched[i]);
+      }
+      if (options.needsRevalidation) pendingNeedsRevalidation = true;
+      if (options.quietRevalidation) pendingQuietRevalidation = true;
+      if (pendingPositionBatchTimer === null) {
+        pendingPositionBatchTimer = window.setTimeout(flushPendingPositionDeltas, STREAM_POSITION_BURST_WINDOW_MS);
+      }
+    };
+
     const scheduleStreamHistoryRefresh = (targetLogin: number, kind: 'close' | 'order', opensOnly = false): void => {
       if (opensOnly) {
         if (isBinaryTcpOrderEnabled() && getActiveBinaryTcpOrderCount() > 0) {
@@ -366,6 +462,7 @@ export const useTradeStreamRuntime = ({
             markTradeWsMessage();
             incrementPositionsStreamVersion();
             try {
+              flushPendingPositionDeltas();
               if (bulkClose.closed_tickets.length === 0) {
                 requestPositionSnapshotRevalidation();
                 invalidator.invalidate(acceptedLogin);
@@ -415,7 +512,12 @@ export const useTradeStreamRuntime = ({
               .map((row) => getPositionStreamTicket(row))
               .filter((value): value is number => value !== null);
             let batchClosedTickets: number[] = [];
+            const nowMs = Date.now();
+            const isBurstingPositionStream = pendingPositionRecords.size > 0
+              || isBulkOrderBurstActive()
+              || (nowMs - lastStreamPositionCommitAt < STREAM_POSITION_BURST_WINDOW_MS && useAppStore.getState().positions.length >= 25);
             if ((POSITION_CLOSED_EVENTS.has(eventName) || POSITION_CLOSED_EVENTS.has(decoded.event)) && ticket) {
+              flushPendingPositionDeltas();
               const isDeletedPosition = decoded.deleted === true || isDeletedPositionStreamMessage(data);
               const { position } = readPositionStreamEvent(data);
               const closeResult = reconcilePositionStreamBatch(useAppStore.getState().positions, {
@@ -442,6 +544,13 @@ export const useTradeStreamRuntime = ({
               }
               return;
             } else if (batch) {
+              const hasClosedInBatch = (batch.closedTickets?.length ?? 0) > 0 || decoded.closedTickets.length > 0;
+              if (isBurstingPositionStream && !hasClosedInBatch && batch.positions.length > 0) {
+                queuePositionDeltaRecords(acceptedLogin, batch.positions, touchedTickets);
+                return;
+              }
+              flushPendingPositionDeltas();
+              lastStreamPositionCommitAt = nowMs;
               const result = reconcilePositionStreamBatch(useAppStore.getState().positions, batch);
               batchClosedTickets = result.closedTickets;
               markPositionsClosed(result.closedTickets);
@@ -454,6 +563,15 @@ export const useTradeStreamRuntime = ({
             } else {
               const { position } = readPositionStreamEvent(data);
               if (!position) return;
+              const isReductionEvent = eventName === 'position_partial_close' || eventName === 'position_reduced';
+              if (isBurstingPositionStream && !isReductionEvent && decoded.closedTickets.length === 0) {
+                queuePositionDeltaRecords(acceptedLogin, [position], touchedTickets, {
+                  quietRevalidation: eventName === 'position_opened' || eventName === 'position_increased',
+                });
+                return;
+              }
+              flushPendingPositionDeltas();
+              lastStreamPositionCommitAt = nowMs;
               const currentPositions = useAppStore.getState().positions;
               const eventTicket = Number(position.ticket ?? position.position_ticket ?? position.id ?? ticket ?? 0);
               const prevVolume = eventTicket > 0
@@ -473,29 +591,29 @@ export const useTradeStreamRuntime = ({
                 ? Number(result.positions.find((item) => Number(item.id) === eventTicket)?.volume ?? 0)
                 : 0;
               const volumeReduced = prevVolume > 0 && nextVolume > 0 && nextVolume < prevVolume - 1e-8;
-              if (
-                result.needsRevalidation
-                || eventName === 'position_opened'
-                || eventName === 'position_increased'
-                || eventName === 'position_partial_close'
-                || eventName === 'position_reduced'
-                || volumeReduced
-              ) {
+              if (result.needsRevalidation || isReductionEvent || volumeReduced) {
                 requestPositionSnapshotRevalidation();
+              } else if (eventName === 'position_opened' || eventName === 'position_increased') {
+                // Coalesce REST snapshot verification until after opens settle so rapid
+                // bursts do not flood /positions and /metrics on every single fill.
+                requestPositionSnapshotRevalidation({ quietWindowMs: 2_500 });
               }
-              if (eventName === 'position_partial_close' || eventName === 'position_reduced' || volumeReduced) {
+              if (isReductionEvent || volumeReduced) {
                 scheduleStreamHistoryRefresh(acceptedLogin, 'close');
               }
             }
 
-            const openTickets = new Set((useAppStore.getState().positions as Position[]).map((position) => position.id));
-            const candidateClosedTickets = Array.from(new Set([
-              ...decoded.closedTickets,
-              ...batchClosedTickets,
-            ]));
-            const confirmedClosedTickets = candidateClosedTickets.filter((closedTicket) => (
-              !hasServerClosedTicket(closedTicket) && !openTickets.has(closedTicket)
-            ));
+            const candidateClosedTickets = (decoded.closedTickets.length > 0 || batchClosedTickets.length > 0)
+              ? Array.from(new Set([...decoded.closedTickets, ...batchClosedTickets]))
+              : [];
+            const confirmedClosedTickets = candidateClosedTickets.length > 0
+              ? (() => {
+                const openTickets = new Set((useAppStore.getState().positions as Position[]).map((position) => position.id));
+                return candidateClosedTickets.filter((closedTicket) => (
+                  !hasServerClosedTicket(closedTicket) && !openTickets.has(closedTicket)
+                ));
+              })()
+              : [];
             if (confirmedClosedTickets.length) {
               const isDeletedPosition = decoded.deleted === true || isDeletedPositionStreamMessage(data);
               markServerClosedTickets(confirmedClosedTickets);
@@ -784,6 +902,12 @@ export const useTradeStreamRuntime = ({
     });
 
     return () => {
+      if (pendingPositionBatchTimer !== null) {
+        window.clearTimeout(pendingPositionBatchTimer);
+        pendingPositionBatchTimer = null;
+      }
+      pendingPositionRecords.clear();
+      pendingTouchedTickets.clear();
       invalidator.dispose();
       unsubscribe();
       historyCoalescer.dispose();

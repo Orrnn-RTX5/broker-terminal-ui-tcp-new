@@ -1355,12 +1355,29 @@ export interface ClusterEntryTradeItemSummary {
   onModify?: () => void;
 }
 
+export interface ClusterEntryTradeSummaryStats {
+  count: number;
+  buyVolume: number;
+  sellVolume: number;
+  buyCount: number;
+  sellCount: number;
+  hasPositions: boolean;
+  hasPending: boolean;
+  singleOrderTypeLabel?: string;
+  anchorSide: ChartTradeSide;
+  anchorVolume: number;
+}
+
 export interface ClusterEntryTradeControlBarOptions {
   clusterKey: string;
   anchorTradeKey: string;
   anchorTicket: number;
   symbol: string;
   trades: readonly ClusterEntryTradeItemSummary[];
+  /** Optional lazy popover trade list builder (avoids O(N) closure allocation for large clusters). */
+  getTrades?: () => readonly ClusterEntryTradeItemSummary[];
+  /** Optional precomputed totals (avoids rescanning huge arrays). */
+  summaryStats?: ClusterEntryTradeSummaryStats;
   minPriceLabel: string;
   maxPriceLabel: string;
   isLightSurface: boolean;
@@ -1372,9 +1389,22 @@ export interface ClusterEntryTradeControlBarOptions {
   onShare?: () => void;
 }
 
+export interface ClusterEntryTradeControlBarUpdate {
+  anchorTradeKey: string;
+  anchorTicket: number;
+  minPriceLabel: string;
+  maxPriceLabel: string;
+  summaryStats: ClusterEntryTradeSummaryStats;
+  trades?: readonly ClusterEntryTradeItemSummary[];
+  getTrades?: () => readonly ClusterEntryTradeItemSummary[];
+  onAction?: (action: ChartPositionActionType) => void;
+  onShare?: () => void;
+}
+
 export interface ClusterEntryTradeControlBarHandles {
   root: HTMLDivElement;
   setLiveProfit: (money: number | null) => void;
+  updateCluster: (next: ClusterEntryTradeControlBarUpdate) => boolean;
 }
 
 /**
@@ -1390,54 +1420,75 @@ export const createClusterEntryTradeControlBar = (
 ): ClusterEntryTradeControlBarHandles => {
   const {
     clusterKey,
-    anchorTradeKey,
-    anchorTicket,
     symbol,
-    trades,
-    minPriceLabel,
-    maxPriceLabel,
     isLightSurface,
     leftInset,
     currencyLabel = 'USD',
     onHoverChange,
-    onAction,
-    onShare,
   } = options;
 
-  const count = trades.length;
-  const first = trades[0];
-  let buyVolume = 0;
-  let sellVolume = 0;
-  let buyCount = 0;
-  let sellCount = 0;
-  let hasPositions = false;
-  let hasPending = false;
-  for (let i = 0; i < count; i++) {
-    const t = trades[i];
-    const vol = Number.isFinite(t.volume) ? t.volume : 0;
-    if (t.side === 'SELL') {
-      sellVolume += vol;
-      sellCount += 1;
-    } else {
-      buyVolume += vol;
-      buyCount += 1;
+  let currentAnchorTradeKey = options.anchorTradeKey;
+  let currentAnchorTicket = options.anchorTicket;
+  let currentTrades = options.trades;
+  let currentGetTrades = options.getTrades;
+  let currentMinPriceLabel = options.minPriceLabel;
+  let currentMaxPriceLabel = options.maxPriceLabel;
+  let currentOnAction = options.onAction;
+  let currentOnShare = options.onShare;
+
+  const computeStatsFromTrades = (list: readonly ClusterEntryTradeItemSummary[]): ClusterEntryTradeSummaryStats => {
+    const c = list.length;
+    const first = list[0];
+    let bv = 0;
+    let sv = 0;
+    let bc = 0;
+    let sc = 0;
+    let hp = false;
+    let hpend = false;
+    for (let i = 0; i < c; i++) {
+      const t = list[i];
+      const vol = Number.isFinite(t.volume) ? t.volume : 0;
+      if (t.side === 'SELL') {
+        sv += vol;
+        sc += 1;
+      } else {
+        bv += vol;
+        bc += 1;
+      }
+      if (t.kind === 'pending') hpend = true;
+      else hp = true;
     }
-    if (t.kind === 'pending') hasPending = true;
-    else hasPositions = true;
-  }
-  const totalVolume = buyVolume + sellVolume;
-  const isMixedSides = buyCount > 0 && sellCount > 0;
-  const allPending = hasPending && !hasPositions;
-  const singleOrderTypeLabel = allPending && first?.orderTypeLabel && trades.every(t => t.orderTypeLabel === first.orderTypeLabel)
-    ? first.orderTypeLabel
-    : undefined;
+    const ap = hpend && !hp;
+    const singleType = ap && first?.orderTypeLabel && list.every(t => t.orderTypeLabel === first.orderTypeLabel)
+      ? first.orderTypeLabel
+      : undefined;
+    return {
+      count: c,
+      buyVolume: bv,
+      sellVolume: sv,
+      buyCount: bc,
+      sellCount: sc,
+      hasPositions: hp,
+      hasPending: hpend,
+      singleOrderTypeLabel: singleType,
+      anchorSide: first?.side === 'SELL' ? 'SELL' : 'BUY',
+      anchorVolume: first?.volume ?? (bv + sv),
+    };
+  };
+
+  let stats: ClusterEntryTradeSummaryStats = options.summaryStats ?? computeStatsFromTrades(currentTrades);
+  const initialIsMixedSides = stats.buyCount > 0 && stats.sellCount > 0;
+  const initialAllPending = stats.hasPending && !stats.hasPositions;
+  const initialHasPositions = stats.hasPositions;
+  const initialAnchorSide = stats.anchorSide;
+  const getTotalVolume = () => stats.buyVolume + stats.sellVolume;
 
   const buyColor = isLightSurface ? LIGHT_CHART_TRADE_COLORS.buy : DARK_CHART_TRADE_COLORS.buy;
   const sellColor = isLightSurface ? LIGHT_CHART_TRADE_COLORS.sell : DARK_CHART_TRADE_COLORS.sell;
   const neutralAccentColor = isLightSurface ? '#475569' : '#b9bcc6';
-  const accentColor = isMixedSides
+  const accentColor = initialIsMixedSides
     ? neutralAccentColor
-    : (first?.side === 'SELL' ? sellColor : buyColor);
+    : (initialAnchorSide === 'SELL' ? sellColor : buyColor);
   const plainNeutralColor = isLightSurface ? '#111827' : DARK_CHART_TRADE_COLORS.text;
   const plainBackground = isLightSurface
     ? LIGHT_CHART_TRADE_COLORS.surface
@@ -1445,13 +1496,12 @@ export const createClusterEntryTradeControlBar = (
   const plainBorderColor = isLightSurface ? LIGHT_CHART_TRADE_COLORS.border : DARK_CHART_TRADE_COLORS.border;
   const plainActionColor = isLightSurface ? LIGHT_CHART_TRADE_COLORS.action : DARK_CHART_TRADE_COLORS.action;
   const actionHoverColor = isLightSurface ? LIGHT_CHART_TRADE_COLORS.buy : TRADE_CONTROL_ACTION_HOVER_COLOR;
-  const anchorSide: ChartTradeSide = first?.side === 'SELL' ? 'SELL' : 'BUY';
 
   const root = document.createElement('div');
   root.className = 'rtx-trade-level-badge rtx-trade-controls rtx-trade-controls--entry rtx-trade-controls--plain rtx-trade-controls--cluster';
   root.dataset.clusterKey = clusterKey;
-  root.dataset.clusterCount = String(count);
-  if (anchorTradeKey) root.dataset.anchorTradeKey = anchorTradeKey;
+  root.dataset.clusterCount = String(stats.count);
+  if (currentAnchorTradeKey) root.dataset.anchorTradeKey = currentAnchorTradeKey;
   root.dataset.role = 'ENTRY';
   root.dataset.align = 'left';
   root.dataset.leftInset = String(leftInset);
@@ -1471,9 +1521,9 @@ export const createClusterEntryTradeControlBar = (
   buttonGroup.style.cssText = 'display:inline-flex;align-items:center;gap:1px;margin-left:0;flex:0 0 auto;';
 
   const emitAction = (action: ChartPositionActionType) => {
-    onAction?.(action);
-    if (!allPending && anchorTicket > 0) {
-      dispatchChartPositionAction({ action, ticket: anchorTicket, symbol });
+    currentOnAction?.(action);
+    if (!initialAllPending && currentAnchorTicket > 0) {
+      dispatchChartPositionAction({ action, ticket: currentAnchorTicket, symbol });
     }
   };
 
@@ -1481,14 +1531,14 @@ export const createClusterEntryTradeControlBar = (
   secondaryGroup.className = 'rtx-trade-secondary';
   secondaryGroup.style.cssText = `display:inline-flex;align-items:center;gap:1px;height:18px;padding:0 1px 0 2px;box-sizing:border-box;border:1px solid transparent;background-color:${plainBackground};overflow:hidden;flex:0 0 auto;`;
 
-  if (onShare && !allPending) {
+  if (currentOnShare && !initialAllPending) {
     secondaryGroup.appendChild(createControlButton(
       'share',
       'Copy trade share link',
       webShareSvg,
       isLightSurface ? '#5f6b7a' : TRADE_CONTROL_SHARE_COLOR,
       isLightSurface ? '#64748b' : TRADE_CONTROL_SHARE_HOVER_COLOR,
-      onShare,
+      () => currentOnShare?.(),
       plainActionColor,
     ));
   }
@@ -1510,7 +1560,7 @@ export const createClusterEntryTradeControlBar = (
     () => emitAction('reverse'),
     plainActionColor,
   );
-  if (allPending) {
+  if (initialAllPending) {
     doubleBtn.style.display = 'none';
     reverseBtn.style.display = 'none';
   }
@@ -1524,7 +1574,7 @@ export const createClusterEntryTradeControlBar = (
 
   const closeButton = createControlButton(
     'close',
-    allPending ? 'Cancel pending order' : 'Close position',
+    initialAllPending ? 'Cancel pending order' : 'Close position',
     webCloseSvg,
     TRADE_CONTROL_ACTION_COLOR,
     actionHoverColor,
@@ -1564,7 +1614,8 @@ export const createClusterEntryTradeControlBar = (
   sideVolGroup.className = 'rtx-trade-chip rtx-trade-chip--volume';
   sideVolGroup.style.cssText = 'display:inline-flex;align-items:center;gap:3px;height:16px;line-height:16px;white-space:nowrap;';
 
-  if (isMixedSides) {
+  let updateSideVolText: () => void;
+  if (initialIsMixedSides) {
     const buyLabel = document.createElement('span');
     buyLabel.className = 'rtx-trade-side-label';
     buyLabel.style.cssText = `color:${buyColor};font-weight:600;letter-spacing:0.02em;`;
@@ -1580,12 +1631,23 @@ export const createClusterEntryTradeControlBar = (
     sellLabel.style.setProperty('--rtx-type-weight', '600');
     const sellVolSpan = document.createElement('span');
     sellVolSpan.style.cssText = `color:${plainNeutralColor};font-weight:400;`;
-    bindChartUiTranslation(sideVolGroup, () => {
+    let lastBuyVol = '';
+    let lastSellVol = '';
+    updateSideVolText = () => {
       buyLabel.textContent = tr('BUY');
-      buyVolSpan.textContent = formatVolumeLots(buyVolume);
+      const nextBuy = formatVolumeLots(stats.buyVolume);
+      if (nextBuy !== lastBuyVol) {
+        lastBuyVol = nextBuy;
+        buyVolSpan.textContent = nextBuy;
+      }
       sellLabel.textContent = tr('SELL');
-      sellVolSpan.textContent = formatVolumeLots(sellVolume);
-    });
+      const nextSell = formatVolumeLots(stats.sellVolume);
+      if (nextSell !== lastSellVol) {
+        lastSellVol = nextSell;
+        sellVolSpan.textContent = nextSell;
+      }
+    };
+    bindChartUiTranslation(sideVolGroup, updateSideVolText);
     sideVolGroup.append(buyLabel, buyVolSpan, slashSpan, sellLabel, sellVolSpan);
   } else {
     const sideLabel = document.createElement('span');
@@ -1594,17 +1656,29 @@ export const createClusterEntryTradeControlBar = (
     sideLabel.style.setProperty('--rtx-type-weight', '600');
     const volSpan = document.createElement('span');
     volSpan.style.cssText = `color:${plainNeutralColor};font-weight:400;`;
-    bindChartUiTranslation(sideVolGroup, () => {
-      const labelWord = singleOrderTypeLabel || first?.side || 'BUY';
-      sideLabel.textContent = tr(labelWord);
-      volSpan.textContent = formatVolumeLots(totalVolume);
-    });
+    let lastSideWord = '';
+    let lastVolText = '';
+    updateSideVolText = () => {
+      const labelWord = stats.singleOrderTypeLabel || stats.anchorSide || 'BUY';
+      const translatedSide = tr(labelWord);
+      if (translatedSide !== lastSideWord) {
+        lastSideWord = translatedSide;
+        sideLabel.textContent = translatedSide;
+      }
+      const nextVol = formatVolumeLots(getTotalVolume());
+      if (nextVol !== lastVolText) {
+        lastVolText = nextVol;
+        volSpan.textContent = nextVol;
+      }
+    };
+    bindChartUiTranslation(sideVolGroup, updateSideVolText);
     sideVolGroup.append(sideLabel, volSpan);
   }
 
   const countBadge = document.createElement('span');
   countBadge.className = 'rtx-trade-cluster-count';
-  countBadge.textContent = `(x${count})`;
+  let lastCountText = `(x${stats.count})`;
+  countBadge.textContent = lastCountText;
   countBadge.style.cssText = `display:inline-flex;align-items:center;padding:0;height:16px;font-size:11px;font-weight:600;line-height:16px;color:${accentColor};background-color:transparent;font-variant-numeric:tabular-nums;`;
   countBadge.style.setProperty('--rtx-type-weight', '600');
 
@@ -1615,14 +1689,16 @@ export const createClusterEntryTradeControlBar = (
   let lastMoneyText = '';
   let lastLiveMoney: number | null = null;
 
-  if (hasPositions) {
+  if (initialHasPositions) {
     moneyChip = document.createElement('span');
     moneyChip.className = 'rtx-trade-chip rtx-trade-chip--money';
     moneyChip.style.cssText = `display:inline-flex;align-items:center;gap:3px;height:16px;line-height:16px;color:${plainNeutralColor};font-variant-numeric:tabular-nums;`;
     moneyValueEl = document.createElement('span');
     moneyValueEl.className = 'rtx-trade-chip-value';
     moneyValueEl.textContent = '—';
-    moneyValueEl.style.cssText = 'display:inline-block;text-align:right;font-variant-numeric:tabular-nums;font-weight:600;';
+    // Match single entry bars (min-width: 6ch) so rapid P/L updates do not
+    // shrink/expand the live trade pill horizontally on every tick.
+    moneyValueEl.style.cssText = 'display:inline-block;min-width:6ch;text-align:right;font-variant-numeric:tabular-nums;font-weight:600;';
     moneyValueEl.style.setProperty('--rtx-type-weight', '600');
     moneyChip.appendChild(moneyValueEl);
     primaryGroup.appendChild(moneyChip);
@@ -1633,15 +1709,15 @@ export const createClusterEntryTradeControlBar = (
 
   const actionTitles = {
     share: () => `${tr('Copy')} · ${tr('Trade')} URL`,
-    reverse: () => `${tr('Close position')} · ${tr('New Order')}: ${tr(anchorSide === 'BUY' ? 'SELL' : 'BUY')} ${tr('{{value0}} lots', { value0: formatVolumeLots(first?.volume ?? totalVolume) })}`,
-    double: () => `${tr('New Order')}: ${tr(anchorSide)} ${tr('{{value0}} lots', { value0: formatVolumeLots(first?.volume ?? totalVolume) })}`,
-    close: () => tr(allPending ? 'Cancel pending order' : 'Close position'),
+    reverse: () => `${tr('Close position')} · ${tr('New Order')}: ${tr(stats.anchorSide === 'BUY' ? 'SELL' : 'BUY')} ${tr('{{value0}} lots', { value0: formatVolumeLots(stats.anchorVolume || getTotalVolume()) })}`,
+    double: () => `${tr('New Order')}: ${tr(stats.anchorSide)} ${tr('{{value0}} lots', { value0: formatVolumeLots(stats.anchorVolume || getTotalVolume()) })}`,
+    close: () => tr(initialAllPending ? 'Cancel pending order' : 'Close position'),
   };
   const compactActionHints = {
     share: () => tr('Copy trade URL'),
     reverse: () => tr('Reverse position'),
     double: () => tr('Double position'),
-    close: () => tr(allPending ? 'Cancel order' : 'Close position'),
+    close: () => tr(initialAllPending ? 'Cancel order' : 'Close position'),
   };
   for (const [action, getTitle] of Object.entries(actionTitles)) {
     const button = root.querySelector<HTMLButtonElement>(`.rtx-trade-control-btn--${action}`);
@@ -1710,22 +1786,25 @@ export const createClusterEntryTradeControlBar = (
   root.setAttribute('aria-describedby', tooltip.id);
 
   const getVolumeHint = () => {
-    const sideSummary = isMixedSides
-      ? `${tr('BUY')} ${formatVolumeLots(buyVolume)} / ${tr('SELL')} ${formatVolumeLots(sellVolume)}`
-      : `${tr(singleOrderTypeLabel || first?.side || 'BUY')} ${tr('{{value0}} lots', { value0: formatVolumeLots(totalVolume) })}`;
-    return `${sideSummary} (x${count})`;
+    const sideSummary = initialIsMixedSides
+      ? `${tr('BUY')} ${formatVolumeLots(stats.buyVolume)} / ${tr('SELL')} ${formatVolumeLots(stats.sellVolume)}`
+      : `${tr(stats.singleOrderTypeLabel || stats.anchorSide || 'BUY')} ${tr('{{value0}} lots', { value0: formatVolumeLots(getTotalVolume()) })}`;
+    return `${sideSummary} (x${stats.count})`;
   };
   const getMoneyHint = () => {
-    if (allPending) return tr('Modify order');
+    if (initialAllPending) return tr('Modify order');
     const moneyVal = (moneyValueEl?.textContent || '0.00').trim();
     return `${tr('Profit / Loss')}: ${moneyVal} ${currencyLabel}`;
   };
-  const priceRangeText = minPriceLabel === maxPriceLabel
-    ? `@ ${maxPriceLabel}`
-    : `${minPriceLabel} – ${maxPriceLabel}`;
-  bindChartUiTranslation(tooltip, () => {
-    root.setAttribute('aria-label', `${getVolumeHint()} ${priceRangeText}`);
-  });
+  const getPriceRangeText = () => (
+    currentMinPriceLabel === currentMaxPriceLabel
+      ? `@ ${currentMaxPriceLabel}`
+      : `${currentMinPriceLabel} – ${currentMaxPriceLabel}`
+  );
+  const updateRootAriaLabel = () => {
+    root.setAttribute('aria-label', `${getVolumeHint()} ${getPriceRangeText()}`);
+  };
+  bindChartUiTranslation(tooltip, updateRootAriaLabel);
 
   // Click-to-inspect popover for accessing individual trades in a cluster
   let popoverEl: HTMLDivElement | null = null;
@@ -1749,6 +1828,10 @@ export const createClusterEntryTradeControlBar = (
     closePopover();
     tooltip.style.display = 'none';
 
+    const resolvedTrades = currentGetTrades ? currentGetTrades() : currentTrades;
+    const totalCount = stats.count;
+    const totalVolume = getTotalVolume();
+
     const popover = document.createElement('div');
     popover.className = 'rtx-trade-cluster-popover';
     popover.style.cssText = `position:absolute;left:0;top:calc(100% + 6px);min-width:250px;max-width:340px;background-color:${tooltipBg};color:${tooltipPrimaryColor};border:1px solid ${tooltipBorder};border-top:2px solid ${accentColor};border-radius:6px;box-shadow:${tooltipShadow};z-index:140;pointer-events:auto;cursor:default;overflow:hidden;font-family:var(--rtx-ui-font-family, "Segoe UI", Tahoma, Arial, sans-serif);font-size:11.5px;line-height:16px;font-variant-numeric:tabular-nums;`;
@@ -1760,11 +1843,11 @@ export const createClusterEntryTradeControlBar = (
     const header = document.createElement('div');
     header.style.cssText = `display:flex;align-items:center;gap:6px;padding:6px 8px;background:${tooltipFooterBg};border-bottom:1px solid ${tooltipDivider};font-weight:600;`;
     const titleSpan = document.createElement('span');
-    titleSpan.textContent = `${count} ${tr('Trades')} · ${formatVolumeLots(totalVolume)}`;
+    titleSpan.textContent = `${totalCount} ${tr('Trades')} · ${formatVolumeLots(totalVolume)}`;
     titleSpan.style.cssText = `color:${tooltipPrimaryColor};white-space:nowrap;`;
     header.appendChild(titleSpan);
 
-    if (hasPositions) {
+    if (initialHasPositions) {
       const pnlSpan = document.createElement('span');
       pnlSpan.style.cssText = 'margin-left:auto;font-weight:600;white-space:nowrap;';
       pnlSpan.textContent = lastMoneyText ? `${lastMoneyText} ${currencyLabel}` : '—';
@@ -1785,7 +1868,7 @@ export const createClusterEntryTradeControlBar = (
     dismissBtn.className = 'rtx-trade-control-btn';
     dismissBtn.setAttribute('aria-label', tr('Close'));
     dismissBtn.innerHTML = webCloseSvg;
-    dismissBtn.style.cssText = `display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;margin-left:${hasPositions ? '4px' : 'auto'};border:0;border-radius:3px;background:transparent;color:${plainActionColor};cursor:pointer;`;
+    dismissBtn.style.cssText = `display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;margin-left:${initialHasPositions ? '4px' : 'auto'};border:0;border-radius:3px;background:transparent;color:${plainActionColor};cursor:pointer;`;
     dismissBtn.addEventListener('click', (event) => {
       event.stopPropagation();
       closePopover();
@@ -1795,9 +1878,9 @@ export const createClusterEntryTradeControlBar = (
 
     const list = document.createElement('div');
     list.style.cssText = 'max-height:220px;overflow-y:auto;padding:2px 0;';
-    const visibleCount = Math.min(count, MAX_CLUSTER_POPOVER_ROWS);
+    const visibleCount = Math.min(resolvedTrades.length, MAX_CLUSTER_POPOVER_ROWS);
     for (let i = 0; i < visibleCount; i++) {
-      const item = trades[i];
+      const item = resolvedTrades[i];
       const row = document.createElement('div');
       row.className = 'rtx-trade-cluster-popover-row';
       row.dataset.tradeKey = item.tradeKey;
@@ -1881,10 +1964,10 @@ export const createClusterEntryTradeControlBar = (
     }
     popover.appendChild(list);
 
-    if (count > visibleCount) {
+    if (totalCount > visibleCount) {
       const moreFooter = document.createElement('div');
       moreFooter.style.cssText = `padding:5px 8px;font-size:11px;color:${tooltipSecondaryColor};background:${tooltipFooterBg};border-top:1px solid ${tooltipDivider};text-align:center;`;
-      moreFooter.textContent = `+${count - visibleCount} ${tr('more')} · ${tr('Zoom price scale to separate')}`;
+      moreFooter.textContent = `+${totalCount - visibleCount} ${tr('more')} · ${tr('Zoom price scale to separate')}`;
       popover.appendChild(moreFooter);
     }
 
@@ -2072,7 +2155,42 @@ export const createClusterEntryTradeControlBar = (
     }
   };
 
-  return { root, setLiveProfit };
+  const updateCluster = (next: ClusterEntryTradeControlBarUpdate): boolean => {
+    const nextIsMixed = next.summaryStats.buyCount > 0 && next.summaryStats.sellCount > 0;
+    const nextAllPending = next.summaryStats.hasPending && !next.summaryStats.hasPositions;
+    const nextHasPositions = next.summaryStats.hasPositions;
+    if (
+      nextIsMixed !== initialIsMixedSides
+      || nextAllPending !== initialAllPending
+      || nextHasPositions !== initialHasPositions
+      || (!initialIsMixedSides && next.summaryStats.anchorSide !== initialAnchorSide)
+    ) {
+      return false;
+    }
+
+    stats = next.summaryStats;
+    currentAnchorTradeKey = next.anchorTradeKey;
+    currentAnchorTicket = next.anchorTicket;
+    currentMinPriceLabel = next.minPriceLabel;
+    currentMaxPriceLabel = next.maxPriceLabel;
+    if (next.trades) currentTrades = next.trades;
+    if (next.getTrades !== undefined) currentGetTrades = next.getTrades;
+    if (next.onAction !== undefined) currentOnAction = next.onAction;
+    if (next.onShare !== undefined) currentOnShare = next.onShare;
+
+    root.dataset.clusterCount = String(stats.count);
+    if (currentAnchorTradeKey) root.dataset.anchorTradeKey = currentAnchorTradeKey;
+    updateSideVolText();
+    const nextCountText = `(x${stats.count})`;
+    if (nextCountText !== lastCountText) {
+      lastCountText = nextCountText;
+      countBadge.textContent = nextCountText;
+    }
+    updateRootAriaLabel();
+    return true;
+  };
+
+  return { root, setLiveProfit, updateCluster };
 };
 
 export interface ClusterLevelControlBarOptions {

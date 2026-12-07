@@ -745,6 +745,71 @@ describe('active trade overlay is reconciled incrementally per trade key', () =>
     mounted2.view.unmount();
   });
 
+  it('updates live entry clusters in place when new trades stream in without detaching or hiding the trade line', () => {
+    const initialTrades = Array.from({ length: 10 }, (_, i) => position(i, {
+      side: 'BUY',
+      volume: 0.01,
+      quantity: 0.01,
+      openPrice: 3771.00 + i * 0.01,
+      price_open: 3771.00 + i * 0.01,
+      open_price: 3771.00 + i * 0.01,
+      currentPrice: 3771.05,
+      current_price: 3771.05,
+    }));
+    useAppStore.setState({ positions: initialTrades as never });
+
+    const { host, options } = makeOptions((price: number) => (3780 - price) * 10);
+    placeAll(options);
+    const view = renderHook(() => useTradingChartTradeOverlayRenderer(options));
+    flushFrames();
+
+    const lineBefore = host.querySelector<HTMLElement>('.rtx-trade-level-line--entry')!;
+    const barBefore = controls(host)[0]!;
+    const axisBefore = host.querySelector<HTMLElement>('.rtx-trade-axis-price-badge')!;
+    expect(lineBefore).not.toBeNull();
+    expect(barBefore.dataset.clusterCount).toBe('10');
+    expect(lineBefore.style.display).toBe('block');
+    expect(barBefore.style.display).toBe('block');
+
+    // Add 5 new trades including one ABOVE the previous highest anchor price (3771.25 > 3771.09).
+    // The existing horizontal line, cluster bar, and axis badge must update IN PLACE
+    // (same DOM identities, never removed, never toggled back to display:none).
+    const nextTrades = [
+      ...initialTrades,
+      ...Array.from({ length: 5 }, (_, j) => position(10 + j, {
+        side: 'BUY',
+        volume: 0.01,
+        quantity: 0.01,
+        openPrice: 3771.15 + j * 0.02,
+        price_open: 3771.15 + j * 0.02,
+        open_price: 3771.15 + j * 0.02,
+        currentPrice: 3771.05,
+        current_price: 3771.05,
+      })),
+    ];
+    act(() => { useAppStore.setState({ positions: nextTrades as never }); });
+    // Run ONLY the render frame (before placementFrame fires) to prove zero hidden/blink frame!
+    const renderFrame = frames.shift()!;
+    renderFrame(16);
+
+    expect(lineBefore.isConnected).toBe(true);
+    expect(barBefore.isConnected).toBe(true);
+    expect(axisBefore.isConnected).toBe(true);
+    expect(lineBefore.style.display).toBe('block');
+    expect(barBefore.style.display).toBe('block');
+    expect(host.querySelectorAll('.rtx-trade-level-line--entry')).toHaveLength(1);
+    expect(barBefore.dataset.clusterCount).toBe('15');
+    expect(barBefore.querySelector('.rtx-trade-cluster-count')?.textContent).toBe('(x15)');
+    expect(barBefore.querySelector('.rtx-trade-chip--volume')?.textContent).toContain('0.15');
+    expect(axisBefore.textContent).toContain('3,771.23');
+
+    flushFrames();
+    expect(host.querySelector<HTMLElement>('.rtx-trade-level-line--entry')).toBe(lineBefore);
+    expect(controls(host)[0]).toBe(barBefore);
+    expect(host.querySelector<HTMLElement>('.rtx-trade-axis-price-badge')).toBe(axisBefore);
+    view.unmount();
+  });
+
   function makeMounted(priceToCoordinateImpl?: (price: number) => number | null) {
     const { host, options } = makeOptions(priceToCoordinateImpl);
     const view = renderHook(() => useTradingChartTradeOverlayRenderer(options));

@@ -18,7 +18,12 @@ import {
   isHistoryTabMounted,
 } from '../../services/terminalHistory';
 import { beginPositionsRead, useAppStore, type Order, type Position } from '../../store/useAppStore';
-import { arePositionsReadsInFlight, markPositionsReadSettled, markPositionsReadStarted } from '../../services/positionSnapshotSafety';
+import {
+  arePositionsReadsInFlight,
+  isBulkOrderBurstActive,
+  markPositionsReadSettled,
+  markPositionsReadStarted,
+} from '../../services/positionSnapshotSafety';
 import { parsePositiveLogin } from '../session/sessionIdentity';
 import {
   bindDefaultHistoryFreshnessOwner,
@@ -176,6 +181,8 @@ export const useTradeRefreshController = ({
   const refreshMetricsInFlightLoginRef = useRef<number | null>(null);
   const refreshMetricsStartedAtRef = useRef(0);
   const refreshMetricsPendingLoginRef = useRef<number | null>(null);
+  const refreshMetricsFollowUpTimerRef = useRef<number | null>(null);
+  const refreshPositionsFollowUpTimerRef = useRef<number | null>(null);
 
   // eslint-disable-next-line react-hooks/preserve-manual-memoization -- reads MutableRefObject params inside async closure; dependency list intentionally matches existing callback memoization
   const refreshAccountMetrics = useCallback(async (login?: number): Promise<void> => {
@@ -222,8 +229,21 @@ export const useTradeRefreshController = ({
           refreshMetricsInFlightLoginRef.current = null;
           const pendingLogin = refreshMetricsPendingLoginRef.current;
           refreshMetricsPendingLoginRef.current = null;
-          if (pendingLogin && isAuthenticatedRef.current) {
-            void refreshAccountMetrics(pendingLogin);
+          if (pendingLogin && isAuthenticatedRef.current && !isBulkOrderBurstActive()) {
+            const largeBook = useAppStore.getState().positions.length >= 200;
+            if (largeBook) {
+              if (refreshMetricsFollowUpTimerRef.current !== null) {
+                window.clearTimeout(refreshMetricsFollowUpTimerRef.current);
+              }
+              refreshMetricsFollowUpTimerRef.current = window.setTimeout(() => {
+                refreshMetricsFollowUpTimerRef.current = null;
+                if (isAuthenticatedRef.current && !isBulkOrderBurstActive()) {
+                  void refreshAccountMetrics(pendingLogin);
+                }
+              }, 1_000);
+            } else {
+              void refreshAccountMetrics(pendingLogin);
+            }
           }
         }
       }
@@ -285,8 +305,21 @@ export const useTradeRefreshController = ({
           refreshPositionsInFlightLoginRef.current = null;
           const pendingRefresh = refreshPositionsPendingRef.current;
           refreshPositionsPendingRef.current = null;
-          if (pendingRefresh && isAuthenticatedRef.current) {
-            void refreshPositions(pendingRefresh.login, pendingRefresh.options);
+          if (pendingRefresh && isAuthenticatedRef.current && !isBulkOrderBurstActive()) {
+            const largeBook = useAppStore.getState().positions.length >= 200;
+            if (largeBook) {
+              if (refreshPositionsFollowUpTimerRef.current !== null) {
+                window.clearTimeout(refreshPositionsFollowUpTimerRef.current);
+              }
+              refreshPositionsFollowUpTimerRef.current = window.setTimeout(() => {
+                refreshPositionsFollowUpTimerRef.current = null;
+                if (isAuthenticatedRef.current && !isBulkOrderBurstActive()) {
+                  void refreshPositions(pendingRefresh.login, pendingRefresh.options);
+                }
+              }, 1_500);
+            } else {
+              void refreshPositions(pendingRefresh.login, pendingRefresh.options);
+            }
           }
         }
       }
@@ -632,6 +665,14 @@ export const useTradeRefreshController = ({
       refreshMetricsPendingLoginRef.current = null;
       refreshPositionsPendingRef.current = null;
       refreshHistoryPendingLoginRef.current = null;
+      if (refreshMetricsFollowUpTimerRef.current !== null) {
+        window.clearTimeout(refreshMetricsFollowUpTimerRef.current);
+        refreshMetricsFollowUpTimerRef.current = null;
+      }
+      if (refreshPositionsFollowUpTimerRef.current !== null) {
+        window.clearTimeout(refreshPositionsFollowUpTimerRef.current);
+        refreshPositionsFollowUpTimerRef.current = null;
+      }
       bursts.forEach((burst) => {
         if (burst.timer !== null) window.clearTimeout(burst.timer);
         burst.timer = null;
@@ -674,7 +715,7 @@ export const useTradeRefreshController = ({
           pendingLogin = null;
           return;
         }
-        if (getActiveBinaryTcpOrderCount() > 0) {
+        if (getActiveBinaryTcpOrderCount() > 0 || isBulkOrderBurstActive()) {
           schedulePositionSync(400);
           return;
         }

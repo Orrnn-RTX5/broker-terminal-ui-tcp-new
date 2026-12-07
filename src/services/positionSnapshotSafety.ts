@@ -14,11 +14,42 @@ export const shouldDeferEmptyPositionSnapshot = (
   && incomingPositions.length === 0
 );
 
-const REVALIDATION_DEBOUNCE_MS = 500;
+const REVALIDATION_DEBOUNCE_MS = 1_500;
+const REVALIDATION_BUSY_DEFER_MS = 2_000;
 let lastRevalidationAt = 0;
 let trailingRevalidationTimer: ReturnType<typeof setTimeout> | null = null;
+let bulkOrderBurstsActive = 0;
+let deferredRevalidationDuringBurst = false;
+
+export const isBulkOrderBurstActive = (): boolean => bulkOrderBurstsActive > 0;
+
+export const markBulkOrderBurstStarted = (): void => {
+  bulkOrderBurstsActive += 1;
+};
+
+export const markBulkOrderBurstSettled = (): void => {
+  bulkOrderBurstsActive = Math.max(0, bulkOrderBurstsActive - 1);
+  if (bulkOrderBurstsActive === 0 && deferredRevalidationDuringBurst) {
+    deferredRevalidationDuringBurst = false;
+    requestPositionSnapshotRevalidation({ quietWindowMs: 400 });
+  }
+};
 
 const dispatchPositionSnapshotRevalidation = (): void => {
+  if (typeof window === 'undefined') return;
+  if (bulkOrderBurstsActive > 0) {
+    deferredRevalidationDuringBurst = true;
+    return;
+  }
+  if (positionsReadsInFlight > 0) {
+    if (trailingRevalidationTimer === null) {
+      trailingRevalidationTimer = setTimeout(() => {
+        trailingRevalidationTimer = null;
+        dispatchPositionSnapshotRevalidation();
+      }, REVALIDATION_BUSY_DEFER_MS);
+    }
+    return;
+  }
   lastRevalidationAt = Date.now();
   window.dispatchEvent(new CustomEvent('rtx:toolbox-trade-refresh', {
     detail: { reason: 'incomplete_position_stream_update' },
@@ -26,24 +57,48 @@ const dispatchPositionSnapshotRevalidation = (): void => {
   window.dispatchEvent(new Event('rtx:force-refresh-positions'));
 };
 
+export interface RequestPositionSnapshotRevalidationOptions {
+  /** Wait for a quiet window after the last call before dispatching (prevents storm during continuous bursts). */
+  quietWindowMs?: number;
+}
+
 /**
  * BottomDock owns a REST-backed Trade data reader. Ask it to reconcile an
  * incomplete stream update; its successful `[]` response remains
  * able to clear rows after a real final close.
  */
-export const requestPositionSnapshotRevalidation = (): boolean => {
+export const requestPositionSnapshotRevalidation = (
+  options?: RequestPositionSnapshotRevalidationOptions,
+): boolean => {
   if (typeof window === 'undefined') return false;
+
+  if (bulkOrderBurstsActive > 0) {
+    deferredRevalidationDuringBurst = true;
+    return false;
+  }
+
+  const quietWindowMs = options?.quietWindowMs ?? 0;
+  if (quietWindowMs > 0) {
+    if (trailingRevalidationTimer !== null) {
+      clearTimeout(trailingRevalidationTimer);
+    }
+    const elapsed = Date.now() - lastRevalidationAt;
+    const waitMs = Math.max(quietWindowMs, REVALIDATION_DEBOUNCE_MS - elapsed);
+    trailingRevalidationTimer = setTimeout(() => {
+      trailingRevalidationTimer = null;
+      dispatchPositionSnapshotRevalidation();
+    }, waitMs);
+    return false;
+  }
 
   const now = Date.now();
   const elapsed = now - lastRevalidationAt;
-  if (elapsed < REVALIDATION_DEBOUNCE_MS) {
+  if (elapsed < REVALIDATION_DEBOUNCE_MS || positionsReadsInFlight > 0) {
     if (trailingRevalidationTimer === null) {
       trailingRevalidationTimer = setTimeout(() => {
         trailingRevalidationTimer = null;
-        if (typeof window !== 'undefined') {
-          dispatchPositionSnapshotRevalidation();
-        }
-      }, Math.max(50, REVALIDATION_DEBOUNCE_MS - elapsed));
+        dispatchPositionSnapshotRevalidation();
+      }, Math.max(250, positionsReadsInFlight > 0 ? REVALIDATION_BUSY_DEFER_MS : REVALIDATION_DEBOUNCE_MS - elapsed));
     }
     return false;
   }

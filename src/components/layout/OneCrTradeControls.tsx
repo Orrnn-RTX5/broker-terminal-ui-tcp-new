@@ -8,8 +8,10 @@ import {
   createOneCrTradeRunner,
   DEFAULT_ONE_CR_CONCURRENCY,
   DEFAULT_ONE_CR_MAX_CONSECUTIVE_ERRORS,
+  formatOneCrTargetLabel,
   MAX_ONE_CR_CONCURRENCY,
   MIN_ONE_CR_CONCURRENCY,
+  ONE_CR_COUNT_TARGET_PRESETS,
   ONE_CR_TRADE_TARGET,
   TEN_LAKH_TRADE_STEP,
   type OneCrOrderExecutor,
@@ -104,6 +106,7 @@ export const OneCrTradeControls: React.FC<OneCrTradeControlsProps> = ({
   const [concurrency, setConcurrency] = useState<number>(DEFAULT_ONE_CR_CONCURRENCY);
   const [maxConsecutiveErrors, setMaxConsecutiveErrors] = useState<number>(DEFAULT_ONE_CR_MAX_CONSECUTIVE_ERRORS);
   const [customVolumeDraft, setCustomVolumeDraft] = useState<string | null>(null);
+  const [selectedCountTarget, setSelectedCountTarget] = useState<number>(countTarget);
 
   const steppedBtnRef = useRef<HTMLButtonElement>(null);
   const countBtnRef = useRef<HTMLButtonElement>(null);
@@ -276,7 +279,7 @@ export const OneCrTradeControls: React.FC<OneCrTradeControlsProps> = ({
       accountLogin: login,
       volume,
       sideMode,
-      targetCount: countTarget,
+      targetCount: selectedCountTarget,
       concurrency,
       maxConsecutiveErrors,
       ...(executeCountOrder ? { executeOrder: executeCountOrder } : {}),
@@ -284,13 +287,13 @@ export const OneCrTradeControls: React.FC<OneCrTradeControlsProps> = ({
   }, [
     activeCountingRunner,
     concurrency,
-    countTarget,
     ensureCanPlaceOrder,
     executeCountOrder,
     maxConsecutiveErrors,
     normalizedSymbol,
     openAnchoredPopover,
     resolveExecutableVolume,
+    selectedCountTarget,
     sideMode,
   ]);
 
@@ -302,22 +305,18 @@ export const OneCrTradeControls: React.FC<OneCrTradeControlsProps> = ({
   const isCountPaused = countSnap.status === 'paused';
   const isCountActive = isCountRunning || isCountPaused;
 
+  // Clicking either toolbar button opens/toggles its panel in idle/ready state
+  // so trades NEVER auto-start until the user explicitly clicks Start inside the panel.
   const handleSteppedButtonClick = () => {
-    if (isSteppedActive) {
-      if (openPopover === 'stepped') setOpenPopover(null);
-      else openAnchoredPopover('stepped');
-      return;
-    }
-    startSteppedOneCr();
+    setNotice(null);
+    if (openPopover === 'stepped') setOpenPopover(null);
+    else openAnchoredPopover('stepped');
   };
 
   const handleCountButtonClick = () => {
-    if (isCountActive) {
-      if (openPopover === 'count') setOpenPopover(null);
-      else openAnchoredPopover('count');
-      return;
-    }
-    startCountingOneCr();
+    setNotice(null);
+    if (openPopover === 'count') setOpenPopover(null);
+    else openAnchoredPopover('count');
   };
 
   const showHoverTooltip = (kind: Exclude<HoveredButton, null>) => {
@@ -340,11 +339,16 @@ export const OneCrTradeControls: React.FC<OneCrTradeControlsProps> = ({
       ? `Count: ${formatInt(countSnap.placed)} (Paused)`
       : 'Count 1→1Cr';
 
+  const displayedCountTarget = isCountActive || countSnap.attempted > 0
+    ? countSnap.targetCount
+    : selectedCountTarget;
+  const selectedCountLabel = formatOneCrTargetLabel(selectedCountTarget);
+
   const steppedProgressPct = steppedSnap.targetCount > 0
     ? Math.min(100, (steppedSnap.placed / steppedSnap.targetCount) * 100)
     : 0;
-  const countProgressPct = countSnap.targetCount > 0
-    ? Math.min(100, (countSnap.attempted / countSnap.targetCount) * 100)
+  const countProgressPct = displayedCountTarget > 0
+    ? Math.min(100, (countSnap.attempted / displayedCountTarget) * 100)
     : 0;
 
   const renderSharedSettings = (prefix: 'stepped' | 'count', disabled: boolean) => (
@@ -486,7 +490,7 @@ export const OneCrTradeControls: React.FC<OneCrTradeControlsProps> = ({
           <div className="rtx-one-cr-tooltip__meta">
             {isSteppedActive
               ? `${steppedSnap.completedLakhs} Lakh / 100 Lakh trades — click to manage`
-              : `10 Lakh → 20 Lakh → 30 Lakh → … → 100 Lakh trades (1 Cr)`}
+              : `Click to open • 10 Lakh → 20 Lakh → … → 100 Lakh trades (1 Cr)`}
           </div>
         </div>,
         document.body,
@@ -503,7 +507,7 @@ export const OneCrTradeControls: React.FC<OneCrTradeControlsProps> = ({
           <div className="rtx-one-cr-tooltip__meta">
             {isCountActive
               ? `${formatInt(countSnap.placed)} / ${formatInt(countSnap.targetCount)} trades — click to manage`
-              : `Counts 1, 2, 3, 4… up to ${formatInt(countTarget)} (1 Cr) trades`}
+              : `Click to choose target (1L–100L) & count 1, 2, 3, 4… trades`}
           </div>
         </div>,
         document.body,
@@ -641,6 +645,7 @@ export const OneCrTradeControls: React.FC<OneCrTradeControlsProps> = ({
               <>
                 <button
                   type="button"
+                  data-testid="one-cr-stepped-start-button"
                   className="rtx-one-cr-action-btn rtx-one-cr-action-btn--buy"
                   disabled={isReadOnly}
                   onClick={startSteppedOneCr}
@@ -700,13 +705,43 @@ export const OneCrTradeControls: React.FC<OneCrTradeControlsProps> = ({
             <span className="rtx-one-cr-hero__value" data-testid="one-cr-count-live-value">
               {formatInt(countSnap.placed)}
             </span>
-            <span className="rtx-one-cr-hero__sub">
-              / {formatInt(countSnap.targetCount)} ({countProgressPct.toFixed(2)}%)
+            <span className="rtx-one-cr-hero__sub" data-testid="one-cr-count-target-value">
+              / {formatInt(displayedCountTarget)} ({countProgressPct.toFixed(2)}%)
             </span>
           </div>
 
           <div className="rtx-one-cr-progress-track" aria-hidden="true">
             <div className="rtx-one-cr-progress-fill" style={{ width: `${countProgressPct}%` }} />
+          </div>
+
+          <div className="rtx-one-cr-presets-section">
+            <div className="rtx-one-cr-presets-label">Target Trades (1 Lakh – 100 Lakh / 1 Cr)</div>
+            <div className="rtx-one-cr-presets" data-testid="one-cr-count-presets">
+              {ONE_CR_COUNT_TARGET_PRESETS.map((preset) => {
+                const isSelected = selectedCountTarget === preset.trades;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    disabled={isCountActive}
+                    data-testid={`one-cr-count-preset-${preset.id}`}
+                    data-selected={isSelected ? 'true' : 'false'}
+                    aria-pressed={isSelected}
+                    className="rtx-one-cr-preset-btn"
+                    title={`${preset.label} (${formatInt(preset.trades)} trades)`}
+                    onClick={() => {
+                      setSelectedCountTarget(preset.trades);
+                      if (!isCountActive && countSnap.attempted > 0) {
+                        setNotice(null);
+                        activeCountingRunner.reset();
+                      }
+                    }}
+                  >
+                    {preset.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="rtx-one-cr-stats">
@@ -781,12 +816,17 @@ export const OneCrTradeControls: React.FC<OneCrTradeControlsProps> = ({
               <>
                 <button
                   type="button"
+                  data-testid="one-cr-count-start-button"
                   className="rtx-one-cr-action-btn rtx-one-cr-action-btn--buy"
                   disabled={isReadOnly}
                   onClick={startCountingOneCr}
                 >
                   <Play size={13} />
-                  <span>{countSnap.attempted > 0 ? 'Restart 1→1Cr' : 'Start 1→1Cr'}</span>
+                  <span>
+                    {countSnap.attempted > 0
+                      ? `Restart ${selectedCountLabel}`
+                      : `Start ${selectedCountLabel}`}
+                  </span>
                 </button>
                 {countSnap.attempted > 0 && (
                   <button
