@@ -87,6 +87,7 @@ import {
 import { isSavedThemeLight } from '../../utils/savedTheme';
 import { useThemeAppearanceStore } from '../../store/useThemeAppearanceStore';
 import { suppressThemeTransitions } from '../../utils/themeTransitionSuppression';
+import { OneCrTradeControls } from './OneCrTradeControls';
 
 const subscribeToolbarActiveChartSource = (listener: () => void): (() => void) => {
     return subscribeActiveChartSource(listener);
@@ -934,6 +935,11 @@ const MainToolbar = ({
                             >
                                 <span className="rtx-toolbar-action__label">{tr("New Order")}</span>
                             </button>
+
+                            <OneCrTradeControls
+                                symbol={activeChartSymbol || symbol}
+                                isReadOnly={isReadOnly}
+                            />
 
                             {isReadOnly && (
                                 <span
