@@ -810,6 +810,79 @@ describe('active trade overlay is reconciled incrementally per trade key', () =>
     view.unmount();
   });
 
+  it('keeps different lot sizes on separate horizontal lines across positions, pending orders, and SL/TP levels while grouping identical lots', () => {
+    // Reproduces 2x BUY 0.01 + 1x BUY 30.00 near the same price while zoomed out.
+    useAppStore.setState({
+      positions: [
+        position(0, { id: 40769145, ticket: 40769145, side: 'BUY', volume: 0.01, quantity: 0.01, openPrice: 47224.52, price_open: 47224.52, open_price: 47224.52, sl: 47100, tp: 47400 }),
+        position(1, { id: 40769147, ticket: 40769147, side: 'BUY', volume: 0.010000000000000002, quantity: 0.010000000000000002, openPrice: 47222.0, price_open: 47222.0, open_price: 47222.0, sl: 47100, tp: 47400 }),
+        position(2, { id: 40769153, ticket: 40769153, side: 'BUY', volume: 30, quantity: 30, openPrice: 47200.39, price_open: 47200.39, open_price: 47200.39, sl: 47100, tp: 47400 }),
+      ] as never,
+      orders: [
+        { id: 50001, ticket: 50001, symbol: SYMBOL, side: 'BUY', type: 'buy_limit', volume: 0.01, price: 46800.0, sl: 46700, tp: 46950, status: 'pending' },
+        { id: 50002, ticket: 50002, symbol: SYMBOL, side: 'BUY', type: 'buy_limit', volume: 0.01, price: 46801.0, sl: 46700, tp: 46950, status: 'pending' },
+        { id: 50003, ticket: 50003, symbol: SYMBOL, side: 'BUY', type: 'buy_limit', volume: 5, price: 46802.0, sl: 46700, tp: 46950, status: 'pending' },
+      ] as never,
+    });
+    const { host, view } = makeMounted((price: number) => (47500 - price) * 0.2);
+
+    // Entry bars: 2 position bars (BUY 0.02 x2 cluster + BUY 30 singleton) + 2 pending bars (BUY LIMIT 0.02 x2 cluster + BUY LIMIT 5 singleton) = 4 total.
+    const entryBars = controls(host);
+    expect(entryBars).toHaveLength(4);
+    expect(host.querySelectorAll('.rtx-trade-level-line--entry')).toHaveLength(4);
+
+    const clusteredEntryBars = entryBars.filter(bar => bar.classList.contains('rtx-trade-controls--cluster'));
+    const singleEntryBars = entryBars.filter(bar => !bar.classList.contains('rtx-trade-controls--cluster'));
+    expect(clusteredEntryBars).toHaveLength(2);
+    expect(singleEntryBars).toHaveLength(2);
+    expect(clusteredEntryBars.every(bar => bar.dataset.clusterCount === '2')).toBe(true);
+    expect(singleEntryBars.map(bar => bar.querySelector('.rtx-trade-chip--volume')?.textContent?.replace(/\s+/g, ' ').trim()).sort()).toEqual(['BUY 30', 'BUY LIMIT 5']);
+
+    // SL bars: 2 position SL bars (SL x2 for 0.01 + standalone SL for 30) + 2 pending SL bars (SL x2 for 0.01 + standalone SL for 5) = 4 total.
+    const slBars = Array.from(host.querySelectorAll<HTMLElement>('.rtx-trade-controls--sl'));
+    expect(slBars).toHaveLength(4);
+    const clusteredSlBars = slBars.filter(bar => bar.classList.contains('rtx-trade-controls--cluster'));
+    expect(clusteredSlBars).toHaveLength(2);
+    expect(clusteredSlBars.every(bar => bar.dataset.clusterCount === '2')).toBe(true);
+    const posSlCluster = clusteredSlBars.find(bar => (bar.dataset.clusterTradeKeys ?? '').includes('trade:40769145'))!;
+    expect(posSlCluster).toBeDefined();
+    expect(posSlCluster.dataset.clusterTradeKeys?.split(',').sort()).toEqual(['trade:40769145', 'trade:40769147']);
+    expect(posSlCluster.dataset.clusterTradeKeys).not.toContain('trade:40769153');
+
+    // TP bars: 2 position TP bars (TP x2 for 0.01 + standalone TP for 30) + 2 pending TP bars (TP x2 for 0.01 + standalone TP for 5) = 4 total.
+    const tpBars = Array.from(host.querySelectorAll<HTMLElement>('.rtx-trade-controls--tp'));
+    expect(tpBars).toHaveLength(4);
+    const clusteredTpBars = tpBars.filter(bar => bar.classList.contains('rtx-trade-controls--cluster'));
+    expect(clusteredTpBars).toHaveLength(2);
+    const posTpCluster = clusteredTpBars.find(bar => (bar.dataset.clusterTradeKeys ?? '').includes('trade:40769145'))!;
+    expect(posTpCluster).toBeDefined();
+    expect(posTpCluster.dataset.clusterTradeKeys?.split(',').sort()).toEqual(['trade:40769145', 'trade:40769147']);
+    expect(posTpCluster.dataset.clusterTradeKeys).not.toContain('trade:40769153');
+    view.unmount();
+
+    // Adding a second BUY 30.00 groups the two 30-lot trades into BUY 60 (x2), still separate from BUY 0.02 (x2).
+    useAppStore.setState({
+      positions: [
+        position(0, { id: 40769145, ticket: 40769145, side: 'BUY', volume: 0.01, quantity: 0.01, openPrice: 47224.52, price_open: 47224.52, open_price: 47224.52 }),
+        position(1, { id: 40769147, ticket: 40769147, side: 'BUY', volume: 0.01, quantity: 0.01, openPrice: 47222.0, price_open: 47222.0, open_price: 47222.0 }),
+        position(2, { id: 40769153, ticket: 40769153, side: 'BUY', volume: 30, quantity: 30, openPrice: 47200.39, price_open: 47200.39, open_price: 47200.39 }),
+        position(3, { id: 40769154, ticket: 40769154, side: 'BUY', volume: 30, quantity: 30, openPrice: 47199.5, price_open: 47199.5, open_price: 47199.5 }),
+      ] as never,
+      orders: [] as never,
+    });
+    const mounted2 = makeMounted((price: number) => (47500 - price) * 0.2);
+    const twoLotClusters = controls(mounted2.host);
+    expect(twoLotClusters).toHaveLength(2);
+    expect(twoLotClusters.every(bar => bar.classList.contains('rtx-trade-controls--cluster'))).toBe(true);
+    expect(twoLotClusters.every(bar => bar.dataset.clusterCount === '2')).toBe(true);
+    expect(twoLotClusters.map(bar => bar.querySelector('.rtx-trade-side-label')?.textContent?.trim())).toEqual(['BUY', 'BUY']);
+    expect(twoLotClusters.map(bar => bar.querySelector('.rtx-trade-cluster-count')?.textContent?.trim())).toEqual(['(x2)', '(x2)']);
+    expect(
+      twoLotClusters.map(bar => bar.querySelector('.rtx-trade-chip--volume')?.textContent?.replace(/\s+/g, '').trim()).sort(),
+    ).toEqual(['BUY0.02', 'BUY60']);
+    mounted2.view.unmount();
+  });
+
   function makeMounted(priceToCoordinateImpl?: (price: number) => number | null) {
     const { host, options } = makeOptions(priceToCoordinateImpl);
     const view = renderHook(() => useTradingChartTradeOverlayRenderer(options));

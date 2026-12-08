@@ -36,6 +36,7 @@ import {
   clusterClosedTradeSegmentsByScreen2D,
   clusterTradeItemsByScreenY,
   clusterTradePointsByScreen2D,
+  formatTradeLotGroupKey,
   separateCollidingTradeControlPlacements,
   type TradePoint2DCluster,
   type TradePriceCluster,
@@ -1247,13 +1248,13 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
       tpY: toY(order.tp, plotHeight),
     }));
 
-    // Cluster BUY and SELL independently so BUY and SELL never merge onto one line.
+    // Cluster by side and lot size independently so BUY vs SELL or different lot sizes never merge onto one line.
     const entryClusters = clusterTradeItemsByScreenY(
       projectedPositions
         .filter((item) => item.entryY !== null)
         .map((item) => ({
           key: item.position.id,
-          groupKey: `position:${item.position.side}`,
+          groupKey: `position:${item.position.side}:${formatTradeLotGroupKey(item.position.volume)}`,
           price: item.position.openPrice,
           y: item.entryY,
           item,
@@ -1265,7 +1266,7 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
         .filter((item) => item.slY !== null && item.slPrice !== null)
         .map((item) => ({
           key: item.position.id,
-          groupKey: `sl:${item.position.side}`,
+          groupKey: `sl:${item.position.side}:${formatTradeLotGroupKey(item.position.volume)}`,
           price: item.slPrice!,
           y: item.slY,
           item,
@@ -1277,7 +1278,7 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
         .filter((item) => item.tpY !== null && item.tpPrice !== null)
         .map((item) => ({
           key: item.position.id,
-          groupKey: `tp:${item.position.side}`,
+          groupKey: `tp:${item.position.side}:${formatTradeLotGroupKey(item.position.volume)}`,
           price: item.tpPrice!,
           y: item.tpY,
           item,
@@ -1289,7 +1290,7 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
         .filter((item) => item.entryY !== null)
         .map((item) => ({
           key: item.order.id,
-          groupKey: `pending:${item.order.side}`,
+          groupKey: `pending:${item.order.side}:${formatTradeLotGroupKey(item.order.volume)}`,
           price: item.order.price,
           y: item.entryY,
           item,
@@ -1301,7 +1302,7 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
         .filter((item) => item.slY !== null && item.order.sl !== null)
         .map((item) => ({
           key: item.order.id,
-          groupKey: `pending-sl:${item.order.side}`,
+          groupKey: `pending-sl:${item.order.side}:${formatTradeLotGroupKey(item.order.volume)}`,
           price: item.order.sl!,
           y: item.slY,
           item,
@@ -1313,14 +1314,14 @@ export const ReplayTradeOverlays: React.FC<ReplayTradeOverlaysProps> = ({
         .filter((item) => item.tpY !== null && item.order.tp !== null)
         .map((item) => ({
           key: item.order.id,
-          groupKey: `pending-tp:${item.order.side}`,
+          groupKey: `pending-tp:${item.order.side}:${formatTradeLotGroupKey(item.order.volume)}`,
           price: item.order.tp!,
           y: item.tpY,
           item,
         })),
     ).clusters;
 
-    // Separate colliding opposite-side bars (e.g. BUY vs SELL near the same price)
+    // Separate colliding bars (e.g. BUY vs SELL or different lot sizes near the same price)
     // flush above/below their lines while keeping horizontal lines & axis badges exact.
     const barLayoutInputs: Array<{
       key: string;

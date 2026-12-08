@@ -476,15 +476,17 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
     return () => window.removeEventListener('indicators:changed', handleIndicatorsChanged);
   }, []);
 
-  const removalCounts = useMemo<RemovalCounts>(() => {
+  const removalCounts = useMemo<RemovalCounts & { hasLockedDrawings: boolean }>(() => {
     // Other flyouts never need a drawing inventory. Compute it in the same
     // render as Remove so opening a menu does not schedule another rail render.
-    if (menuOpen !== 'remove') return { drawings: 0, indicators: 0 };
+    if (menuOpen !== 'remove') return { drawings: 0, indicators: 0, hasLockedDrawings: false };
     const contextId = currentChartSourceId;
     const drawings = contextId ? drawingManager.getDrawings(contextId) : [];
+    const hasLockedDrawings = drawings.some((drawing) => Boolean(drawing.locked));
     return {
       drawings: countRemovableDrawings(drawings, alwaysRemoveLocked),
       indicators: contextId && !chartObjectState.indicatorsLocked ? indicatorCounts[contextId] ?? 0 : 0,
+      hasLockedDrawings,
     };
   }, [alwaysRemoveLocked, chartObjectState.indicatorsLocked, currentChartSourceId, indicatorCounts, menuOpen]);
 
@@ -1228,14 +1230,30 @@ export function WebDrawingToolsRail({ selectedSymbol, orientation = 'vertical', 
           </div>
         </>
       ) : (
-        <button
-          className="web-drawing-tools-menu__item"
-          role="menuitem"
-          type="button"
-          disabled
-        >
-          <span className="web-drawing-tools-menu__label">{tr("No drawings or indicators to remove")}</span>
-        </button>
+        <>
+          <button
+            className="web-drawing-tools-menu__item"
+            role="menuitem"
+            type="button"
+            disabled
+          >
+            <span className="web-drawing-tools-menu__label">{tr("No drawings or indicators to remove")}</span>
+          </button>
+          {removalCounts.hasLockedDrawings && (
+            <>
+              <div className="web-drawing-tools-menu__separator" />
+              <div className="web-drawing-tools-menu__toggle-row">
+                <span className="web-drawing-tools-menu__label">{tr("Always remove locked drawings")}</span>
+                <ToggleSwitch
+                  size="sm"
+                  checked={alwaysRemoveLocked}
+                  onChange={setAlwaysRemoveLocked}
+                  ariaLabel="Always remove locked drawings"
+                />
+              </div>
+            </>
+          )}
+        </>
       ))}
     </div>,
     document.body,

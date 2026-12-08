@@ -16,9 +16,21 @@ export const TRADE_OVERLAY_CLUSTER_SPLIT_GAP_PX = 24;
  */
 export const TRADE_OVERLAY_CLUSTER_MERGE_GAP_PX = 20;
 
+/**
+ * Normalizes a trade lot/volume size into a canonical group-key segment so
+ * identical lot sizes (e.g. `0.01`, `0.010`, `30`, `30.00`) share one bucket
+ * while different lot sizes (e.g. `0.01` vs `30`) stay on separate chart lines.
+ */
+export const formatTradeLotGroupKey = (volume: number | null | undefined): string => {
+  const numeric = Number(volume);
+  if (!Number.isFinite(numeric) || numeric <= 0) return '0';
+  const fixed = numeric.toFixed(8);
+  return fixed.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+};
+
 export interface TradeClusterInputItem<T> {
   key: string;
-  /** Optional partition bucket (e.g. `position:BUY` vs `position:SELL`). Items in different groups never merge. */
+  /** Optional partition bucket (e.g. `position:BUY:0.01` vs `position:BUY:30` vs `position:SELL:0.01`). Items in different groups never merge. */
   groupKey?: string;
   price: number;
   y: number | null;

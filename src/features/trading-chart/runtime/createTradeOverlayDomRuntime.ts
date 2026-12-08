@@ -56,7 +56,7 @@ import {
   type TradeOverlayCardTone,
   type TradeSide,
 } from '../presentation/tradeOverlayPresentation';
-import type { TradePriceCluster } from '../presentation/tradeOverlayClustering';
+import { formatTradeLotGroupKey, type TradePriceCluster } from '../presentation/tradeOverlayClustering';
 import type { createTradeOverlayModelRuntime } from './createTradeOverlayModelRuntime';
 import {
   getEntryLineColor,
@@ -1324,9 +1324,14 @@ export const createTradeOverlayDomRuntime = ({
         const keys: string[] = [];
         const anchorSide = info.anchorTrade.side;
         const anchorPending = info.anchorTrade.kind === 'pending';
+        const anchorLotBucket = formatTradeLotGroupKey(info.anchorTrade.volume);
         for (let i = 0; i < currentCluster.items.length; i += 1) {
           const trade = currentCluster.items[i];
-          if (trade.side === anchorSide && (trade.kind === 'pending') === anchorPending) {
+          if (
+            trade.side === anchorSide
+            && (trade.kind === 'pending') === anchorPending
+            && formatTradeLotGroupKey(trade.volume) === anchorLotBucket
+          ) {
             keys.push(trade.key);
           }
         }
@@ -1497,8 +1502,13 @@ export const createTradeOverlayDomRuntime = ({
         }
       }
 
+      const anchorLotBucket = formatTradeLotGroupKey(anchorMember.trade.volume);
       const matchingSideKeys = cluster.items
-        .filter(member => member.trade.side === anchorMember.trade.side && (member.trade.kind === 'pending') === (anchorMember.trade.kind === 'pending'))
+        .filter(member => (
+          member.trade.side === anchorMember.trade.side
+          && (member.trade.kind === 'pending') === (anchorMember.trade.kind === 'pending')
+          && formatTradeLotGroupKey(member.trade.volume) === anchorLotBucket
+        ))
         .map(member => member.trade.key);
 
       const levelBar = createClusterLevelControlBar({

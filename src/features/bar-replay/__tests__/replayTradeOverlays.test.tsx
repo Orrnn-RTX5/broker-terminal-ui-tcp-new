@@ -756,4 +756,188 @@ describe('ReplayTradeOverlays', () => {
     fireEvent.mouseLeave(bar);
     expect(bar.querySelector('[role="tooltip"]')).toBeNull();
   });
+
+  it('keeps different lot sizes on separate lines across playback positions, SL/TP levels, and pending orders while grouping identical lots', () => {
+    const pxPerPrice = 0.2;
+    const chart = {
+      timeScale: () => ({
+        subscribeVisibleLogicalRangeChange: vi.fn(),
+        unsubscribeVisibleLogicalRangeChange: vi.fn(),
+        timeToCoordinate: () => 220,
+        height: () => 26,
+      }),
+    } as unknown as IChartApi;
+    const series = {
+      priceToCoordinate: (price: number) => 120 + (47300 - price) * pxPerPrice,
+      coordinateToPrice: (y: number) => Number((47300 - (y - 120) / pxPerPrice).toFixed(2)),
+      priceScale: () => ({ width: () => 72 }),
+    } as unknown as ISeriesApi<SeriesType>;
+
+    const containerDiv = document.createElement('div');
+    Object.defineProperty(containerDiv, 'clientWidth', { value: 900 });
+    Object.defineProperty(containerDiv, 'clientHeight', { value: 500 });
+    Object.defineProperty(containerDiv, 'getBoundingClientRect', {
+      value: () => ({ left: 0, top: 0, width: 900, height: 500, right: 900, bottom: 500 }),
+    });
+    const containerRef = { current: containerDiv };
+
+    const simPositions: SimulatedPosition[] = [
+      {
+        id: 'pos-small-1',
+        symbol: 'BTCUSD',
+        side: 'BUY',
+        volume: 0.01,
+        openPrice: 47224.52,
+        currentPrice: 47244,
+        openTimeSec: 1_700_000_000,
+        sl: 47000,
+        tp: 47500,
+        commission: 0,
+        unrealizedPnL: 0.22,
+        margin: 6,
+        digits: 2,
+        contractSize: 1,
+      },
+      {
+        id: 'pos-small-2',
+        symbol: 'BTCUSD',
+        side: 'BUY',
+        volume: 0.01,
+        openPrice: 47222.0,
+        currentPrice: 47244,
+        openTimeSec: 1_700_000_004,
+        sl: 47000,
+        tp: 47500,
+        commission: 0,
+        unrealizedPnL: 0.24,
+        margin: 6,
+        digits: 2,
+        contractSize: 1,
+      },
+      {
+        id: 'pos-large-1',
+        symbol: 'BTCUSD',
+        side: 'BUY',
+        volume: 30,
+        openPrice: 47200.39,
+        currentPrice: 47244,
+        openTimeSec: 1_700_000_012,
+        sl: 47000,
+        tp: 47500,
+        commission: 0,
+        unrealizedPnL: 1379.1,
+        margin: 14169,
+        digits: 2,
+        contractSize: 1,
+      },
+    ];
+
+    const simPendingOrders: SimulatedPendingOrder[] = [
+      {
+        id: 'ord-small-1',
+        symbol: 'BTCUSD',
+        type: 'BUY_LIMIT',
+        side: 'BUY',
+        volume: 0.01,
+        price: 46500,
+        sl: 46300,
+        tp: 46700,
+        createdTimeSec: 1_700_000_000,
+        digits: 2,
+      },
+      {
+        id: 'ord-small-2',
+        symbol: 'BTCUSD',
+        type: 'BUY_LIMIT',
+        side: 'BUY',
+        volume: 0.01,
+        price: 46502,
+        sl: 46300,
+        tp: 46700,
+        createdTimeSec: 1_700_000_002,
+        digits: 2,
+      },
+      {
+        id: 'ord-large-1',
+        symbol: 'BTCUSD',
+        type: 'BUY_LIMIT',
+        side: 'BUY',
+        volume: 5,
+        price: 46503,
+        sl: 46300,
+        tp: 46700,
+        createdTimeSec: 1_700_000_005,
+        digits: 2,
+      },
+    ];
+
+    const simModifyPosition = vi.fn(() => ({ ok: true as const, data: simPositions[0] }));
+
+    useReplayStore.setState({
+      activePanelId: PANEL_ID,
+      status: 'playing',
+      simPositions,
+      simPendingOrders,
+      simClosedTrades: [],
+      simRevision: 1,
+      simModifyPosition,
+    });
+
+    render(
+      <ReplayTradeOverlays
+        panelId={PANEL_ID}
+        chart={chart}
+        series={series}
+        containerRef={containerRef}
+        chartBackground="#000000"
+        dataRevision={1}
+      />,
+    );
+
+    act(() => {
+      vi.runOnlyPendingTimers();
+    });
+
+    const overlay = screen.getByTestId('bar-replay-trade-overlays');
+
+    // Positions: BUY 0.01 (x2) cluster + standalone BUY 30 -> 2 separate entry bars that vertically separate.
+    const posSmallCluster = screen.getByTestId('replay-overlay-pos-cluster-pos-small-1');
+    const posLargeSingle = screen.getByTestId('replay-overlay-pos-pos-large-1');
+    expect(posSmallCluster.dataset.clusterCount).toBe('2');
+    expect(posSmallCluster.textContent).toContain('0.02');
+    expect(posSmallCluster.textContent).toContain('(x2)');
+    expect(posLargeSingle.textContent).toContain('30');
+    expect(posLargeSingle.textContent).not.toContain('(x');
+
+    const smallEntryOffset = Number(posSmallCluster.querySelector<HTMLElement>('.rtx-trade-controls--entry')?.dataset.priceAnchorOffsetY);
+    const largeEntryOffset = Number(posLargeSingle.querySelector<HTMLElement>('.rtx-trade-controls--entry')?.dataset.priceAnchorOffsetY);
+    expect(smallEntryOffset).toBeLessThan(largeEntryOffset);
+
+    // SL and TP: separate bars for 0.01 (x2) vs 30 (singleton).
+    const slBars = overlay.querySelectorAll('.rtx-trade-controls--sl');
+    const tpBars = overlay.querySelectorAll('.rtx-trade-controls--tp');
+    expect(slBars).toHaveLength(2);
+    expect(tpBars).toHaveLength(2);
+
+    // Dragging the 0.01 SL cluster only modifies the two 0.01 positions, never pos-large-1.
+    const slClusterHandle = screen.getByTestId('replay-overlay-sl-handle-cluster-pos-small-1');
+    fireEvent.pointerDown(slClusterHandle, { clientY: 180 });
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', { clientY: 210 }));
+    });
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', { clientY: 210 }));
+    });
+    expect(simModifyPosition).toHaveBeenCalledTimes(2);
+    const modifiedIds = simModifyPosition.mock.calls.map((call) => (call[0] as { positionId: string }).positionId).sort();
+    expect(modifiedIds).toEqual(['pos-small-1', 'pos-small-2']);
+
+    // Pending orders: BUY LIMIT 0.01 (x2) cluster + standalone BUY LIMIT 5 -> 2 separate pending bars.
+    const pendingCluster = screen.getByTestId('replay-overlay-order-cluster-ord-small-2');
+    const pendingSingle = screen.getByTestId('replay-overlay-order-ord-large-1');
+    expect(pendingCluster.textContent).toContain('0.02');
+    expect(pendingCluster.textContent).toContain('(x2)');
+    expect(pendingSingle.textContent).toContain('5');
+    expect(pendingSingle.textContent).not.toContain('(x');
+  });
 });

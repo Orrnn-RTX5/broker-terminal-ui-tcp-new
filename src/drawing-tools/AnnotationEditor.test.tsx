@@ -93,4 +93,91 @@ describe('annotation editor', () => {
     fireEvent.change(screen.getByLabelText('Choose image'), { target: { files: [large] } });
     expect(screen.getByRole('alert')).toHaveTextContent('up to 2 MB');
   });
+
+  it('debounces image preview rendering for http(s) URLs', async () => {
+    vi.useFakeTimers();
+    const drawing: Drawing = { id: 'annotation-id', type: 'text', subtype: 'image', points: [{ time: 123, price: 12 }], text: 'Existing', color: '#2962ff' };
+    vi.spyOn(drawingManager, 'getDrawings').mockReturnValue([drawing]);
+    render(<AnnotationEditor />);
+    act(() => window.dispatchEvent(new CustomEvent('drawing:edit-annotation', { detail: { drawing, contextId: 'chart-one', x: 100, y: 100, isNew: false } })));
+
+    // Partial/invalid URL should not render preview immediately
+    const urlInput = screen.getByLabelText('Image URL');
+    act(() => fireEvent.change(urlInput, { target: { value: 'http://127.0.0.1:5' } }));
+    expect(screen.queryByAltText('Annotation preview')).not.toBeInTheDocument();
+
+    // Valid http URL should debounce before rendering
+    act(() => fireEvent.change(urlInput, { target: { value: 'https://example.com/image.png' } }));
+    expect(screen.queryByAltText('Annotation preview')).not.toBeInTheDocument();
+
+    // After 350ms, preview should render
+    act(() => vi.advanceTimersByTime(350));
+    expect(screen.getByAltText('Annotation preview')).toBeInTheDocument();
+
+    vi.useRealTimers();
+  });
+
+  it('renders data: URLs immediately without debounce', () => {
+    vi.useFakeTimers();
+    const drawing: Drawing = { id: 'annotation-id', type: 'text', subtype: 'image', points: [{ time: 123, price: 12 }], text: 'Existing', color: '#2962ff' };
+    vi.spyOn(drawingManager, 'getDrawings').mockReturnValue([drawing]);
+    render(<AnnotationEditor />);
+    act(() => window.dispatchEvent(new CustomEvent('drawing:edit-annotation', { detail: { drawing, contextId: 'chart-one', x: 100, y: 100, isNew: false } })));
+
+    const urlInput = screen.getByLabelText('Image URL');
+    const dataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN+88v/PwAHhQLgWRu+bAAAAABJRU5ErkJggg==';
+    fireEvent.change(urlInput, { target: { value: dataUrl } });
+
+    // Data URL should render immediately without waiting for debounce
+    expect(screen.getByAltText('Annotation preview')).toBeInTheDocument();
+
+    vi.useRealTimers();
+  });
+
+  it('does not render preview for invalid image URLs', () => {
+    vi.useFakeTimers();
+    const drawing: Drawing = { id: 'annotation-id', type: 'text', subtype: 'image', points: [{ time: 123, price: 12 }], text: 'Existing', color: '#2962ff' };
+    vi.spyOn(drawingManager, 'getDrawings').mockReturnValue([drawing]);
+    render(<AnnotationEditor />);
+    act(() => window.dispatchEvent(new CustomEvent('drawing:edit-annotation', { detail: { drawing, contextId: 'chart-one', x: 100, y: 100, isNew: false } })));
+
+    const urlInput = screen.getByLabelText('Image URL');
+    // Invalid URL (not http/https, not valid data URL)
+    fireEvent.change(urlInput, { target: { value: 'javascript:alert(1)' } });
+    expect(screen.queryByAltText('Annotation preview')).not.toBeInTheDocument();
+
+    // Empty URL
+    fireEvent.change(urlInput, { target: { value: '' } });
+    expect(screen.queryByAltText('Annotation preview')).not.toBeInTheDocument();
+
+    vi.useRealTimers();
+  });
+
+  it('prevents stale preview when URL changes before debounce completes', async () => {
+    vi.useFakeTimers();
+    const drawing: Drawing = { id: 'annotation-id', type: 'text', subtype: 'image', points: [{ time: 123, price: 12 }], text: 'Existing', color: '#2962ff' };
+    vi.spyOn(drawingManager, 'getDrawings').mockReturnValue([drawing]);
+    render(<AnnotationEditor />);
+    act(() => window.dispatchEvent(new CustomEvent('drawing:edit-annotation', { detail: { drawing, contextId: 'chart-one', x: 100, y: 100, isNew: false } })));
+
+    const urlInput = screen.getByLabelText('Image URL');
+
+    // Set URL A and let debounce complete
+    act(() => fireEvent.change(urlInput, { target: { value: 'https://example.com/image-a.png' } }));
+    act(() => vi.advanceTimersByTime(350));
+    expect(screen.getByAltText('Annotation preview')).toBeInTheDocument();
+    expect(screen.getByAltText('Annotation preview')).toHaveAttribute('src', 'https://example.com/image-a.png');
+
+    // Change to URL B before debounce completes - should not show stale URL A
+    act(() => fireEvent.change(urlInput, { target: { value: 'https://example.com/image-b.png' } }));
+    // Immediately after change, preview should be hidden (stale URL A is not rendered)
+    expect(screen.queryByAltText('Annotation preview')).not.toBeInTheDocument();
+
+    // After 350ms, URL B should render
+    act(() => vi.advanceTimersByTime(350));
+    expect(screen.getByAltText('Annotation preview')).toBeInTheDocument();
+    expect(screen.getByAltText('Annotation preview')).toHaveAttribute('src', 'https://example.com/image-b.png');
+
+    vi.useRealTimers();
+  });
 });

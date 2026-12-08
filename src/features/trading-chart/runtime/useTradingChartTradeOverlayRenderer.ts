@@ -36,6 +36,7 @@ import {
   clusterClosedTradeSegmentsByScreen2D,
   clusterTradeItemsByScreenY,
   clusterTradePointsByScreen2D,
+  formatTradeLotGroupKey,
   type ClusterClosedTradeSegmentsResult,
   type ClusterTradeItemsResult,
   type ClusterTradePoints2DResult,
@@ -540,10 +541,11 @@ export const useTradingChartTradeOverlayRenderer = ({
       for (let i = 0; i < model.sortedActiveSnapshots.length; i++) {
         const trade = model.sortedActiveSnapshots[i];
         const kindBucket = trade.kind === 'pending' ? 'pending' : 'position';
+        const lotBucket = formatTradeLotGroupKey(trade.volume);
         entryInputs[i] = {
           key: trade.key,
-          // Never mix BUY and SELL (or positions and pending orders) on the same line.
-          groupKey: `${kindBucket}:${trade.side}`,
+          // Never mix BUY and SELL, positions and pending orders, or different lot sizes on the same line.
+          groupKey: `${kindBucket}:${trade.side}:${lotBucket}`,
           price: trade.entryPrice,
           y: cachedProjectPriceToY(trade.entryPrice),
           item: trade,
@@ -553,7 +555,7 @@ export const useTradingChartTradeOverlayRenderer = ({
           if (levels.sl > 0) {
             slInputs.push({
               key: trade.key,
-              groupKey: `sl:${kindBucket}:${trade.side}`,
+              groupKey: `sl:${kindBucket}:${trade.side}:${lotBucket}`,
               price: levels.sl,
               y: cachedProjectPriceToY(levels.sl),
               item: { trade, price: levels.sl, levels },
@@ -562,7 +564,7 @@ export const useTradingChartTradeOverlayRenderer = ({
           if (levels.tp > 0) {
             tpInputs.push({
               key: trade.key,
-              groupKey: `tp:${kindBucket}:${trade.side}`,
+              groupKey: `tp:${kindBucket}:${trade.side}:${lotBucket}`,
               price: levels.tp,
               y: cachedProjectPriceToY(levels.tp),
               item: { trade, price: levels.tp, levels },

@@ -478,48 +478,93 @@ export class DrawingAnnotationRenderer {
     const size = icon.size;
     const iconColor = drawing.color || icon.color;
     if (icon.kind === 'label') {
-      const labelWidth = 72;
-      const labelHeight = 18;
-      const labelX = icon.side === 'left' ? 2 : width - labelWidth - 2;
-      const labelY = point.y - labelHeight / 2;
-      const background = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-      background.setAttribute('x', String(labelX));
-      background.setAttribute('y', String(labelY));
-      background.setAttribute('width', String(labelWidth));
-      background.setAttribute('height', String(labelHeight));
-      background.setAttribute('rx', '3');
-      background.setAttribute('fill', icon.bg || iconColor);
-      background.style.opacity = opacity;
+      const priceText = this.options.formatPrice(drawing.points[0].price);
+      const boxWidth = Math.max(58, Math.ceil(priceText.length * 6.8 + 14));
+      const labelHeight = 20;
+      const tipWidth = 8;
+      const radius = 3;
+      const top = point.y - labelHeight / 2;
+      const bottom = point.y + labelHeight / 2;
+      // Pointed tag anchored at (point.x, point.y): tipWidth beak, then body.
+      const left = icon.side === 'left'
+        ? point.x - tipWidth - boxWidth
+        : point.x + tipWidth;
+      const right = icon.side === 'left'
+        ? point.x - tipWidth
+        : point.x + tipWidth + boxWidth;
+      const fill = drawing.color || icon.bg || icon.color;
+
+      const tagPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      if (icon.side === 'left') {
+        // Beak at right edge, rounded corners on outer-left edge.
+        tagPath.setAttribute(
+          'd',
+          [
+            `M ${right} ${top}`,
+            `H ${left + radius}`,
+            `Q ${left} ${top} ${left} ${top + radius}`,
+            `V ${bottom - radius}`,
+            `Q ${left} ${bottom} ${left + radius} ${bottom}`,
+            `H ${right}`,
+            `L ${point.x} ${point.y}`,
+            'Z',
+          ].join(' '),
+        );
+      } else {
+        // Beak at left edge, rounded corners on outer-right edge.
+        tagPath.setAttribute(
+          'd',
+          [
+            `M ${left} ${top}`,
+            `H ${right - radius}`,
+            `Q ${right} ${top} ${right} ${top + radius}`,
+            `V ${bottom - radius}`,
+            `Q ${right} ${bottom} ${right - radius} ${bottom}`,
+            `H ${left}`,
+            `L ${point.x} ${point.y}`,
+            'Z',
+          ].join(' '),
+        );
+      }
+      tagPath.setAttribute('fill', fill);
+      tagPath.setAttribute('data-geometry-role', 'stamp-price-label');
+      tagPath.setAttribute('data-label-side', icon.side ?? 'left');
+      tagPath.style.opacity = opacity;
       if (!isPreview) {
-        background.setAttribute('pointer-events', 'all');
-        background.style.cursor = 'pointer';
-        background.addEventListener('pointerdown', event => {
+        tagPath.setAttribute('pointer-events', 'all');
+        tagPath.style.cursor = drawing.locked ? 'default' : 'move';
+        tagPath.addEventListener('pointerdown', event => {
           this.options.beginDrag(event, drawing.id, 0);
         });
-        background.addEventListener('contextmenu', event => {
+        tagPath.addEventListener('contextmenu', event => {
           this.options.openContextMenu(event, drawing.id);
         });
       }
-      group.appendChild(background);
+      group.appendChild(tagPath);
+
       const text = this.options.createText(
-        labelX + labelWidth / 2,
-        labelY + 12,
-        drawing.points[0].price.toFixed(5),
+        left + boxWidth / 2,
+        point.y,
+        priceText,
         '#fff',
         10,
       );
       text.setAttribute('text-anchor', 'middle');
+      text.setAttribute('dominant-baseline', 'central');
+      text.setAttribute('font-weight', '600');
+      text.setAttribute('pointer-events', 'none');
+      text.setAttribute('data-geometry-role', 'stamp-price-label-text');
       group.appendChild(text);
+
       if (drawing.selected && !isPreview) {
-        const selection = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-        selection.setAttribute('x', String(labelX - 2));
-        selection.setAttribute('y', String(labelY - 2));
-        selection.setAttribute('width', String(labelWidth + 4));
-        selection.setAttribute('height', String(labelHeight + 4));
-        selection.setAttribute('rx', '4');
+        const selection = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        selection.setAttribute('d', tagPath.getAttribute('d')!);
         selection.setAttribute('fill', 'none');
         selection.setAttribute('stroke', '#fff');
         selection.setAttribute('stroke-width', '2');
+        selection.setAttribute('stroke-linejoin', 'round');
+        selection.setAttribute('pointer-events', 'none');
+        selection.setAttribute('data-geometry-role', 'stamp-price-label-selection');
         group.appendChild(selection);
       }
       return;

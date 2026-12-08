@@ -3,6 +3,7 @@ import {
   clusterClosedTradeSegmentsByScreen2D,
   clusterTradeItemsByScreenY,
   clusterTradePointsByScreen2D,
+  formatTradeLotGroupKey,
   HISTORY_OVERLAY_CLUSTER_MERGE_GAP_PX,
   HISTORY_OVERLAY_CLUSTER_SPLIT_GAP_PX,
   separateCollidingTradeControlPlacements,
@@ -202,6 +203,58 @@ describe('clusterTradeItemsByScreenY', () => {
     ]);
     expect(result.clusters.every(c => new Set(c.items.map(item => item.side)).size === 1)).toBe(true);
   });
+
+  it('never merges same-side trades with different lot sizes while still grouping identical and float-equivalent lots', () => {
+    const items: TradeClusterInputItem<{ side: 'BUY'; volume: number }>[] = [
+      {
+        key: 'trade:40769145',
+        groupKey: `position:BUY:${formatTradeLotGroupKey(0.01)}`,
+        price: 47224.52,
+        y: 220,
+        item: { side: 'BUY', volume: 0.01 },
+      },
+      {
+        key: 'trade:40769147',
+        groupKey: `position:BUY:${formatTradeLotGroupKey(0.010000000000000002)}`,
+        price: 47222.0,
+        y: 221,
+        item: { side: 'BUY', volume: 0.010000000000000002 },
+      },
+      {
+        key: 'trade:40769153',
+        groupKey: `position:BUY:${formatTradeLotGroupKey(30)}`,
+        price: 47200.39,
+        y: 224,
+        item: { side: 'BUY', volume: 30 },
+      },
+    ];
+    const result = clusterTradeItemsByScreenY(items);
+    expect(result.clusters).toHaveLength(2);
+    expect(result.clusters.map(c => [c.groupKey, c.items.length])).toEqual([
+      ['position:BUY:0.01', 2],
+      ['position:BUY:30', 1],
+    ]);
+  });
+});
+
+describe('formatTradeLotGroupKey', () => {
+  it('normalizes canonical lot sizes, preserves micro lots and integer zeros, and handles invalid values', () => {
+    expect(formatTradeLotGroupKey(0.01)).toBe('0.01');
+    expect(formatTradeLotGroupKey(0.010)).toBe('0.01');
+    expect(formatTradeLotGroupKey(0.010000000000000002)).toBe('0.01');
+    expect(formatTradeLotGroupKey(30)).toBe('30');
+    expect(formatTradeLotGroupKey(30.00)).toBe('30');
+    expect(formatTradeLotGroupKey(100)).toBe('100');
+    expect(formatTradeLotGroupKey(0.001)).toBe('0.001');
+    expect(formatTradeLotGroupKey(0.002)).toBe('0.002');
+    expect(formatTradeLotGroupKey(0.1 + 0.2)).toBe('0.3');
+    expect(formatTradeLotGroupKey(1e-5)).toBe('0.00001');
+    expect(formatTradeLotGroupKey(0)).toBe('0');
+    expect(formatTradeLotGroupKey(-5)).toBe('0');
+    expect(formatTradeLotGroupKey(Number.NaN)).toBe('0');
+    expect(formatTradeLotGroupKey(null)).toBe('0');
+    expect(formatTradeLotGroupKey(undefined)).toBe('0');
+  });
 });
 
 describe('separateCollidingTradeControlPlacements', () => {
@@ -242,6 +295,19 @@ describe('separateCollidingTradeControlPlacements', () => {
       { key: 'buy:SL', anchorY: 200, left: 600, top: 189, width: 140, height: 22, offsetY: 0 },
     ], 500, 2);
     expect(placed.every(p => p.offsetY === 0)).toBe(true);
+  });
+
+  it('separates three colliding same-side different-lot bars cleanly with exact gapPx and zero overlap', () => {
+    const placed = separateCollidingTradeControlPlacements([
+      { key: 'buy:0.01:ENTRY', anchorY: 250, left: 16, top: 239, width: 220, height: 22, offsetY: 0 },
+      { key: 'buy:1:ENTRY', anchorY: 251, left: 16, top: 240, width: 220, height: 22, offsetY: 0 },
+      { key: 'buy:30:ENTRY', anchorY: 252, left: 16, top: 241, width: 220, height: 22, offsetY: 0 },
+    ], 500, 2);
+    const ordered = [...placed].sort((a, b) => a.top - b.top);
+    expect(ordered[1].top - (ordered[0].top + ordered[0].height)).toBeCloseTo(2, 5);
+    expect(ordered[2].top - (ordered[1].top + ordered[1].height)).toBeCloseTo(2, 5);
+    expect(ordered[0].offsetY).toBeLessThan(0);
+    expect(ordered[2].offsetY).toBeGreaterThan(0);
   });
 });
 

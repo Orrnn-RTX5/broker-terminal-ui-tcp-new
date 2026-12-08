@@ -52,6 +52,7 @@ import {
   DEFAULT_FAVORITE_DRAWING_TOOLS,
   useFavoriteDrawingToolsStore,
 } from '../store/useFavoriteDrawingToolsStore';
+import { useRemoveDrawingsSettingsStore } from '../store/useRemoveDrawingsSettingsStore';
 import { WebDrawingToolsRail } from './WebDrawingToolsRail';
 import { useChartZoomStore } from '../store/useChartZoomStore';
 import { useChartCursorStore } from '../store/useChartCursorStore';
@@ -129,6 +130,7 @@ beforeEach(() => {
   useChartObjectStateStore.setState({ byContext: {} });
   useChartZoomStore.setState({ byContext: {} });
   useChartCursorStore.setState({ mode: 'cross', valuesTooltipOnLongPress: true });
+  useRemoveDrawingsSettingsStore.setState({ alwaysRemoveLocked: false });
 });
 
 afterEach(() => {
@@ -956,6 +958,26 @@ describe('WebDrawingToolsRail', () => {
       type: 'SELECT_TOOL',
       payload: { tool: 'cursor', targetContextId: 'chart-xauusd-m1' },
     });
+  });
+
+  it('shows always-remove toggle when all drawings are locked', () => {
+    vi.spyOn(drawingManager, 'getDrawings').mockImplementation(() => [
+      { id: 'd-1', locked: true },
+      { id: 'd-2', locked: true },
+    ] as ReturnType<typeof drawingManager.getDrawings>);
+    render(<WebDrawingToolsRail selectedSymbol="XAUUSD" />);
+
+    const menu = openRailMenu('Remove Drawings', 'Remove drawings');
+    expect(within(menu).getByRole('menuitem', { name: 'No drawings or indicators to remove' })).toBeDisabled();
+    expect(within(menu).getByRole('switch', { name: 'Always remove locked drawings' })).toBeInTheDocument();
+
+    // Toggle on always-remove-locked
+    const toggle = within(menu).getByRole('switch', { name: 'Always remove locked drawings' });
+    fireEvent.click(toggle);
+    expect(useRemoveDrawingsSettingsStore.getState().alwaysRemoveLocked).toBe(true);
+
+    // After toggling, removal menu items should now appear
+    expect(within(menu).getByRole('menuitem', { name: 'Remove 2 drawings' })).toBeInTheDocument();
   });
 
   it('uses narrow tightly-packed rail dimensions with a menu slot above cursors and unclipped portals', () => {

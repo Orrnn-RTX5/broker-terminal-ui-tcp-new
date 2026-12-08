@@ -9,6 +9,8 @@ import './AnnotationEditor.css';
 import { commandBus } from '../services/commandBus';
 import { ANNOTATION_EDITOR_CLOSED_EVENT, type AnnotationEditorClosedDetail } from './keepDrawingController';
 
+const IMAGE_PREVIEW_DEBOUNCE_MS = 350;
+
 const emitAnnotationEditorClosed = (detail: AnnotationEditDetail, saved: boolean): void => {
   window.dispatchEvent(new CustomEvent<AnnotationEditorClosedDetail>(ANNOTATION_EDITOR_CLOSED_EVENT, {
     detail: {
@@ -43,6 +45,19 @@ export function AnnotationEditor() {
   const { dragStyle, dragHandleProps } = useDraggableSheet({ isOpen: Boolean(edit), elementRef: dialogRef });
   const editRef = useRef<AnnotationEditDetail | null>(null);
   const fileRequest = useRef(0);
+  const rawImageUrl = style?.imageUrl ?? '';
+  const isDataImageUrl = rawImageUrl.startsWith('data:') && isAnnotationImage(rawImageUrl);
+  const isValidImageUrl = isAnnotationImage(rawImageUrl);
+  const immediatePreview = isDataImageUrl ? rawImageUrl : '';
+  const [debouncedPreviewSrc, setDebouncedPreviewSrc] = useState('');
+  const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearPreviewTimer = () => { if (previewTimer.current !== null) { clearTimeout(previewTimer.current); previewTimer.current = null; } };
+  useEffect(() => {
+    if (!isValidImageUrl || isDataImageUrl) return undefined;
+    previewTimer.current = setTimeout(() => { previewTimer.current = null; setDebouncedPreviewSrc(rawImageUrl); }, IMAGE_PREVIEW_DEBOUNCE_MS);
+    return () => clearPreviewTimer();
+  }, [rawImageUrl, isValidImageUrl, isDataImageUrl]);
+  const previewSrc = immediatePreview || (isValidImageUrl && !isDataImageUrl && debouncedPreviewSrc === rawImageUrl ? debouncedPreviewSrc : '');
   useEffect(() => {
     const open = (event: Event) => {
       const detail = (event as CustomEvent<AnnotationEditDetail>).detail;
@@ -176,7 +191,7 @@ export function AnnotationEditor() {
       <label>{tr("Choose image ")}<input aria-label={tr("Choose image")} type="file" accept="image/jpeg,image/png,image/webp" onChange={e => loadImage(e.target.files?.[0])} /></label>
       <p>{tr("JPG, PNG or WEBP · Up to 2 MB")}</p>
       <label>{tr("Image URL ")}<input aria-label={tr("Image URL")} type="url" value={style?.imageUrl?.startsWith('data:') ? '' : style?.imageUrl ?? ''} onChange={e => setStyle({ ...style, imageUrl: e.target.value })} /></label>
-      {style?.imageUrl && <img src={style.imageUrl} alt="Annotation preview" style={{ maxWidth: '100%', maxHeight: 100 }} />}
+      {previewSrc && <img src={previewSrc} alt="Annotation preview" style={{ maxWidth: '100%', maxHeight: 100 }} />}
       <div><label>{tr("Width ")}<input aria-label={tr("Image width")} type="number" min="24" max="1200" value={style?.width ?? 240} onChange={e => setStyle({ ...style, width: Number(e.target.value) })} style={{ width: 65 }} /></label>
       <label>{tr("Height ")}<input aria-label={tr("Image height")} type="number" min="24" max="1200" value={style?.height ?? 160} onChange={e => setStyle({ ...style, height: Number(e.target.value) })} style={{ width: 65 }} /></label></div>
       <label>{tr("Transparency ")}<input aria-label={tr("Transparency")} type="range" min="0" max="100" value={100 - (style?.opacity ?? 1) * 100} onChange={e => setStyle({ ...style, opacity: 1 - Number(e.target.value) / 100 })} /></label>
