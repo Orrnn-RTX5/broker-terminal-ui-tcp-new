@@ -800,7 +800,7 @@ describe('active trade overlay is reconciled incrementally per trade key', () =>
     expect(host.querySelectorAll('.rtx-trade-level-line--entry')).toHaveLength(1);
     expect(barBefore.dataset.clusterCount).toBe('15');
     expect(barBefore.querySelector('.rtx-trade-cluster-count')?.textContent).toBe('(x15)');
-    expect(barBefore.querySelector('.rtx-trade-chip--volume')?.textContent).toContain('0.15');
+    expect(barBefore.querySelector('.rtx-trade-chip--volume')?.textContent).toContain('0.01');
     expect(axisBefore.textContent).toContain('3,771.23');
 
     flushFrames();
@@ -879,7 +879,7 @@ describe('active trade overlay is reconciled incrementally per trade key', () =>
     expect(twoLotClusters.map(bar => bar.querySelector('.rtx-trade-cluster-count')?.textContent?.trim())).toEqual(['(x2)', '(x2)']);
     expect(
       twoLotClusters.map(bar => bar.querySelector('.rtx-trade-chip--volume')?.textContent?.replace(/\s+/g, '').trim()).sort(),
-    ).toEqual(['BUY0.02', 'BUY60']);
+    ).toEqual(['BUY0.01', 'BUY30']);
     mounted2.view.unmount();
   });
 

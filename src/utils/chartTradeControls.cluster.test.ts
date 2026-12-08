@@ -25,7 +25,7 @@ const makeTradeSummary = (index: number, overrides: Partial<ClusterEntryTradeIte
 });
 
 describe('cluster trade control bars', () => {
-  it('renders a homogeneous BUY cluster with Share, Double, Reverse, Close, total lots, (xN) count, and live P/L updates', () => {
+  it('renders a homogeneous BUY cluster with Share, Double, Reverse, Close, anchor lot, (xN) count, and live P/L updates', () => {
     const trades = Array.from({ length: 10 }, (_, i) => makeTradeSummary(i));
     const onHoverChange = vi.fn();
     const onShare = vi.fn();
@@ -51,7 +51,7 @@ describe('cluster trade control bars', () => {
     expect(root.dataset.clusterCount).toBe('10');
     expect(root.dataset.align).toBe('left');
     expect(root.querySelector('.rtx-trade-side-label')?.textContent).toBe('BUY');
-    expect(root.querySelector('.rtx-trade-chip--volume')?.textContent).toContain('0.1');
+    expect(root.querySelector('.rtx-trade-chip--volume')?.textContent).toContain('0.01');
     expect(root.querySelector('.rtx-trade-cluster-count')?.textContent).toBe('(x10)');
 
     // All existing webterminal action buttons remain present and functional.
@@ -231,5 +231,128 @@ describe('cluster trade control bars', () => {
     expect(onHoverChange).toHaveBeenCalledWith(true);
     slBar.dispatchEvent(new MouseEvent('mouseleave'));
     expect(onHoverChange).toHaveBeenCalledWith(false);
+  });
+
+  it('shows anchor volume (not summed total) for single-side identical-lot clusters', () => {
+    const trades = [
+      makeTradeSummary(0, { side: 'BUY', volume: 1.0 }),
+      makeTradeSummary(1, { side: 'BUY', volume: 1.0 }),
+    ];
+    const { root } = createClusterEntryTradeControlBar({
+      clusterKey: 'cluster:buy-2x',
+      anchorTradeKey: 'trade:1000',
+      anchorTicket: 1000,
+      symbol: 'BTCUSD',
+      trades,
+      minPriceLabel: '45000.00',
+      maxPriceLabel: '45000.50',
+      isLightSurface: false,
+      leftInset: 16,
+    });
+    document.body.appendChild(root);
+
+    expect(root.querySelector('.rtx-trade-side-label')?.textContent).toBe('BUY');
+    expect(root.querySelector('.rtx-trade-chip--volume')?.textContent).toContain('1');
+    expect(root.querySelector('.rtx-trade-cluster-count')?.textContent).toBe('(x2)');
+  });
+
+  it('shows anchor volume for SELL side clusters', () => {
+    const trades = [
+      makeTradeSummary(0, { side: 'SELL', volume: 0.05 }),
+      makeTradeSummary(1, { side: 'SELL', volume: 0.05 }),
+      makeTradeSummary(2, { side: 'SELL', volume: 0.05 }),
+    ];
+    const { root } = createClusterEntryTradeControlBar({
+      clusterKey: 'cluster:sell-3x',
+      anchorTradeKey: 'trade:1000',
+      anchorTicket: 1000,
+      symbol: 'BTCUSD',
+      trades,
+      minPriceLabel: '45000.00',
+      maxPriceLabel: '45000.50',
+      isLightSurface: false,
+      leftInset: 16,
+    });
+    document.body.appendChild(root);
+
+    expect(root.querySelector('.rtx-trade-side-label')?.textContent).toBe('SELL');
+    expect(root.querySelector('.rtx-trade-chip--volume')?.textContent).toContain('0.05');
+    expect(root.querySelector('.rtx-trade-cluster-count')?.textContent).toBe('(x3)');
+  });
+
+  it('updateCluster reflects volume and count changes for single-side clusters', () => {
+    const trades = [
+      makeTradeSummary(0, { side: 'BUY', volume: 1.0 }),
+    ];
+    const { root, updateCluster } = createClusterEntryTradeControlBar({
+      clusterKey: 'cluster:update-test',
+      anchorTradeKey: 'trade:1000',
+      anchorTicket: 1000,
+      symbol: 'BTCUSD',
+      trades,
+      minPriceLabel: '45000.00',
+      maxPriceLabel: '45000.50',
+      isLightSurface: false,
+      leftInset: 16,
+    });
+    document.body.appendChild(root);
+
+    expect(root.querySelector('.rtx-trade-chip--volume')?.textContent).toContain('1');
+    expect(root.querySelector('.rtx-trade-cluster-count')?.textContent).toBe('(x1)');
+
+    const updatedTrades = [
+      makeTradeSummary(0, { side: 'BUY', volume: 1.0 }),
+      makeTradeSummary(1, { side: 'BUY', volume: 1.0 }),
+      makeTradeSummary(2, { side: 'BUY', volume: 1.0 }),
+    ];
+    updateCluster({
+      anchorTradeKey: 'trade:1000',
+      anchorTicket: 1000,
+      trades: updatedTrades,
+      minPriceLabel: '45000.00',
+      maxPriceLabel: '45000.50',
+      summaryStats: {
+        count: 3,
+        buyVolume: 3.0,
+        sellVolume: 0,
+        buyCount: 3,
+        sellCount: 0,
+        hasPositions: true,
+        hasPending: false,
+        singleOrderTypeLabel: undefined,
+        anchorSide: 'BUY',
+        anchorVolume: 1.0,
+      },
+    });
+
+    expect(root.querySelector('.rtx-trade-chip--volume')?.textContent).toContain('1');
+    expect(root.querySelector('.rtx-trade-cluster-count')?.textContent).toBe('(x3)');
+  });
+
+  it('mixed BUY/SELL clusters keep per-side sum display and correct count', () => {
+    const trades = [
+      makeTradeSummary(0, { side: 'BUY', volume: 0.5 }),
+      makeTradeSummary(1, { side: 'SELL', volume: 0.3 }),
+      makeTradeSummary(2, { side: 'BUY', volume: 0.5 }),
+    ];
+    const { root } = createClusterEntryTradeControlBar({
+      clusterKey: 'cluster:mixed-3x',
+      anchorTradeKey: 'trade:1000',
+      anchorTicket: 1000,
+      symbol: 'BTCUSD',
+      trades,
+      minPriceLabel: '45000.00',
+      maxPriceLabel: '45000.50',
+      isLightSurface: false,
+      leftInset: 16,
+    });
+    document.body.appendChild(root);
+
+    const volumeText = root.querySelector('.rtx-trade-chip--volume')?.textContent ?? '';
+    expect(volumeText).toContain('BUY');
+    expect(volumeText).toContain('1');
+    expect(volumeText).toContain('SELL');
+    expect(volumeText).toContain('0.3');
+    expect(root.querySelector('.rtx-trade-cluster-count')?.textContent).toBe('(x3)');
   });
 });

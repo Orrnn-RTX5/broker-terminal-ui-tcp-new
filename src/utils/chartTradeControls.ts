@@ -1665,7 +1665,7 @@ export const createClusterEntryTradeControlBar = (
         lastSideWord = translatedSide;
         sideLabel.textContent = translatedSide;
       }
-      const nextVol = formatVolumeLots(getTotalVolume());
+      const nextVol = formatVolumeLots(stats.anchorVolume);
       if (nextVol !== lastVolText) {
         lastVolText = nextVol;
         volSpan.textContent = nextVol;
@@ -1788,7 +1788,7 @@ export const createClusterEntryTradeControlBar = (
   const getVolumeHint = () => {
     const sideSummary = initialIsMixedSides
       ? `${tr('BUY')} ${formatVolumeLots(stats.buyVolume)} / ${tr('SELL')} ${formatVolumeLots(stats.sellVolume)}`
-      : `${tr(stats.singleOrderTypeLabel || stats.anchorSide || 'BUY')} ${tr('{{value0}} lots', { value0: formatVolumeLots(getTotalVolume()) })}`;
+      : `${tr(stats.singleOrderTypeLabel || stats.anchorSide || 'BUY')} ${tr('{{value0}} lots', { value0: formatVolumeLots(stats.anchorVolume) })}`;
     return `${sideSummary} (x${stats.count})`;
   };
   const getMoneyHint = () => {

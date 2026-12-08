@@ -583,23 +583,6 @@ export const ReplayQuickTradeOverlay: React.FC<ReplayQuickTradeOverlayProps> = (
         {renderTradeButton('buy')}
       </div>
 
-      {/* Invalid volume warning */}
-      {!isVolumeValid && (
-        <div
-          className="rtx-oct-banner rtx-oct-banner--error"
-          role="status"
-          style={{
-            ...bannerStyleBase,
-            color: '#f87171',
-            background: '#7f1d1d',
-            border: '1px solid #7f1d1d',
-            borderTop: 'none',
-          }}
-        >
-          {tr('⚠ Invalid volume (min ')}{formatTradeVolume(volumeConstraints.min, volumeConstraints)})
-        </div>
-      )}
-
       {/* Waiting for simulated quote */}
       {tradingAllowed && !hasQuote && !inlineError && (
         <div
