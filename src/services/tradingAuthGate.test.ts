@@ -3,6 +3,7 @@ import { useAppStore } from '../store/useAppStore';
 import {
   completeTradingAuthentication,
   requireBarReplayAuth,
+  requireChartTemplateAuth,
   requireTradingAuth,
   TRADING_AUTH_REQUEST_EVENT,
 } from './tradingAuthGate';
@@ -67,6 +68,30 @@ describe('tradingAuthGate', () => {
       tokenExpiresAt: Date.now() + 60_000,
     });
     expect(requireBarReplayAuth('eurusd')).toBe(true);
+    expect(listener).toHaveBeenCalledOnce();
+    window.removeEventListener(TRADING_AUTH_REQUEST_EVENT, listener);
+  });
+
+  it('requests login and blocks Chart Templates when unauthenticated, and allows when authenticated', () => {
+    const listener = vi.fn();
+    window.addEventListener(TRADING_AUTH_REQUEST_EVENT, listener);
+
+    expect(requireChartTemplateAuth(' btcusd ')).toBe(false);
+    expect(listener).toHaveBeenCalledOnce();
+    expect((listener.mock.calls[0][0] as CustomEvent).detail).toEqual({
+      kind: 'mutation',
+      source: 'chart-template',
+      actionLabel: 'Save Template',
+      symbol: 'BTCUSD',
+    });
+
+    useAppStore.setState({
+      isAuthenticated: true,
+      accountId: '123456',
+      authToken: 'jwt',
+      tokenExpiresAt: Date.now() + 60_000,
+    });
+    expect(requireChartTemplateAuth('btcusd')).toBe(true);
     expect(listener).toHaveBeenCalledOnce();
     window.removeEventListener(TRADING_AUTH_REQUEST_EVENT, listener);
   });

@@ -4,6 +4,7 @@
  */
 
 import type { OHLCData } from '../types/chartData';
+import * as brokerSession from './brokerSession';
 import { onSessionChange } from './brokerSession';
 
 export type CandleCacheKey = string & { readonly __brand: 'CandleCacheKey' };
@@ -264,15 +265,28 @@ class CandleCache {
 
 export const candleCache = new CandleCache();
 
+const preservesBrokerMarket = (reason: brokerSession.SessionChangeReason): boolean => (
+  typeof brokerSession.isSameBrokerMarketSessionChange === 'function'
+    ? brokerSession.isSameBrokerMarketSessionChange(reason)
+    : reason === 'token_rotation'
+);
+
 onSessionChange((reason) => {
-  if (reason === 'login' || reason === 'logout' || reason === 'broker_url_change' || reason === 'account_change') {
+  if (
+    !preservesBrokerMarket(reason)
+    && (reason === 'login' || reason === 'logout' || reason === 'broker_url_change' || reason === 'account_change')
+  ) {
     candleCache.clearAll();
   }
 });
 
 if (typeof window !== 'undefined') {
   window.addEventListener('auth:token-updated', () => {
-    if (!window.localStorage.getItem('auth_token') && !window.sessionStorage.getItem('auth_token')) {
+    if (
+      !window.localStorage.getItem('auth_token')
+      && !window.sessionStorage.getItem('auth_token')
+      && !preservesBrokerMarket('logout')
+    ) {
       candleCache.clearAll();
     }
   });

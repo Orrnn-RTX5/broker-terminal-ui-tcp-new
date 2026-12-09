@@ -507,6 +507,7 @@ export const useHistoryDataController = (
         historyStateRefreshTimerRef.current = null;
       }
       setHistoryData(EMPTY_HISTORY_DATA_SET);
+      setLoading(false);
       setOrdersPending(false);
       setBalanceLoading(false);
       setError(null);

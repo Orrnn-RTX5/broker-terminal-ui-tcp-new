@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => {
     storeSubscribers,
     updateStore,
     scopeSubscribers: new Set<(scope: Record<string, unknown>) => void>(),
+    committedScopeAuthenticated: true,
+    committedScopeAccountId: '200001' as string | null,
     sessionScope: 'authenticated|200001|test|https://test.example.com',
     getSessionTradeSnapshotRequests: vi.fn(),
   };
@@ -81,8 +83,8 @@ vi.mock('../services/brokerSession', () => ({
   buildBrokerWsV2Uri: () => 'ws://test.example.com/ws/v2',
   getAccessToken: () => 'access-token',
   getCommittedBrokerAccountSessionScope: () => ({
-    authenticated: true,
-    accountId: '200001',
+    authenticated: mocks.committedScopeAuthenticated,
+    accountId: mocks.committedScopeAccountId,
     brokerId: 'test',
     serverUrl: 'https://test.example.com',
   }),
@@ -141,6 +143,8 @@ describe('useToolboxTradeData display lifecycle', () => {
     mocks.storeState.positions = [];
     mocks.storeSubscribers.clear();
     mocks.scopeSubscribers.clear();
+    mocks.committedScopeAuthenticated = true;
+    mocks.committedScopeAccountId = '200001';
     mocks.sessionScope = 'authenticated|200001|test|https://test.example.com';
     mocks.storeState.setPositions.mockClear();
     mocks.getSessionTradeSnapshotRequests.mockReset();
@@ -403,6 +407,58 @@ describe('useToolboxTradeData display lifecycle', () => {
       await request;
     });
     expect(result.current.positions[0]).toMatchObject({ sl: 1.05, tp: 1.2, profit: 22 });
+    unmount();
+  });
+
+  it('clears trade state on logout and ignores rtx:toolbox-trade-refresh without throwing TradeStartupSnapshot error', async () => {
+    mocks.storeState.account = { balance: 5000, equity: 5010 };
+    mocks.storeState.positions = [rawPosition];
+    mocks.getSessionTradeSnapshotRequests.mockImplementation(() => {
+      throw new Error('[TradeStartupSnapshot] The requested login is not the active authenticated account');
+    });
+
+    const { result, unmount } = renderHook(() => useToolboxTradeData());
+    expect(result.current.positions).toHaveLength(1);
+    expect(result.current.account).toMatchObject({ balance: 5000 });
+
+    act(() => {
+      mocks.committedScopeAuthenticated = false;
+      mocks.committedScopeAccountId = null;
+      mocks.sessionScope = 'anonymous||test|https://test.example.com';
+      mocks.updateStore({
+        isAuthenticated: false,
+        accountId: null as unknown as string,
+        authToken: null as unknown as string,
+        account: null,
+        positions: [],
+      });
+      mocks.scopeSubscribers.forEach((listener) => listener({
+        authenticated: false,
+        accountId: null,
+        brokerId: 'test',
+        serverUrl: 'https://test.example.com',
+      }));
+    });
+
+    expect(result.current.positions).toEqual([]);
+    expect(result.current.account).toBeNull();
+    expect(result.current.login).toBeNull();
+    expect(result.current.loading).toBe(false);
+    expect(result.current.error).toBeNull();
+
+    // Even when a trailing refresh event fires after logout (with remembered login still in localStorage),
+    // the hook must stay clean and must not call getSessionTradeSnapshotRequests.
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('rtx:toolbox-trade-refresh', {
+        detail: { reason: 'incomplete_position_stream_update' },
+      }));
+      await result.current.refresh();
+    });
+
+    expect(mocks.getSessionTradeSnapshotRequests).not.toHaveBeenCalled();
+    expect(result.current.error).toBeNull();
+    expect(result.current.loading).toBe(false);
+    expect(result.current.positions).toEqual([]);
     unmount();
   });
 });

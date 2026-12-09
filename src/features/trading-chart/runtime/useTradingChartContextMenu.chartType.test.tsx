@@ -3,8 +3,11 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { commitBrokerAccountSessionScope } from '../../../services/brokerSession';
 import { commandBus } from '../../../services/commandBus';
 import type { IndicatorManager } from '../../../services/indicatorManager';
+import { TRADING_AUTH_REQUEST_EVENT, type TradingAuthIntent } from '../../../services/tradingAuthGate';
+import { useAppStore } from '../../../store/useAppStore';
 import { defaultChartProperties } from '../../../store/useChartSettingsStore';
 import { DEFAULT_TEMPLATE_COLORS, type ChartTemplate } from '../../../store/useTemplateStore';
 import type { ChartType } from '../../../types/chart';
@@ -37,6 +40,7 @@ const renderChartTypeMenuHooks = (initialChartType: ChartType = 'candlestick') =
         persistCurrentIndicators: noop,
         prevTimeframeRef,
         refreshCurrentIndicators: noop,
+        setActiveTemplateId: state.setActiveTemplateId,
         setCtxAutoScroll: state.setCtxAutoScroll,
         setCtxMenu: state.setCtxMenu,
         setCtxShowTradeHistory: state.setCtxShowTradeHistory,
@@ -59,6 +63,15 @@ const renderChartTypeMenuHooks = (initialChartType: ChartType = 'candlestick') =
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  act(() => {
+    useAppStore.setState({
+      isAuthenticated: false,
+      accountId: null,
+      authToken: null,
+      tokenExpiresAt: null,
+    });
+    commitBrokerAccountSessionScope({ authenticated: false, accountId: null, brokerId: '', serverUrl: '' });
+  });
 });
 
 describe('useTradingChartContextMenuState localChartType sync', () => {
@@ -120,5 +133,72 @@ describe('useTradingChartContextMenuState localChartType sync', () => {
 
     rerender({ chartType: 'candlestick' });
     expect(result.current.state.localChartType).toBe('candlestick');
+  });
+
+  it('gates Save Template behind login when logged out and resets active template on session scope change', () => {
+    const authEvents: TradingAuthIntent[] = [];
+    const listener = (event: Event) => {
+      authEvents.push((event as CustomEvent<TradingAuthIntent>).detail);
+    };
+    window.addEventListener(TRADING_AUTH_REQUEST_EVENT, listener);
+
+    const { result } = renderChartTypeMenuHooks('candlestick');
+
+    // Logged out -> Save Template triggers auth dialog and does not open the save sheet
+    act(() => {
+      result.current.controller.handleOpenTemplateDialog('save');
+    });
+    expect(result.current.state.templateDialogOpen).toBe(false);
+    expect(authEvents).toEqual([
+      {
+        kind: 'mutation',
+        source: 'chart-template',
+        actionLabel: 'Save Template',
+        symbol: 'EURUSD',
+      },
+    ]);
+
+    // Logged out -> Load Template still opens so Default can be applied
+    act(() => {
+      result.current.controller.handleOpenTemplateDialog('load');
+    });
+    expect(result.current.state.templateDialogOpen).toBe(true);
+    expect(result.current.state.templateDialogMode).toBe('load');
+
+    // Login -> Save Template opens cleanly, and logout clears activeTemplateId and closes dialog
+    useAppStore.setState({
+      isAuthenticated: true,
+      accountId: '200034',
+      authToken: 'valid-jwt',
+      tokenExpiresAt: Date.now() + 60_000,
+    });
+    act(() => {
+      commitBrokerAccountSessionScope({
+        authenticated: true,
+        accountId: '200034',
+        brokerId: 'orrnn',
+        serverUrl: 'https://orrnn.example',
+      });
+    });
+    act(() => {
+      result.current.state.setActiveTemplateId('custom-raj');
+      result.current.controller.handleOpenTemplateDialog('save');
+    });
+    expect(result.current.state.templateDialogOpen).toBe(true);
+    expect(result.current.state.templateDialogMode).toBe('save');
+    expect(result.current.state.activeTemplateId).toBe('custom-raj');
+
+    act(() => {
+      commitBrokerAccountSessionScope({
+        authenticated: false,
+        accountId: null,
+        brokerId: 'orrnn',
+        serverUrl: 'https://orrnn.example',
+      });
+    });
+    expect(result.current.state.activeTemplateId).toBeNull();
+    expect(result.current.state.templateDialogOpen).toBe(false);
+
+    window.removeEventListener(TRADING_AUTH_REQUEST_EVENT, listener);
   });
 });

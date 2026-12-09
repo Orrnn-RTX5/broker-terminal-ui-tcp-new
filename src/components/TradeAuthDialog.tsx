@@ -492,6 +492,7 @@ function TradeAuthFlow({
 
   const isMutationIntent = intent?.kind === 'mutation';
   const isBarReplayIntent = isMutationIntent && intent.source === 'bar-replay';
+  const isChartTemplateIntent = isMutationIntent && intent.source === 'chart-template';
   const isDemo = mode === 'demo';
 
   return createPortal(
@@ -569,7 +570,9 @@ function TradeAuthFlow({
                   ? 'Create demo account'
                   : isBarReplayIntent
                     ? 'Account required for Bar Replay'
-                    : 'Account required to trade'}
+                    : isChartTemplateIntent
+                      ? 'Account required for Chart Templates'
+                      : 'Account required to trade'}
               </h2>
               <p id="trade-auth-description" className="rtx-auth-dialog__subtitle">
                 {isDemo

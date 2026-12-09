@@ -7,8 +7,10 @@
  */
 
 import { getActiveBinaryTcpOrderCount } from './binaryTcpOrderClient';
+import * as brokerSession from './brokerSession';
 
 export const TRADE_ORDER_LATENCY_EVENT = 'rtx:trade-order-latency';
+export const TRADE_ORDER_LATENCY_CLEARED_EVENT = 'rtx:trade-order-latency-cleared';
 
 export type TradeOrderLatencyTransport = 'websocket' | 'rest';
 
@@ -142,7 +144,23 @@ export const clearTradeOrderLatencySamples = (): void => {
   samples.length = 0;
   journalSamples.length = 0;
   journalSamplesSnapshot = EMPTY_JOURNAL_SAMPLES;
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(TRADE_ORDER_LATENCY_CLEARED_EVENT));
+  }
 };
+
+if (typeof brokerSession.onCommittedBrokerAccountSessionScopeChange === 'function') {
+  brokerSession.onCommittedBrokerAccountSessionScopeChange(() => {
+    clearTradeOrderLatencySamples();
+  });
+}
+
+if (typeof brokerSession.onSessionChange === 'function') {
+  brokerSession.onSessionChange((reason) => {
+    if (reason === 'token_rotation') return;
+    clearTradeOrderLatencySamples();
+  });
+}
 
 export const summarizeTradeOrderLatency = (
   metric: TradeOrderLatencyMetric,

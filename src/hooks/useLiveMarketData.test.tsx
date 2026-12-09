@@ -1388,25 +1388,43 @@ describe('useMarketInstruments normalization', () => {
     unmount();
   });
 
-  it('hides the previous account universe immediately on logout and account switch', async () => {
+  it('keeps same-broker symbols visible while clearing authorization on logout and account switch, and clears immediately on broker switch', async () => {
+    localStorage.setItem('broker_id', 'broker-a');
     apiGet.mockResolvedValueOnce({ symbols: [{ symbol: 'XAUUSD' }, { symbol: 'BTCUSD' }] })
       .mockResolvedValueOnce({ symbols: [{ symbol: 'XAUUSD', trading_enabled: true }] });
     const { result, unmount } = renderHook(() => useMarketInstruments());
     await flushPromises();
     expect(result.current.symbols.map((item) => item.symbol)).toEqual(['XAUUSD']);
+    expect(result.current.authorizedSymbols).toEqual(['XAUUSD']);
 
     apiGet.mockImplementation(() => new Promise(() => {}));
     act(() => {
       useAppStore.setState({ accountId: 'instrument-other-account' });
     });
-    expect(result.current.symbols).toEqual([]);
+    // Same broker: keep Market Watch rows visible without flashing a loading
+    // skeleton, while immediately revoking trade authorization until settled.
+    expect(result.current.symbols.map((item) => item.symbol)).toEqual(['XAUUSD']);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.authorizedSymbols).toEqual([]);
     expect(result.current.accountCatalogStatus).toBe('loading');
 
     act(() => {
       useAppStore.setState({ isAuthenticated: false, accountId: null });
     });
-    expect(result.current.symbols).toEqual([]);
+    expect(result.current.symbols.map((item) => item.symbol)).toEqual(['XAUUSD']);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.authorizedSymbols).toEqual([]);
     expect(result.current.accountCatalogStatus).toBe('none');
+
+    // Switching to another broker must clear the previous broker's symbols immediately.
+    act(() => {
+      localStorage.setItem('broker_id', 'broker-b');
+      useAppStore.setState({ isAuthenticated: true, accountId: 'broker-b-account' });
+    });
+    expect(result.current.symbols).toEqual([]);
+    expect(result.current.loading).toBe(true);
+    expect(result.current.accountCatalogStatus).toBe('loading');
+    localStorage.removeItem('broker_id');
     unmount();
   });
 
@@ -2420,5 +2438,57 @@ describe('account spread markup from the authenticated catalogue', () => {
     expect(widened?.asks[0].price).toBe(1.10014);
     expect(widened?.spread).toBe(0.00017);
     expect(applySpreadMarkupToOrderBook(book, new Map())).toBe(book);
+  });
+
+  it('retries transient authenticated instruments failures after login so trading symbols recover automatically', async () => {
+    vi.useFakeTimers();
+    try {
+      localStorage.setItem('auth_token', 'retry-token');
+      localStorage.setItem('refresh_token', 'retry-refresh');
+      useAppStore.setState({
+        isAuthenticated: true,
+        accountId: '200018',
+        authToken: 'retry-token',
+        refreshToken: 'retry-refresh',
+      });
+      let authAttempt = 0;
+      apiGet.mockImplementation((endpoint: string) => {
+        if (endpoint === '/api/v1/market/symbols') {
+          return Promise.resolve({
+            symbols: [{ symbol: 'BTCUSD', bid: 47472.15, ask: 47480.15, digits: 2 }],
+          });
+        }
+        authAttempt += 1;
+        if (authAttempt === 1) {
+          return Promise.reject(new ApiError(503, 'Temporary gateway error'));
+        }
+        return Promise.resolve({
+          symbols: [{ symbol: 'BTCUSD', trading_enabled: true, digits: 2 }],
+        });
+      });
+
+      const { result, unmount } = renderHook(() => useMarketInstruments());
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(result.current.accountCatalogStatus).toBe('failed');
+      expect(result.current.authorizedSymbols).toEqual([]);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(700);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(authAttempt).toBe(2);
+      expect(result.current.accountCatalogStatus).toBe('loaded');
+      expect(result.current.authorizedSymbols).toEqual(['BTCUSD']);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

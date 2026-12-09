@@ -38,8 +38,8 @@ export const useBottomDockStoreBridge = (): {
   const [positions, setPositions] = useState<Position[]>(
     () => useAppStore.getState().positions,
   );
-  const cachedAccountSignature = useRef('');
-  const cachedPositionsSignature = useRef('');
+  const cachedAccountSignature = useRef(accountSignature(account));
+  const cachedPositionsSignature = useRef(positionsSignature(positions));
 
   useEffect(() => {
     let lastFired = 0;
@@ -47,20 +47,39 @@ export const useBottomDockStoreBridge = (): {
 
     const flush = () => {
       const state = useAppStore.getState();
-      const nextAccountSignature = accountSignature(state.account);
-      const nextPositionsSignature = positionsSignature(state.positions ?? []);
+      const nextAccount = state.isAuthenticated ? (state.account ?? null) : null;
+      const nextPositions = state.isAuthenticated ? state.positions : [];
+      const nextAccountSignature = accountSignature(nextAccount);
+      const nextPositionsSignature = positionsSignature(nextPositions ?? []);
       if (nextAccountSignature !== cachedAccountSignature.current) {
         cachedAccountSignature.current = nextAccountSignature;
-        setAccount(state.account ?? null);
+        setAccount(nextAccount);
       }
       if (nextPositionsSignature !== cachedPositionsSignature.current) {
         cachedPositionsSignature.current = nextPositionsSignature;
-        setPositions(state.positions);
+        setPositions(nextPositions);
       }
     };
 
     const unsubscribe = useAppStore.subscribe((state, previous) => {
-      if (state.account === previous.account && state.positions === previous.positions) return;
+      const authChanged = state.isAuthenticated !== previous.isAuthenticated
+        || state.accountId !== previous.accountId;
+      if (
+        !authChanged
+        && state.account === previous.account
+        && state.positions === previous.positions
+      ) {
+        return;
+      }
+      if (authChanged) {
+        if (pending) {
+          clearTimeout(pending);
+          pending = null;
+        }
+        lastFired = Date.now();
+        flush();
+        return;
+      }
       const now = Date.now();
       const remaining = 50 - (now - lastFired);
       if (remaining <= 0) {

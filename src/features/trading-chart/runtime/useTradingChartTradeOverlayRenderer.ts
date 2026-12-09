@@ -29,6 +29,7 @@ import {
 import type { Candle, Timeframe, TradingViewChartTheme } from '../../../types/chart';
 import type { ChartPostInteractionCoordinator } from '../../../utils/chartPostInteractionCoordinator';
 import {
+  TRADE_LEVEL_OVERRIDES_STORAGE_KEY,
   TRADE_MISSING_POSITION_GRACE_MS,
   type TradeSide,
 } from '../presentation/tradeOverlayPresentation';
@@ -192,10 +193,18 @@ export const useTradingChartTradeOverlayRenderer = ({
   // Last authoritative positions snapshot seen by a render pass (null before the first pass).
   // Hook-level ref: the render pass runs inside the effect callback, where hooks are not allowed.
   const lastAuthoritativePositionsSeqRef = useRef<number | null>(null);
+  const previousBrokerAccountSessionScopeRef = useRef<string | null>(null);
   useActiveChartRuntimeEffect(visibleRuntime.overlay, () => {
     if (isDisposedRef.current || !seriesRef.current || !chartRef.current || !symbol) return;
 
-    hydrateTradeLevelOverrides();
+    const isAnonymousAccountScope = brokerAccountSessionScope.startsWith('anonymous|');
+    const previousScope = previousBrokerAccountSessionScopeRef.current;
+    previousBrokerAccountSessionScopeRef.current = brokerAccountSessionScope;
+    const scopeChanged = previousScope !== null && previousScope !== brokerAccountSessionScope;
+
+    if (!isAnonymousAccountScope) {
+      hydrateTradeLevelOverrides();
+    }
 
     // FIX: Trade overlays use the same opaque identity as orders and quotes.
     const normalizedChartSymbol = symbol.trim().toUpperCase();
@@ -362,6 +371,66 @@ export const useTradingChartTradeOverlayRenderer = ({
     let lastHistoryClusterPartitionSignature = '';
     let lastHistoryTransformFingerprint = '';
     let latestHistoryOverlayModel: HistoryOverlayClusterModel | null = null;
+    const resetAccountTradeOverlayState = (clearStoredOverrides = false) => {
+      activeTradeSnapshotsRef.current.clear();
+      pendingMissingActiveTradesRef.current.clear();
+      optimisticClosedTradeSnapshotsRef.current.clear();
+      pendingClosedTradeSnapshotsRef.current.clear();
+      closeSuppressedTradeKeysRef.current.clear();
+      tradeLevelOverridesRef.current.clear();
+      tradeLevelLastKnownLevelsRef.current.clear();
+      pendingTradeLevelModifyRequestsRef.current.clear();
+      tradeLevelOptimisticGraceUntilRef.current.clear();
+      frozenEntryTimesRef.current.clear();
+      frozenEntryPricesRef.current.clear();
+      stableActiveMarkerTimesRef.current.clear();
+      tradeLevelCrossRefreshPendingRef.current.clear();
+      lastAuthoritativePositionsSeqRef.current = null;
+      historyCache = undefined;
+      historyEntries.clear();
+      lastHistoryHeader = undefined;
+      activeEntries.clear();
+      activeUpdaters.clear();
+      mountedEntryClusters.clear();
+      previousEntryClusterByKey = new Map();
+      previousSlClusterByKey = new Map();
+      previousTpClusterByKey = new Map();
+      previousActiveMarkerClusterByKey = new Map();
+      lastClusterPartitionSignature = '';
+      lastActiveTransformFingerprint = '';
+      latestActiveOverlayModel = null;
+      previousHistoryOpenClusterByKey = new Map();
+      previousHistoryCloseClusterByKey = new Map();
+      previousHistorySegmentClusterByKey = new Map();
+      lastHistoryClusterPartitionSignature = '';
+      lastHistoryTransformFingerprint = '';
+      latestHistoryOverlayModel = null;
+      if (clearStoredOverrides && typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem(TRADE_LEVEL_OVERRIDES_STORAGE_KEY);
+        } catch {
+          // Ignore storage errors during session cleanup.
+        }
+      }
+      if (tradeHistoryRefreshTimerRef.current !== null) {
+        window.clearTimeout(tradeHistoryRefreshTimerRef.current);
+        tradeHistoryRefreshTimerRef.current = null;
+      }
+      if (tradeMissingGraceTimerRef.current !== null) {
+        window.clearTimeout(tradeMissingGraceTimerRef.current);
+        tradeMissingGraceTimerRef.current = null;
+      }
+      if (tradeOverlayRafRef.current !== null) {
+        window.cancelAnimationFrame(tradeOverlayRafRef.current);
+        tradeOverlayRafRef.current = null;
+      }
+      clearTradeOverlayLayer('active');
+      clearTradeOverlayLayer('history');
+      clearTradeOverlayVisualRuntime();
+    };
+    if (scopeChanged) {
+      resetAccountTradeOverlayState(true);
+    }
     const projectPriceToY = (price: number): number | null => {
       if (!seriesRef.current || !Number.isFinite(price) || !(price > 0)) return null;
       try {
@@ -1548,6 +1617,10 @@ export const useTradingChartTradeOverlayRenderer = ({
       );
       const tradeHistoryLineOpacity = tradeHistoryLineOpacityPercent / 100;
       const appState = useAppStore.getState();
+      if (isAnonymousAccountScope && !appState.isAuthenticated) {
+        resetAccountTradeOverlayState();
+        return;
+      }
       const appPositions: TradePositionRecord[] = Array.isArray(appState.positions) ? appState.positions : [];
       const appOrders: Array<Record<string, unknown>> = Array.isArray(appState.orders)
         ? (appState.orders as unknown as Array<Record<string, unknown>>)
@@ -2219,6 +2292,7 @@ export const useTradingChartTradeOverlayRenderer = ({
       persistTradeLevelOverrides,
       queueTradeOverlayRelayout,
       renderTradeOverlay,
+      resetAccountTradeOverlayState: () => resetAccountTradeOverlayState(true),
       resolveSymbolTick,
       scheduleHistoryRefresh,
       symbol,
@@ -2236,5 +2310,5 @@ export const useTradingChartTradeOverlayRenderer = ({
       placementFrame = null;
       unbindSubscriptions();
     };
-  }, [brokerTimeOffsetSec, clearTradeOverlayLayer, clearTradeOverlayVisualRuntime, getNearestCandleByTime, hydrateTradeLevelOverrides, isLivePriceSafeForCandles, persistTradeLevelOverrides, resolvedPriceDigits, symbol, timeframe, TRADE_HISTORY_PRESENTATION_VERSION, updateLabelPositions]);
+  }, [brokerAccountSessionScope, brokerTimeOffsetSec, clearTradeOverlayLayer, clearTradeOverlayVisualRuntime, getNearestCandleByTime, hydrateTradeLevelOverrides, isLivePriceSafeForCandles, persistTradeLevelOverrides, resolvedPriceDigits, symbol, timeframe, TRADE_HISTORY_PRESENTATION_VERSION, updateLabelPositions]);
 };

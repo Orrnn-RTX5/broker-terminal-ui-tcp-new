@@ -1,7 +1,8 @@
 import { useGuestMarketData } from './hooks/useGuestMarketData';
 import { useBrokerAccountSessionScope } from './hooks/useBrokerAccountSessionScope';
+import { useBrokerMarketScope } from './hooks/useBrokerMarketScope';
 import { useGuestChartLoginContinuity } from './hooks/useGuestChartLoginContinuity';
-import { getChartMarketSourceIdentity } from './utils/chartLoginTransition';
+import { getActiveChartMarketSourceIdentity } from './utils/chartLoginTransition';
 import { getLogoUrl, getWebTerminalTitle, isSameTerminalLabel, useTerminalBrokerInfo } from './hooks/useTerminalTitle';
 import { buildBrokerDirectoryLogoUrl } from './components/BrokerLogoImage';
 import { brokerDisplayName } from './services/brokerDisplayName';
@@ -16,6 +17,7 @@ import { createPortal } from 'react-dom';
 import { WelcomeTerminal } from './startup/WelcomeTerminalEntry';
 import {
   completeTradingAuthentication,
+  hasAuthenticatedTradingSession,
   requireNewOrderAuth,
   TRADING_AUTH_REQUEST_EVENT,
   type TradingAuthIntent,
@@ -409,7 +411,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
 
   const captureTradeOperationContext = useCallback((expectedLogin?: number): TradeOperationContext | null => {
     const login = expectedLogin ?? getLiveTradingLogin();
-    if (!login || !isAuthenticatedRef.current) return null;
+    if (!login || (!isAuthenticatedRef.current && !hasAuthenticatedTradingSession())) return null;
     return createTradeOperationContext(
       getCommittedBrokerAccountSessionScopeKey(getCommittedBrokerAccountSessionScope()),
       login,
@@ -567,8 +569,10 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     ...marketInstrumentsSnapshot.disabledSymbols,
   ])), [marketInstrumentsSnapshot.authorizedSymbols, marketInstrumentsSnapshot.disabledSymbols]);
   const allSymbols = useMemo(() => marketInstrumentsSnapshot.symbols.filter((instrument) => (
-    guestMode || authenticatedCatalogSymbolSet.has(normalizeSymbolName(instrument.symbol))
-  )), [guestMode, authenticatedCatalogSymbolSet, marketInstrumentsSnapshot.symbols]);
+    guestMode
+    || marketInstrumentsSnapshot.accountCatalogStatus === 'loading'
+    || authenticatedCatalogSymbolSet.has(normalizeSymbolName(instrument.symbol))
+  )), [guestMode, marketInstrumentsSnapshot.accountCatalogStatus, authenticatedCatalogSymbolSet, marketInstrumentsSnapshot.symbols]);
   const hasLoadedSymbols = guestMode
     ? !marketInstrumentsSnapshot.loading && marketInstrumentsSnapshot.symbols.length > 0
     : marketInstrumentsSnapshot.authorizationSettled;
@@ -599,10 +603,12 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
   }), [activeMarketSymbols, activeMarketSymbolsCurrent, allowedSymbolNames, isAuthenticated]);
   const chartEligibleSymbolsKey = chartEligibleSymbolNames.join(',');
   const chartSessionScope = useBrokerAccountSessionScope();
+  const chartBrokerMarketScope = useBrokerMarketScope();
+  const chartMarketSource = getActiveChartMarketSourceIdentity() || chartBrokerMarketScope;
   const guestChartLoginContinuity = useGuestChartLoginContinuity({
     enabled: guestMarketAccess,
     sessionScope: chartSessionScope,
-    marketSource: getChartMarketSourceIdentity(),
+    marketSource: chartMarketSource,
     guestReady: guestMode && (hasLoadedSymbols || marketCatalogSymbolNames.length > 0),
     accountCatalogPending: marketInstrumentsSnapshot.accountCatalogStatus === 'loading',
     layout: dockLayout,
@@ -2222,10 +2228,6 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     })
       ?? { symbol }
   )), [allSymbols, chartEligibleSymbolNames]);
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- closes chart symbol picker on auth or account changes
-    setChartSymbolPicker(null);
-  }, [isAuthenticated, accountId]);
   // Concurrent feedback toasts stack vertically at the bottom-left of the chart.
   // Each message gets a fresh id so it owns its own lifetime timer.
   const [feedbackToasts, setFeedbackToasts] = useState<Array<{
@@ -2236,6 +2238,21 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     report?: PositionCloseReport;
   }>>([]);
   const feedbackToastSeqRef = useRef(0);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- closes chart symbol picker and account-only panels on auth or account changes without remounting the terminal workspace
+    setChartSymbolPicker(null);
+    setFeedbackToasts([]);
+    useOneClickDisclaimerStore.getState().dismissDisclaimerForSessionChange();
+    if (!isAuthenticated) {
+      setInitialTradeSnapshotSettledFor('');
+      setShowAccountPanel(false);
+      setShowSaveWorkspaceDialog(false);
+      setOrderPanelOpen(false);
+    } else {
+      setTradeAuthOpen(false);
+      setPendingTradeIntent(null);
+    }
+  }, [isAuthenticated, accountId]);
 
   const displayToast = useCallback((
     message: UiMessage,
@@ -2293,6 +2310,13 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     tpPoints?: number;
   } | null>(null);
 
+  useEffect(() => {
+    if (!isAuthenticated) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- clears pending order draft when session ends without remounting the terminal workspace
+      setOrderPanelDraft(null);
+    }
+  }, [isAuthenticated]);
+
   const openOrderPanelForSymbol = useCallback((
     requestedSymbol?: unknown,
     requestedPrice?: { bid: number; ask: number },
@@ -2307,7 +2331,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
       tpPoints?: number;
     },
   ): boolean => {
-    if (!isAuthenticatedRef.current) {
+    if (!isAuthenticatedRef.current && !hasAuthenticatedTradingSession()) {
       window.dispatchEvent(new Event('rtx:requestTradeLogin'));
       return false;
     }

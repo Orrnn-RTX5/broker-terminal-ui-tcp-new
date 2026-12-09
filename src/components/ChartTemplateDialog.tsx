@@ -10,6 +10,7 @@ import React, { useState, useRef, useEffect, useId, useCallback } from 'react';
 import { useDialogFocusScope } from '../hooks/useDialogFocusScope';
 import { useFloatingPanelDrag } from '../hooks/useFloatingPanelDrag';
 import { DEFAULT_TEMPLATE_COLORS, useTemplateStore, type ChartTemplate } from '../store/useTemplateStore';
+import { requireChartTemplateAuth } from '../services/tradingAuthGate';
 import type { ChartType, Timeframe } from '../types/chart';
 import { Save, Download, X, CheckCircle, Trash2, Plus } from 'lucide-react';
 import './dialogs/legacy-action-sheets.css';
@@ -28,8 +29,11 @@ interface ChartTemplateDialogProps {
     indicators: ChartTemplate['indicators'];
     drawingTools: ChartTemplate['drawingTools'];
     colors?: ChartTemplate['colors'];
+    colorScheme?: ChartTemplate['colorScheme'];
+    chartColors?: ChartTemplate['chartColors'];
   };
   onLoadTemplate?: (template: ChartTemplate) => void;
+  onTemplateSaved?: (template: ChartTemplate) => void;
 }
 
 export const ChartTemplateDialog: React.FC<ChartTemplateDialogProps> = ({
@@ -38,6 +42,7 @@ export const ChartTemplateDialog: React.FC<ChartTemplateDialogProps> = ({
   mode,
   currentConfig,
   onLoadTemplate,
+  onTemplateSaved,
 }) => {
     const tr = useUiTranslation();
   const { templates, saveTemplate, deleteTemplate, loadTemplate } = useTemplateStore();
@@ -82,7 +87,8 @@ export const ChartTemplateDialog: React.FC<ChartTemplateDialogProps> = ({
   if (!isOpen) return null;
 
   const handleSaveTemplate = () => {
-    if (!templateName.trim()) {
+    const trimmedName = templateName.trim();
+    if (!trimmedName) {
       alert('Please enter a template name');
       return;
     }
@@ -92,8 +98,8 @@ export const ChartTemplateDialog: React.FC<ChartTemplateDialogProps> = ({
       return;
     }
 
-    const newTemplate = saveTemplate({
-      name: templateName,
+    const savedTemplate = saveTemplate({
+      name: trimmedName,
       chartType: currentConfig.chartType,
       timeframe: currentConfig.timeframe,
       showGrid: currentConfig.showGrid,
@@ -103,9 +109,18 @@ export const ChartTemplateDialog: React.FC<ChartTemplateDialogProps> = ({
       indicators: currentConfig.indicators || [],
       drawingTools: currentConfig.drawingTools || [],
       colors: currentConfig.colors || DEFAULT_TEMPLATE_COLORS,
+      ...(currentConfig.colorScheme ? { colorScheme: currentConfig.colorScheme } : {}),
+      ...(currentConfig.chartColors ? { chartColors: { ...currentConfig.chartColors } } : {}),
     });
 
-    console.log('[ChartTemplateDialog] Saved template:', newTemplate);
+    if (!savedTemplate) {
+      requireChartTemplateAuth();
+      onClose();
+      return;
+    }
+
+    console.log('[ChartTemplateDialog] Saved template:', savedTemplate);
+    onTemplateSaved?.(savedTemplate);
     setTemplateName('');
     onClose();
   };
@@ -278,7 +293,12 @@ export const ChartTemplateDialog: React.FC<ChartTemplateDialogProps> = ({
                     key={template.id}
                     template={template}
                     isSelected={selectedTemplate === template.id}
-                    onSelect={() => setSelectedTemplate(template.id)}
+                    onSelect={() => {
+                      setSelectedTemplate(template.id);
+                      if (mode === 'save') {
+                        setTemplateName(template.name);
+                      }
+                    }}
                     onLoad={() => handleLoadTemplate(template.id)}
                     onDelete={() => handleDeleteTemplate(template.id)}
                     mode={mode}

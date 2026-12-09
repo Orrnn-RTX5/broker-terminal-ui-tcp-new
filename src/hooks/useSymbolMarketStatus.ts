@@ -30,6 +30,8 @@ interface FetchSymbolMarketStatusOptions {
 const CACHE_TTL_MS = 15_000;
 const DEFAULT_POLL_MS = 60_000;
 const MIN_VISIBLE_POLL_MS = 1_000;
+const TRANSIENT_ERROR_RETRY_DELAY_MS = 1_200;
+const MAX_TRANSIENT_ERROR_RETRIES = 2;
 
 const statusCache = new Map<string, { status: NormalizedMarketStatus; refreshedAt: number }>();
 const inflightRequests = new Map<string, Promise<NormalizedMarketStatus>>();
@@ -116,20 +118,20 @@ export const useSymbolMarketStatus = (
     })
   ));
 
-  const refresh = useCallback(async (force = false): Promise<NormalizedMarketStatus> => {
+  const refresh = useCallback(async (force = false): Promise<{ status: NormalizedMarketStatus; failed: boolean }> => {
     const requestId = requestSeqRef.current + 1;
     requestSeqRef.current = requestId;
 
     if (!enabled || !normalizedSymbol) {
       const unavailable = createUnavailableMarketStatus(normalizedSymbol);
       setState(toState(unavailable));
-      return unavailable;
+      return { status: unavailable, failed: false };
     }
 
     const cached = !force ? getCachedSymbolMarketStatus(normalizedSymbol) : null;
     if (cached) {
       setState(cached);
-      return cached;
+      return { status: cached, failed: false };
     }
 
     setState(prev => (
@@ -148,7 +150,7 @@ export const useSymbolMarketStatus = (
       if (requestSeqRef.current === requestId && currentScope() === sessionScope) {
         setState(toState(nextStatus, { refreshedAt }));
       }
-      return nextStatus;
+      return { status: nextStatus, failed: false };
     } catch (error) {
       const unavailable = createUnavailableMarketStatus(normalizedSymbol);
       if (requestSeqRef.current === requestId && currentScope() === sessionScope) {
@@ -157,7 +159,7 @@ export const useSymbolMarketStatus = (
           refreshedAt: Date.now(),
         }));
       }
-      return unavailable;
+      return { status: unavailable, failed: true };
     }
   }, [enabled, normalizedSymbol, sessionScope]);
 
@@ -171,7 +173,34 @@ export const useSymbolMarketStatus = (
 
     let disposed = false;
     let intervalId: number | null = null;
+    let retryTimerId: number | null = null;
+    let retryCount = 0;
     let isVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
+
+    const stopRetry = () => {
+      if (retryTimerId === null) return;
+      window.clearTimeout(retryTimerId);
+      retryTimerId = null;
+    };
+
+    const runRefresh = (force: boolean) => {
+      stopRetry();
+      void refresh(force).then((result) => {
+        if (disposed || !isVisible) return;
+        if (!result.failed) {
+          retryCount = 0;
+          return;
+        }
+        if (visiblePollMs <= 0 || retryCount >= MAX_TRANSIENT_ERROR_RETRIES) return;
+        retryCount += 1;
+        retryTimerId = window.setTimeout(() => {
+          retryTimerId = null;
+          if (!disposed && isVisible && document.visibilityState !== 'hidden') {
+            runRefresh(true);
+          }
+        }, TRANSIENT_ERROR_RETRY_DELAY_MS);
+      });
+    };
 
     const stopPolling = () => {
       if (intervalId === null) return;
@@ -183,7 +212,7 @@ export const useSymbolMarketStatus = (
       if (disposed || !isVisible || visiblePollMs <= 0 || intervalId !== null) return;
       intervalId = window.setInterval(() => {
         if (!disposed && isVisible && document.visibilityState !== 'hidden') {
-          void refresh(true);
+          runRefresh(true);
         }
       }, visiblePollMs);
     };
@@ -192,7 +221,7 @@ export const useSymbolMarketStatus = (
     // the effect body. Cleanup invalidates both the queued and in-flight work.
     if (isVisible) {
       void Promise.resolve().then(() => {
-        if (!disposed && isVisible) void refresh(false);
+        if (!disposed && isVisible) runRefresh(false);
       });
     }
     startPolling();
@@ -203,12 +232,14 @@ export const useSymbolMarketStatus = (
 
       isVisible = nextVisible;
       if (!isVisible) {
+        stopRetry();
         stopPolling();
         return;
       }
 
       // One recovery snapshot per hidden -> visible transition.
-      void refresh(true);
+      retryCount = 0;
+      runRefresh(true);
       startPolling();
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -216,6 +247,7 @@ export const useSymbolMarketStatus = (
     return () => {
       disposed = true;
       requestSeqRef.current += 1;
+      stopRetry();
       stopPolling();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };

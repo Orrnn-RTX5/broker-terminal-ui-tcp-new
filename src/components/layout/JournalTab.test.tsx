@@ -1455,4 +1455,44 @@ describe('JournalTab', () => {
         expect(await screen.findByText('Order rejected sell EURAUD 0.01: COMMISSION_CALC_FAILED: Commission calculation failed for EURAUD')).toBeInTheDocument();
         expect(screen.queryByText(/COMMISSION_CALC_FAILED: COMMISSION_CALC_FAILED/)).not.toBeInTheDocument();
     });
+
+    it('clears server journal rows, cached entries, and local trade latency immediately on logout', async () => {
+        journalHarness.getLogs.mockResolvedValue({
+            count: 1,
+            logs: [makeLog({
+                id: 'acct-200018-log',
+                type: 6,
+                type_text: 'Trade',
+                source: 'Gateway',
+                message: 'Order buy BTCUSD 0.01 filled for account 200018',
+                latency_ms: 9.5,
+            })],
+        });
+        recordTradeOrderLatency({
+            phase: 'placement_terminal',
+            transport: 'websocket',
+            traceId: 'logout-01',
+            clientOrderId: 'cid-logout-01',
+            sessionScope: journalHarness.sessionScope,
+            symbol: 'BTCUSD',
+            side: 'buy',
+            volume: 0.01,
+            terminalStatus: 'filled',
+            totalMs: 6.4,
+        });
+
+        const view = render(<JournalTab />);
+        expect(await screen.findByText('Order buy BTCUSD 0.01 filled for account 200018')).toBeInTheDocument();
+
+        act(() => {
+            journalHarness.isAuthenticated = false;
+            journalHarness.sessionScope = 'anonymous||broker-a|https://broker.example';
+            clearTradeOrderLatencySamples();
+        });
+        view.rerender(<JournalTab />);
+
+        expect(screen.queryByText('Order buy BTCUSD 0.01 filled for account 200018')).not.toBeInTheDocument();
+        expect(screen.queryByText(/6\.4\s*ms/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/9\.5\s*ms/i)).not.toBeInTheDocument();
+    });
 });

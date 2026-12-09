@@ -105,4 +105,36 @@ describe('guest chart login continuity', () => {
     unready.rerender(pending);
     expect(unready.result.current.retainedCharts).toEqual({});
   });
+
+  it('preserves the chart layout across same-broker logout and settled account switches', () => {
+    const view = renderHook(useGuestChartLoginContinuity, { initialProps: guest });
+    // Login and settle
+    view.rerender(pending);
+    view.rerender({ ...pending, accountCatalogPending: false, chartSymbols: ['XAUUSD.RAW'] });
+    expect(view.result.current.preserveGuestLayout).toBe(true);
+
+    // Switch to another account on the same broker after settling
+    view.rerender({
+      ...pending,
+      sessionScope: 'authenticated|200004|broker-a|https://market.example',
+      accountCatalogPending: true,
+      chartSymbols: [],
+    });
+    expect(view.result.current).toEqual({
+      retainedCharts: { 'gold-chart': { symbol: 'XAUUSD.RAW', timeframe: 'H4' } },
+      preserveGuestLayout: true,
+    });
+    view.rerender({
+      ...pending,
+      sessionScope: 'authenticated|200004|broker-a|https://market.example',
+      accountCatalogPending: false,
+      chartSymbols: ['XAUUSD.RAW'],
+    });
+    expect(view.result.current.preserveGuestLayout).toBe(true);
+
+    // Logout back to guest on the same broker
+    view.rerender(guest);
+    expect(view.result.current.preserveGuestLayout).toBe(true);
+    expect(view.result.current.retainedCharts).toEqual({});
+  });
 });

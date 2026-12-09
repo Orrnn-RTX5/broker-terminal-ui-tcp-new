@@ -1,3 +1,5 @@
+import * as brokerSession from './brokerSession';
+
 /**
  * A WebSocket array is only a transport snapshot. It must not erase a visible
  * position set merely because a delayed/reconnected socket supplies `[]`.
@@ -120,3 +122,25 @@ export const markPositionsStreamFrameIfStructural = (
   return true;
 };
 export const getLastPositionsStreamFrameAt = (): number => lastPositionsStreamFrameAt;
+
+export const resetPositionSnapshotSafetyForSessionChange = (): void => {
+  if (trailingRevalidationTimer !== null) {
+    clearTimeout(trailingRevalidationTimer);
+    trailingRevalidationTimer = null;
+  }
+  lastRevalidationAt = 0;
+  lastPositionsStreamFrameAt = 0;
+};
+
+if (typeof brokerSession.onCommittedBrokerAccountSessionScopeChange === 'function') {
+  brokerSession.onCommittedBrokerAccountSessionScopeChange(() => {
+    resetPositionSnapshotSafetyForSessionChange();
+  });
+}
+
+if (typeof brokerSession.onSessionChange === 'function') {
+  brokerSession.onSessionChange((reason) => {
+    if (reason === 'token_rotation') return;
+    resetPositionSnapshotSafetyForSessionChange();
+  });
+}

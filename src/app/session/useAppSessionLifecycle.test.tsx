@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, render, waitFor } from '@testing-library/react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/client';
 import { brokerApi } from '../../api/brokerApi';
@@ -45,11 +45,20 @@ function Harness({
   initialAccountId = '200010',
   restoreStarted = true,
   onSessionEnded,
+  onSnapshot,
 }: {
   initialAuthenticated?: boolean;
   initialAccountId?: string;
   restoreStarted?: boolean;
   onSessionEnded?: () => void;
+  onSnapshot?: (snapshot: {
+    isAuthenticated: boolean;
+    accountId: string;
+    isAuthenticatedRef: boolean;
+    accountIdRef: string;
+    lastObservedAuthToken: string | null;
+    authSessionGeneration: number;
+  }) => void;
 }) {
   const [isAuthenticated, setIsAuthenticated] = useState(initialAuthenticated);
   const [isAutoAuthenticating, setIsAutoAuthenticating] = useState(false);
@@ -76,6 +85,17 @@ function Harness({
     authSessionGenerationRef,
     clearLocalAccountState: () => undefined,
     onSessionEnded,
+  });
+
+  useEffect(() => {
+    onSnapshot?.({
+      isAuthenticated,
+      accountId,
+      isAuthenticatedRef: isAuthenticatedRef.current,
+      accountIdRef: accountIdRef.current,
+      lastObservedAuthToken: lastObservedAuthTokenRef.current,
+      authSessionGeneration: authSessionGenerationRef.current,
+    });
   });
 
   return null;
@@ -333,5 +353,76 @@ describe('useAppSessionLifecycle P0 200010 session retention', () => {
       tokenExpiresAt: nextExpiry,
     }));
     expect(onSessionEnded).not.toHaveBeenCalled();
+  });
+
+  it('syncs App auth state, refs, and session generation on logout and store-only Navigator/MenuBar re-login', async () => {
+    const futureExpiry = Date.now() + 3_600_000;
+    setSession('access-1', 'refresh-1', futureExpiry);
+    let latest = {
+      isAuthenticated: false,
+      accountId: '',
+      isAuthenticatedRef: false,
+      accountIdRef: '',
+      lastObservedAuthToken: null as string | null,
+      authSessionGeneration: 0,
+    };
+
+    render(<Harness onSnapshot={(snapshot) => { latest = snapshot; }} />);
+    expect(latest).toMatchObject({
+      isAuthenticated: true,
+      accountId: '200010',
+      isAuthenticatedRef: true,
+      accountIdRef: '200010',
+    });
+
+    // Logout
+    act(() => {
+      window.dispatchEvent(new Event('rtx:logout'));
+    });
+    expect(latest).toMatchObject({
+      isAuthenticated: false,
+      accountId: '',
+      isAuthenticatedRef: false,
+      accountIdRef: '',
+      lastObservedAuthToken: null,
+    });
+    const logoutGeneration = latest.authSessionGeneration;
+
+    // Re-login to the SAME account via store-only LoginDialog (Navigator / MenuBar / ConnectionStatus — no onLoginSuccess)
+    act(() => {
+      localStorage.setItem('auth_token', 'relogin-token-1');
+      localStorage.setItem('refresh_token', 'relogin-refresh-1');
+      localStorage.setItem('token_expires_at', String(futureExpiry));
+      useAppStore.getState().setAuthenticated(true, '200010', 'relogin-token-1', 'relogin-refresh-1', futureExpiry);
+      window.dispatchEvent(new Event('auth:token-updated'));
+    });
+
+    expect(latest).toMatchObject({
+      isAuthenticated: true,
+      accountId: '200010',
+      isAuthenticatedRef: true,
+      accountIdRef: '200010',
+      lastObservedAuthToken: 'relogin-token-1',
+    });
+    expect(latest.authSessionGeneration).toBeGreaterThan(logoutGeneration);
+    const reloginGeneration = latest.authSessionGeneration;
+
+    // Switch directly to a different account via store-only LoginDialog
+    act(() => {
+      localStorage.setItem('auth_token', 'account-2-token');
+      localStorage.setItem('refresh_token', 'account-2-refresh');
+      localStorage.setItem('token_expires_at', String(futureExpiry));
+      useAppStore.getState().setAuthenticated(true, '200034', 'account-2-token', 'account-2-refresh', futureExpiry);
+      window.dispatchEvent(new Event('auth:token-updated'));
+    });
+
+    expect(latest).toMatchObject({
+      isAuthenticated: true,
+      accountId: '200034',
+      isAuthenticatedRef: true,
+      accountIdRef: '200034',
+      lastObservedAuthToken: 'account-2-token',
+    });
+    expect(latest.authSessionGeneration).toBeGreaterThan(reloginGeneration);
   });
 });

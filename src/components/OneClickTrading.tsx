@@ -54,6 +54,7 @@ interface OneClickTradingProps {
     visible: boolean;
     timeframe: string;
     tradeAllowed?: boolean;
+    accountCatalogLoading?: boolean;
     marketStatus?: NormalizedMarketStatus & { loading?: boolean };
     priceDigits?: number;
     minVolume?: number;
@@ -206,6 +207,7 @@ export const OneClickTrading: React.FC<OneClickTradingProps> = ({
     symbol,
     visible,
     tradeAllowed = false,
+    accountCatalogLoading = false,
     marketStatus,
     priceDigits,
     minVolume,
@@ -259,8 +261,10 @@ export const OneClickTrading: React.FC<OneClickTradingProps> = ({
     const [flashSide, setFlashSide] = useState<'buy' | 'sell' | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [blockedMessage, setBlockedMessage] = useState<string | null>(null);
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- clears stale per-symbol blocked/error banners immediately when the chart symbol changes
-    useEffect(() => { setBlockedMessage(null); setError(null); }, [symbol]);
+    const authIdentity = useAppStore((state) => `${state.isAuthenticated}:${state.accountId}:${state.authToken}`);
+    const hasTradingSession = Boolean(authIdentity) && hasAuthenticatedTradingSession();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- clears stale per-symbol/session blocked and error banners immediately on symbol or auth changes
+    useEffect(() => { setBlockedMessage(null); setError(null); }, [symbol, authIdentity]);
     const panelRef = useRef<HTMLDivElement>(null);
     const [compact, setCompact] = useState(false);
     useEffect(() => {
@@ -282,8 +286,6 @@ export const OneClickTrading: React.FC<OneClickTradingProps> = ({
         observer.observe(parent);
         return () => observer.disconnect();
     }, [visible, symbol]);
-    const authIdentity = useAppStore((state) => `${state.isAuthenticated}:${state.accountId}:${state.authToken}`);
-    const hasTradingSession = Boolean(authIdentity) && hasAuthenticatedTradingSession();
 
     // FIX: Broker symbols are opaque execution identities. Exact lookup avoids
     // trading EURUSD.r/XAUUSD.raw with a similarly named instrument's quote.
@@ -385,7 +387,11 @@ export const OneClickTrading: React.FC<OneClickTradingProps> = ({
     const orderBlockedReason = replayTradingBlocked
         ? tr(REPLAY_TRADING_DISABLED_TOOLTIP)
         : !tradeAllowed
-        ? hasExecutablePrice ? staleQuoteMessage : tr('No live quote is available for {{symbol}}. Please wait for a fresh quote and try again.', { symbol })
+        ? accountCatalogLoading
+            ? tr('Loading account instruments…')
+            : hasExecutablePrice
+                ? staleQuoteMessage
+                : tr('No live quote is available for {{symbol}}. Please wait for a fresh quote and try again.', { symbol })
         : !marketOpenForTrading
             ? marketBlockedMessage
             : !isVolumeValid

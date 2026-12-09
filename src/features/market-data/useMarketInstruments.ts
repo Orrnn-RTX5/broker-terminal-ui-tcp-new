@@ -13,6 +13,7 @@ import {
   registerDailyChangePriceModes,
 } from '../../services/dailyChangePriceModeRegistry';
 import { loadPublicMarketCatalog } from '../../services/publicMarketCatalog';
+import * as brokerSession from '../../services/brokerSession';
 import {
   clearAccountSpreadMarkups,
   setAccountSpreadMarkups,
@@ -47,16 +48,57 @@ import { setRemoteWatchlistCatalog } from './useRemoteWatchlistSync';
 
 interface ScopedValue<T> {
   scope: string | null;
+  marketScope?: string | null;
   value: T;
 }
 
+const isSameMarketOriginScope = (
+  previous: string | null | undefined,
+  next: string | null | undefined,
+): boolean => {
+  if (!previous || !next) return false;
+  if (previous === next) return true;
+  const prevSep = previous.lastIndexOf('|');
+  const nextSep = next.lastIndexOf('|');
+  if (prevSep < 0 || nextSep < 0) return false;
+  const prevOrigin = previous.slice(0, prevSep);
+  const nextOrigin = next.slice(0, nextSep);
+  const prevBroker = previous.slice(prevSep + 1);
+  const nextBroker = next.slice(nextSep + 1);
+  if (prevOrigin && nextOrigin && prevOrigin !== nextOrigin) return false;
+  if (prevBroker && nextBroker && prevBroker !== nextBroker) return false;
+  return Boolean((prevOrigin && prevOrigin === nextOrigin) || (prevBroker && prevBroker === nextBroker));
+};
+
 const EMPTY_MARKET_INSTRUMENTS: MarketInstrument[] = [];
+const ACCOUNT_CATALOG_RETRY_DELAYS_MS = [600, 1500, 3000] as const;
+
+const isSameCapturedSession = (
+  previous: CapturedApiSession | null,
+  next: CapturedApiSession | null,
+): boolean => {
+  if (previous === next) return true;
+  if (!previous || !next) return false;
+  return previous.runtimeKey === next.runtimeKey
+    && previous.storageScopeKey === next.storageScopeKey
+    && previous.v2BaseUrl === next.v2BaseUrl
+    && previous.apiRootBaseUrl === next.apiRootBaseUrl
+    && previous.accountId === next.accountId
+    && previous.brokerId === next.brokerId
+    && previous.authToken === next.authToken
+    && previous.requestContext?.refreshToken === next.requestContext?.refreshToken;
+};
+
+const isTerminalAuthorizationError = (error: unknown): boolean => (
+  error instanceof ApiError && (error.status === 401 || error.status === 403)
+);
 
 export function useMarketInstruments(enabled = true): MarketInstrumentsSnapshot {
-  // Every published list/status is tagged with the catalog scope that produced
-  // it, so a login, logout or account switch never renders the previous universe.
+  // Every published list/status is tagged with the catalog scope and broker
+  // market origin that produced it, so same-broker login/logout keeps Market
+  // Watch continuous while switching brokers clears immediately.
   const [symbolsState, setSymbolsState] = useState<ScopedValue<MarketInstrument[]>>(
-    { scope: null, value: EMPTY_MARKET_INSTRUMENTS },
+    { scope: null, marketScope: null, value: EMPTY_MARKET_INSTRUMENTS },
   );
   const [authorizedInstruments, setAuthorizedInstruments] = useState<MarketInstrument[]>([]);
   const [authorizedSymbols, setAuthorizedSymbols] = useState<string[]>([]);
@@ -75,6 +117,10 @@ export function useMarketInstruments(enabled = true): MarketInstrumentsSnapshot 
   const sessionRevision = useBrokerSessionRevision();
   const requestGenerationRef = useRef(0);
   const requestAbortRef = useRef<AbortController | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryAttemptRef = useRef(0);
+  const lastRequestSessionRef = useRef<CapturedApiSession | null>(null);
+  const reloadLatestRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const sessionDescriptor = useMemo(
     () => {
       void sessionRevision;
@@ -85,9 +131,18 @@ export function useMarketInstruments(enabled = true): MarketInstrumentsSnapshot 
     [accountId, isAuthenticated, sessionRevision],
   );
   const requestSession = useMemo(
-    () => sessionDescriptor
-      ? captureApiSession(sessionDescriptor, storeAuthToken, storeRefreshToken)
-      : null,
+    () => {
+      const next = sessionDescriptor
+        ? captureApiSession(sessionDescriptor, storeAuthToken, storeRefreshToken)
+        : null;
+      // eslint-disable-next-line react-hooks/refs -- stabilizes identical captured sessions so duplicate sessionRevision bumps do not abort an in-flight /api/v2/instruments load
+      if (isSameCapturedSession(lastRequestSessionRef.current, next)) {
+        return lastRequestSessionRef.current;
+      }
+      // eslint-disable-next-line react-hooks/refs
+      lastRequestSessionRef.current = next;
+      return next;
+    },
     [sessionDescriptor, storeAuthToken, storeRefreshToken],
   );
   const publicApiRootBaseUrl = useMemo(
@@ -97,11 +152,21 @@ export function useMarketInstruments(enabled = true): MarketInstrumentsSnapshot 
     },
     [accountId, sessionRevision],
   );
-  // Quote display survives a refresh of the same catalog. Never reuse another
-  // broker/account's catalog, and keep trade authorization independently gated.
-  const catalogScope = `${publicApiRootBaseUrl}|${getStoredBrokerId()}|${isAuthenticated ? accountId || 'authenticated' : 'public'}`;
+  // Quote display survives a refresh or same-broker auth transition. Never
+  // reuse another broker's catalog, and keep trade authorization strictly gated.
+  const storedBrokerId = getStoredBrokerId();
+  const marketOriginKey = publicApiRootBaseUrl || getApiSessionDescriptor(accountId || 'public').v2BaseUrl;
+  const committedBrokerId = typeof brokerSession.getCommittedBrokerAccountSessionScope === 'function'
+    ? brokerSession.getCommittedBrokerAccountSessionScope().brokerId
+    : '';
+  const marketOriginBrokerId = (storedBrokerId || committedBrokerId || '').trim().toLowerCase();
+  const marketOriginScope = (marketOriginKey || marketOriginBrokerId)
+    ? `${marketOriginKey}|${marketOriginBrokerId}`
+    : '';
+  const catalogScope = `${publicApiRootBaseUrl}|${storedBrokerId}|${isAuthenticated ? accountId || 'authenticated' : 'public'}`;
   const retainedCatalogRef = useRef<{
     scope: string;
+    marketScope: string;
     symbols: MarketInstrument[];
     source: 'public' | 'account';
   } | null>(null);
@@ -109,11 +174,17 @@ export function useMarketInstruments(enabled = true): MarketInstrumentsSnapshot 
   const reload = useCallback(async () => {
     if (!enabled) return;
     const dailyChangePriceModeScopeKey = getCurrentDailyChangePriceModeScopeKey();
-    const setSymbols = (value: MarketInstrument[]) => setSymbolsState({ scope: catalogScope, value });
+    const setSymbols = (value: MarketInstrument[]) => (
+      setSymbolsState({ scope: catalogScope, marketScope: marketOriginScope, value })
+    );
     const setAccountCatalogStatus = (value: AccountCatalogStatus) => (
       setAccountCatalogState({ scope: catalogScope, value })
     );
     const requestGeneration = ++requestGenerationRef.current;
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     requestAbortRef.current?.abort();
     requestAbortRef.current = null;
 
@@ -122,13 +193,18 @@ export function useMarketInstruments(enabled = true): MarketInstrumentsSnapshot 
     const retained = retainedCatalogRef.current?.scope === catalogScope
       ? retainedCatalogRef.current
       : null;
+    const retainedSameMarket = !retained
+      && isSameMarketOriginScope(retainedCatalogRef.current?.marketScope, marketOriginScope)
+      && (retainedCatalogRef.current?.symbols.length ?? 0) > 0
+      ? retainedCatalogRef.current
+      : null;
     const retainedCatalog = retained?.symbols ?? [];
-    if (retainedCatalog.length === 0) {
+    if (retainedCatalog.length === 0 && !retainedSameMarket) {
       retainedCatalogRef.current = null;
       setSymbols([]);
     }
     const loadsAccountCatalog = isAuthenticated && Boolean(requestSession);
-    setLoading(retainedCatalog.length === 0);
+    setLoading(retainedCatalog.length === 0 && !retainedSameMarket);
     setError(null);
     // A logged-in account's symbol universe is its own catalogue. Until it is
     // known the universe stays empty (or the same account's retained catalogue)
@@ -160,7 +236,7 @@ export function useMarketInstruments(enabled = true): MarketInstrumentsSnapshot 
 
     const publishPublicCatalog = (catalog: MarketInstrument[]) => {
       registerDailyChangePriceModes(catalog, dailyChangePriceModeScopeKey);
-      retainedCatalogRef.current = { scope: catalogScope, symbols: catalog, source: 'public' };
+      retainedCatalogRef.current = { scope: catalogScope, marketScope: marketOriginScope, symbols: catalog, source: 'public' };
       setSymbols(catalog);
       upsertInstrumentTickSnapshots(catalog);
       setLoading(false);
@@ -177,7 +253,7 @@ export function useMarketInstruments(enabled = true): MarketInstrumentsSnapshot 
         buildAccountSpreadMarkupMap(authorizedCatalog, accountUniverse),
       );
       registerDailyChangePriceModes(accountUniverse, dailyChangePriceModeScopeKey);
-      retainedCatalogRef.current = { scope: catalogScope, symbols: accountUniverse, source: 'account' };
+      retainedCatalogRef.current = { scope: catalogScope, marketScope: marketOriginScope, symbols: accountUniverse, source: 'account' };
       setSymbols(accountUniverse);
       upsertInstrumentTickSnapshots(accountUniverse);
       setLoading(false);
@@ -255,6 +331,7 @@ export function useMarketInstruments(enabled = true): MarketInstrumentsSnapshot 
         setAuthorizedSymbols(uniqueSymbols(tradable));
         setDisabledSymbols(uniqueSymbols(disabled));
         setAccountCatalogStatus('loaded');
+        retryAttemptRef.current = 0;
       } catch (err) {
         if (!isCurrentRequest()) return;
         accountCatalogError = err;
@@ -278,21 +355,38 @@ export function useMarketInstruments(enabled = true): MarketInstrumentsSnapshot 
           // Preserve saved pane selections until both sources settle before
           // allowing reconciliation against the account universe.
           setCompletedCatalogScope(catalogScope);
-        } else if (retained?.source === 'account') {
-          // Keep this account's last known universe; never widen it to the
-          // public list. Trading stays disabled until authorization succeeds.
-          setSymbols(retained.symbols);
-          setAccountCatalogStatus('loaded');
-        } else if (publicCatalog.length > 0) {
-          // Fallback: read-only public catalogue. Trading actions stay disabled
-          // until the authenticated catalog can prove that a symbol is authorized.
-          publishPublicCatalog(publicCatalog);
-          setAccountCatalogStatus('failed');
         } else {
-          const err = publicCatalogError ?? accountCatalogError;
-          setSymbols(retainedCatalog);
-          setAccountCatalogStatus('failed');
-          setError(err instanceof Error ? err.message : 'Failed to load symbols');
+          if (retained?.source === 'account') {
+            // Keep this account's last known universe; never widen it to the
+            // public list. Trading stays disabled until authorization succeeds.
+            setSymbols(retained.symbols);
+            setAccountCatalogStatus('loaded');
+          } else if (publicCatalog.length > 0) {
+            // Fallback: read-only public catalogue. Trading actions stay disabled
+            // until the authenticated catalog can prove that a symbol is authorized.
+            publishPublicCatalog(publicCatalog);
+            setAccountCatalogStatus('failed');
+          } else {
+            const err = publicCatalogError ?? accountCatalogError;
+            setSymbols(retainedCatalog);
+            setAccountCatalogStatus('failed');
+            setError(err instanceof Error ? err.message : 'Failed to load symbols');
+          }
+          // Transient failures during login (e.g. brief abort/network race)
+          // must recover automatically so trading controls do not stay locked.
+          if (
+            !isTerminalAuthorizationError(accountCatalogError)
+            && retryAttemptRef.current < ACCOUNT_CATALOG_RETRY_DELAYS_MS.length
+            && typeof window !== 'undefined'
+          ) {
+            const delayMs = ACCOUNT_CATALOG_RETRY_DELAYS_MS[retryAttemptRef.current];
+            retryAttemptRef.current += 1;
+            retryTimerRef.current = setTimeout(() => {
+              retryTimerRef.current = null;
+              if (requestGeneration !== requestGenerationRef.current) return;
+              void reloadLatestRef.current();
+            }, delayMs);
+          }
         }
       } else if (publicCatalogError) {
         setSymbols(retainedCatalog);
@@ -307,7 +401,7 @@ export function useMarketInstruments(enabled = true): MarketInstrumentsSnapshot 
         setLoading(false);
       }
     }
-  }, [catalogScope, enabled, isAuthenticated, publicApiRootBaseUrl, requestSession]);
+  }, [catalogScope, enabled, isAuthenticated, marketOriginScope, publicApiRootBaseUrl, requestSession]);
 
   const loadSymbolSpecification = useCallback(async (
     symbol: string,
@@ -324,23 +418,55 @@ export function useMarketInstruments(enabled = true): MarketInstrumentsSnapshot 
   }, [enabled, requestSession]);
 
   useEffect(() => {
+    reloadLatestRef.current = reload;
+  }, [reload]);
+
+  useEffect(() => {
+    retryAttemptRef.current = 0;
     if (!enabled) return;
     void reload();
     return () => {
       requestGenerationRef.current += 1;
+      if (retryTimerRef.current !== null) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
       requestAbortRef.current?.abort();
       requestAbortRef.current = null;
     };
   }, [enabled, reload]);
 
-  // Derive synchronously so a login/logout/account switch never renders one
-  // frame with the previous session's symbols or universe classification.
+  // Derive synchronously: keep same-broker symbols displayed during login/logout
+  // while the new scope's catalog settles in the background, and clear
+  // immediately whenever switching to a different broker origin.
   const effectiveAccountCatalogStatus: AccountCatalogStatus = !isAuthenticated
     ? 'none'
     : accountCatalogState.scope === catalogScope && accountCatalogState.value !== 'none'
       ? accountCatalogState.value
       : 'loading';
-  const visibleSymbols = symbolsState.scope === catalogScope
+
+  const accountCatalogStatusRef = useRef<AccountCatalogStatus>(effectiveAccountCatalogStatus);
+  // eslint-disable-next-line react-hooks/refs -- keeps latest status for recovery event handlers without re-binding listeners
+  accountCatalogStatusRef.current = effectiveAccountCatalogStatus;
+
+  useEffect(() => {
+    if (!enabled || !isAuthenticated || typeof window === 'undefined') return undefined;
+    const handleRecovery = () => {
+      if (accountCatalogStatusRef.current !== 'failed') return;
+      retryAttemptRef.current = 0;
+      void reloadLatestRef.current();
+    };
+    window.addEventListener('online', handleRecovery);
+    window.addEventListener('rtx:trade-stream-recovered', handleRecovery);
+    return () => {
+      window.removeEventListener('online', handleRecovery);
+      window.removeEventListener('rtx:trade-stream-recovered', handleRecovery);
+    };
+  }, [enabled, isAuthenticated]);
+  const sameMarketSymbolsRetained = symbolsState.scope !== catalogScope
+    && isSameMarketOriginScope(symbolsState.marketScope, marketOriginScope)
+    && symbolsState.value.length > 0;
+  const visibleSymbols = symbolsState.scope === catalogScope || sameMarketSymbolsRetained
     ? symbolsState.value
     : EMPTY_MARKET_INSTRUMENTS;
 

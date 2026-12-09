@@ -6,6 +6,7 @@ import {
   type ApiRequestOptions,
 } from '../../api/client';
 import { API_V2_BASE_URL, toLocalDevProxyUrl } from '../../config/api';
+import * as brokerSession from '../../services/brokerSession';
 import {
   getAccessToken,
   getServerUrl,
@@ -198,5 +199,18 @@ export const getCapturedRequestOptions = (
 export const useBrokerSessionRevision = (): number => {
   const [revision, setRevision] = useState(0);
   useEffect(() => onSessionChange(() => setRevision((current) => current + 1)), []);
+  return revision;
+};
+
+/** Increments only when the underlying broker market changes, not on same-broker login/logout. */
+export const useBrokerMarketRevision = (): number => {
+  const [revision, setRevision] = useState(0);
+  useEffect(() => onSessionChange((reason) => {
+    const sameBroker = typeof brokerSession.isSameBrokerMarketSessionChange === 'function'
+      && brokerSession.isSameBrokerMarketSessionChange(reason);
+    if (!sameBroker) {
+      setRevision((current) => current + 1);
+    }
+  }), []);
   return revision;
 };

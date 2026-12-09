@@ -286,7 +286,7 @@ describe('TradingChart interaction-priority contract', () => {
     expect(liveEffect).toContain('getSynchronizedChartMarketNowMs');
     expect(liveEffect).toContain('synchronizeChartMarketClock');
     expect(source).toContain('enabled: visibleRuntime.history');
-    expect(source).toContain('scopeRevision: brokerAccountSessionScope');
+    expect(source).toContain('scopeRevision: chartCandleScope');
     expect(source).toContain('enabled: visibleRuntime.status');
     expect(source).toContain('useQuoteSubscription(symbol ? [symbol] : [], chartQuoteSourceId, { enabled: visibleRuntime.quote })');
     expect(source).toContain('enabled: isActive && crosshairEnabled');

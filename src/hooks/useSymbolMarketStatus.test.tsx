@@ -164,4 +164,29 @@ describe('useSymbolMarketStatus polling lifecycle', () => {
 
     unmount();
   });
+
+  it('retries a transient fetch error promptly instead of blocking trading for the full 60s poll interval', async () => {
+    getSymbolStatus
+      .mockRejectedValueOnce(new Error('Aborted during login transition'))
+      .mockResolvedValueOnce({ symbol: 'EURUSD', status: 'open' });
+
+    const { result, unmount } = renderHook(() => useSymbolMarketStatus('EURUSD', { pollMs: 60_000 }));
+    await flushPromises();
+
+    expect(getSymbolStatus).toHaveBeenCalledTimes(1);
+    expect(result.current.status).toBe('unknown');
+    expect(result.current.isTradeBlocked).toBe(true);
+
+    await act(async () => {
+      vi.advanceTimersByTime(1_300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(getSymbolStatus).toHaveBeenCalledTimes(2);
+    expect(result.current.status).toBe('open');
+    expect(result.current.isTradeBlocked).toBe(false);
+
+    unmount();
+  });
 });

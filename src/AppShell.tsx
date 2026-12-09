@@ -110,7 +110,7 @@ function StoredSessionTerminalLoader({
   const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
-    if (terminalModule || initialSessionHandoff) return;
+    if (terminalModule) return;
 
     let active = true;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -153,7 +153,7 @@ function StoredSessionTerminalLoader({
       active = false;
       if (retryTimer !== null) clearTimeout(retryTimer);
     };
-  }, [initialSessionHandoff, loadAttempt, loadTerminal, terminalModule]);
+  }, [loadAttempt, loadTerminal, terminalModule]);
 
   if (terminalModule) {
     const Terminal = terminalModule.default;
@@ -243,7 +243,6 @@ export default function AppShell({
     // token. The terminal mounts only after that exchange succeeds.
     return !(hasPendingWebTerminalSso() && isWebTerminalSsoEnabled(isDesktopBackendTarget()));
   });
-  const [sessionGeneration, setSessionGeneration] = useState(0);
   const [initialSessionHandoff, setInitialSessionHandoff] = useState<AuthenticatedSessionHandoff | null>(null);
 
   useEffect(() => {
@@ -276,10 +275,6 @@ export default function AppShell({
   const handleSessionEnded = useCallback(() => {
     setInitialSessionHandoff(null);
     setShouldMountTerminal(true);
-    // Web keeps the public workspace open, but account-owned component state
-    // and effects must end just as they do when the desktop opens login. The
-    // generation key remounts the terminal so a guest session starts clean.
-    setSessionGeneration((generation) => generation + 1);
   }, []);
 
   if (!shouldMountTerminal) {
@@ -292,30 +287,14 @@ export default function AppShell({
     );
   }
 
-  // WelcomeTerminal awaits preloadAuthenticatedTerminal before it commits the
-  // authenticated handoff. Render that already-resolved component directly so
-  // React.lazy cannot suspend for one extra paint and flash the terminal shell.
-  // Stored-session restores still use the lazy boundary because they are true
-  // cold starts and do not carry a same-document handoff.
-  const PreparedAuthenticatedTerminal = initialSessionHandoff
-    ? resolvedAppModule?.default
-    : null;
-
-  if (PreparedAuthenticatedTerminal) {
-    return (
-      <>
-        <PreparedAuthenticatedTerminal
-          initialSessionHandoff={initialSessionHandoff}
-          onSessionEnded={handleSessionEnded}
-        />
-        <BugReportHost />
-      </>
-    );
-  }
-
+  // Keep one persistent terminal tree across login and logout so ending a
+  // session clears account-owned state in place without unmounting the Chart,
+  // Market Watch, or re-triggering the startup splash. When WelcomeTerminal
+  // awaited preloadAuthenticatedTerminal before handoff, resolvedAppModule is
+  // already populated so StoredSessionTerminalLoader renders App synchronously
+  // on the first paint without flashing a fallback.
   return (
     <StoredSessionTerminalLoader
-      key={sessionGeneration}
       initialSessionHandoff={initialSessionHandoff}
       loadTerminal={loadStoredSessionTerminal}
       onSessionEnded={handleSessionEnded}

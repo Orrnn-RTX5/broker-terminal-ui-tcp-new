@@ -1,3 +1,5 @@
+import * as brokerSession from './brokerSession';
+
 export type TradeOverlaySide = 'BUY' | 'SELL';
 export type TradeOverlayHistorySource = 'closed-position' | 'deal' | 'order';
 export type ClosedTradeOverlaySource = 'mt5-history' | 'app-history';
@@ -140,6 +142,19 @@ interface StoredOptimisticClosedTradeSnapshot {
 }
 
 const optimisticClosedTradeSnapshotStore = new Map<string, StoredOptimisticClosedTradeSnapshot>();
+
+if (typeof brokerSession.onCommittedBrokerAccountSessionScopeChange === 'function') {
+  brokerSession.onCommittedBrokerAccountSessionScopeChange(() => {
+    optimisticClosedTradeSnapshotStore.clear();
+  });
+}
+
+if (typeof brokerSession.onSessionChange === 'function') {
+  brokerSession.onSessionChange((reason) => {
+    if (reason === 'token_rotation') return;
+    optimisticClosedTradeSnapshotStore.clear();
+  });
+}
 
 export const getTradeOverlayRedrawDecision = ({
   lastActiveSignature,

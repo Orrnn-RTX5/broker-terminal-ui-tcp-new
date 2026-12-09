@@ -86,6 +86,7 @@ interface ChartContextMenuState {
 
 interface TradingChartViewProps {
   activeChartSourceId: string;
+  activeTemplateId?: string | null;
   activeTimeframe: Timeframe;
   addLocalIndicator: (request: AddChartIndicatorRequest) => boolean;
   backgroundImageDialogOpen?: boolean;
@@ -133,6 +134,7 @@ interface TradingChartViewProps {
   handleCtxZoomOut: () => void;
   handleLoadTemplate: (template: ChartTemplate) => void;
   handleOpenTemplateDialog: (mode: 'save' | 'load') => void;
+  onTemplateSaved?: (template: ChartTemplate) => void;
   horizLineRef: RefObject<HTMLDivElement | null>;
   initialLivePriceOverlayColors: LivePriceOverlayColors;
   isActive: boolean;
@@ -172,6 +174,7 @@ interface TradingChartViewProps {
   timeLabelRef: RefObject<HTMLDivElement | null>;
   toggleOneClickTrading: () => void;
   tradeAllowed: boolean;
+  accountCatalogLoading?: boolean;
   tr: <T>(source: T, values?: Record<string, unknown>) => T;
   useEnterpriseLightChartPalette: boolean;
   vertLineRef: RefObject<HTMLDivElement | null>;
@@ -186,7 +189,7 @@ interface TradingChartViewProps {
 
 export const TradingChartView = (props: TradingChartViewProps) => {
   const {
-    activeChartSourceId, activeTimeframe, addLocalIndicator, backgroundImageDialogOpen = false,
+    activeChartSourceId, activeTemplateId, activeTimeframe, addLocalIndicator, backgroundImageDialogOpen = false,
     bindDrawingManagerToChart, centerRef,
     chartSettings, chartTheme, closeCtxMenu, containerRef, ctxAutoScroll,
     ctxMenu, ctxShowTradeHistory, ctxShowTradeHistoryLine, ctxShowTradeLevels,
@@ -199,14 +202,14 @@ export const TradingChartView = (props: TradingChartViewProps) => {
     handleCtxToggleAutoScroll, handleCtxToggleBackgroundLogo, handleCtxToggleGrid, handleCtxToggleIndicator,
     handleCtxToggleOHLC, handleCtxToggleTradeHistory, handleCtxToggleTradeHistoryLine,
     handleCtxToggleTradeLevels, handleCtxToggleVolumes, handleCtxZoomIn, handleCtxZoomOut,
-    handleLoadTemplate, handleOpenTemplateDialog, horizLineRef, initialLivePriceOverlayColors,
+    handleLoadTemplate, handleOpenTemplateDialog, onTemplateSaved, horizLineRef, initialLivePriceOverlayColors,
     isActive, isAdvancedUntitledLight, livePriceBadgeRef, livePriceCountdownRef, livePriceLineRef,
     livePriceValueRef, loadingMessageIdx, loadingMessages, loadingPhase, retainedPublicChartSurface, localChartType,
     marketStatus, maxVolume, minVolume, ohlcCloseRef, ohlcHighRef, ohlcLowRef, ohlcOpenRef,
     overlayRef, periodSeparatorOverlayRef, panelId, priceDigits, priceLabelRef, setBackgroundImageDialogOpen, setTemplateDialogOpen,
     setTextInputOverlay, setTextInputValue, showOneClick, symbol, templateDialogMode,
     templateDialogOpen, textInputOverlay, textInputValue, timeframe, timeLabelRef,
-    toggleOneClickTrading, tradeAllowed, tr, useEnterpriseLightChartPalette, vertLineRef,
+    toggleOneClickTrading, tradeAllowed, accountCatalogLoading = false, tr, useEnterpriseLightChartPalette, vertLineRef,
     volumeStep, chartRef, seriesRef, replayPanelId, isReplayActiveOnPanel = false,
     isReplayToolbarDocked = isReplayActiveOnPanel,
     getCandlesForSelection,
@@ -1009,6 +1012,7 @@ export const TradingChartView = (props: TradingChartViewProps) => {
           timeframe={timeframe}
           visible={chartSettings.showQuickTradingButtons && showOneClick}
           tradeAllowed={tradeAllowed && !isReplayActiveOnPanel}
+          accountCatalogLoading={accountCatalogLoading}
           marketStatus={marketStatus}
           priceDigits={priceDigits}
           minVolume={minVolume}
@@ -1095,6 +1099,8 @@ export const TradingChartView = (props: TradingChartViewProps) => {
         onOpenNewOrder={handleCtxOpenNewOrder}
         onOpenDOM={handleCtxOpenDOM}
         onOpenTemplateDialog={handleOpenTemplateDialog}
+        onLoadTemplate={handleLoadTemplate}
+        activeTemplateId={activeTemplateId}
         onClose={closeCtxMenu}
         currentIndicators={currentIndicators}
         currentDrawingTools={[]}
@@ -1227,13 +1233,15 @@ export const TradingChartView = (props: TradingChartViewProps) => {
         mode={templateDialogMode}
         currentConfig={{
           chartType: localChartType,
-          timeframe: timeframe,
+          timeframe: activeTimeframe,
           showGrid: chartSettings.showGrid,
           gridType: chartSettings.gridType,
           gridLineStyle: chartSettings.gridLineStyle,
           showVolumes: chartSettings.showTickVolumes || chartSettings.showRealVolumes,
           indicators: currentIndicators,
           drawingTools: [],
+          colorScheme: chartSettings.colorScheme,
+          chartColors: { ...chartSettings.colors },
           colors: {
             background: chartTheme?.background || chartSettings.colors?.background || DEFAULT_TEMPLATE_COLORS.background,
             grid: chartSettings.colors?.grid || DEFAULT_TEMPLATE_COLORS.grid,
@@ -1249,6 +1257,7 @@ export const TradingChartView = (props: TradingChartViewProps) => {
           },
         }}
         onLoadTemplate={handleLoadTemplate}
+        onTemplateSaved={onTemplateSaved}
       />
 
       {/* cTrader-Style Chart Background Image Dialog */}

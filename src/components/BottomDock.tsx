@@ -255,6 +255,9 @@ export function BottomDock({
         });
     }, []);
 
+    // Auto-switch to Journal if the account equity hits 0 (margin call / account blown)
+    const prevEquityRef = useRef<number | null>(null);
+
     // Read history with the account session so the History click paints from
     // memory instead of waiting to start three requests.
     useEffect(() => {
@@ -266,7 +269,9 @@ export function BottomDock({
             }
             const run = () => {
                 prefetchTimer = null;
-                const login = Number.parseInt(String(useAppStore.getState().accountId ?? ''), 10);
+                const storeState = useAppStore.getState();
+                if (!storeState.isAuthenticated) return;
+                const login = Number.parseInt(String(storeState.accountId ?? ''), 10);
                 if (!Number.isFinite(login) || login <= 0) return;
                 void loadTerminalHistory(login, getCurrentBrokerAccountSessionScopeKey()).catch(() => undefined);
             };
@@ -278,6 +283,7 @@ export function BottomDock({
         };
         schedulePrefetch(activeTab === 'History');
         const unsubscribe = onCommittedBrokerAccountSessionScopeChange(() => {
+            prevEquityRef.current = null;
             resetTerminalHistorySession();
             schedulePrefetch(activeTab === 'History');
         });
@@ -302,8 +308,6 @@ export function BottomDock({
         return () => window.removeEventListener('rtx:open-bottom-dock-tab', handleOpenBottomDockTab);
     }, [selectTab]);
 
-    // Auto-switch to Journal if the account equity hits 0 (margin call / account blown)
-    const prevEquityRef = useRef<number | null>(null);
     useEffect(() => {
         // MERGE: origin/main's guard is a superset of HEAD's. Routing through
         // resolveTradeAccountMetrics covers HEAD's `hasBackendEquity === false` and

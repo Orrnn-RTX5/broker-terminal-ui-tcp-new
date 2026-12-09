@@ -711,16 +711,27 @@ const arrayFrom = (payload: unknown, key?: string): RawToolboxPosition[] => {
   return [];
 };
 
+const isAuthenticatedSessionActive = (): boolean => (
+  Boolean(useAppStore.getState().isAuthenticated && getCommittedBrokerAccountSessionScope().authenticated)
+);
+
 const readLogin = (): number | null => {
+  if (!isAuthenticatedSessionActive()) {
+    return null;
+  }
+
   const storeState = useAppStore.getState();
   const storeLogin = Number.parseInt(String(storeState.accountId ?? ''), 10);
-  if (storeState.isAuthenticated && Number.isFinite(storeLogin) && storeLogin > 0) {
+  if (Number.isFinite(storeLogin) && storeLogin > 0) {
     return storeLogin;
   }
 
-  const direct = getStoredAccountLogin();
-  if (direct) return direct;
-  return Number.isFinite(storeLogin) && storeLogin > 0 ? storeLogin : null;
+  const scopeLogin = Number.parseInt(String(getCommittedBrokerAccountSessionScope().accountId ?? ''), 10);
+  if (Number.isFinite(scopeLogin) && scopeLogin > 0) {
+    return scopeLogin;
+  }
+
+  return getStoredAccountLogin();
 };
 
 const getBrokerRestBaseUrl = (): string => {
@@ -830,6 +841,7 @@ async function requestBrokerJson<T>(
 }
 
 export function useToolboxTradeData() {
+  const storeIsAuthenticated = useAppStore((state) => state.isAuthenticated);
   const storeAccountId = useAppStore((state) => state.accountId);
   const storeAuthToken = useAppStore((state) => state.authToken);
   const brokerAccountScope = useBrokerAccountSessionScope();
@@ -857,6 +869,7 @@ export function useToolboxTradeData() {
 
   const sessionKey = useMemo(() => {
     return [
+      storeIsAuthenticated ? 'auth' : 'guest',
       storeAccountId ?? '',
       storeAuthToken ?? '',
       brokerAccountScope,
@@ -864,7 +877,7 @@ export function useToolboxTradeData() {
       getAccessToken() ?? '',
       readLogin() ?? '',
     ].join('|');
-  }, [brokerAccountScope, storeAccountId, storeAuthToken]);
+  }, [brokerAccountScope, storeAccountId, storeAuthToken, storeIsAuthenticated]);
   const stateSessionKeyRef = useRef(sessionKey);
 
   const pushDebug = useCallback((event: ToolboxTradeDebugEvent) => {
@@ -920,8 +933,41 @@ export function useToolboxTradeData() {
   }, []);
 
   const refresh = useCallback(async () => {
-    const login = readLogin();
     const restBaseUrl = getBrokerRestBaseUrl();
+    if (!isAuthenticatedSessionActive()) {
+      refreshSeqRef.current += 1;
+      activeRefreshControllerRef.current?.abort();
+      activeRefreshControllerRef.current = null;
+      activeRefreshSessionKeyRef.current = null;
+      pendingRefreshRef.current = false;
+      if (pendingRefreshTimerRef.current !== null) {
+        clearTimeout(pendingRefreshTimerRef.current);
+        pendingRefreshTimerRef.current = null;
+      }
+      accountRef.current = null;
+      positionsRef.current = [];
+      heldSymbolsRef.current = new Set();
+      setState((prev) => (
+        prev.login === null
+        && prev.account === null
+        && prev.positions.length === 0
+        && prev.pendingPositions.length === 0
+        && !prev.loading
+        && prev.error === null
+        && prev.restBaseUrl === restBaseUrl
+          ? prev
+          : {
+            ...INITIAL_STATE,
+            login: null,
+            restBaseUrl,
+            loading: false,
+            error: null,
+          }
+      ));
+      return;
+    }
+
+    const login = readLogin();
     const currentSessionKey = stateSessionKeyRef.current;
     // Never abort an in-flight same-session refresh just because another
     // revalidation event fired — aborting created a storm of ERR_ABORTED
@@ -1102,7 +1148,14 @@ export function useToolboxTradeData() {
         throw accountResult.reason;
       }
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (
+        controller.signal.aborted
+        || seq !== refreshSeqRef.current
+        || !isAuthenticatedSessionActive()
+        || metricsScope !== getCommittedBrokerAccountSessionScopeKey(getCommittedBrokerAccountSessionScope())
+      ) {
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Failed to load Trade tab data';
       setState((prev) => ({ ...prev, loading: false, error: message }));
       pushDebug({ at: Date.now(), source: 'rest', message });
@@ -1110,7 +1163,7 @@ export function useToolboxTradeData() {
       if (activeRefreshControllerRef.current === controller) {
         activeRefreshControllerRef.current = null;
         activeRefreshSessionKeyRef.current = null;
-        if (pendingRefreshRef.current && !controller.signal.aborted) {
+        if (pendingRefreshRef.current && !controller.signal.aborted && isAuthenticatedSessionActive()) {
           pendingRefreshRef.current = false;
           if (pendingRefreshTimerRef.current !== null) {
             clearTimeout(pendingRefreshTimerRef.current);
@@ -1164,11 +1217,13 @@ export function useToolboxTradeData() {
       pendingPlacementTimersRef.current.forEach((timer) => clearTimeout(timer));
       pendingPlacementTimersRef.current.clear();
       pendingMarketOrdersRef.current.clear();
+      const nextLogin = readLogin();
+      const nextRestBaseUrl = getBrokerRestBaseUrl();
       setState({
         ...INITIAL_STATE,
-        login: readLogin(),
-        restBaseUrl: getBrokerRestBaseUrl(),
-        loading: Boolean(readLogin()),
+        login: nextLogin,
+        restBaseUrl: nextRestBaseUrl,
+        loading: Boolean(nextLogin && nextRestBaseUrl),
       });
     }
     retainedImmediatePositionsRef.current.clear();
@@ -1475,12 +1530,16 @@ export function useToolboxTradeData() {
   // eslint-disable-next-line react-hooks/refs -- intentional render-time session guard preventing 1-frame stale account state before the session reset effect runs
   const visibleState = stateSessionKeyRef.current === sessionKey
     ? state
-    : {
-      ...INITIAL_STATE,
-      login: readLogin(),
-      restBaseUrl: getBrokerRestBaseUrl(),
-      loading: true,
-    };
+    : (() => {
+      const nextLogin = readLogin();
+      const nextRestBaseUrl = getBrokerRestBaseUrl();
+      return {
+        ...INITIAL_STATE,
+        login: nextLogin,
+        restBaseUrl: nextRestBaseUrl,
+        loading: Boolean(nextLogin && nextRestBaseUrl),
+      };
+    })();
 
   return {
     ...visibleState,

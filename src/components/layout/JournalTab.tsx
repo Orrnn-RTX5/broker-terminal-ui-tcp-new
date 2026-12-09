@@ -31,6 +31,7 @@ import { useBrokerAccountSessionScope } from '../../hooks/useBrokerAccountSessio
 import { useAppStore } from '../../store/useAppStore';
 import {
     getJournalTradeOrderLatencySamples,
+    TRADE_ORDER_LATENCY_CLEARED_EVENT,
     TRADE_ORDER_LATENCY_EVENT,
     type TradeOrderLatencySample,
     type TradeOrderTerminalStatus,
@@ -337,6 +338,15 @@ const handleJournalLatencyEvent = (event: Event): void => {
     entry.subscribers.forEach(notify => notify());
 };
 
+const handleJournalLatencyClearedEvent = (): void => {
+    const emptySnapshot = getJournalTradeOrderLatencySamples();
+    journalLatencyEntries.forEach((entry) => {
+        if (entry.snapshot === emptySnapshot && entry.snapshot.length === 0) return;
+        entry.snapshot = emptySnapshot;
+        entry.subscribers.forEach(notify => notify());
+    });
+};
+
 const readJournalLatencySnapshot = (sessionScope: string): readonly TradeOrderLatencySample[] => (
     journalLatencyEntries.get(sessionScope)?.snapshot ?? getJournalTradeOrderLatencySamples()
 );
@@ -354,6 +364,7 @@ const subscribeJournalLatency = (sessionScope: string, onChange: () => void): ((
     entry.subscribers.add(onChange);
     if (!journalLatencyListenerAttached) {
         window.addEventListener(TRADE_ORDER_LATENCY_EVENT, handleJournalLatencyEvent);
+        window.addEventListener(TRADE_ORDER_LATENCY_CLEARED_EVENT, handleJournalLatencyClearedEvent);
         journalLatencyListenerAttached = true;
     }
 
@@ -370,6 +381,7 @@ const subscribeJournalLatency = (sessionScope: string, onChange: () => void): ((
         }
         if (journalLatencyEntries.size === 0 && journalLatencyListenerAttached) {
             window.removeEventListener(TRADE_ORDER_LATENCY_EVENT, handleJournalLatencyEvent);
+            window.removeEventListener(TRADE_ORDER_LATENCY_CLEARED_EVENT, handleJournalLatencyClearedEvent);
             journalLatencyListenerAttached = false;
         }
     };
@@ -1563,13 +1575,19 @@ function JournalTabSurface({ isAuthenticated, sessionScope }: JournalTabSurfaceP
         [journalLatencySamples, sessionScope],
     );
 
-    // A session change drops the previous account's cache and rows before paint.
-    // Logging out clears the rows on screen and keeps the cache for this account.
-    if (responseCache.scope !== sessionScope) {
+    // A session change or logout drops the previous account's cache, rows, and
+    // server latency before paint so logged-out views never retain stale data.
+    if (
+        responseCache.scope !== sessionScope
+        || (!isAuthenticated && responseCache.entries !== EMPTY_JOURNAL_CACHE)
+    ) {
         setResponseCache({ scope: sessionScope, entries: EMPTY_JOURNAL_CACHE });
     }
     if (loadedJournal !== null && (loadedJournal.scope !== sessionScope || !isAuthenticated)) {
         setLoadedJournal(null);
+    }
+    if (serverTradeLatency !== null && (serverTradeLatency.sessionScope !== sessionScope || !isAuthenticated)) {
+        setServerTradeLatency(null);
     }
 
     const cacheEntries = responseCache.scope === sessionScope ? responseCache.entries : EMPTY_JOURNAL_CACHE;

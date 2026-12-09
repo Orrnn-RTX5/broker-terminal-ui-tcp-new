@@ -249,6 +249,8 @@ export const useAppSessionLifecycle = ({
 
     lastObservedAuthTokenRef.current = token;
     authSessionGenerationRef.current += 1;
+    isAuthenticatedRef.current = true;
+    accountIdRef.current = String(loginId);
     setIsAuthenticated(true);
     setAccountId(String(loginId));
     const storeState = useAppStore.getState();
@@ -258,7 +260,9 @@ export const useAppSessionLifecycle = ({
       storeState.setAuthenticated(true, String(loginId), token, refreshToken, expiresAt);
     }
   }, [
+    accountIdRef,
     authSessionGenerationRef,
+    isAuthenticatedRef,
     lastObservedAuthTokenRef,
     performSessionExpiredLogout,
     setAccountId,
@@ -659,21 +663,33 @@ export const useAppSessionLifecycle = ({
 
   useEffect(() => {
     if (!storeIsAuthenticated || !storeAccountId) {
-      if (accountId) {
+      if (isAuthenticated || accountId) {
+        authSessionGenerationRef.current += 1;
+        isAuthenticatedRef.current = false;
+        accountIdRef.current = '';
+        lastObservedAuthTokenRef.current = null;
         clearLocalAccountState();
         setIsAuthenticated(false);
         setAccountId('');
       }
       return;
     }
-    setAccountId((previous) => {
-      if (previous === storeAccountId) return previous;
+    if (!isAuthenticated || accountId !== storeAccountId) {
+      authSessionGenerationRef.current += 1;
+      lastObservedAuthTokenRef.current = getStoredAuthToken();
+      isAuthenticatedRef.current = true;
+      accountIdRef.current = storeAccountId;
       setIsAuthenticated(true);
-      return storeAccountId;
-    });
+      setAccountId(storeAccountId);
+    }
   }, [
     accountId,
+    accountIdRef,
+    authSessionGenerationRef,
     clearLocalAccountState,
+    isAuthenticated,
+    isAuthenticatedRef,
+    lastObservedAuthTokenRef,
     setAccountId,
     setIsAuthenticated,
     storeAccountId,

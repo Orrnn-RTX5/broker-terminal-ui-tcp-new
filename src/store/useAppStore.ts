@@ -1050,6 +1050,16 @@ export const useAppStore: AppStore = create<AppState>()(
               serverUrl: nextSessionScope.serverUrl || undefined,
             }
             : savedAccount;
+          const previousAuthState = useAppStore.getState();
+          const nextAccountIdForJournal = accountId || null;
+          const isSwitchingAccount = isAuth
+            && previousAuthState.isAuthenticated
+            && previousAuthState.accountId !== nextAccountIdForJournal;
+          const isEndingSessionViaSetAuth = !isAuth
+            && (previousAuthState.isAuthenticated || previousAuthState.accountId !== null);
+          if (isSwitchingAccount || isEndingSessionViaSetAuth) {
+            useSystemJournalStore.getState().resetForSessionChange();
+          }
           if (isAuth && accountId) {
             // Log successful login to system journal
             useSystemJournalStore.getState().addLog('System', formatJournalLoginMessage(accountId));
@@ -1188,7 +1198,20 @@ export const useAppStore: AppStore = create<AppState>()(
             sessionStorage.removeItem('account_login');
           }
           clearLiveQuotes();
-          set({ isAuthenticated: false, isInvestorSession: false, accountId: null, authToken: null, refreshToken: null, tokenExpiresAt: null });
+          useSystemJournalStore.getState().resetForSessionChange();
+          set({
+            isAuthenticated: false,
+            isInvestorSession: false,
+            accountId: null,
+            authToken: null,
+            refreshToken: null,
+            tokenExpiresAt: null,
+            account: null,
+            positions: [],
+            orders: [],
+            trades: [],
+            tradeApiStatus: initialState.tradeApiStatus,
+          });
           commitBrokerAccountSessionScope({ authenticated: false, accountId: null });
           dispatchAuthTokenUpdated();
           // FIX: ClearAuth is a full session boundary and must invalidate all
@@ -1223,6 +1246,7 @@ export const useAppStore: AppStore = create<AppState>()(
           }
           // Reset auth state but KEEP savedAccounts for multi-account switching
           clearLiveQuotes();
+          useSystemJournalStore.getState().resetForSessionChange();
           set({
             isAuthenticated: false,
             isInvestorSession: false,

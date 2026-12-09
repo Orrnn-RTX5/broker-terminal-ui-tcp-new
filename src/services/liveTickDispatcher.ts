@@ -11,6 +11,7 @@ import {
   getCanonicalTickTimestamp,
   upsertFreshestTick,
 } from '../utils/liveTickSemantics';
+import * as brokerSession from './brokerSession';
 import { onSessionChange } from './brokerSession';
 import { applyAccountSpreadMarkup, onAccountSpreadMarkupChange } from './accountSpreadMarkup';
 import type { SpreadMarkupQuoteTag } from '../utils/spreadMarkup';
@@ -658,8 +659,15 @@ export const resetLiveTickDispatcherForTests = (): void => {
   clearMarketWatchDisplayMetadata();
 };
 
-// Renewing credentials does not change the owner or event-time ordering of
-// accepted quotes. Keep the display continuous while sockets reauthenticate.
+const preservesBrokerMarket = (reason: brokerSession.SessionChangeReason): boolean => (
+  typeof brokerSession.isSameBrokerMarketSessionChange === 'function'
+    ? brokerSession.isSameBrokerMarketSessionChange(reason)
+    : reason === 'token_rotation'
+);
+
+// Renewing credentials or switching accounts/guest state on the same broker
+// does not change the broker quote feed owner or event-time ordering. Keep
+// ticks continuous while account spread markup updates in-place.
 onSessionChange((reason) => {
-  if (reason !== 'token_rotation') resetLiveMarketDataSession();
+  if (!preservesBrokerMarket(reason)) resetLiveMarketDataSession();
 });

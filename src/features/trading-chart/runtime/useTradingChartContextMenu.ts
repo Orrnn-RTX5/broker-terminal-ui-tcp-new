@@ -13,15 +13,26 @@ import { openBottomDockTab } from '../../../services/bottomDockNavigation';
 import {
   getCommittedBrokerAccountSessionScope,
   getCommittedBrokerAccountSessionScopeKey,
+  onCommittedBrokerAccountSessionScopeChange,
 } from '../../../services/brokerSession';
 import { captureFullPage } from '../../../services/screenshotService';
 import { commandBus } from '../../../services/commandBus';
-import { requireBarReplayAuth } from '../../../services/tradingAuthGate';
+import { requireBarReplayAuth, requireChartTemplateAuth } from '../../../services/tradingAuthGate';
 import type { IndicatorManager } from '../../../services/indicatorManager';
 import { useAppStore } from '../../../store/useAppStore';
-import { getChartPropertiesForSymbol, useChartSettingsStore, type ChartProperties } from '../../../store/useChartSettingsStore';
+import {
+  defaultChartProperties,
+  getChartPropertiesForSymbol,
+  getPresetSchemeColors,
+  normalizeColorSchemeName,
+  useChartSettingsStore,
+  type ChartProperties,
+  type ColorScheme,
+} from '../../../store/useChartSettingsStore';
 import { toggleChartBackgroundLogoInStore } from '../../../utils/brokerWatermark';
 import { isEditableContextTarget } from '../../../utils/browserContextMenuGuard';
+import { CANDLE_TIMEFRAMES } from '../../../utils/timeframeBoundary';
+import { isLightChartBackground } from '../presentation/chartTheme';
 import type { ChartTemplate } from '../../../store/useTemplateStore';
 import type { AddChartIndicatorRequest } from '../model/indicatorRequest';
 import type { Candle, ChartType, Timeframe } from '../../../types/chart';
@@ -39,6 +50,7 @@ export interface TradingChartContextMenuState {
 }
 
 interface UseTradingChartContextMenuStateResult {
+  activeTemplateId: string | null;
   backgroundImageDialogOpen: boolean;
   ctxAutoScroll: boolean;
   ctxChartShift: boolean;
@@ -47,6 +59,7 @@ interface UseTradingChartContextMenuStateResult {
   ctxShowTradeHistoryLine: boolean;
   ctxShowTradeLevels: boolean;
   localChartType: ChartType;
+  setActiveTemplateId: Dispatch<SetStateAction<string | null>>;
   setBackgroundImageDialogOpen: Dispatch<SetStateAction<boolean>>;
   setCtxAutoScroll: Dispatch<SetStateAction<boolean>>;
   setCtxChartShift: Dispatch<SetStateAction<boolean>>;
@@ -86,6 +99,7 @@ export function useTradingChartContextMenuState(
     getChartPropertiesForSymbol(useChartSettingsStore.getState(), symbol).showTradeHistory
   ));
   const [localChartType, setLocalChartType] = useState<ChartType>(chartType);
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
   const [templateDialogMode, setTemplateDialogMode] = useState<'save' | 'load'>('save');
   const [backgroundImageDialogOpen, setBackgroundImageDialogOpen] = useState(false);
@@ -95,7 +109,16 @@ export function useTradingChartContextMenuState(
     setLocalChartType(chartType);
   }, [chartType]);
 
+  useEffect(() => {
+    if (typeof onCommittedBrokerAccountSessionScopeChange !== 'function') return;
+    return onCommittedBrokerAccountSessionScopeChange(() => {
+      setActiveTemplateId(null);
+      setTemplateDialogOpen(false);
+    });
+  }, []);
+
   return {
+    activeTemplateId,
     backgroundImageDialogOpen,
     ctxAutoScroll,
     ctxChartShift,
@@ -104,6 +127,7 @@ export function useTradingChartContextMenuState(
     ctxShowTradeHistoryLine,
     ctxShowTradeLevels,
     localChartType,
+    setActiveTemplateId,
     setBackgroundImageDialogOpen,
     setCtxAutoScroll,
     setCtxChartShift,
@@ -137,10 +161,12 @@ interface UseTradingChartContextMenuControllerOptions {
   localIndicatorManager: IndicatorManager;
   panelId?: string;
   persistCurrentIndicators: () => void;
+  prepareIndicatorScopeForTimeframe?: (targetTimeframe: Timeframe) => void;
   prevTimeframeRef: MutableRefObject<Timeframe>;
   refreshCurrentIndicators: () => void;
   removeLocalIndicator?: (id: string) => boolean;
   resetViewportOnRefresh?: () => void;
+  setActiveTemplateId?: Dispatch<SetStateAction<string | null>>;
   setBackgroundImageDialogOpen?: Dispatch<SetStateAction<boolean>>;
   setCtxAutoScroll: Dispatch<SetStateAction<boolean>>;
   setCtxMenu: Dispatch<SetStateAction<TradingChartContextMenuState>>;
@@ -154,6 +180,88 @@ interface UseTradingChartContextMenuControllerOptions {
   timeframe: Timeframe;
   toggleLocalIndicator?: (id: string) => boolean;
 }
+
+const VALID_CHART_TYPES: readonly ChartType[] = ['candlestick', 'bar', 'line', 'area'];
+
+const isDarkPresetGridColor = (color: string | undefined): boolean => {
+  if (!color) return true;
+  const norm = color.trim().toLowerCase().replace(/\s+/g, '');
+  return (
+    norm === 'rgba(255,255,255,0.12)'
+    || norm === 'rgba(255,255,255,0.06)'
+    || norm === '#2b2b2b'
+    || norm === '#778899'
+    || norm === '#c9c9c9'
+    || norm === '#e0ded7'
+  );
+};
+
+export const resolveTemplateChartColorSettings = (
+  template: Pick<ChartTemplate, 'isDefault' | 'colorScheme' | 'chartColors' | 'colors'>,
+  currentProperties: ChartProperties,
+): { colorScheme: ColorScheme; colors: ChartProperties['colors'] } | null => {
+  if (template.isDefault) {
+    return {
+      colorScheme: defaultChartProperties.colorScheme,
+      colors: { ...defaultChartProperties.colors },
+    };
+  }
+
+  if (template.colorScheme || template.chartColors) {
+    const colorScheme = normalizeColorSchemeName(template.colorScheme ?? 'Custom');
+    const presetBase = getPresetSchemeColors(colorScheme, defaultChartProperties.colors);
+    return {
+      colorScheme,
+      colors: template.chartColors
+        ? { ...presetBase, ...template.chartColors }
+        : presetBase,
+    };
+  }
+
+  if (!template.colors) return null;
+
+  const baseColors: ChartProperties['colors'] = {
+    ...defaultChartProperties.colors,
+    ...currentProperties.colors,
+  };
+  const background = template.colors.background || baseColors.background;
+  const backgroundIsLight = isLightChartBackground(background);
+  const foreground = backgroundIsLight
+    ? (isLightChartBackground(baseColors.foreground) ? '#334155' : baseColors.foreground)
+    : (isLightChartBackground(baseColors.foreground) ? baseColors.foreground : '#ffffff');
+  const rawGrid = template.colors.grid || baseColors.grid;
+  const grid = backgroundIsLight && isDarkPresetGridColor(rawGrid)
+    ? 'rgba(71, 85, 105, 0.07)'
+    : rawGrid;
+  const bullCandle = template.colors.candle?.up || baseColors.bullCandle;
+  const bearCandle = template.colors.candle?.down || baseColors.bearCandle;
+  const barUp = template.colors.candle?.border || bullCandle;
+  const barDown = bearCandle;
+  const lineChart = bullCandle;
+  const rawVolumeUp = template.colors.volume?.up;
+  const hasExplicitCustomVolume = Boolean(rawVolumeUp)
+    && rawVolumeUp!.trim().toLowerCase() !== bullCandle.trim().toLowerCase()
+    && rawVolumeUp!.trim().toLowerCase() !== barUp.trim().toLowerCase();
+  const volumes = hasExplicitCustomVolume
+    ? rawVolumeUp!
+    : defaultChartProperties.colors.volumes;
+
+  return {
+    colorScheme: 'Custom',
+    colors: {
+      ...baseColors,
+      background,
+      foreground,
+      grid,
+      barUp,
+      barDown,
+      bullCandle,
+      bearCandle,
+      lineChart,
+      volumes,
+    },
+  };
+};
 
 const toChartUnixSeconds = (rawTime: Time | null): number | undefined => {
   if (rawTime === null || rawTime === undefined) return undefined;
@@ -188,10 +296,12 @@ export function useTradingChartContextMenuController({
   localIndicatorManager,
   panelId,
   persistCurrentIndicators,
+  prepareIndicatorScopeForTimeframe,
   prevTimeframeRef,
   refreshCurrentIndicators,
   removeLocalIndicator,
   resetViewportOnRefresh,
+  setActiveTemplateId,
   setBackgroundImageDialogOpen,
   setCtxAutoScroll,
   setCtxMenu,
@@ -470,22 +580,27 @@ export function useTradingChartContextMenuController({
   }, [activeChartSourceId]);
 
   const handleOpenTemplateDialog = useCallback((mode: 'save' | 'load') => {
+    if (mode === 'save' && !requireChartTemplateAuth(symbol)) return;
     setTemplateDialogMode(mode);
     setTemplateDialogOpen(true);
-  }, [setTemplateDialogMode, setTemplateDialogOpen]);
+  }, [setTemplateDialogMode, setTemplateDialogOpen, symbol]);
 
   const handleLoadTemplate = useCallback((template: ChartTemplate) => {
-    setLocalChartType(template.chartType as ChartType);
-    commandBus.dispatch({
-      type: 'SET_CHART_TYPE',
-      payload: { chartType: template.chartType as ChartType, targetContextId: activeChartSourceId },
-    });
-    commandBus.dispatch({
-      type: 'SET_TIMEFRAME',
-      payload: { timeframe: template.timeframe, targetContextId: activeChartSourceId, panelId },
-    });
+    const nextChartType: ChartType = VALID_CHART_TYPES.includes(template.chartType)
+      ? template.chartType
+      : 'candlestick';
+    const nextTimeframe: Timeframe | null = CANDLE_TIMEFRAMES.includes(template.timeframe as (typeof CANDLE_TIMEFRAMES)[number])
+      ? template.timeframe
+      : null;
 
     const settingsStore = useChartSettingsStore.getState();
+    const currentProperties = getChartPropertiesForSymbol(settingsStore, symbol);
+    const resolvedColors = resolveTemplateChartColorSettings(template, currentProperties);
+    if (resolvedColors) {
+      settingsStore.updateSymbolProperty(symbol, 'colorScheme', resolvedColors.colorScheme);
+      settingsStore.updateSymbolProperty(symbol, 'colors', resolvedColors.colors);
+    }
+
     settingsStore.updateSymbolProperty(symbol, 'showGrid', template.showGrid);
     settingsStore.updateSymbolProperty(
       symbol,
@@ -499,8 +614,25 @@ export function useTradingChartContextMenuController({
     settingsStore.updateSymbolProperty(symbol, 'showTickVolumes', template.showVolumes);
     settingsStore.updateSymbolProperty(symbol, 'showRealVolumes', false);
 
+    applyChartTypeInPlace(nextChartType);
+    setLocalChartType(nextChartType);
+    commandBus.dispatch({
+      type: 'SET_CHART_TYPE',
+      payload: { chartType: nextChartType, targetContextId: activeChartSourceId },
+    });
+
+    if (nextTimeframe) {
+      if (nextTimeframe !== activeTimeframe) {
+        prepareIndicatorScopeForTimeframe?.(nextTimeframe);
+      }
+      commandBus.dispatch({
+        type: 'SET_TIMEFRAME',
+        payload: { timeframe: nextTimeframe, targetContextId: activeChartSourceId, panelId },
+      });
+    }
+
     localIndicatorManager.clearAll();
-    for (const indicator of template.indicators) {
+    for (const indicator of template.indicators ?? []) {
       addLocalIndicator({
         id: indicator.id,
         name: indicator.name,
@@ -518,17 +650,22 @@ export function useTradingChartContextMenuController({
     }
     refreshCurrentIndicators();
     persistCurrentIndicators();
+    setActiveTemplateId?.(template.id);
 
     // The chart settings effect switches both grid renderers together.
     console.log('[TradingChart] Loading template:', template);
     setTemplateDialogOpen(false);
   }, [
     activeChartSourceId,
+    activeTimeframe,
     addLocalIndicator,
+    applyChartTypeInPlace,
     localIndicatorManager,
     panelId,
     persistCurrentIndicators,
+    prepareIndicatorScopeForTimeframe,
     refreshCurrentIndicators,
+    setActiveTemplateId,
     setLocalChartType,
     setTemplateDialogOpen,
     symbol,

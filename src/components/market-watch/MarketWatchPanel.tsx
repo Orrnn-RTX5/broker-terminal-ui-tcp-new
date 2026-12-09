@@ -746,7 +746,9 @@ const MarketWatchPanelContent: React.FC<MarketWatchPanelBaseProps & {
         ? specificationRequestStatus
         : 'loading';
 
-    const isSymbolListLoading = isLoadingSymbols || watchlistLoading || (searchUniverse.length === 0 && activeSymbolsLoading);
+    const isSymbolListLoading = isLoadingSymbols
+      || (rows.length === 0 && watchlistLoading)
+      || (searchUniverse.length === 0 && activeSymbolsLoading);
     useTerminalStartupReady('marketWatch', !isSymbolListLoading);
 
     useEffect(() => {

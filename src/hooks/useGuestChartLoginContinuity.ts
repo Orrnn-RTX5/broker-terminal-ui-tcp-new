@@ -1,7 +1,10 @@
 import { useLayoutEffect, useRef } from 'react';
 import { getChartPanels } from '../services/chartPanelNavigation';
 import type { DockLayout } from '../services/dockManager';
-import { canRetainPublicChartOnLogin } from '../utils/chartLoginTransition';
+import {
+  canRetainChartAcrossAuthTransition,
+  canRetainPublicChartOnLogin,
+} from '../utils/chartLoginTransition';
 import { resolveRenderedChartSymbol } from '../utils/chartSelectionReadiness';
 import { normalizeSymbolName } from '../utils/symbolEligibility';
 
@@ -36,6 +39,41 @@ interface Options {
 
 const EMPTY_STATE: ContinuityState = { guest: null, authenticatedScope: null, finished: false };
 const EMPTY_CHARTS: Record<string, RetainedGuestChart> = {};
+
+function captureCommittedPanels(options: Options): GuestChartSnapshot['panels'] {
+  const panels: GuestChartSnapshot['panels'] = {};
+  getChartPanels(options.layout).forEach(panel => {
+    const selection = normalizeSymbolName(panel.props?.symbol ?? panel.title?.split(',')[0]);
+    const symbol = resolveRenderedChartSymbol(selection, options.selectedSymbol, options.chartSymbols);
+    if (symbol) panels[panel.id] = {
+      selection, symbol, timeframe: panel.props?.timeframe || options.timeframe,
+    };
+  });
+  return panels;
+}
+
+function collectMatchingCharts(
+  baseline: GuestChartSnapshot,
+  options: Options,
+  canRetain: typeof canRetainPublicChartOnLogin,
+): Record<string, RetainedGuestChart> {
+  const matchingCharts: Record<string, RetainedGuestChart> = {};
+  getChartPanels(options.layout).forEach(panel => {
+    const previous = baseline.panels[panel.id];
+    const selection = normalizeSymbolName(panel.props?.symbol ?? panel.title?.split(',')[0]);
+    const timeframe = panel.props?.timeframe || options.timeframe;
+    if (!previous || previous.selection !== selection) return;
+    if (!canRetain({
+      sessionScope: baseline.sessionScope, marketSource: baseline.marketSource,
+      symbol: previous.symbol, timeframe: previous.timeframe,
+    }, {
+      sessionScope: options.sessionScope, marketSource: options.marketSource,
+      symbol: previous.symbol, timeframe,
+    })) return;
+    matchingCharts[panel.id] = { symbol: previous.symbol, timeframe };
+  });
+  return matchingCharts;
+}
 
 function computeGuestContinuityState(
   prevState: ContinuityState,
@@ -74,52 +112,104 @@ function computeGuestContinuityState(
     if (preserveGuestLayout) retainedCharts = matchingCharts;
     else nextState = EMPTY_STATE;
   } else if (anonymous) {
-    const panels: GuestChartSnapshot['panels'] = {};
-    if (options.guestReady) {
-      getChartPanels(options.layout).forEach(panel => {
-        const selection = normalizeSymbolName(panel.props?.symbol ?? panel.title?.split(',')[0]);
-        const symbol = resolveRenderedChartSymbol(selection, options.selectedSymbol, options.chartSymbols);
-        if (symbol) panels[panel.id] = {
-          selection, symbol, timeframe: panel.props?.timeframe || options.timeframe,
-        };
-      });
+    // Logout from a settled authenticated session on the same broker market:
+    // preserve the open chart layout and panels so logout never flashes or reloads.
+    if (
+      nextState.guest
+      && nextState.authenticatedScope
+      && nextState.finished
+      && nextState.guest.sessionScope !== options.sessionScope
+    ) {
+      const matchingCharts = collectMatchingCharts(
+        nextState.guest,
+        options,
+        canRetainChartAcrossAuthTransition,
+      );
+      preserveGuestLayout = Object.keys(matchingCharts).length > 0;
+      if (preserveGuestLayout && (!options.guestReady || options.chartSymbols.length === 0)) {
+        retainedCharts = matchingCharts;
+      }
     }
-    nextState = {
-      guest: Object.keys(panels).length ? {
-        sessionScope: options.sessionScope, marketSource: options.marketSource, panels,
-      } : null,
-      authenticatedScope: null,
-      finished: false,
-    };
-  } else if (authenticated && nextState.guest
-    && (!nextState.authenticatedScope || nextState.authenticatedScope === options.sessionScope)) {
-    const guest = nextState.guest;
-    const matchingCharts: Record<string, RetainedGuestChart> = {};
-    getChartPanels(options.layout).forEach(panel => {
-      const previous = guest.panels[panel.id];
-      const selection = normalizeSymbolName(panel.props?.symbol ?? panel.title?.split(',')[0]);
-      const timeframe = panel.props?.timeframe || options.timeframe;
-      if (!previous || previous.selection !== selection) return;
-      if (!canRetainPublicChartOnLogin({
-        sessionScope: guest.sessionScope, marketSource: guest.marketSource,
-        symbol: previous.symbol, timeframe: previous.timeframe,
-      }, {
-        sessionScope: options.sessionScope, marketSource: options.marketSource,
-        symbol: previous.symbol, timeframe,
-      })) return;
-      matchingCharts[panel.id] = { symbol: previous.symbol, timeframe };
-    });
-    preserveGuestLayout = Object.keys(matchingCharts).length > 0;
-    if (preserveGuestLayout) {
-      // Once this account's catalogue settles, a later refresh cannot restore
-      // its old public preview. Other account scopes never inherit this bridge.
-      if (options.accountCatalogPending && !nextState.finished) retainedCharts = matchingCharts;
+    const panels = options.guestReady ? captureCommittedPanels(options) : {};
+    if (Object.keys(panels).length > 0) {
       nextState = {
-        guest, authenticatedScope: options.sessionScope,
-        finished: nextState.finished || !options.accountCatalogPending,
+        guest: {
+          sessionScope: options.sessionScope, marketSource: options.marketSource, panels,
+        },
+        authenticatedScope: null,
+        finished: false,
       };
-    } else nextState = EMPTY_STATE;
-  } else nextState = EMPTY_STATE;
+    } else if (!preserveGuestLayout) {
+      nextState = {
+        guest: null,
+        authenticatedScope: null,
+        finished: false,
+      };
+    }
+  } else if (authenticated && nextState.guest && (
+    !nextState.authenticatedScope
+    || nextState.authenticatedScope === options.sessionScope
+    || (nextState.finished && nextState.guest.sessionScope !== options.sessionScope)
+  )) {
+    const isCrossSessionSwitch = Boolean(
+      nextState.authenticatedScope
+      && nextState.authenticatedScope !== options.sessionScope
+      && nextState.finished,
+    );
+    const baseline = nextState.guest;
+    const isSameSessionRefresh = nextState.authenticatedScope === options.sessionScope
+      && baseline.sessionScope === options.sessionScope;
+    if (isSameSessionRefresh) {
+      if (!options.accountCatalogPending) {
+        const panels = captureCommittedPanels(options);
+        if (Object.keys(panels).length > 0) {
+          nextState = {
+            guest: { sessionScope: options.sessionScope, marketSource: options.marketSource, panels },
+            authenticatedScope: options.sessionScope,
+            finished: true,
+          };
+        }
+      }
+      preserveGuestLayout = !options.accountCatalogPending && Boolean(nextState.guest);
+    } else {
+      const matcher = isCrossSessionSwitch || baseline.sessionScope.startsWith('authenticated|')
+        ? canRetainChartAcrossAuthTransition
+        : canRetainPublicChartOnLogin;
+      const matchingCharts = collectMatchingCharts(baseline, options, matcher);
+      preserveGuestLayout = Object.keys(matchingCharts).length > 0;
+      if (preserveGuestLayout) {
+        // Once this account's catalogue settles, a later refresh cannot restore
+        // its old preview. Other account scopes only inherit a settled baseline.
+        const justFinished = !options.accountCatalogPending;
+        if (options.accountCatalogPending && (isCrossSessionSwitch || !nextState.finished)) {
+          retainedCharts = matchingCharts;
+        }
+        const settledPanels = justFinished ? captureCommittedPanels(options) : {};
+        nextState = {
+          guest: justFinished && Object.keys(settledPanels).length > 0
+            ? { sessionScope: options.sessionScope, marketSource: options.marketSource, panels: settledPanels }
+            : baseline,
+          authenticatedScope: options.sessionScope,
+          finished: isCrossSessionSwitch ? justFinished : (nextState.finished || justFinished),
+        };
+      } else {
+        nextState = EMPTY_STATE;
+      }
+    }
+  } else if (authenticated && !options.accountCatalogPending && options.chartSymbols.length > 0) {
+    // Capture a settled authenticated workspace (e.g. cold-start restored session)
+    // so a subsequent same-broker logout or account switch preserves the chart.
+    const panels = captureCommittedPanels(options);
+    nextState = Object.keys(panels).length > 0
+      ? {
+          guest: { sessionScope: options.sessionScope, marketSource: options.marketSource, panels },
+          authenticatedScope: options.sessionScope,
+          finished: true,
+        }
+      : EMPTY_STATE;
+  } else {
+    nextState = EMPTY_STATE;
+  }
 
   return { nextState, retainedCharts, preserveGuestLayout };
 }

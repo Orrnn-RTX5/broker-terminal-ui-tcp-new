@@ -208,17 +208,15 @@ describe('AppShell startup boundary', () => {
     expect(shellMocks.terminalRender).toHaveBeenCalledWith(null);
   });
 
-  it('keeps the public workspace on desktop logout and remounts a clean guest terminal', async () => {
+  it('keeps the public workspace mounted on desktop logout without remounting the terminal', async () => {
     const view = render(<AppShell />);
 
     await waitFor(() => expect(view.getByTestId('terminal-logout')).toBeTruthy());
-    const rendersBefore = shellMocks.terminalRender.mock.calls.length;
 
     fireEvent.click(view.getByTestId('terminal-logout'));
 
-    await waitFor(() => expect(shellMocks.terminalUnmount).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(view.getByTestId('authenticated-terminal')).toBeTruthy());
-    expect(shellMocks.terminalRender.mock.calls.length).toBeGreaterThan(rendersBefore);
+    expect(shellMocks.terminalUnmount).not.toHaveBeenCalled();
     expect(shellMocks.terminalRender).toHaveBeenLastCalledWith(null);
     expect(view.queryByTestId('login-input')).toBeNull();
   });
@@ -232,7 +230,7 @@ describe('AppShell startup boundary', () => {
     expect(localStorage.getItem('auth_token')).toBeNull();
   });
 
-  it('discards the account terminal instance on web logout while keeping guest markets available', async () => {
+  it('keeps the terminal instance mounted on web logout while keeping guest markets available', async () => {
     vi.stubGlobal('electron', undefined);
     localStorage.setItem('rtx_last_login', '200002');
     localStorage.setItem('auth_token', 'active-token');
@@ -241,7 +239,7 @@ describe('AppShell startup boundary', () => {
 
     fireEvent.click(view.getByTestId('terminal-logout'));
 
-    expect(shellMocks.terminalUnmount).toHaveBeenCalledOnce();
+    expect(shellMocks.terminalUnmount).not.toHaveBeenCalled();
     expect(view.getByTestId('authenticated-terminal')).toBeTruthy();
     expect(view.queryByTestId('login-input')).toBeNull();
   });

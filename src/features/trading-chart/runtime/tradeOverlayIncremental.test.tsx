@@ -883,6 +883,49 @@ describe('active trade overlay is reconciled incrementally per trade key', () =>
     mounted2.view.unmount();
   });
 
+  it('clears active position overlays and missing-trade grace retention immediately on logout', () => {
+    const { host, options } = makeOptions();
+    useAppStore.setState({
+      isAuthenticated: true,
+      accountId: '200018',
+      positions: [position(0, { id: 40769145, ticket: 40769145 }), position(1, { id: 40769147, ticket: 40769147 })] as never,
+      orders: [] as never,
+      trades: [] as never,
+    });
+    let scope = 'authenticated|200018|orrnn|https://broker.example';
+    const view = renderHook(
+      ({ sessionScope }) => useTradingChartTradeOverlayRenderer({ ...options, brokerAccountSessionScope: sessionScope }),
+      { initialProps: { sessionScope: scope } },
+    );
+    flushFrames();
+
+    expect(controls(host).length).toBeGreaterThan(0);
+    expect(options.activeTradeSnapshotsRef.current.size).toBe(2);
+
+    // Logout: clear store auth + positions and transition scope to anonymous guest.
+    // Open trades must vanish immediately rather than entering pendingMissingActiveTradesRef.
+    act(() => {
+      useAppStore.setState({
+        isAuthenticated: false,
+        accountId: null,
+        positions: [] as never,
+        orders: [] as never,
+        trades: [] as never,
+      });
+    });
+    flushFrames();
+    scope = 'anonymous||orrnn|https://broker.example';
+    view.rerender({ sessionScope: scope });
+    flushFrames();
+
+    expect(controls(host)).toHaveLength(0);
+    expect(options.activeTradeSnapshotsRef.current.size).toBe(0);
+    expect(options.pendingMissingActiveTradesRef.current.size).toBe(0);
+    expect(options.optimisticClosedTradeSnapshotsRef.current.size).toBe(0);
+    expect(options.tradeMissingGraceTimerRef.current).toBeNull();
+    view.unmount();
+  });
+
   function makeMounted(priceToCoordinateImpl?: (price: number) => number | null) {
     const { host, options } = makeOptions(priceToCoordinateImpl);
     const view = renderHook(() => useTradingChartTradeOverlayRenderer(options));

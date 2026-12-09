@@ -14,6 +14,7 @@ import {
   captureApiSession,
   getApiSessionDescriptor,
   getCapturedRequestOptions,
+  useBrokerMarketRevision,
   useBrokerSessionRevision,
 } from './marketDataSession';
 import {
@@ -67,6 +68,7 @@ export function useLiveQuotes(symbols: string[]) {
   const storeAuthToken = useAppStore((state) => state.authToken);
   const storeRefreshToken = useAppStore((state) => state.refreshToken);
   const sessionRevision = useBrokerSessionRevision();
+  const marketRevision = useBrokerMarketRevision();
   const quoteSessionDescriptor = useMemo(
     () => {
       void sessionRevision;
@@ -236,7 +238,7 @@ export function useLiveQuotes(symbols: string[]) {
 
   // Subscribe in MarketDataStore for aggregation tracking
   useEffect(() => {
-    void sessionRevision;
+    void marketRevision;
     if (normalizedSymbols.length === 0) return;
 
     useMarketDataStore.getState().subscribeSymbols(normalizedSymbols);
@@ -244,7 +246,7 @@ export function useLiveQuotes(symbols: string[]) {
     return () => {
       useMarketDataStore.getState().unsubscribeSymbols(normalizedSymbols);
     };
-  }, [normalizedSymbols, sessionRevision]);
+  }, [normalizedSymbols, marketRevision]);
 
   // Clear a stale failure only after every failed symbol receives a fresh
   // websocket tick. Healthy ticks for other symbols must not hide the failure.

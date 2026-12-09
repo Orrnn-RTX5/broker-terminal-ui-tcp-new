@@ -57,6 +57,7 @@ interface OneClickDisclaimerState {
   setAcceptedInSession: (accepted: boolean) => void;
   syncSessionAcceptanceFromStorage: () => boolean;
   resetSessionAcceptance: () => void;
+  dismissDisclaimerForSessionChange: () => void;
   closeDisclaimer: () => void;
 }
 
@@ -170,6 +171,11 @@ export const useOneClickDisclaimerStore = create<OneClickDisclaimerState>((set, 
       return;
     }
     set({ acceptedInSession: false, declinedInSession: false });
+  },
+  dismissDisclaimerForSessionChange: () => {
+    if (!get().isOpen) return;
+    set({ isOpen: false, ownerId: null });
+    resolveAllPending(false);
   },
   closeDisclaimer: () => {
     if (get().isOpen) {

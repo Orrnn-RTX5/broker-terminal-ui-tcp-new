@@ -11,6 +11,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getQuoteSocketManager } from '../services/quoteSocketManager';
+import * as brokerSession from '../services/brokerSession';
 import { onSessionChange } from '../services/brokerSession';
 import { debugLog } from '../utils/debugLogging';
 import { useWebSocketStore } from '../store/useWebSocketStore';
@@ -44,7 +45,13 @@ export function useQuoteSubscription(
 
   useEffect(() => {
     if (!enabled) return undefined;
-    return onSessionChange(() => setSessionRevision((revision) => revision + 1));
+    return onSessionChange((reason) => {
+      const sameBroker = typeof brokerSession.isSameBrokerMarketSessionChange === 'function'
+        && brokerSession.isSameBrokerMarketSessionChange(reason);
+      if (!sameBroker) {
+        setSessionRevision((revision) => revision + 1);
+      }
+    });
   }, [enabled]);
 
   const symbolsKey = symbols.join('|');

@@ -14,7 +14,7 @@ export interface TradingOrderAuthIntent {
 
 export interface TradingMutationAuthIntent {
   kind: 'mutation';
-  source: 'new-order' | 'bar-replay';
+  source: 'new-order' | 'bar-replay' | 'chart-template';
   actionLabel: string;
   symbol?: string;
 }
@@ -68,6 +68,13 @@ export const requireBarReplayAuth = (symbol?: string): boolean => requireTrading
   kind: 'mutation',
   source: 'bar-replay',
   actionLabel: 'Bar Replay',
+  symbol,
+});
+
+export const requireChartTemplateAuth = (symbol?: string): boolean => requireTradingAuth({
+  kind: 'mutation',
+  source: 'chart-template',
+  actionLabel: 'Save Template',
   symbol,
 });
 

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { BulkCloseMode } from '../contracts/tradeActions';
+import * as brokerSession from '../services/brokerSession';
 
 export type BulkCloseType = BulkCloseMode;
 
@@ -76,3 +77,9 @@ export const useBulkCloseConfirmStore = create<BulkCloseConfirmState>((set, get)
     set({ isOpen: false });
   },
 }));
+
+if (typeof brokerSession.onCommittedBrokerAccountSessionScopeChange === 'function') {
+  brokerSession.onCommittedBrokerAccountSessionScopeChange(() => {
+    useBulkCloseConfirmStore.getState().closeBulkCloseConfirm();
+  });
+}

@@ -25,11 +25,13 @@ import { useSymbolMarketStatus } from '../hooks/useSymbolMarketStatus';
 import { useSelectedHistoryRequestOwner } from '../hooks/useSelectedHistoryRequestOwner';
 import { useActiveChartRuntimeEffect } from '../hooks/useActiveChartRuntimeEffect';
 import { useBrokerAccountSessionScope } from '../hooks/useBrokerAccountSessionScope';
+import { useBrokerMarketScope } from '../hooks/useBrokerMarketScope';
 import { useTradingChartVisibleRuntime } from '../hooks/useTradingChartVisibleRuntime';
+import { isDesktopBackendTarget } from '../config/backendTarget.js';
 import { createChartInteractionOwnership } from '../utils/chartInteractionOwnership';
 import { createChartPostInteractionCoordinator } from '../utils/chartPostInteractionCoordinator';
 import { buildChartSelectionPresentationKey, createChartSelectionPresentationGate, isChartSelectionLivePaintAllowed, releaseChartSelectionLivePaint, selectChartPresentation } from '../utils/chartSelectionPresentation';
-import { canRetainPublicChartOnLogin, getChartMarketSourceIdentity } from '../utils/chartLoginTransition';
+import { canRetainChartAcrossAuthTransition, getActiveChartMarketSourceIdentity } from '../utils/chartLoginTransition';
 import { RTX_ADVANCED_VIEW_CHANGE_EVENT } from '../utils/advancedViewRootClasses';
 import { scheduleChartThemeTransition } from '../utils/chartThemeTransition';
 import { refreshLightweightChartSurface } from '../utils/lightweightChartSurface';
@@ -133,6 +135,7 @@ interface TradingChartProps {
   chartType?: ChartType;
   panelId?: string;
   tradeAllowed?: boolean;
+  accountCatalogLoading?: boolean;
   isActive?: boolean;
   /** Broker-authoritative quote precision from the authorized instrument catalog. */
   priceDigits?: number;
@@ -148,6 +151,7 @@ export const TradingChart = React.memo(function TradingChart({
   chartType = 'candlestick',
   panelId,
   tradeAllowed = false,
+  accountCatalogLoading = false,
   isActive = true,
   priceDigits,
   minVolume,
@@ -157,6 +161,11 @@ export const TradingChart = React.memo(function TradingChart({
   const tr = useUiTranslation();
   const authToken = useAppStore((state) => state.authToken);
   const brokerAccountSessionScope = useBrokerAccountSessionScope();
+  const brokerMarketScope = useBrokerMarketScope();
+  // Keep candle history & chart presentation keyed on the broker market source
+  // so login/logout/account switches on the same broker never blank or refetch
+  // the chart, while account-owned trade overlays still follow brokerAccountSessionScope.
+  const chartCandleScope = brokerMarketScope || brokerAccountSessionScope;
   const observedPriceDigitsScopeKey = symbol.trim().toUpperCase();
   const activeSymbolRef = useRef(symbol);
   activeSymbolRef.current = symbol;
@@ -210,9 +219,9 @@ export const TradingChart = React.memo(function TradingChart({
   const resolvedPricePointRef = useRef<number>(resolvedPricePoint);
   resolvedPriceDigitsRef.current = resolvedPriceDigits;
   resolvedPricePointRef.current = resolvedPricePoint;
-  const chartMarketSource = getChartMarketSourceIdentity();
+  const chartMarketSource = getActiveChartMarketSourceIdentity() || brokerMarketScope;
   const previousChartLoginPresentationRef = useRef({
-    sessionScope: brokerAccountSessionScope,
+    sessionScope: chartCandleScope,
     marketSource: chartMarketSource,
     symbol,
     timeframe,
@@ -226,11 +235,11 @@ export const TradingChart = React.memo(function TradingChart({
   }, []);
   const chartSelectionPresentationKey = useMemo(
     () => buildChartSelectionPresentationKey({
-      sessionScope: brokerAccountSessionScope,
+      sessionScope: chartCandleScope,
       symbol,
       timeframe,
     }),
-    [brokerAccountSessionScope, symbol, timeframe],
+    [chartCandleScope, symbol, timeframe],
   );
   const chartSelectionPresentationKeyRef = useRef(chartSelectionPresentationKey);
   chartSelectionPresentationKeyRef.current = chartSelectionPresentationKey;
@@ -716,6 +725,7 @@ export const TradingChart = React.memo(function TradingChart({
 
   const [currentIndicators, setCurrentIndicators] = useState<IndicatorConfig[]>([]);
   const {
+    activeTemplateId,
     backgroundImageDialogOpen,
     ctxAutoScroll,
     ctxChartShift,
@@ -724,6 +734,7 @@ export const TradingChart = React.memo(function TradingChart({
     ctxShowTradeHistoryLine,
     ctxShowTradeLevels,
     localChartType,
+    setActiveTemplateId,
     setBackgroundImageDialogOpen,
     setCtxAutoScroll,
     setCtxChartShift,
@@ -848,6 +859,22 @@ export const TradingChart = React.memo(function TradingChart({
       loadedIndicatorStorageScopeRef.current ?? indicatorStorageScopeRef.current
     );
   }, [localIndicatorManager]);
+
+  const prepareIndicatorScopeForTimeframe = useCallback((targetTimeframe: Timeframe) => {
+    const targetScope = [
+      brokerAccountSessionScope || 'default-account',
+      panelId || activeChartSourceId,
+      symbol.trim().toUpperCase() || 'UNKNOWN',
+      targetTimeframe,
+    ]
+      .map(part => encodeURIComponent(part))
+      .join(':');
+    if (loadedIndicatorStorageScopeRef.current && loadedIndicatorStorageScopeRef.current !== targetScope) {
+      localIndicatorManager.saveToStorage(loadedIndicatorStorageScopeRef.current);
+      localIndicatorManager.setOHLCData([]);
+    }
+    loadedIndicatorStorageScopeRef.current = targetScope;
+  }, [activeChartSourceId, brokerAccountSessionScope, localIndicatorManager, panelId, symbol]);
 
   const isIndicatorsLocked = useCallback(() => getChartObjectState(
     useChartObjectStateStore.getState().byContext,
@@ -1142,7 +1169,7 @@ export const TradingChart = React.memo(function TradingChart({
   const historyRequestCoordinatorRef = useRef(createSelectedTimeframeHistoryCoordinator());
   const initialHistoryLoadSequenceRef = useRef(0);
   const initialHistoryLoadPendingRef = useRef(true);
-  const loadedHistorySessionScopeRef = useRef(brokerAccountSessionScope);
+  const loadedHistorySessionScopeRef = useRef(chartCandleScope);
   // Exposes scheduleBoundaryTimer from inside the live-tick effect so loadHistory
   // can kick it as soon as currentCandleRef is populated (they run in parallel).
   const scheduleBoundaryTimerRef = useRef<(() => void) | null>(null);
@@ -2210,17 +2237,17 @@ export const TradingChart = React.memo(function TradingChart({
     if (nextGate === chartSelectionPresentationRef.current) return;
 
     const chartLoginPresentation = {
-      sessionScope: brokerAccountSessionScope, marketSource: chartMarketSource, symbol, timeframe,
+      sessionScope: chartCandleScope, marketSource: chartMarketSource, symbol, timeframe,
     };
     const retainPublicSurface = lastRenderedCandlesRef.current.length > 0
-      && canRetainPublicChartOnLogin(previousChartLoginPresentationRef.current, chartLoginPresentation);
+      && canRetainChartAcrossAuthTransition(previousChartLoginPresentationRef.current, chartLoginPresentation);
     previousChartLoginPresentationRef.current = chartLoginPresentation;
     retainedPublicChartSurfaceRef.current = retainPublicSurface;
     setRetainedPublicChartSurface(retainPublicSurface);
 
     // Close the previous selection before normal effects (including the live
     // tick loop) run. An already queued old-symbol RAF cannot paint; a same
-    // market guest login keeps only its public canvas behind the progress badge.
+    // market transition keeps its rendered canvas behind the progress badge.
     chartSelectionPresentationRef.current = nextGate;
     initialHistoryLoadSequenceRef.current += 1;
     initialHistoryLoadPendingRef.current = true;
@@ -2233,8 +2260,8 @@ export const TradingChart = React.memo(function TradingChart({
     setLoadingPhase('connecting');
   }, [
     cancelQueuedChartRender,
+    chartCandleScope,
     chartSelectionPresentationKey,
-    brokerAccountSessionScope,
     chartMarketSource,
     symbol,
     timeframe,
@@ -2369,7 +2396,14 @@ useTradingChartInitialization({
       localIndicatorManager.clearAll();
     }
 
-    localIndicatorManager.setOHLCData([]);
+    localIndicatorManager.setOHLCData(candlesRef.current.map(c => ({
+      time: c.time as Time,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      volume: c.volume,
+    })));
     localIndicatorManager.loadFromStorage(indicatorStorageScope);
     loadedIndicatorStorageScopeRef.current = indicatorStorageScope;
     refreshCurrentIndicators();
@@ -2863,7 +2897,7 @@ useTradingChartInitialization({
       projection.dispose();
       if (chartGridTimeProjectionRef.current === projection) chartGridTimeProjectionRef.current = null;
     };
-  }, [brokerAccountSessionScope, symbol, timeframe, chartType, localChartType]);
+  }, [chartCandleScope, symbol, timeframe, chartType, localChartType]);
 
   useEffect(() => {
     chartGridTimeProjectionRef.current?.refresh();
@@ -3263,18 +3297,18 @@ useTradingChartInitialization({
 
   const loadSelectedHistory = useCallback((selection: { symbol: string; timeframe: string }) => {
     const selectedTimeframe = selection.timeframe as Timeframe;
-    if (loadedHistorySessionScopeRef.current !== brokerAccountSessionScope) {
+    if (loadedHistorySessionScopeRef.current !== chartCandleScope) {
       clearBrokerSessionCandleScope(selectedTimeframe);
-      loadedHistorySessionScopeRef.current = brokerAccountSessionScope;
+      loadedHistorySessionScopeRef.current = chartCandleScope;
     }
     return loadHistory(selection.symbol, selectedTimeframe);
-  }, [brokerAccountSessionScope, clearBrokerSessionCandleScope, loadHistory]);
+  }, [chartCandleScope, clearBrokerSessionCandleScope, loadHistory]);
 
   useSelectedHistoryRequestOwner({
     symbol,
     timeframe,
     enabled: visibleRuntime.history && !liveMarketDataFrozen,
-    scopeRevision: brokerAccountSessionScope,
+    scopeRevision: chartCandleScope,
     load: loadSelectedHistory,
     abort: () => historyRequestCoordinatorRef.current.abort(),
   });
@@ -3341,9 +3375,9 @@ useTradingChartLiveCandleRuntime({
     discardRetainedPublicChartSurface,
     activeTradeSnapshotsRef,
     applyAreaTrendColors,
-    authToken,
+    authToken: isDesktopBackendTarget() ? null : authToken,
     autoScrollEnabledRef,
-    brokerAccountSessionScope,
+    brokerAccountSessionScope: isDesktopBackendTarget() ? chartCandleScope : brokerAccountSessionScope,
     brokerTimeOffsetSecRef,
     cancelQueuedChartRender,
     candlesRef,
@@ -3992,10 +4026,12 @@ useTradingChartTradeRuntime({
     localIndicatorManager,
     panelId,
     persistCurrentIndicators,
+    prepareIndicatorScopeForTimeframe,
     prevTimeframeRef,
     refreshCurrentIndicators,
     removeLocalIndicator,
     resetViewportOnRefresh: handleResetViewportOnRefresh,
+    setActiveTemplateId,
     setBackgroundImageDialogOpen,
     setCtxAutoScroll,
     setCtxMenu,
@@ -4014,6 +4050,7 @@ useTradingChartTradeRuntime({
 return (
     <TradingChartView
       activeChartSourceId={activeChartSourceId}
+      activeTemplateId={activeTemplateId}
       activeTimeframe={activeTimeframe}
       addLocalIndicator={addLocalIndicator}
       backgroundImageDialogOpen={backgroundImageDialogOpen}
@@ -4061,6 +4098,7 @@ return (
       handleCtxZoomOut={handleCtxZoomOut}
       handleLoadTemplate={handleLoadTemplate}
       handleOpenTemplateDialog={handleOpenTemplateDialog}
+      onTemplateSaved={(template) => setActiveTemplateId(template.id)}
       horizLineRef={horizLineRef}
       initialLivePriceOverlayColors={initialLivePriceOverlayColors}
       isActive={isActive}
@@ -4100,6 +4138,7 @@ return (
       timeLabelRef={timeLabelRef}
       toggleOneClickTrading={toggleOneClickTrading}
       tradeAllowed={tradeAllowed}
+      accountCatalogLoading={accountCatalogLoading}
       tr={tr}
       useEnterpriseLightChartPalette={useEnterpriseLightChartPalette}
       vertLineRef={vertLineRef}

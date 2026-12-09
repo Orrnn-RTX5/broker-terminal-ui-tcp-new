@@ -6,11 +6,12 @@ import {
   useState,
 } from 'react';
 import { apiClient, ApiError } from '../../api/client';
+import * as brokerSession from '../../services/brokerSession';
 import { getServerUrl } from '../../services/brokerSession';
 import { recordBrokerServerTime } from '../../services/brokerServerClock';
 import {
   getApiRootBaseUrl,
-  useBrokerSessionRevision,
+  useBrokerMarketRevision,
 } from './marketDataSession';
 import {
   MARKET_SYMBOLS_STALE_EVENT,
@@ -231,17 +232,23 @@ export function useActiveMarketSymbols() {
   const [error, setError] = useState<string | null>(null);
   const requestGenerationRef = useRef(0);
   const requestAbortRef = useRef<AbortController | null>(null);
-  const sessionRevision = useBrokerSessionRevision();
+  const currentRef = useRef(current);
+  // eslint-disable-next-line react-hooks/refs -- mirrors latest freshness flag for same-broker login recovery checks
+  currentRef.current = current;
+  const symbolsRef = useRef(symbols);
+  // eslint-disable-next-line react-hooks/refs -- mirrors latest active symbols for same-broker login recovery checks
+  symbolsRef.current = symbols;
+  const marketRevision = useBrokerMarketRevision();
   // FIX: Capture routing/cache ownership per broker session so an old request
   // cannot commit into a newly selected broker after dynamic URLs change.
   const apiRootBaseUrl = useMemo(() => {
-    void sessionRevision;
+    void marketRevision;
     return getApiRootBaseUrl();
-  }, [sessionRevision]);
+  }, [marketRevision]);
   const storageScope = useMemo(() => {
-    void sessionRevision;
+    void marketRevision;
     return getActiveMarketSymbolsStorageScope();
-  }, [sessionRevision]);
+  }, [marketRevision]);
 
   const reload = useCallback(async () => {
     const requestGeneration = ++requestGenerationRef.current;
@@ -328,6 +335,18 @@ export function useActiveMarketSymbols() {
       if (!cancelled && document.visibilityState === 'visible') void reload();
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    const unsubscribeSessionChange = typeof brokerSession.onSessionChange === 'function'
+      ? brokerSession.onSessionChange((reason) => {
+        if (cancelled) return;
+        if (reason !== 'login' && reason !== 'account_change') return;
+        // Same-broker login preserves active symbols; if the feed status was
+        // stale or empty before login, refresh immediately so trade eligibility
+        // is never blocked for the 30s poll interval.
+        if (!currentRef.current || symbolsRef.current.length === 0) {
+          void reload();
+        }
+      })
+      : undefined;
     return () => {
       cancelled = true;
       requestGenerationRef.current += 1;
@@ -336,6 +355,7 @@ export function useActiveMarketSymbols() {
       window.clearInterval(interval);
       window.removeEventListener(MARKET_SYMBOLS_STALE_EVENT, handleStaleSymbols);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      unsubscribeSessionChange?.();
     };
   }, [reload, storageScope]);
 

@@ -461,4 +461,21 @@ describe('TradeAuthDialog', () => {
     expect(screen.getByRole('button', { name: /create demo account/i })).toBeEnabled();
     view.unmount();
   });
+
+  it('renders the login action sheet for a Chart Templates auth intent', () => {
+    const view = render(
+      <TradeAuthDialog
+        isOpen
+        intent={{ kind: 'mutation', source: 'chart-template', actionLabel: 'Save Template', symbol: 'BTCUSD' }}
+        onClose={vi.fn()}
+        onAuthenticated={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('dialog', { name: 'Account required for Chart Templates' })).toBeInTheDocument();
+    expect(screen.getByText('Action')).toBeInTheDocument();
+    expect(screen.getByText('Save Template')).toBeInTheDocument();
+    expect(screen.getByText('BTCUSD')).toBeInTheDocument();
+    view.unmount();
+  });
 });

@@ -225,12 +225,11 @@ export const DockWorkspace = React.memo(function DockWorkspace({
             && !getAuthorizedChartDiagnosticSymbol(panelSymbol, authorizedChartSymbols);
         if (waitingForPanelSymbol) {
             const retained = retainedGuestCharts?.[panel.id];
-            return marketInstrumentsSnapshot.accountCatalogStatus === 'loading'
-                && retained?.timeframe === (panel.props?.timeframe || globalTimeframe)
+            return retained && retained.timeframe === (panel.props?.timeframe || globalTimeframe)
                 ? retained.symbol : '';
         }
         return resolveRenderedChartSymbol(panelSymbol, selectedSymbol, authorizedChartSymbols);
-    }, [authorizedChartSymbols, globalTimeframe, marketInstrumentsSnapshot.accountCatalogStatus,
+    }, [authorizedChartSymbols, globalTimeframe,
         marketInstrumentsSnapshot.chartCatalogCurrent, retainedGuestCharts, selectedSymbol]);
 
     // While the broker catalog settles, a panel can render under a fallback
@@ -300,6 +299,7 @@ export const DockWorkspace = React.memo(function DockWorkspace({
                                     chartType={panel.props?.chartType || globalChartType}
                                     panelId={panel.id}
                                     tradeAllowed={tradeAllowed}
+                                    accountCatalogLoading={marketInstrumentsSnapshot.accountCatalogStatus === 'loading'}
                                     isActive={isActive}
                                     priceDigits={priceDigitsBySymbol.get(chartSymbol)}
                                     minVolume={volumeMetadata?.minVolume}

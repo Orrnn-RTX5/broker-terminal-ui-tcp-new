@@ -149,6 +149,7 @@ interface ChartContextMenuProps {
     onOpenTemplateDialog: (mode: 'save' | 'load') => void;
     onClose: () => void;
     onLoadTemplate?: (template: ChartTemplate) => void;
+    activeTemplateId?: string | null;
     currentIndicators?: IndicatorConfig[];
     currentDrawingTools?: unknown[];
 }
@@ -553,6 +554,7 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
     onOpenTemplateDialog,
     onClose,
     onLoadTemplate,
+    activeTemplateId,
     currentIndicators = [],
 }) => {
     const tr = useUiTranslation();
@@ -1338,6 +1340,9 @@ export const ChartContextMenu: React.FC<ChartContextMenuProps> = ({
                             <MenuItem
                                 key={tpl.id}
                                 label={tpl.name}
+                                radio={activeTemplateId !== undefined}
+                                checked={activeTemplateId !== undefined ? activeTemplateId === tpl.id : undefined}
+                                active={activeTemplateId !== undefined && activeTemplateId === tpl.id}
                                 onClick={() => closeThen(() => { handleTemplateLoad(tpl); })}
                             />
                         ))}

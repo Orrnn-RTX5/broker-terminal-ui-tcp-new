@@ -296,11 +296,38 @@ interface CommitBrokerAccountSessionScopeInput {
 }
 
 type CommittedSessionScopeCallback = (scope: CommittedBrokerAccountSessionScope) => void;
+type CommittedBrokerMarketCallback = () => void;
+
+interface MarketBrokerIdentity {
+  brokerId: string;
+  serverUrl: string;
+  tcpAddr: string;
+}
 
 const computeCommittedScopeKey = (scope: CommittedBrokerAccountSessionScope): string =>
   `${scope.authenticated ? 'authenticated' : 'anonymous'}|${scope.accountId || ''}|${scope.brokerId}|${scope.serverUrl}`;
 
+const formatMarketBrokerIdentityKey = (identity: MarketBrokerIdentity): string => {
+  if (!identity.brokerId && !identity.serverUrl && !identity.tcpAddr) return '';
+  return `${identity.brokerId}|${identity.serverUrl}${identity.tcpAddr ? `|${identity.tcpAddr}` : ''}`;
+};
+
+const areSameBrokerMarketIdentities = (
+  previous: MarketBrokerIdentity | null | undefined,
+  next: MarketBrokerIdentity | null | undefined,
+): boolean => {
+  if (!previous || !next) return false;
+  if (previous.tcpAddr && next.tcpAddr && previous.tcpAddr !== next.tcpAddr) return false;
+  if (previous.brokerId && next.brokerId && previous.brokerId !== next.brokerId) return false;
+  if (previous.serverUrl && next.serverUrl && previous.serverUrl !== next.serverUrl) return false;
+  return Boolean(
+    (previous.brokerId && previous.brokerId === next.brokerId)
+    || (previous.serverUrl && previous.serverUrl === next.serverUrl),
+  );
+};
+
 const committedSessionScopeListeners = new Set<CommittedSessionScopeCallback>();
+const committedBrokerMarketListeners = new Set<CommittedBrokerMarketCallback>();
 let committedBrokerAccountSessionScope: CommittedBrokerAccountSessionScope = Object.freeze({
   authenticated: false,
   accountId: null,
@@ -309,6 +336,17 @@ let committedBrokerAccountSessionScope: CommittedBrokerAccountSessionScope = Obj
 });
 let committedBrokerAccountSessionScopeKey: string = computeCommittedScopeKey(committedBrokerAccountSessionScope);
 let committedBrokerAccountSessionGeneration = 0;
+let committedBrokerMarketIdentity: MarketBrokerIdentity | null = null;
+let committedBrokerMarketScopeKey = '';
+let committedBrokerMarketRevision = 0;
+let pendingDiscoveryBrokerChanged = false;
+let lastCommitPreservedBrokerMarket = false;
+
+const notifyCommittedBrokerMarketListeners = (): void => {
+  committedBrokerMarketListeners.forEach((listener) => {
+    try { listener(); } catch (error) { console.error('[BrokerSession] broker market listener error:', error); }
+  });
+};
 
 export const getCommittedBrokerAccountSessionGeneration = (): number => committedBrokerAccountSessionGeneration;
 
@@ -346,6 +384,37 @@ export const createCommittedBrokerAccountSessionScope = (
   });
 };
 
+const readEffectiveMarketBrokerIdentity = (
+  scope?: Pick<CommittedBrokerAccountSessionScope, 'brokerId' | 'serverUrl'>,
+): MarketBrokerIdentity => {
+  const native = isDesktopBackendTarget() ? readNativeCredentialTarget() : null;
+  const rawBrokerId = scope?.brokerId
+    || readCurrentBrokerId()
+    || native?.brokerId
+    || getRuntimeConfiguredBrokerId()
+    || '';
+  const rawServerUrl = scope?.serverUrl
+    || getServerUrl()
+    || normalizeCommittedServerUrl(native?.configuredApiHost || getBackendTarget())
+    || '';
+  return {
+    brokerId: normalizeBrokerIdKey(rawBrokerId),
+    serverUrl: normalizeCommittedServerUrl(rawServerUrl),
+    tcpAddr: normalizeCommittedScopeText(native?.tcpAddr),
+  };
+};
+
+const ensureInitializedBrokerMarketIdentity = (): MarketBrokerIdentity | null => {
+  if (committedBrokerMarketIdentity) return committedBrokerMarketIdentity;
+  const scope = getCommittedBrokerAccountSessionScope();
+  const resolved = readEffectiveMarketBrokerIdentity(scope);
+  const formatted = formatMarketBrokerIdentityKey(resolved);
+  if (!formatted) return null;
+  committedBrokerMarketIdentity = resolved;
+  committedBrokerMarketScopeKey = `market:${committedBrokerMarketRevision}:${formatted}`;
+  return committedBrokerMarketIdentity;
+};
+
 export const getCommittedBrokerAccountSessionScope = (): CommittedBrokerAccountSessionScope => {
   if (typeof window !== 'undefined' && (!legacyCommittedScopeStorageChecked || IS_VITEST_ENV)) {
     legacyCommittedScopeStorageChecked = true;
@@ -377,14 +446,93 @@ export const getCommittedBrokerAccountSessionScopeKey = (
     : computeCommittedScopeKey(scope)
 );
 
+/**
+ * Stable broker-market scope key shared across guest, login, logout, and
+ * account switches on the same broker. Changes only when switching to a
+ * different broker/server or clearing the session scope.
+ */
+export const getCommittedBrokerMarketScopeKey = (): string => {
+  ensureInitializedBrokerMarketIdentity();
+  return committedBrokerMarketScopeKey;
+};
+
+export const onCommittedBrokerMarketScopeChange = (
+  callback: CommittedBrokerMarketCallback,
+): (() => void) => {
+  committedBrokerMarketListeners.add(callback);
+  return () => { committedBrokerMarketListeners.delete(callback); };
+};
+
+/**
+ * True when the active session transition keeps the same broker market source
+ * (same broker ID, server URL, and native TCP target), so public market quotes,
+ * Market Watch rows, and chart candles stay continuous without reloading.
+ */
+export const isSameBrokerMarketSessionChange = (reason: SessionChangeReason): boolean => {
+  if (reason === 'token_rotation') return true;
+  if (reason === 'broker_url_change') return false;
+  if (pendingDiscoveryBrokerChanged) return false;
+  if (!lastCommitPreservedBrokerMarket || !committedBrokerMarketIdentity) return false;
+  return areSameBrokerMarketIdentities(
+    committedBrokerMarketIdentity,
+    readEffectiveMarketBrokerIdentity(committedBrokerAccountSessionScope),
+  );
+};
+
 export const commitBrokerAccountSessionScope = (
   input: CommitBrokerAccountSessionScopeInput,
 ): CommittedBrokerAccountSessionScope => {
   invalidateBrokerSessionHotCache();
+  const previous = getCommittedBrokerAccountSessionScope();
+  const previousMarket = ensureInitializedBrokerMarketIdentity();
   const next = createCommittedBrokerAccountSessionScope(input);
   const nextKey = computeCommittedScopeKey(next);
-  const previous = getCommittedBrokerAccountSessionScope();
+  const explicitEmptyReset = input.brokerId === '' && input.serverUrl === '' && !next.authenticated;
+  const nextMarket: MarketBrokerIdentity | null = explicitEmptyReset
+    ? null
+    : (() => {
+        const resolved = readEffectiveMarketBrokerIdentity(next);
+        return formatMarketBrokerIdentityKey(resolved) ? resolved : null;
+      })();
+  const sameMarket = !explicitEmptyReset
+    && !pendingDiscoveryBrokerChanged
+    && areSameBrokerMarketIdentities(previousMarket, nextMarket);
+  pendingDiscoveryBrokerChanged = false;
+  lastCommitPreservedBrokerMarket = sameMarket;
+
+  let brokerMarketChanged = false;
+  if (explicitEmptyReset || !nextMarket) {
+    if (committedBrokerMarketScopeKey !== '') {
+      committedBrokerMarketRevision += 1;
+      committedBrokerMarketScopeKey = '';
+      brokerMarketChanged = true;
+    }
+    committedBrokerMarketIdentity = null;
+  } else if (sameMarket) {
+    // Merge any newly discovered non-empty brokerId/serverUrl/tcpAddr into the
+    // tracked identity without changing the stable scope key so mounted charts
+    // and market data keep running uninterrupted.
+    committedBrokerMarketIdentity = {
+      brokerId: nextMarket.brokerId || previousMarket?.brokerId || '',
+      serverUrl: nextMarket.serverUrl || previousMarket?.serverUrl || '',
+      tcpAddr: nextMarket.tcpAddr || previousMarket?.tcpAddr || '',
+    };
+    if (!committedBrokerMarketScopeKey) {
+      committedBrokerMarketScopeKey = `market:${committedBrokerMarketRevision}:${formatMarketBrokerIdentityKey(committedBrokerMarketIdentity)}`;
+    }
+  } else {
+    committedBrokerMarketIdentity = nextMarket;
+    const nextFormatted = formatMarketBrokerIdentityKey(nextMarket);
+    const prevKey = committedBrokerMarketScopeKey;
+    if (prevKey) {
+      committedBrokerMarketRevision += 1;
+      brokerMarketChanged = true;
+    }
+    committedBrokerMarketScopeKey = `market:${committedBrokerMarketRevision}:${nextFormatted}`;
+  }
+
   if (previous && committedBrokerAccountSessionScopeKey === nextKey) {
+    if (brokerMarketChanged) notifyCommittedBrokerMarketListeners();
     return previous;
   }
 
@@ -396,6 +544,7 @@ export const commitBrokerAccountSessionScope = (
   committedSessionScopeListeners.forEach(listener => {
     try { listener(next); } catch (error) { console.error('[BrokerSession] committed scope listener error:', error); }
   });
+  if (brokerMarketChanged) notifyCommittedBrokerMarketListeners();
   return next;
 };
 
@@ -541,11 +690,27 @@ export function emitSessionChange(reason: SessionChangeReason): void {
   if (reason !== 'token_rotation') abortActiveSessionRequests(reason);
   invalidateBrokerSessionHotCache();
   if (reason !== 'token_rotation') invalidateInteractiveLogin();
+  if (reason === 'broker_url_change') {
+    pendingDiscoveryBrokerChanged = false;
+    lastCommitPreservedBrokerMarket = false;
+    const nextMarket = readEffectiveMarketBrokerIdentity();
+    const formatted = formatMarketBrokerIdentityKey(nextMarket);
+    committedBrokerMarketIdentity = formatted ? nextMarket : null;
+    committedBrokerMarketRevision += 1;
+    committedBrokerMarketScopeKey = formatted ? `market:${committedBrokerMarketRevision}:${formatted}` : '';
+    notifyCommittedBrokerMarketListeners();
+  }
   notifyRoutingChanged();
   console.log(`[BrokerSession] Session change: ${reason}`);
-  sessionChangeListeners.forEach((cb) => {
-    try { cb(reason); } catch (e) { console.error('[BrokerSession] listener error:', e); }
-  });
+  try {
+    sessionChangeListeners.forEach((cb) => {
+      try { cb(reason); } catch (e) { console.error('[BrokerSession] listener error:', e); }
+    });
+  } finally {
+    if (reason !== 'token_rotation') {
+      lastCommitPreservedBrokerMarket = false;
+    }
+  }
 }
 
 const normalizeOptionalHttpUrl = (value: string | null | undefined): string => {
@@ -935,6 +1100,7 @@ export function persistBrokerSessionDiscovery(
   const logoUrl = String(normalizedInput.logo_url || '').trim();
   const themeColor = normalizeBrokerThemeColor(normalizedInput.theme_color);
   if (brokerChanged) {
+    pendingDiscoveryBrokerChanged = true;
     clearCachedAccountSessions();
     // Tokens and the active-session identity belong to the old broker and are cleared. The remembered
     // login (rtx_saved_username, rtx_last_login) and the saved accounts are kept, as MT5 keeps them.

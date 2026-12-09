@@ -1,1 +1,0 @@
-var e=`rtx_saved_accounts_v1`,t=(e,t,n)=>{try{let r=JSON.parse(localStorage.getItem(`rtx_saved_accounts_v1`)||`[]`);return Array.isArray(r)&&r.some(r=>r&&String(r.login)===n&&r.brokerId===e&&r.serverUrl===t)}catch{return!1}};export{t as n,e as t};

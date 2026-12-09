@@ -40,6 +40,7 @@ type BindTradeOverlayRuntimeSubscriptionsOptions = {
   pendingMissingActiveTradesRef: RefObject<Map<string, { trade: ActiveTradeSnapshot; missingSince: number }>>;
   persistTradeLevelOverrides: () => void;
   renderTradeOverlay: RenderTradeOverlay;
+  resetAccountTradeOverlayState?: () => void;
   symbol: string;
   tradeLevelCrossRefreshPendingRef: RefObject<Set<string>>;
 } & Pick<TradeOverlayModelRuntime,
@@ -72,6 +73,7 @@ export const bindTradeOverlayRuntimeSubscriptions = ({
   persistTradeLevelOverrides,
   queueTradeOverlayRelayout,
   renderTradeOverlay,
+  resetAccountTradeOverlayState,
   resolveSymbolTick,
   scheduleHistoryRefresh,
   symbol,
@@ -150,6 +152,16 @@ export const bindTradeOverlayRuntimeSubscriptions = ({
     const unsubscribeAppStore = useAppStore.subscribe((state, previousState) => {
       const currentTick = resolveSymbolTick(state.ticks);
       const previousTick = resolveSymbolTick(previousState.ticks);
+
+      const authSessionChanged = state.isAuthenticated !== previousState.isAuthenticated
+        || state.accountId !== previousState.accountId;
+      if (authSessionChanged) {
+        if (!state.isAuthenticated || state.accountId !== previousState.accountId) {
+          resetAccountTradeOverlayState?.();
+        }
+        queueTradeOverlayRender(true);
+        return;
+      }
 
       if (
         state.positions !== previousState.positions

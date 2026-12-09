@@ -34,21 +34,22 @@ interface SystemJournalState {
     logs: JournalLogEntry[];
     addLog: (type_text: string, message: string, source?: string) => void;
     clearLogs: () => void;
+    resetForSessionChange: () => void;
 }
 
+const createStartupWelcomeEntry = (): JournalLogEntry => ({
+    id: `startup-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    code: 0,
+    code_text: 'OK',
+    type: 2,
+    type_text: 'System',
+    datetime: Math.floor(Date.now() / 1000),
+    source: 'Terminal',
+    message: JOURNAL_WELCOME_MESSAGE,
+});
+
 export const useSystemJournalStore = create<SystemJournalState>((set) => ({
-    logs: [
-        {
-            id: `startup-${Date.now()}`,
-            code: 0,
-            code_text: 'OK',
-            type: 2,
-            type_text: 'System',
-            datetime: Math.floor(Date.now() / 1000),
-            source: 'Terminal',
-            message: JOURNAL_WELCOME_MESSAGE,
-        }
-    ],
+    logs: [createStartupWelcomeEntry()],
 
     addLog: (type_text, message, source = 'Terminal') => set((state) => {
         const now = Math.floor(Date.now() / 1000);
@@ -99,4 +100,6 @@ export const useSystemJournalStore = create<SystemJournalState>((set) => ({
     }),
 
     clearLogs: () => set({ logs: [] }),
+
+    resetForSessionChange: () => set({ logs: [createStartupWelcomeEntry()] }),
 }));
