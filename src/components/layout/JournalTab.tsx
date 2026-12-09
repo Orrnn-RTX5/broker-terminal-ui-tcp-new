@@ -1182,11 +1182,11 @@ const JournalCopyAction = React.memo(function JournalCopyAction({
                 disabled={!canCopy}
                 aria-label={tr("Copy filtered journal")}
                 title={tr("Copy {{value0}} filtered journal {{value1}}", { value0: filteredCount, value1: filteredCount === 1 ? tr('entry') : tr('entries') })}
-                className={`rtx-journal-control rtx-journal-primary-action flex h-[22px] min-w-[72px] shrink-0 items-center justify-center gap-1.5 border px-2 py-0 text-[12px] font-normal transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${copyStatus === 'copied'
-                    ? 'border-emerald-700 text-emerald-400'
+                className={`rtx-journal-control rtx-journal-primary-action flex h-7 shrink-0 items-center justify-center gap-1.5 border border-transparent px-2.5 py-0 text-[13px] font-normal transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${copyStatus === 'copied'
+                    ? 'text-emerald-400'
                     : copyStatus === 'error'
-                        ? 'border-red-800 text-red-400'
-                        : 'border-zinc-700 text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
+                        ? 'text-red-400'
+                        : 'text-zinc-300 hover:bg-white/[0.06] hover:text-white'
                     }`}
             >
                 <Icon name={copyStatus === 'copied' ? 'check' : 'copy'} size="sm" />

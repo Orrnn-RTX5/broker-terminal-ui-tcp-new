@@ -815,10 +815,13 @@ html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(
 }
 
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-toolbar--expanded {
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
   padding-left: 0 !important;
   padding-right: 30px !important;
   background: var(--rtx-toolbox-tabs) !important;
   border-bottom: 1px solid var(--border-primary) !important;
+  align-items: stretch !important;
 }
 
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(
@@ -866,10 +869,39 @@ html:root .rtx-bottom-dock .rtx-history-toolbar .rtx-history-toolbar__summary {
 }
 
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-toolbar :is(
-  .rtx-journal-control:not(.rtx-journal-time-btn),
+  .rtx-journal-control:not(.rtx-journal-time-btn):not(.rtx-journal-primary-action),
   .rtx-journal-toolbar__summary
 ) {
   align-self: center !important;
+}
+
+/* Fit the Journal Copy action flush with the flat full-height dark subtab bar. */
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-toolbar .rtx-journal-primary-action {
+  position: relative;
+  align-self: stretch !important;
+  height: auto !important;
+  min-height: 27px !important;
+  margin-left: -8px !important;
+  padding: 0 10px !important;
+  border: 0 !important;
+  border-right: 1px solid var(--border-primary) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: #c6c6cc !important;
+  box-shadow: none !important;
+}
+
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-toolbar .rtx-journal-primary-action:not(:disabled):hover {
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #ffffff !important;
+}
+
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-toolbar .rtx-journal-primary-action.text-emerald-400 {
+  color: #34d399 !important;
+}
+
+html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock .rtx-journal-tab .rtx-journal-toolbar .rtx-journal-primary-action.text-red-400 {
+  color: #f87171 !important;
 }
 
 html:root:not(.rtx-skin-untitled-light):not(.theme-light) .rtx-bottom-dock :is(
