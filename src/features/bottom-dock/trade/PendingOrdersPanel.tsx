@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type WheelEvent as ReactWheelEvent } from 'react';
 import { createPortal } from 'react-dom';
 import api from '../../../services/api';
 import { useAppStore, useTick, type Order } from '../../../store/useAppStore';
@@ -254,6 +254,11 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedTicket, setSelectedTicket] = useState<number | null>(null);
+  const headerShellRef = useRef<HTMLDivElement | null>(null);
+  const headerBarRef = useRef<HTMLDivElement | null>(null);
+  const headerTableRef = useRef<HTMLTableElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const bodyTableRef = useRef<HTMLTableElement | null>(null);
 
   const orders = useMemo(() => {
     const views: PendingOrderView[] = [];
@@ -263,6 +268,51 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
     }
     return views.sort((a, b) => a.ticket - b.ticket);
   }, [storeOrders]);
+
+  const syncHorizontalScroll = useCallback(() => {
+    const scroller = scrollContainerRef.current;
+    const headerBar = headerBarRef.current;
+    if (!scroller || !headerBar) return;
+    if (headerBar.scrollLeft !== scroller.scrollLeft) {
+      headerBar.scrollLeft = scroller.scrollLeft;
+    }
+  }, []);
+
+  const handleHeaderWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller || event.deltaX === 0) return;
+    scroller.scrollLeft += event.deltaX;
+    syncHorizontalScroll();
+  }, [syncHorizontalScroll]);
+
+  useLayoutEffect(() => {
+    const scroller = scrollContainerRef.current;
+    const headerShell = headerShellRef.current;
+    const headerBar = headerBarRef.current;
+    const headerTable = headerTableRef.current;
+    const bodyTable = bodyTableRef.current;
+    if (!scroller || !headerShell || !headerBar || !headerTable || !bodyTable) return undefined;
+
+    const syncHeaderLayout = () => {
+      const scrollbarGutter = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
+      const gutterPadding = scrollbarGutter > 0 ? `${scrollbarGutter}px` : '';
+      if (headerShell.style.paddingRight !== gutterPadding) {
+        headerShell.style.paddingRight = gutterPadding;
+      }
+      const bodyWidth = bodyTable.getBoundingClientRect().width;
+      const nextWidth = bodyWidth > 0 ? `${bodyWidth}px` : '';
+      if (headerTable.style.width !== nextWidth) headerTable.style.width = nextWidth;
+      if (headerBar.scrollLeft !== scroller.scrollLeft) {
+        headerBar.scrollLeft = scroller.scrollLeft;
+      }
+    };
+
+    syncHeaderLayout();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHeaderLayout) : null;
+    observer?.observe(scroller);
+    observer?.observe(bodyTable);
+    return () => observer?.disconnect();
+  }, [orders.length]);
 
   // Single-row cancel with the same bulk-style handling: user-visible error
   // plus backend refresh (ds-19 U2 review gap). The outer handler may also
@@ -387,8 +437,60 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
           {error}
         </div>
       )}
-      <div className="flex-1 overflow-auto min-h-0" onContextMenu={onEmptyContextMenu}>
-        <table className="rtx-pending-orders-table w-full min-w-[760px] table-fixed border-collapse text-xs tabular-nums">
+      <div
+        ref={headerShellRef}
+        className="rtx-trade-header-shell shrink-0 z-10 overflow-hidden"
+        onWheel={handleHeaderWheel}
+        onContextMenu={onEmptyContextMenu}
+      >
+        <div ref={headerBarRef} className="rtx-trade-header-bar w-full overflow-hidden">
+          <table
+            ref={headerTableRef}
+            className="rtx-pending-orders-table rtx-pending-orders-header-table w-full min-w-[760px] table-fixed border-collapse text-xs tabular-nums"
+          >
+            <colgroup>
+              <col className="w-[7.5%]" />
+              <col className="w-[8.5%]" />
+              <col className="w-[9.5%]" />
+              <col className="w-[6%]" />
+              <col className="w-[6.5%]" />
+              <col className="w-[9%]" />
+              <col className="w-[9%]" />
+              <col className="w-[8.5%]" />
+              <col className="w-[8.5%]" />
+              <col className="w-[12%]" />
+              <col className="w-[7.5%]" />
+              <col className="w-[7.5%]" />
+            </colgroup>
+            <thead className="rtx-trade-table__head select-none border-b border-zinc-700/80 bg-[#17181c] text-[12px] font-normal leading-[18px] text-[#c9cfdb]">
+              <tr className="h-[28px]">
+                <th className="py-1 pl-4 pr-2 text-left font-normal whitespace-nowrap">{tr('Ticket')}</th>
+                <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Symbol')}</th>
+                <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Type')}</th>
+                <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Side')}</th>
+                <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Volume')}</th>
+                <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Price')}</th>
+                <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Current Price')}</th>
+                <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('SL')}</th>
+                <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('TP')}</th>
+                <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Expiry')}</th>
+                <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Modify')}</th>
+                <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Cancel')}</th>
+              </tr>
+            </thead>
+          </table>
+        </div>
+      </div>
+      <div
+        ref={scrollContainerRef}
+        onScroll={syncHorizontalScroll}
+        className="flex-1 overflow-auto overscroll-y-none min-h-0"
+        onContextMenu={onEmptyContextMenu}
+      >
+        <table
+          ref={bodyTableRef}
+          className="rtx-pending-orders-table w-full min-w-[760px] table-fixed border-collapse text-xs tabular-nums"
+        >
           <colgroup>
             <col className="w-[7.5%]" />
             <col className="w-[8.5%]" />
@@ -403,22 +505,6 @@ export const PendingOrdersPanel = memo(function PendingOrdersPanel({
             <col className="w-[7.5%]" />
             <col className="w-[7.5%]" />
           </colgroup>
-          <thead className="rtx-trade-table__head sticky top-0 z-10 select-none border-b border-zinc-700/80 bg-[#17181c] text-[12px] font-normal leading-[18px] text-[#c9cfdb]">
-            <tr className="h-[28px]">
-              <th className="py-1 pl-4 pr-2 text-left font-normal whitespace-nowrap">{tr('Ticket')}</th>
-              <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Symbol')}</th>
-              <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Type')}</th>
-              <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Side')}</th>
-              <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Volume')}</th>
-              <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Price')}</th>
-              <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Current Price')}</th>
-              <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('SL')}</th>
-              <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('TP')}</th>
-              <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Expiry')}</th>
-              <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Modify')}</th>
-              <th className="px-2 py-1 text-center font-normal whitespace-nowrap">{tr('Cancel')}</th>
-            </tr>
-          </thead>
           <tbody>
             {orders.map((order, index) => (
               <PendingOrderRow

@@ -332,6 +332,22 @@ html:not(.rtx-skin-untitled-light) .rtx-trade-scroll {
   background: var(--bg-secondary) !important;
 }
 
+.rtx-trade-header-shell {
+  width: 100%;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: var(--bg-tertiary, #17181c);
+}
+
+html:root.rtx-skin-untitled-light .rtx-trade-header-shell {
+  background: var(--rtx-light-panel-header, #f1f5f9) !important;
+}
+
+.rtx-trade-table-panel .rtx-trade-table tbody tr.rtx-trade-row td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 html:not(.rtx-skin-untitled-light) .rtx-trade-table {
   border-collapse: separate !important;
   border-spacing: 0 !important;

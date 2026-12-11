@@ -876,12 +876,29 @@ const historyRequestError = (error: unknown): string => (
   error instanceof Error ? error.message : 'History request failed'
 );
 
+type DealProgressListener = (partial: DealHistoryRead) => void;
+type DealProgressFlight = {
+  latest: DealHistoryRead | null;
+  listeners: Set<DealProgressListener>;
+};
+
 const settledHistoryReads = new Map<string, unknown>();
 const inflightHistoryReads = new Map<string, Promise<unknown>>();
+const inflightDealProgress = new Map<string, DealProgressFlight>();
+const activeDealPageControllers = new Map<string, AbortController>();
 let historyReadGeneration = 0;
 // Bumped when settled snapshots go stale (a fill happened) without ending the session: reads that
 // started before the bump finish and are delivered, but are not stored as the cached result.
 let settledCacheEpoch = 0;
+
+const abortAllDealPageControllers = (): void => {
+  activeDealPageControllers.forEach((controller) => {
+    if (!controller.signal.aborted) {
+      controller.abort(new DOMException('History load superseded', 'AbortError'));
+    }
+  });
+  activeDealPageControllers.clear();
+};
 
 // History opens again after startup already read the same deals and closed
 // positions. Reuse that result until a fill, close, or explicit refresh.
@@ -892,12 +909,15 @@ export const invalidateSettledTradeHistoryReads = (): void => {
   settledCacheEpoch += 1;
   settledHistoryReads.clear();
   inflightHistoryReads.clear();
+  inflightDealProgress.clear();
 };
 
 export const clearTradeHistoryRequestCache = (): void => {
   historyReadGeneration += 1;
   settledHistoryReads.clear();
   inflightHistoryReads.clear();
+  inflightDealProgress.clear();
+  abortAllDealPageControllers();
 };
 
 const cachedTradeRead = <T>(key: string, force: boolean, load: () => Promise<T>): Promise<T> => {
@@ -914,7 +934,9 @@ const cachedTradeRead = <T>(key: string, force: boolean, load: () => Promise<T>)
   const startedEpoch = settledCacheEpoch;
   const promise = load()
     .then((value) => {
-      if (inflightHistoryReads.get(flightKey) === promise && startedEpoch === settledCacheEpoch) settledHistoryReads.set(key, value);
+      if (inflightHistoryReads.get(flightKey) === promise && startedEpoch === settledCacheEpoch) {
+        settledHistoryReads.set(key, value);
+      }
       return value;
     })
     .finally(() => {
@@ -989,43 +1011,148 @@ const arrayFrom = <T>(data: unknown, key?: string, requireArray = false): T[] =>
   return rows ?? [];
 };
 
+const DEAL_PROGRESS_THROTTLE_MS = 4_000;
+const DEAL_PAGE_TRANSIENT_RETRY_DELAYS_MS = [600, 1_500, 3_000] as const;
+const MIN_ADAPTIVE_HISTORY_SLICE_SIZE = 125;
+
+const isJsonTruncationError = (caught: unknown): boolean => {
+  if (caught instanceof SyntaxError) return true;
+  if (!caught || typeof caught !== 'object') return false;
+  const message = caught instanceof Error ? caught.message : String((caught as { message?: unknown }).message ?? '');
+  return /\bjson\b|unterminated|unexpected end|unexpected token|at position \d+/i.test(message);
+};
+
+const isTransientDealPageError = (caught: unknown): boolean => {
+  if (isJsonTruncationError(caught)) return true;
+  if (!caught || typeof caught !== 'object') return false;
+  const status = 'status' in caught ? Number((caught as { status?: unknown }).status) : Number.NaN;
+  if (status === 502 || status === 503 || status === 504) return true;
+  const message = caught instanceof Error ? caught.message : String((caught as { message?: unknown }).message ?? '');
+  return /encrypted binary tcp|bad gateway|service unavailable|gateway timeout|timed out|failed to fetch|network error|load failed/i.test(message);
+};
+
+const sleepWithSignal = (ms: number, signal?: AbortSignal): Promise<void> => (
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException('History load superseded', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('History load superseded', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  })
+);
+
 /** Financial history must include every page, not just the latest 500 deals. */
-const loadAllDealPages = async (endpoint: string, login?: number, recentLimit?: number): Promise<DealHistoryRead> => {
+const loadAllDealPages = async (
+  endpoint: string,
+  login?: number,
+  recentLimit?: number,
+  onProgress?: DealProgressListener,
+  signal?: AbortSignal,
+): Promise<DealHistoryRead> => {
   // recentLimit: background refreshes read one small newest-first page instead of every page.
   const pageSize = recentLimit ?? 500;
   const generation = historyReadGeneration;
   const to = endpoint === '/account/deals' ? Math.floor(Date.now() / 1000) : undefined;
-  const rows: GatewayDeal[] = [];
+  const normalizedRows: Trade[] = [];
   const seen = new Set<string>();
-  const result = (error: string | null): DealHistoryRead => ({ deals: rows.map(normalizeDeal), error });
-  const incomplete = (reason: string) => result(`${reason}; showing ${rows.length} available deals. Older history records are unavailable.`);
+  const result = (error: string | null): DealHistoryRead => ({ deals: normalizedRows.slice(), error });
+  const incomplete = (reason: string) => result(`${reason}; showing ${normalizedRows.length} available deals. Older history records are unavailable.`);
+  let lastProgressAt = 0;
+  let stickySliceSize = pageSize;
+  let jsonTruncationPages = 0;
+
+  const fetchValidatedDealSlice = async (sliceLimit: number, sliceOffset: number): Promise<GatewayDeal[]> => {
+    if (generation !== historyReadGeneration || signal?.aborted) {
+      throw new Error('History session changed');
+    }
+    const data = await apiClient.get<GatewayDeal[] | { deals: GatewayDeal[] }>(endpoint, {
+      baseUrl: API_V2_BASE_URL,
+      params: { limit: sliceLimit, offset: sliceOffset, ...(to === undefined ? {} : { to }) },
+      ...(signal ? { signal } : {}),
+    });
+    if (generation !== historyReadGeneration || signal?.aborted) {
+      throw new Error('History session changed');
+    }
+    const parsed = arrayFrom<GatewayDeal>(data, 'deals', true);
+    if (parsed.some(row => !row || typeof row !== 'object'
+      || (login && row.account_login !== undefined && Number(row.account_login) !== login))) {
+      throw new Error('Invalid account deal history record');
+    }
+    return parsed;
+  };
+
   for (let offset = 0; offset < 500_000; offset += pageSize) {
     let page: GatewayDeal[];
-    try {
-      const data = await apiClient.get<GatewayDeal[] | { deals: GatewayDeal[] }>(endpoint, {
-        baseUrl: API_V2_BASE_URL,
-        params: { limit: pageSize, offset, ...(to === undefined ? {} : { to }) },
-      });
-      if (generation !== historyReadGeneration) throw new Error('History session changed');
-      page = arrayFrom<GatewayDeal>(data, 'deals', true);
-      if (page.some(row => !row || typeof row !== 'object'
-        || (login && row.account_login !== undefined && Number(row.account_login) !== login))) {
-        throw new Error('Invalid account deal history record');
+    let sliceSize = stickySliceSize;
+    let truncatedThisPage = false;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        // After a Binary TCP chunk truncation error (e.g. 128 KiB = 2 x 64 KiB chunks),
+        // step down 500 -> 250 (~93 KiB) -> 125 (~46 KiB, fits in a single 64 KiB frame).
+        if (sliceSize < pageSize) {
+          const combined: GatewayDeal[] = [];
+          for (let subOffset = 0; subOffset < pageSize; subOffset += sliceSize) {
+            const want = Math.min(sliceSize, pageSize - subOffset);
+            const slice = await fetchValidatedDealSlice(want, offset + subOffset);
+            combined.push(...slice);
+            if (slice.length < want) break;
+          }
+          page = combined;
+        } else {
+          page = await fetchValidatedDealSlice(pageSize, offset);
+        }
+        break;
+      } catch (caught) {
+        if (generation !== historyReadGeneration || signal?.aborted) throw caught;
+        if (isJsonTruncationError(caught)) {
+          if (!truncatedThisPage) {
+            truncatedThisPage = true;
+            jsonTruncationPages += 1;
+          }
+          if (sliceSize > MIN_ADAPTIVE_HISTORY_SLICE_SIZE) {
+            sliceSize = Math.max(MIN_ADAPTIVE_HISTORY_SLICE_SIZE, Math.floor(sliceSize / 2));
+            if (jsonTruncationPages >= 2) {
+              stickySliceSize = Math.min(stickySliceSize, sliceSize);
+            }
+          }
+        }
+        if (
+          attempt < DEAL_PAGE_TRANSIENT_RETRY_DELAYS_MS.length
+          && isTransientDealPageError(caught)
+        ) {
+          await sleepWithSignal(DEAL_PAGE_TRANSIENT_RETRY_DELAYS_MS[attempt], signal);
+          continue;
+        }
+        if (normalizedRows.length === 0) throw caught;
+        return incomplete(`Further deal history could not be loaded: ${historyRequestError(caught)}`);
       }
-    } catch (caught) {
-      if (generation !== historyReadGeneration || rows.length === 0) throw caught;
-      return incomplete(`Further deal history could not be loaded: ${historyRequestError(caught)}`);
     }
     let added = 0;
     for (const row of page) {
       const identity = String(row.ticket ?? row.deal ?? JSON.stringify(row));
       if (seen.has(identity)) continue;
       seen.add(identity);
-      rows.push(row);
+      normalizedRows.push(normalizeDeal(row, normalizedRows.length));
       added += 1;
     }
     if (!added && page.length > 0) return incomplete('Broker repeated a history page');
     if (recentLimit !== undefined || page.length < pageSize) return result(null);
+
+    const now = Date.now();
+    // Emit page 0 and page 1 immediately so accounts with tens of thousands of deals
+    // paint recent history within seconds, then throttle older backfill updates.
+    if (onProgress && (offset <= pageSize || now - lastProgressAt >= DEAL_PROGRESS_THROTTLE_MS)) {
+      lastProgressAt = now;
+      onProgress(result(null));
+    }
   }
   return incomplete('Deal history exceeds the supported page limit');
 };
@@ -1070,7 +1197,11 @@ export const tradeGatewayApi = {
     return (await this.getDealHistory(login, options)).deals;
   },
 
-  async getDealHistory(login?: number, options?: { force?: boolean; limit?: number }): Promise<DealHistoryRead> {
+  async getDealHistory(login?: number, options?: {
+    force?: boolean;
+    limit?: number;
+    onProgress?: DealProgressListener;
+  }): Promise<DealHistoryRead> {
     // The trader route supports limit/offset; the legacy login route on some
     // brokers always repeats its latest 500 rows. JWT claims select a route
     // only; the server authorizes it and each returned account is validated.
@@ -1079,13 +1210,64 @@ export const tradeGatewayApi = {
     const ownAccount = login === undefined || tokenLogin === login;
     const endpoint = ownAccount ? '/account/deals' : `/deals/${login}`;
     const recentLimit = options?.limit;
-    return cachedTradeRead(`deals:${login ?? 'session'}${recentLimit === undefined ? '' : `:limit${recentLimit}`}`, options?.force === true, async () => {
+    const force = options?.force === true;
+    const onProgress = options?.onProgress;
+    const cacheKey = `deals:${login ?? 'session'}${recentLimit === undefined ? '' : `:limit${recentLimit}`}`;
+    const flightKey = force ? `${cacheKey}\u0000force` : cacheKey;
+
+    if (!force && settledHistoryReads.has(cacheKey)) {
+      return Promise.resolve(settledHistoryReads.get(cacheKey) as DealHistoryRead);
+    }
+
+    let progressFlight = inflightDealProgress.get(flightKey);
+    const ownsProgressFlight = !progressFlight;
+    if (!progressFlight) {
+      progressFlight = { latest: null, listeners: new Set() };
+      inflightDealProgress.set(flightKey, progressFlight);
+    }
+    if (onProgress) {
+      progressFlight.listeners.add(onProgress);
+      if (progressFlight.latest) {
+        onProgress(progressFlight.latest);
+      }
+    }
+
+    const activeProgressFlight = progressFlight;
+    const emitProgress: DealProgressListener = (partial) => {
+      if (inflightDealProgress.get(flightKey) !== activeProgressFlight) return;
+      activeProgressFlight.latest = partial;
+      activeProgressFlight.listeners.forEach((listener) => listener(partial));
+    };
+
+    const promise = cachedTradeRead(cacheKey, force, async () => {
+      // Cancel any superseded full deal-pagination loop for this account so live refreshes
+      // or manual Refresh clicks never pile up multiple concurrent 100+ page loops.
+      let loopController: AbortController | undefined;
+      if (recentLimit === undefined) {
+        const previous = activeDealPageControllers.get(cacheKey);
+        if (previous && !previous.signal.aborted) {
+          previous.abort(new DOMException('History load superseded', 'AbortError'));
+        }
+        loopController = new AbortController();
+        activeDealPageControllers.set(cacheKey, loopController);
+      }
       try {
-        return await loadAllDealPages(endpoint, login, recentLimit);
+        return await loadAllDealPages(endpoint, login, recentLimit, emitProgress, loopController?.signal);
       } catch (caught) {
         const status = caught && typeof caught === 'object' && 'status' in caught ? Number(caught.status) : null;
         if (!ownAccount || !login || (status !== 404 && status !== 501)) throw caught;
-        return loadAllDealPages(`/deals/${login}`, login, recentLimit);
+        return loadAllDealPages(`/deals/${login}`, login, recentLimit, emitProgress, loopController?.signal);
+      } finally {
+        if (loopController && activeDealPageControllers.get(cacheKey) === loopController) {
+          activeDealPageControllers.delete(cacheKey);
+        }
+      }
+    });
+
+    return promise.finally(() => {
+      if (onProgress) activeProgressFlight.listeners.delete(onProgress);
+      if (ownsProgressFlight && inflightDealProgress.get(flightKey) === activeProgressFlight) {
+        inflightDealProgress.delete(flightKey);
       }
     });
   },
@@ -1104,35 +1286,149 @@ export const tradeGatewayApi = {
   async getOrders(login?: number, options?: { force?: boolean }): Promise<Trade[]> {
     const endpoint = login ? `/orders/${login}` : '/account/orders';
     return cachedTradeRead(`orders:${login ?? 'session'}`, options?.force === true, async () => {
-      const data = await apiClient.get<GatewayOrder[] | { orders: GatewayOrder[] }>(endpoint, {
-        baseUrl: API_V2_BASE_URL,
-        params: { limit: 500, offset: 0 },
-      });
-      return arrayFrom<GatewayOrder>(data, 'orders').map(normalizeOrder);
+      const pageSize = 500;
+      const generation = historyReadGeneration;
+      let sliceSize = pageSize;
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          if (sliceSize < pageSize) {
+            const combined: GatewayOrder[] = [];
+            for (let subOffset = 0; subOffset < pageSize; subOffset += sliceSize) {
+              const want = Math.min(sliceSize, pageSize - subOffset);
+              const data = await apiClient.get<GatewayOrder[] | { orders: GatewayOrder[] }>(endpoint, {
+                baseUrl: API_V2_BASE_URL,
+                params: { limit: want, offset: subOffset },
+              });
+              if (generation !== historyReadGeneration) throw new Error('History session changed');
+              const slice = arrayFrom<GatewayOrder>(data, 'orders');
+              combined.push(...slice);
+              if (slice.length < want) break;
+            }
+            return combined.map(normalizeOrder);
+          }
+          const data = await apiClient.get<GatewayOrder[] | { orders: GatewayOrder[] }>(endpoint, {
+            baseUrl: API_V2_BASE_URL,
+            params: { limit: pageSize, offset: 0 },
+          });
+          return arrayFrom<GatewayOrder>(data, 'orders').map(normalizeOrder);
+        } catch (caught) {
+          if (generation !== historyReadGeneration) throw caught;
+          if (isJsonTruncationError(caught) && sliceSize > MIN_ADAPTIVE_HISTORY_SLICE_SIZE) {
+            sliceSize = Math.max(MIN_ADAPTIVE_HISTORY_SLICE_SIZE, Math.floor(sliceSize / 2));
+          }
+          if (
+            attempt < DEAL_PAGE_TRANSIENT_RETRY_DELAYS_MS.length
+            && isTransientDealPageError(caught)
+          ) {
+            await sleepWithSignal(DEAL_PAGE_TRANSIENT_RETRY_DELAYS_MS[attempt]);
+            continue;
+          }
+          throw caught;
+        }
+      }
     });
   },
 
   async getOrderHistory(login: number): Promise<Trade[]> {
-    const [closedPositions, deals] = await Promise.all([
-      this.getClosedPositions(login).catch(() => []),
-      this.getDeals(login),
-    ]);
-    return buildClosedPositionHistory(closedPositions, deals, login);
+    const closedPromise = this.getClosedPositions(login).catch(() => []);
+    const deals = await this.getDeals(login);
+    const dealHistory = buildClosedPositionHistory([], deals, login);
+    if (dealHistory.length > 0) return dealHistory;
+    return buildClosedPositionHistory(await closedPromise, deals, login);
   },
 
   async getHistoryDataSet(login: number, options?: {
     force?: boolean;
-    onPartial?: (data: TradeHistoryDataSet) => void;
+    onPartial?: (data: TradeHistoryDataSet, meta?: { dealsPending?: boolean; ordersPending?: boolean }) => void;
   }): Promise<TradeHistoryDataSet> {
     const force = options?.force === true;
-    // Start every source before waiting so a slow orders response cannot
-    // delay the closed-position rows the History tab shows first.
-    const closedPromise = this.getClosedPositions(login, { force });
-    const dealsPromise = this.getDealHistory(login, { force });
-    const ordersPromise = this.getOrders(login, { force });
-    const [closedResult, dealsResult] = await Promise.allSettled([closedPromise, dealsPromise]);
-    options?.onPartial?.(composeTradeHistoryDataSet(login, closedResult, dealsResult, null));
-    const [ordersResult] = await Promise.allSettled([ordersPromise]);
+    const onPartial = options?.onPartial;
+    let settledClosed: PromiseSettledResult<Trade[]> | null = null;
+    let settledDeals: PromiseSettledResult<DealHistoryRead> | null = null;
+    let settledOrders: PromiseSettledResult<Trade[]> | null = null;
+    let latestPartialDeals: DealHistoryRead | null = null;
+
+    const emitPartial = () => {
+      if (!onPartial) return;
+      const dealsForPartial: PromiseSettledResult<DealHistoryRead> | null = settledDeals
+        ?? (latestPartialDeals ? { status: 'fulfilled', value: latestPartialDeals } : null);
+      if (!dealsForPartial && !settledOrders) return;
+      const closedForPartial: PromiseSettledResult<Trade[]> = settledClosed ?? { status: 'fulfilled', value: [] };
+      const effectiveDeals: PromiseSettledResult<DealHistoryRead> = dealsForPartial ?? {
+        status: 'fulfilled',
+        value: { deals: [], error: null },
+      };
+      onPartial(
+        composeTradeHistoryDataSet(login, closedForPartial, effectiveDeals, settledOrders),
+        {
+          dealsPending: settledDeals === null,
+          ordersPending: settledOrders === null,
+        },
+      );
+    };
+
+    // Start every source before waiting so all three endpoints overlap in flight.
+    const closedPromise = this.getClosedPositions(login, { force }).then(
+      (value): PromiseSettledResult<Trade[]> => {
+        settledClosed = { status: 'fulfilled', value };
+        return settledClosed;
+      },
+      (reason): PromiseSettledResult<Trade[]> => {
+        settledClosed = { status: 'rejected', reason };
+        return settledClosed;
+      },
+    );
+    const dealsPromise = this.getDealHistory(login, {
+      force,
+      onProgress: (partial) => {
+        latestPartialDeals = partial;
+        emitPartial();
+      },
+    }).then(
+      (value): PromiseSettledResult<DealHistoryRead> => {
+        settledDeals = { status: 'fulfilled', value };
+        return settledDeals;
+      },
+      (reason): PromiseSettledResult<DealHistoryRead> => {
+        settledDeals = { status: 'rejected', reason };
+        return settledDeals;
+      },
+    );
+    const ordersPromise = this.getOrders(login, { force }).then(
+      (value): PromiseSettledResult<Trade[]> => {
+        settledOrders = { status: 'fulfilled', value };
+        // Surface orders immediately while deals are still loading/paginating.
+        if (settledDeals === null) {
+          emitPartial();
+        }
+        return settledOrders;
+      },
+      (reason): PromiseSettledResult<Trade[]> => {
+        settledOrders = { status: 'rejected', reason };
+        if (settledDeals === null) {
+          emitPartial();
+        }
+        return settledOrders;
+      },
+    );
+
+    const dealsResult = await dealsPromise;
+    const dealsHavePositions = dealsResult.status === 'fulfilled'
+      && buildClosedPositionHistory([], dealsResult.value.deals, login).length > 0;
+    // Closed-position history is only a fallback when deals fail or produce no closed rows.
+    // Never block history behind a slow/broken /positions/:login/history endpoint once deals
+    // have already provided the authoritative closed-position history.
+    const closedResult: PromiseSettledResult<Trade[]> = dealsHavePositions
+      ? (settledClosed ?? { status: 'fulfilled', value: [] })
+      : await closedPromise;
+
+    if (settledOrders === null) {
+      onPartial?.(
+        composeTradeHistoryDataSet(login, closedResult, dealsResult, null),
+        { dealsPending: false, ordersPending: true },
+      );
+    }
+    const ordersResult = await ordersPromise;
     return composeTradeHistoryDataSet(login, closedResult, dealsResult, ordersResult);
   },
 

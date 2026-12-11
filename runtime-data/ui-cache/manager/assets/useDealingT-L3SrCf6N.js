@@ -1,0 +1,1 @@
+import{r as a}from"./react-vendor-CDCUZXAq.js";import{u as o,L as s}from"./index-Cvj-69N3.js";import{t as u,d as i}from"./dealingStrings.en-DKxM6nl8.js";s?.registerExtraStrings?.(i);function f(){const r=o();return a.useCallback((e,t)=>{const n=r(e,t);return n!==e?n:u(e,t)},[r])}function m(){return s(r=>r.language)}export{m as a,f as u};

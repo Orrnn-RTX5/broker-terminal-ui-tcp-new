@@ -399,24 +399,32 @@ describe('Trade row updates', () => {
     expect(scrollContainer.nextElementSibling).toBe(footer);
   });
 
-  it('keeps the account summary footer fixed outside the scroll container and syncs horizontal scroll', () => {
+  it('keeps the column header and account summary footer fixed outside the scroll container and syncs horizontal scroll', () => {
     const props = createProps([confirmedPosition(100)]);
     const view = render(<TradeTable {...props} />);
     const panel = view.container.querySelector('.rtx-trade-table-panel') as HTMLDivElement;
+    const headerShell = view.container.querySelector('.rtx-trade-header-shell') as HTMLDivElement;
+    const headerBar = view.container.querySelector('.rtx-trade-header-bar') as HTMLDivElement;
+    const headerTable = view.container.querySelector('.rtx-trade-header-table') as HTMLTableElement;
     const scrollContainer = view.container.querySelector('.rtx-trade-scroll') as HTMLDivElement;
+    const bodyTable = scrollContainer.querySelector('table.rtx-trade-table') as HTMLTableElement;
     const footer = view.container.querySelector('.rtx-trade-footer') as HTMLDivElement;
 
     expect(panel).toHaveClass('flex', 'flex-1', 'min-h-0', 'flex-col', 'overflow-hidden');
-    expect(Array.from(panel.children)).toEqual([scrollContainer, footer]);
+    expect(Array.from(panel.children)).toEqual([headerShell, scrollContainer, footer]);
+    expect(scrollContainer.contains(headerShell)).toBe(false);
     expect(scrollContainer.contains(footer)).toBe(false);
+    expect(headerTable.style.tableLayout).toBe('fixed');
+    expect(bodyTable.style.tableLayout).toBe('fixed');
 
     scrollContainer.scrollTop = 180;
     scrollContainer.scrollLeft = 84;
     fireEvent.scroll(scrollContainer);
+    expect(headerBar.scrollLeft).toBe(84);
     expect(footer.scrollLeft).toBe(84);
 
     view.rerender(<TradeTable {...props} displayedLivePositions={[]} loading={false} />);
-    expect(Array.from(panel.children)).toEqual([scrollContainer, footer]);
+    expect(Array.from(panel.children)).toEqual([headerShell, scrollContainer, footer]);
     expect(scrollContainer.querySelector('.rtx-trade-empty-state')).not.toBeNull();
   });
 });

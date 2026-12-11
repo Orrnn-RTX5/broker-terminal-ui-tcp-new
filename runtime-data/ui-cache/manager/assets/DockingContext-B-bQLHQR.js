@@ -1,0 +1,1 @@
+import{r as o}from"./react-vendor-CDCUZXAq.js";const e=o.createContext(null);function r(){const t=o.useContext(e);if(!t)throw new Error("useDockingContext must be used within a DockingProvider");return t}export{e as D,r as u};

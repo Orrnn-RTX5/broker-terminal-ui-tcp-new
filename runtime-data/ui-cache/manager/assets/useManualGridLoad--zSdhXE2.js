@@ -1,1 +1,0 @@
-import{r as o}from"./react-vendor-ChVQay3a.js";const u=(e,a)=>a==null?`Page ${e+1}`:`Page ${e+1} of ${a}`,t=new Set,n=!0;function c(e){const[a,d]=o.useState(()=>n),s=o.useCallback(()=>{t.add(e),d(!0)},[e]);return[a,s]}export{u as f,c as u};

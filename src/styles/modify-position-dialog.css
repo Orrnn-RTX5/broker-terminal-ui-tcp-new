@@ -68,6 +68,18 @@
   animation: rtx-modify-rise 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+.rtx-modify-dialog--standard {
+  width: 700px;
+}
+
+.rtx-modify-dialog--with-depth {
+  width: 880px;
+}
+
+.rtx-modify-dialog--depth-only {
+  width: 660px;
+}
+
 /* ── Header ─────────────────────────────────────────────────────────────── */
 
 .rtx-modify-header {
@@ -190,13 +202,91 @@
   overflow: hidden;
 }
 
-@media (max-width: 640px) {
-  .rtx-modify-chart-panel {
-    border-bottom: 1px solid #262a33;
-    border-right: 0;
-    height: 220px;
-    width: 100% !important;
-  }
+.rtx-modify-chart-panel--standard {
+  width: 310px;
+}
+
+.rtx-modify-chart-panel--with-depth {
+  width: 486px;
+}
+
+.rtx-modify-chart-panel--depth-only {
+  width: 270px;
+}
+
+.rtx-modify-chart-split {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(200px, 1fr) minmax(214px, 228px);
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.rtx-modify-depth {
+  --rtx-modify-depth-cols: minmax(84px, 1.15fr) minmax(74px, 1fr) minmax(48px, 0.62fr);
+  min-width: 0;
+}
+
+.rtx-modify-depth-header {
+  display: grid;
+  flex: 0 0 26px;
+  grid-template-columns: var(--rtx-modify-depth-cols);
+  height: 26px;
+}
+
+.rtx-modify-depth-header-cell {
+  align-items: center;
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rtx-modify-depth-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.rtx-modify-depth-row {
+  display: grid;
+  flex: 1 1 22px;
+  grid-template-columns: var(--rtx-modify-depth-cols);
+  min-height: 20px;
+}
+
+.rtx-modify-depth-row:last-child {
+  border-bottom: 0;
+}
+
+.rtx-modify-depth-volume-value,
+.rtx-modify-depth-price-value {
+  display: block;
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rtx-modify-depth-spread {
+  align-items: center;
+  display: flex;
+  flex: 0 0 24px;
+  font-variant-numeric: tabular-nums;
+  height: 24px;
+  justify-content: center;
+  white-space: nowrap;
 }
 
 .rtx-modify-chart-header {
@@ -501,34 +591,10 @@
   white-space: nowrap;
 }
 
-/* Points Compound Groups (Guaranteed Single Row) */
-.rtx-modify-points-group {
-  align-items: center;
-  display: flex;
-  flex-direction: row;
-  flex-wrap: nowrap;
-  gap: 6px;
-  min-width: 0;
-}
-
 .rtx-modify-input--price {
   flex: 0 0 104px !important;
   text-align: center !important;
   width: 104px !important;
-}
-
-.rtx-modify-input--points {
-  flex: 0 0 66px !important;
-  text-align: center !important;
-  width: 66px !important;
-}
-
-.rtx-modify-points-label {
-  color: #9ca3af !important;
-  flex-shrink: 0;
-  font-size: 11.5px !important;
-  font-weight: 500 !important;
-  white-space: nowrap;
 }
 
 /* ── Live Market Quote Strip ────────────────────────────────────────────── */
@@ -867,7 +933,7 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog :is(.rtx-
   color: var(--rtx-light-text-secondary) !important;
 }
 
-html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog :is(.rtx-modify-points-label, .rtx-modify-tool-zoom, .rtx-modify-chart-quote-separator, .rtx-modify-notice-helper) {
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog :is(.rtx-modify-tool-zoom, .rtx-modify-chart-quote-separator, .rtx-modify-notice-helper) {
   color: var(--rtx-light-text-muted) !important;
 }
 
@@ -1081,35 +1147,30 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modi
   color: var(--color-profit);
 }
 
-/* The optional depth view keeps its quote sides and bar magnitudes. */
+/* The optional depth view keeps transparent backgrounds with semantic quote colors. */
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog :is(.rtx-modify-depth, .rtx-modify-depth-empty) {
-  background: var(--rtx-light-chart) !important;
+  background: transparent !important;
   border-color: var(--rtx-light-border) !important;
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog :is(.rtx-modify-depth-header, .rtx-modify-depth-spread) {
-  background: var(--rtx-light-panel-header) !important;
+  background: transparent !important;
   border-color: var(--rtx-light-border-strong) !important;
   color: var(--rtx-light-text-secondary) !important;
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-depth-row--ask {
   --modify-depth-color: var(--color-loss);
-  --modify-depth-fill: var(--color-loss-dimmer);
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-depth-row--bid {
   --modify-depth-color: var(--color-profit);
-  --modify-depth-fill: var(--color-profit-dimmer);
 }
 
-html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-depth-row {
-  background: var(--rtx-light-field) !important;
-  border-color: var(--rtx-light-row-border) !important;
-}
-
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-depth-row,
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-depth-row--best {
-  background: var(--rtx-light-selected) !important;
+  background: transparent !important;
+  border-color: var(--rtx-light-row-border) !important;
 }
 
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog :is(.rtx-modify-depth-volume, .rtx-modify-depth-header > div) {
@@ -1122,12 +1183,8 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modi
   color: var(--modify-depth-color) !important;
 }
 
-html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-depth-bar {
-  background: var(--modify-depth-fill) !important;
-}
-
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-depth-action {
-  background: var(--rtx-light-panel) !important;
+  background: transparent !important;
   border-color: var(--modify-depth-color) !important;
 }
 
@@ -1142,6 +1199,33 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modi
     border-radius: 9px;
     font-size: 11.5px;
     max-height: min(426px, calc(100vh - 28px));
+  }
+
+  .rtx-modify-dialog--with-depth {
+    width: min(848px, calc(100vw - 24px));
+  }
+
+  .rtx-modify-chart-panel--with-depth {
+    width: 460px;
+  }
+
+  .rtx-modify-chart-split {
+    gap: 5px;
+    grid-template-columns: minmax(188px, 1fr) minmax(210px, 222px);
+  }
+
+  .rtx-modify-depth {
+    --rtx-modify-depth-cols: minmax(82px, 1.15fr) minmax(72px, 1fr) minmax(48px, 0.62fr);
+  }
+
+  .rtx-modify-depth-header {
+    flex: 0 0 24px;
+    height: 24px;
+  }
+
+  .rtx-modify-depth-spread {
+    flex: 0 0 22px;
+    height: 22px;
   }
 
   .rtx-modify-header {
@@ -1252,16 +1336,6 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modi
     width: 92px !important;
   }
 
-  .rtx-modify-input--points {
-    flex: 0 0 60px !important;
-    width: 60px !important;
-  }
-
-  .rtx-modify-points-label {
-    --rtx-type-size: 10.5px;
-    font-size: 10.5px !important;
-  }
-
   .rtx-modify-quote-strip {
     gap: 7px;
     padding: 4px 10px;
@@ -1329,6 +1403,69 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modi
   html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog .rtx-modify-form-panel {
     flex: 0 0 auto;
     overflow: visible;
+  }
+}
+
+@media (max-width: 860px) {
+  .rtx-modify-dialog.rtx-modify-dialog--with-depth {
+    max-height: calc(100dvh - 24px);
+  }
+
+  .rtx-modify-dialog--with-depth .rtx-modify-body {
+    flex-direction: column;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .rtx-modify-dialog--with-depth .rtx-modify-chart-panel {
+    border-bottom: 1px solid #262a33;
+    border-right: 0;
+    flex: 0 0 246px;
+    width: 100% !important;
+  }
+
+  .rtx-modify-dialog--with-depth .rtx-modify-form-panel {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 640px) {
+  .rtx-modify-dialog {
+    max-height: calc(100dvh - 24px);
+  }
+
+  .rtx-modify-body {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .rtx-modify-chart-panel {
+    border-bottom: 1px solid #262a33;
+    border-right: 0;
+    flex: 0 0 232px;
+    width: 100% !important;
+  }
+
+  .rtx-modify-form-panel {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 520px) {
+  .rtx-modify-dialog--with-depth .rtx-modify-chart-panel,
+  html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-modify-dialog.rtx-modify-dialog--with-depth .rtx-modify-chart-panel {
+    flex: 0 0 auto;
+  }
+
+  .rtx-modify-chart-split {
+    grid-template-columns: 1fr;
+    grid-template-rows: 170px auto;
+  }
+
+  .rtx-modify-depth {
+    --rtx-modify-depth-cols: minmax(90px, 1.15fr) minmax(80px, 1fr) minmax(52px, 0.65fr);
   }
 }
 

@@ -285,7 +285,10 @@ export function BottomDock({
         const unsubscribe = onCommittedBrokerAccountSessionScopeChange(() => {
             prevEquityRef.current = null;
             resetTerminalHistorySession();
-            schedulePrefetch(activeTab === 'History');
+            // Defer until after emitSessionChange() finishes aborting the prior
+            // session's AbortController so the new account's history prefetch
+            // is not immediately canceled and cached as empty.
+            schedulePrefetch(false);
         });
         return () => {
             if (prefetchTimer !== null) clearTimeout(prefetchTimer);

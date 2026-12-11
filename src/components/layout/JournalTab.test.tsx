@@ -1495,4 +1495,35 @@ describe('JournalTab', () => {
         expect(screen.queryByText(/6\.4\s*ms/i)).not.toBeInTheDocument();
         expect(screen.queryByText(/9\.5\s*ms/i)).not.toBeInTheDocument();
     });
+
+    it('keeps the Journal header row fixed outside the vertical scroll viewport and syncs horizontal scroll', async () => {
+        journalHarness.getLogs.mockResolvedValue({
+            count: 2,
+            logs: [
+                makeLog({ id: 'hdr-1', message: 'First entry' }),
+                makeLog({ id: 'hdr-2', message: 'Second entry' }),
+            ],
+        });
+
+        const { container } = render(<JournalTab />);
+        expect(await screen.findByText('First entry')).toBeInTheDocument();
+
+        const viewport = screen.getByTestId('journal-scroll-viewport') as HTMLDivElement;
+        const headerShell = container.querySelector('.rtx-journal-header-shell') as HTMLDivElement;
+        const headerBar = container.querySelector('.rtx-journal-header-bar') as HTMLDivElement;
+        const headerTable = container.querySelector('.rtx-journal-header-table') as HTMLTableElement;
+        const bodyTable = viewport.querySelector('table.rtx-journal-table') as HTMLTableElement;
+
+        expect(headerShell).not.toBeNull();
+        expect(headerBar).not.toBeNull();
+        expect(viewport.contains(headerShell)).toBe(false);
+        expect(headerTable.querySelectorAll('colgroup col').length).toBe(6);
+        expect(bodyTable.querySelectorAll('colgroup col').length).toBe(6);
+
+        act(() => {
+            viewport.scrollLeft = 64;
+            fireEvent.scroll(viewport);
+        });
+        expect(headerBar.scrollLeft).toBe(64);
+    });
 });

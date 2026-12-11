@@ -403,19 +403,23 @@ export const useTradeRefreshController = ({
       let historyError: unknown = null;
       let historySucceeded = false;
       try {
-        const [pendingOrdersResult, orderHistoryResult] = await Promise.allSettled([
-          api.orders.getPendingOrders(resolvedLogin),
-          skipHistory
-            ? Promise.resolve(null)
-            : (historyLimit === undefined ? fetchOrderHistory(resolvedLogin) : fetchOrderHistory(resolvedLogin, { limit: historyLimit })),
-        ]);
+        const pendingOrdersPromise = api.orders.getPendingOrders(resolvedLogin).then(
+          (pendingOrders) => {
+            if (!isAuthenticatedRef.current || getLiveTradingLogin() !== resolvedLogin) return;
+            setOrders?.(pendingOrders);
+            useAppStore.getState().setOrders(pendingOrders as unknown as Order[]);
+          },
+          () => {
+            if (!isAuthenticatedRef.current || getLiveTradingLogin() !== resolvedLogin) return;
+            setOrders?.([]);
+            useAppStore.getState().setOrders([]);
+          },
+        );
+        const orderHistoryPromise = skipHistory
+          ? Promise.resolve(null)
+          : (historyLimit === undefined ? fetchOrderHistory(resolvedLogin) : fetchOrderHistory(resolvedLogin, { limit: historyLimit }));
+        const [, orderHistoryResult] = await Promise.allSettled([pendingOrdersPromise, orderHistoryPromise]);
         if (!isAuthenticatedRef.current || getLiveTradingLogin() !== resolvedLogin) return;
-
-        const pendingOrders = pendingOrdersResult.status === 'fulfilled'
-          ? pendingOrdersResult.value
-          : [];
-        setOrders?.(pendingOrders);
-        useAppStore.getState().setOrders(pendingOrders as unknown as Order[]);
 
         if (skipHistory) {
           // Orders only: the history read belongs to the 2 s gate.

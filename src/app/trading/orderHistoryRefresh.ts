@@ -42,18 +42,25 @@ export const fetchOrderHistory = async (
   options?: OrderHistoryFetchOptions,
 ): Promise<OrderHistoryRefreshResult> => {
   const limit = options?.limit;
-  const [closedPositionsResult, dealsResult] = await Promise.allSettled([
-    tradeGatewayApi.getClosedPositions(login, limit === undefined ? undefined : { limit }),
-    tradeGatewayApi.getDeals(login, limit === undefined ? undefined : { limit }),
-  ]);
+  const closedPositionsPromise = tradeGatewayApi.getClosedPositions(
+    login,
+    limit === undefined ? undefined : { limit },
+  ).then(
+    (value): PromiseSettledResult<Trade[]> => ({ status: 'fulfilled', value }),
+    (reason): PromiseSettledResult<Trade[]> => ({ status: 'rejected', reason }),
+  );
+  const dealsResult = await tradeGatewayApi.getDeals(
+    login,
+    limit === undefined ? undefined : { limit },
+  ).then(
+    (value): PromiseSettledResult<Trade[]> => ({ status: 'fulfilled', value }),
+    (reason): PromiseSettledResult<Trade[]> => ({ status: 'rejected', reason }),
+  );
 
   if (dealsResult.status === 'rejected') {
     throw new Error(getErrorMessage(dealsResult.reason, 'Deals history endpoint failed'));
   }
 
-  const closedPositions = closedPositionsResult.status === 'fulfilled'
-    ? closedPositionsResult.value
-    : [];
   const rawDeals = dealsResult.value;
   // A limited read that filled its page may have cut off older entry deals.
   const truncated = limit !== undefined && rawDeals.length >= limit;
@@ -66,8 +73,16 @@ export const fetchOrderHistory = async (
   // gated full read instead.
   const onlyUnverified = !usesDeals && window !== null && window.unverified.length > 0;
   const unverified = window ? window.unverified : [];
+  // Closed-position history is only a fallback when deals produce no closed rows.
+  // Do not wait behind a slow/broken /positions/:login/history endpoint once deals succeeded.
+  const closedPositionsResult = (usesDeals || onlyUnverified)
+    ? null
+    : await closedPositionsPromise;
+  const closedPositions = closedPositionsResult?.status === 'fulfilled'
+    ? closedPositionsResult.value
+    : [];
   const source = usesDeals ? closedDeals : (onlyUnverified ? [] : closedPositions);
-  const warning = closedPositionsResult.status === 'rejected'
+  const warning = closedPositionsResult?.status === 'rejected'
     ? getErrorMessage(closedPositionsResult.reason, 'Closed-position history endpoint failed')
     : null;
 

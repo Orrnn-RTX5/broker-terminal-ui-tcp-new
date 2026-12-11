@@ -239,11 +239,17 @@ describe('ModifyPositionDialog chart toolbar', () => {
         expect(screen.queryByRole('button', { name: 'Pointer' })).not.toBeInTheDocument();
 
         await user.click(screen.getByRole('button', { name: 'Show market depth' }));
-        expect(screen.getByRole('region', { name: /gbpusd market depth/i })).toBeInTheDocument();
+        const depthRegion = screen.getByRole('region', { name: /gbpusd market depth/i });
+        expect(depthRegion).toBeInTheDocument();
+        expect(screen.getByRole('dialog')).toHaveClass('rtx-modify-dialog--with-depth');
+        expect(screen.getByText('Volume')).toBeInTheDocument();
+        expect(screen.getByText('Price')).toBeInTheDocument();
         expect(screen.getByText('Trade')).toBeInTheDocument();
+        expect(depthRegion.querySelectorAll('.rtx-modify-depth-empty')).toHaveLength(0);
 
         await user.click(screen.getByRole('button', { name: 'Hide market depth' }));
         expect(screen.queryByRole('region', { name: /gbpusd market depth/i })).not.toBeInTheDocument();
+        expect(screen.getByRole('dialog')).toHaveClass('rtx-modify-dialog--standard');
     });
 
     it('sends typed comments when placing a market order from the position dialog', async () => {
@@ -704,18 +710,18 @@ describe('ModifyPositionDialog chart toolbar', () => {
         await waitFor(() => expect(screen.getByText('Position modified successfully')).toBeInTheDocument());
     });
 
-    it('rejects negative SL/TP inputs instead of coercing -1.05 to 0 and clamps points away from negative prices', async () => {
+    it('rejects negative SL/TP inputs instead of coercing -1.05 to 0 and omits SL/TP points inputs', async () => {
         const position = { ...makePosition(170), sl: 1.31, tp: 1.37 };
         mocks.positions = [position];
         render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={position} />);
 
         const slInput = screen.getByLabelText(/stop loss:$/i) as HTMLInputElement;
         const tpInput = screen.getByLabelText(/take profit:$/i) as HTMLInputElement;
-        const slPtsInput = screen.getByLabelText(/stop loss points/i) as HTMLInputElement;
 
         expect(slInput.min).toBe('0');
         expect(tpInput.min).toBe('0');
-        expect(slPtsInput.min).toBe('0');
+        expect(screen.queryByLabelText(/stop loss points/i)).not.toBeInTheDocument();
+        expect(screen.queryByLabelText(/take profit points/i)).not.toBeInTheDocument();
 
         // Typing negative SL must mark invalid and block Modify without sending price_sl: 0
         fireEvent.change(slInput, { target: { value: '-1.05' } });
@@ -730,11 +736,6 @@ describe('ModifyPositionDialog chart toolbar', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Buy by Market' }));
         await waitFor(() => expect(screen.getByText('Take Profit cannot be negative')).toBeInTheDocument());
         expect(mocks.placeMarketOrder).not.toHaveBeenCalled();
-
-        // Huge points input must clamp to positive grid instead of writing negative price like -1.05
-        fireEvent.change(tpInput, { target: { value: '1.37000' } });
-        fireEvent.change(slPtsInput, { target: { value: '999999' } });
-        expect(Number.parseFloat(slInput.value)).toBeGreaterThan(0);
     });
 
     it('resets in-flight submitting and feedback state on account switch or logout', async () => {

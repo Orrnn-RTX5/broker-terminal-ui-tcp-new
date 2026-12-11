@@ -107,7 +107,7 @@ describe('ModifyPositionDialog spec digits (position.digits over name table)', (
     it('no digits anywhere: blank seeds, no name-table guessing', () => {
         // Neither the position nor the tick carries digits. The dialog must
         // NOT guess via the name table: seeds stay blank (price reference
-        // exists so the price inputs stay enabled), points inputs disable.
+        // exists so the price inputs stay enabled).
         mocks.tick = { symbol: 'TESTFIX', bid: 1.234, ask: 1.236, spread: 2, timestamp: 1_797_341_377_000 };
         render(<ModifyPositionDialog isOpen onClose={vi.fn()} position={makePosition({ symbol: 'TESTFIX', openPrice: 1.234 })} />);
         expect(slInput().value).not.toBe('0.00');

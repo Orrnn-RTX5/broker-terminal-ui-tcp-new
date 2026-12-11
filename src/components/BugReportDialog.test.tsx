@@ -132,6 +132,35 @@ describe('bug report form', () => {
     await waitFor(() => expect(screen.getByText('Bug reporting is not enabled on this server yet.')).toBeInTheDocument());
   });
 
+  it('omits the redundant header subtitle and lets the user copy the submitted report ID', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    vi.mocked(submitBugReport).mockResolvedValue({ report_id: 'BR-2026-12-01TEST', status: 'submitted' });
+    const onClose = vi.fn();
+    render(<BugReportDialog isOpen onClose={onClose} />);
+
+    expect(screen.queryByText('Tell us what happened.')).not.toBeInTheDocument();
+
+    fillReport();
+    fireEvent.click(screen.getByRole('button', { name: 'Send report' }));
+    await screen.findByText('Bug report sent');
+
+    expect(screen.queryByText('Tell us what happened.')).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toHaveClass('rtx-bug-report-dialog--receipt');
+    expect(screen.getByText('BR-2026-12-01TEST')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('BR-2026-12-01TEST'));
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
+
+    const closeButtons = screen.getAllByRole('button', { name: 'Close' });
+    fireEvent.click(closeButtons[closeButtons.length - 1]);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('focuses the title, contains keyboard navigation, and restores focus on close', async () => {
     const trigger = document.createElement('button');
     document.body.appendChild(trigger);

@@ -108,6 +108,17 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-journal-tab .rtx-journa
   color: var(--rtx-light-text-muted) !important;
 }
 
+.rtx-journal-header-shell {
+  width: 100%;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: var(--bg-tertiary, #17181c);
+}
+
+html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-journal-tab .rtx-journal-header-shell {
+  background-color: var(--rtx-light-panel-subtle) !important;
+}
+
 html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-journal-tab .rtx-journal-table thead th {
   --rtx-type-size: var(--rtx-light-type-caption);
   --rtx-type-weight: 500;

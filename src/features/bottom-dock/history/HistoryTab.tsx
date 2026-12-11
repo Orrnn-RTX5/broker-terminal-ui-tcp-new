@@ -128,6 +128,31 @@ const SUMMARY_TRAILING_COLUMN_KEYS: readonly HistoryColumnKey[] = [
     'comment',
 ];
 
+const HISTORY_COL_WIDTHS = {
+    openTime: 150,
+    openTimeMs: 174,
+    symbol: 84,
+    ticket: 90,
+    type: 84,
+    direction: 82,
+    volume: 74,
+    openPrice: 90,
+    sl: 74,
+    tp: 74,
+    closeTime: 150,
+    closeTimeMs: 174,
+    closePrice: 90,
+    status: 84,
+    marketValue: 110,
+    commission: 92,
+    swap: 72,
+    fee: 72,
+    profit: 100,
+    changePercent: 88,
+    magicNumber: 108,
+    comment: 136,
+} as const;
+
 const buildTradeRowKey = (activeScopeKey: string, trade: Trade): string => (
     `${activeScopeKey}:${trade.historySource ?? trade.type}:${trade.entry ?? ''}:${trade.side ?? ''}:${trade.volume ?? ''}:${trade.openPrice ?? ''}:${trade.closePrice ?? ''}:${trade.positionId ?? ''}:${trade.dealTicket ?? ''}:${trade.orderTicket ?? ''}:${trade.id}:${trade.openTime}:${trade.closeTime ?? ''}`
 );
@@ -271,6 +296,7 @@ export function HistoryTab({ active = true, formatMoney, instrumentCatalog = [],
         loading,
         balanceLoading,
         ordersPending,
+        dealsPending,
         error,
         sessionResetVersion,
         fetchHistory,
@@ -435,18 +461,27 @@ export function HistoryTab({ active = true, formatMoney, instrumentCatalog = [],
 
     const indexedFinancialDeals = useMemo(() => {
         let allDealTimesAvailable = true;
+        let oldestDealTimeMs = Number.POSITIVE_INFINITY;
         const entries: Array<{ deal: Trade; timeMs: number; normalizedSymbol: string }> = new Array(historyData.deals.length);
         for (let i = 0; i < historyData.deals.length; i += 1) {
             const deal = historyData.deals[i];
             const timeMs = getHistoryRowTime(deal);
-            if (!(timeMs > 0)) allDealTimesAvailable = false;
+            if (!(timeMs > 0)) {
+                allDealTimesAvailable = false;
+            } else if (timeMs < oldestDealTimeMs) {
+                oldestDealTimeMs = timeMs;
+            }
             entries[i] = {
                 deal,
                 timeMs,
                 normalizedSymbol: normalizeTradeSymbol(deal.symbol),
             };
         }
-        return { entries, allDealTimesAvailable };
+        return {
+            entries,
+            allDealTimesAvailable,
+            oldestDealTimeMs: Number.isFinite(oldestDealTimeMs) ? oldestDealTimeMs : null,
+        };
     }, [historyData.deals]);
 
     const availableSymbols = useMemo(() => {
@@ -605,13 +640,23 @@ export function HistoryTab({ active = true, formatMoney, instrumentCatalog = [],
         return { filteredRows: mergedRows, filteredRowKeySet: rowKeySet };
     }, [activeScopeKey, filteredBalanceOperations, filteredIndexedTradeRows]);
 
+    // For bounded time filters (e.g. Today, Last 3 Days), newest-first pagination
+    // already covers the entire requested window once the oldest loaded deal is
+    // strictly older than the window start.
+    const periodCoveredByLoadedDeals = periodFilter !== 'all'
+        && periodRange.start !== null
+        && indexedFinancialDeals.allDealTimesAvailable
+        && indexedFinancialDeals.entries.length > 0
+        && indexedFinancialDeals.oldestDealTimeMs !== null
+        && indexedFinancialDeals.oldestDealTimeMs < periodRange.start;
+
     const financialSummary = useMemo(() => {
         const { start, end } = periodRange;
         // Execution time governs financial totals in every table view. Position
         // aggregates and orders never contribute again to the deal totals.
         const dealTimesAvailable = periodFilter === 'all' || indexedFinancialDeals.allDealTimesAvailable;
         let deals: readonly Trade[] | null = null;
-        if (financialDealsAvailable && dealTimesAvailable) {
+        if ((financialDealsAvailable || periodCoveredByLoadedDeals) && dealTimesAvailable) {
             if (periodFilter === 'all' && symbolFilter.mode === 'all') {
                 deals = historyData.deals;
             } else {
@@ -650,15 +695,21 @@ export function HistoryTab({ active = true, formatMoney, instrumentCatalog = [],
             }
         }
         return calculateHistoryFinancialSummary(deals, operations);
-    }, [balanceHistory, financialDealsAvailable, historyData.deals, indexedFinancialDeals, periodFilter, periodRange, selectedFilterSymbol, symbolFilter.mode]);
+    }, [balanceHistory, financialDealsAvailable, historyData.deals, indexedFinancialDeals, periodCoveredByLoadedDeals, periodFilter, periodRange, selectedFilterSymbol, symbolFilter.mode]);
 
+    // Older-page deal errors (e.g. a failure thousands of deals back) do not affect a
+    // bounded window like Today once loaded deals already extend past periodRange.start.
+    const effectiveDealError = periodCoveredByLoadedDeals ? null : historyData.errors.deals;
+    const effectivePositionError = periodCoveredByLoadedDeals && historyData.errors.positions === historyData.errors.deals
+        ? null
+        : historyData.errors.positions;
     const viewError = historyView === 'positions'
-        ? historyData.errors.positions
+        ? effectivePositionError
         : historyView === 'deals'
-            ? historyData.errors.deals
+            ? effectiveDealError
             : historyView === 'orders'
                 ? historyData.errors.orders
-                : [historyData.errors.orders, historyData.errors.deals].filter(Boolean).join(' · ') || null;
+                : [historyData.errors.orders, effectiveDealError].filter(Boolean).join(' · ') || null;
     const displayError = error ?? viewError;
 
     useEffect(() => {
@@ -787,7 +838,7 @@ export function HistoryTab({ active = true, formatMoney, instrumentCatalog = [],
     };
 
     const isColumnVisible = (key: HistoryColumnKey) => columnVisibility[key] !== false;
-    const { visibleColumnCount, summaryTrailingColumns } = useMemo(() => {
+    const { visibleColumnCount, summaryTrailingColumns, visibleColumnWidths, visibleHistoryTableMinWidth } = useMemo(() => {
         let optionalVisible = 0;
         for (let i = 0; i < HISTORY_COLUMN_DEFS.length; i += 1) {
             if (columnVisibility[HISTORY_COLUMN_DEFS[i].key] !== false) optionalVisible += 1;
@@ -796,11 +847,37 @@ export function HistoryTab({ active = true, formatMoney, instrumentCatalog = [],
         for (let i = 0; i < SUMMARY_TRAILING_COLUMN_KEYS.length; i += 1) {
             if (columnVisibility[SUMMARY_TRAILING_COLUMN_KEYS[i]] !== false) trailingVisible += 1;
         }
+        const timeWidth = showMilliseconds ? HISTORY_COL_WIDTHS.openTimeMs : HISTORY_COL_WIDTHS.openTime;
+        const widths: number[] = [
+            timeWidth,
+            HISTORY_COL_WIDTHS.symbol,
+            ...(columnVisibility.ticket !== false ? [HISTORY_COL_WIDTHS.ticket] : []),
+            HISTORY_COL_WIDTHS.type,
+            ...(columnVisibility.direction !== false ? [HISTORY_COL_WIDTHS.direction] : []),
+            HISTORY_COL_WIDTHS.volume,
+            HISTORY_COL_WIDTHS.openPrice,
+            HISTORY_COL_WIDTHS.sl,
+            HISTORY_COL_WIDTHS.tp,
+            timeWidth,
+            HISTORY_COL_WIDTHS.closePrice,
+            ...(columnVisibility.status !== false ? [HISTORY_COL_WIDTHS.status] : []),
+            ...(columnVisibility.marketValue !== false ? [HISTORY_COL_WIDTHS.marketValue] : []),
+            ...(columnVisibility.commission !== false ? [HISTORY_COL_WIDTHS.commission] : []),
+            ...(columnVisibility.swap !== false ? [HISTORY_COL_WIDTHS.swap] : []),
+            ...(columnVisibility.fee !== false ? [HISTORY_COL_WIDTHS.fee] : []),
+            HISTORY_COL_WIDTHS.profit,
+            ...(columnVisibility.changePercent !== false ? [HISTORY_COL_WIDTHS.changePercent] : []),
+            ...(columnVisibility.magicNumber !== false ? [HISTORY_COL_WIDTHS.magicNumber] : []),
+            ...(columnVisibility.comment !== false ? [HISTORY_COL_WIDTHS.comment] : []),
+        ];
+        const minWidth = widths.reduce((sum, width) => sum + width, 0);
         return {
             visibleColumnCount: 10 + optionalVisible,
             summaryTrailingColumns: trailingVisible,
+            visibleColumnWidths: widths,
+            visibleHistoryTableMinWidth: minWidth,
         };
-    }, [columnVisibility]);
+    }, [columnVisibility, showMilliseconds]);
     const formatSummaryMoney = (value: number | null) => value === null || !Number.isFinite(value) ? '—' : formatMoney(value);
     const toggleColumn = (key: HistoryColumnKey) => {
         setColumnVisibility(current => ({ ...current, [key]: current[key] === false }));
@@ -1192,22 +1269,39 @@ ${rows}
         [historyView, periodFilter, symbolFilter, customPeriod, activeScopeKey, activeLogin]);
     const { scrollRef: historyScrollRef, window: historyVirtualWindow, onScroll: syncHistoryViewport }
         = useHistoryVirtualWindow(filteredRows.length, historyViewportReset);
+    const historyHeaderShellRef = useRef<HTMLDivElement>(null);
+    const historyHeaderBarRef = useRef<HTMLDivElement>(null);
+    const historyHeaderTableRef = useRef<HTMLTableElement>(null);
     const historyTableRef = useRef<HTMLTableElement>(null);
     const historySummaryBarRef = useRef<HTMLDivElement>(null);
     const historySummaryTableRef = useRef<HTMLTableElement>(null);
     const historySummaryColgroupRef = useRef<HTMLTableColElement>(null);
 
-    const syncHistorySummaryHorizontalScroll = useCallback(() => {
+    const syncHistoryHorizontalScroll = useCallback(() => {
         const scroller = historyScrollRef.current;
+        if (!scroller) return;
+        const left = scroller.scrollLeft;
+        const headerBar = historyHeaderBarRef.current;
+        if (headerBar && headerBar.scrollLeft !== left) {
+            headerBar.scrollLeft = left;
+        }
         const summaryBar = historySummaryBarRef.current;
-        if (!scroller || !summaryBar) return;
-        summaryBar.scrollLeft = scroller.scrollLeft;
+        if (summaryBar && summaryBar.scrollLeft !== left) {
+            summaryBar.scrollLeft = left;
+        }
     }, [historyScrollRef]);
 
     const handleHistoryScroll = useCallback(() => {
         syncHistoryViewport();
-        syncHistorySummaryHorizontalScroll();
-    }, [syncHistoryViewport, syncHistorySummaryHorizontalScroll]);
+        syncHistoryHorizontalScroll();
+    }, [syncHistoryViewport, syncHistoryHorizontalScroll]);
+
+    const handleHistoryHeaderWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
+        const scroller = historyScrollRef.current;
+        if (!scroller || event.deltaX === 0) return;
+        scroller.scrollLeft += event.deltaX;
+        syncHistoryHorizontalScroll();
+    }, [historyScrollRef, syncHistoryHorizontalScroll]);
 
     const summaryLayoutCacheRef = useRef<{
         gutter: number;
@@ -1217,19 +1311,42 @@ ${rows}
 
     const syncHistorySummaryLayout = useCallback(() => {
         const scroller = historyScrollRef.current;
+        const headerShell = historyHeaderShellRef.current;
+        const headerBar = historyHeaderBarRef.current;
+        const headerTable = historyHeaderTableRef.current;
         const table = historyTableRef.current;
         const summaryBar = historySummaryBarRef.current;
         const summaryTable = historySummaryTableRef.current;
         const colgroup = historySummaryColgroupRef.current;
         if (!scroller || !table || !summaryBar || !summaryTable || !colgroup) return;
 
-        // Read all layout metrics before applying any style mutations.
+        // Read scroller & body table metrics first so fixed header and summary bars match exact width.
         const scrollbarGutter = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
         const scrollLeft = scroller.scrollLeft;
-        const headerCells = table.querySelectorAll<HTMLTableCellElement>('thead tr th');
+        const tableWidth = table.getBoundingClientRect().width;
+        const gutterPadding = scrollbarGutter > 0 ? `${scrollbarGutter}px` : '';
+
+        if (headerShell && headerShell.style.paddingRight !== gutterPadding) {
+            headerShell.style.paddingRight = gutterPadding;
+        }
+        if (headerBar && headerTable) {
+            const nextHeaderWidth = tableWidth > 0 ? `${tableWidth}px` : (autoArrange ? '100%' : `${visibleHistoryTableMinWidth}px`);
+            const nextHeaderMinWidth = tableWidth > 0 ? `${tableWidth}px` : `${visibleHistoryTableMinWidth}px`;
+            if (headerTable.style.width !== nextHeaderWidth) {
+                headerTable.style.width = nextHeaderWidth;
+            }
+            if (headerTable.style.minWidth !== nextHeaderMinWidth) {
+                headerTable.style.minWidth = nextHeaderMinWidth;
+            }
+            if (headerBar.scrollLeft !== scrollLeft) {
+                headerBar.scrollLeft = scrollLeft;
+            }
+        }
+
+        const headerSource = headerTable ?? table;
+        const headerCells = headerSource.querySelectorAll<HTMLTableCellElement>('thead tr th');
         const summaryCols = colgroup.querySelectorAll<HTMLTableColElement>('col');
         const leadingColumnCount = visibleColumnCount - summaryTrailingColumns;
-        const tableWidth = table.getBoundingClientRect().width;
         const canAlignColumns = tableWidth > 0
             && headerCells.length === visibleColumnCount
             && summaryCols.length === summaryTrailingColumns + 1;
@@ -1253,7 +1370,7 @@ ${rows}
             && prev.colWidths.every((width, idx) => width === nextColWidths[idx]);
 
         if (!widthsUnchanged) {
-            summaryBar.style.paddingRight = scrollbarGutter > 0 ? `${scrollbarGutter}px` : '';
+            summaryBar.style.paddingRight = gutterPadding;
             if (canAlignColumns) {
                 summaryTable.style.width = `${tableWidth}px`;
                 summaryTable.style.minWidth = `${tableWidth}px`;
@@ -1277,7 +1394,7 @@ ${rows}
         if (summaryBar.scrollLeft !== scrollLeft) {
             summaryBar.scrollLeft = scrollLeft;
         }
-    }, [historyScrollRef, summaryTrailingColumns, visibleColumnCount]);
+    }, [autoArrange, historyScrollRef, summaryTrailingColumns, visibleColumnCount, visibleHistoryTableMinWidth]);
 
     const summaryLayoutFrameRef = useRef<number | null>(null);
     const scheduleHistorySummaryLayout = useCallback(() => {
@@ -1318,10 +1435,13 @@ ${rows}
         loading,
         ordersPending,
         scheduleHistorySummaryLayout,
+        visibleHistoryTableMinWidth,
     ]);
     const visibleHistoryRows = filteredRows.slice(historyVirtualWindow.startIndex, historyVirtualWindow.endIndex);
     const historyRowsLoading = filteredRows.length === 0 && (
-        loading || (ordersPending && (historyView === 'orders' || historyView === 'orders-and-deals'))
+        loading
+        || (dealsPending && historyView !== 'orders')
+        || (ordersPending && (historyView === 'orders' || historyView === 'orders-and-deals'))
     );
 
     const headerDividerClass = '';
@@ -1377,48 +1497,101 @@ ${rows}
             )}
 
             <div
+                ref={historyHeaderShellRef}
+                className="rtx-history-header-shell shrink-0 z-10 overflow-hidden"
+                onWheel={handleHistoryHeaderWheel}
+                onContextMenu={(event) => handleHistoryContextMenu(event)}
+            >
+                <div
+                    ref={historyHeaderBarRef}
+                    className="rtx-history-header-bar w-full overflow-hidden"
+                >
+                    <table
+                        ref={historyHeaderTableRef}
+                        className="rtx-trade-table rtx-history-table rtx-history-header-table w-full shrink-0 text-center border-collapse"
+                        data-auto-arrange={autoArrange ? 'true' : 'false'}
+                        data-grid={showGrid ? 'true' : 'false'}
+                        style={{
+                            width: autoArrange ? '100%' : visibleHistoryTableMinWidth,
+                            minWidth: visibleHistoryTableMinWidth,
+                            fontFamily: '"Segoe UI", Tahoma, Arial, sans-serif',
+                            fontVariantNumeric: 'tabular-nums',
+                            tableLayout: 'fixed',
+                        }}
+                    >
+                        <colgroup>
+                            {visibleColumnWidths.map((width, colIndex) => (
+                                <col
+                                    key={colIndex}
+                                    style={{
+                                        width: autoArrange && visibleHistoryTableMinWidth > 0
+                                            ? `${(width / visibleHistoryTableMinWidth) * 100}%`
+                                            : `${width}px`,
+                                    }}
+                                />
+                            ))}
+                        </colgroup>
+                        <thead className="rtx-trade-table__head bg-[#17181c] text-[#c9cfdb] font-normal text-[12px] leading-[18px] uppercase border-y border-zinc-700/70 select-none shadow-[0_1px_0_0_rgba(255,255,255,0.04)]">
+                            <tr className="h-[30px]">
+                                <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Time")}</th>
+                                <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Symbol")}</th>
+                                {isColumnVisible('ticket') && <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Ticket")}</th>}
+                                <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Type")}</th>
+                                {isColumnVisible('direction') && <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Direction")}</th>}
+                                <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr(volumeMode === 'lots' ? "Volume" : "Amount")}</th>
+                                <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Price")}</th>
+                                <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>S/L</th>
+                                <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>T/P</th>
+                                <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Time")}</th>
+                                <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Price")}</th>
+                                {isColumnVisible('status') && <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Status")}</th>}
+                                {isColumnVisible('marketValue') && <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Market Value")}</th>}
+                                {isColumnVisible('commission') && <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Commission")}</th>}
+                                {isColumnVisible('swap') && <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Swap")}</th>}
+                                {isColumnVisible('fee') && <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Fee")}</th>}
+                                <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Profit")}</th>
+                                {isColumnVisible('changePercent') && <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Change %")}</th>}
+                                {isColumnVisible('magicNumber') && <th className={`px-1.5 py-[3px] text-center whitespace-nowrap ${headerDividerClass}`}>{tr("Magic Number")}</th>}
+                                {isColumnVisible('comment') && <th className="px-1.5 py-[3px] text-center whitespace-nowrap">{tr("Comment")}</th>}
+                            </tr>
+                        </thead>
+                    </table>
+                </div>
+            </div>
+
+            <div
                 ref={historyScrollRef}
-                className="rtx-trade-scroll flex-1 min-h-0 overflow-auto scrollbar-thin scrollbar-thumb-zinc-700"
+                className="rtx-trade-scroll flex flex-1 min-h-0 flex-col overflow-auto overscroll-y-none scrollbar-thin scrollbar-thumb-zinc-700"
                 aria-label={tr('History records')}
                 onScroll={handleHistoryScroll}
                 onContextMenu={(event) => handleHistoryContextMenu(event)}
             >
                 <table
                     ref={historyTableRef}
-                    className="rtx-trade-table rtx-history-table w-full text-center border-collapse"
+                    className="rtx-trade-table rtx-history-table w-full shrink-0 text-center border-collapse"
                     aria-rowcount={filteredRows.length + 1}
                     data-auto-arrange={autoArrange ? 'true' : 'false'}
                     data-grid={showGrid ? 'true' : 'false'}
                     style={{
+                        width: autoArrange ? '100%' : visibleHistoryTableMinWidth,
+                        minWidth: visibleHistoryTableMinWidth,
                         fontFamily: '"Segoe UI", Tahoma, Arial, sans-serif',
                         fontVariantNumeric: 'tabular-nums',
-                        tableLayout: autoArrange ? 'auto' : 'fixed',
+                        tableLayout: 'fixed',
                     }}
                 >
-                    <thead className="rtx-trade-table__head sticky top-0 bg-[#17181c] text-[#c9cfdb] z-10 font-normal text-[12px] leading-[18px] uppercase border-y border-zinc-700/70 select-none shadow-[0_1px_0_0_rgba(255,255,255,0.04)]">
-                        <tr className="h-[30px]">
-                            <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-28`}>{tr("Time")}</th>
-                            <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-20`}>{tr("Symbol")}</th>
-                            {isColumnVisible('ticket') && <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-20`}>{tr("Ticket")}</th>}
-                            <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-14`}>{tr("Type")}</th>
-                            {isColumnVisible('direction') && <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-18`}>{tr("Direction")}</th>}
-                            <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-16`}>{tr(volumeMode === 'lots' ? "Volume" : "Amount")}</th>
-                            <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-22`}>{tr("Price")}</th>
-                            <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-20`}>S/L</th>
-                            <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-20`}>T/P</th>
-                            <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-28`}>{tr("Time")}</th>
-                            <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-22`}>{tr("Price")}</th>
-                            {isColumnVisible('status') && <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-22`}>{tr("Status")}</th>}
-                            {isColumnVisible('marketValue') && <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-24`}>{tr("Market Value")}</th>}
-                            {isColumnVisible('commission') && <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-20`}>{tr("Commission")}</th>}
-                            {isColumnVisible('swap') && <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-20`}>{tr("Swap")}</th>}
-                            {isColumnVisible('fee') && <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-20`}>{tr("Fee")}</th>}
-                            <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-20`}>{tr("Profit")}</th>
-                            {isColumnVisible('changePercent') && <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-20`}>{tr("Change %")}</th>}
-                            {isColumnVisible('magicNumber') && <th className={`px-1.5 py-[3px] text-center ${headerDividerClass} w-24`}>{tr("Magic Number")}</th>}
-                            {isColumnVisible('comment') && <th className="px-1.5 py-[3px] text-center w-28">{tr("Comment")}</th>}
-                        </tr>
-                    </thead>
+                    <colgroup>
+                        {visibleColumnWidths.map((width, colIndex) => (
+                            <col
+                                key={colIndex}
+                                style={{
+                                    width: autoArrange && visibleHistoryTableMinWidth > 0
+                                        ? `${(width / visibleHistoryTableMinWidth) * 100}%`
+                                        : `${width}px`,
+                                }}
+                            />
+                        ))}
+                    </colgroup>
                     <tbody className={`${rowDividerClass} text-[#d8dde8] text-[13px] leading-[19.5px] font-normal`}>
                         {filteredRows.length === 0 && (
                             <tr>
@@ -1490,25 +1663,25 @@ ${rows}
                                                     )}
                                                 </div>
                                             </td>
-                                            {isColumnVisible('direction') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums`}>—</td>}
-                                            <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums`}>—</td>
-                                            <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums`}>—</td>
-                                            <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums`}>—</td>
-                                            <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums`}>—</td>
+                                            {isColumnVisible('direction') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums whitespace-nowrap`}>—</td>}
                                             <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums whitespace-nowrap`}>—</td>
-                                            <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums`}>—</td>
+                                            <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums whitespace-nowrap`}>—</td>
+                                            <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums whitespace-nowrap`}>—</td>
+                                            <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums whitespace-nowrap`}>—</td>
+                                            <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums whitespace-nowrap`}>—</td>
+                                            <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums whitespace-nowrap`}>—</td>
                                             {isColumnVisible('status') && (
                                                 <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center whitespace-nowrap`} title={tr("Status: {{value0}}", { value0: tr(statusInfo.label) })}>
                                                     <span className={`rtx-history-status-label inline-flex items-center text-[11px] font-normal ${statusInfo.toneClass}`}>{tr(statusInfo.label)}</span>
                                                 </td>
                                             )}
-                                            {isColumnVisible('marketValue') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums`}>—</td>}
-                                            {isColumnVisible('commission') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums`}>—</td>}
-                                            {isColumnVisible('swap') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums`}>—</td>}
-                                            {isColumnVisible('fee') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums`}>—</td>}
-                                            <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal tabular-nums ${op.amount < 0 ? 'text-loss' : 'text-profit'}`} title={tr("Amount: {{value0}}", { value0: amountWithCurrency })}>{amountWithCurrency}</td>
-                                            {isColumnVisible('changePercent') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums`}>—</td>}
-                                            {isColumnVisible('magicNumber') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums`}>—</td>}
+                                            {isColumnVisible('marketValue') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums whitespace-nowrap`}>—</td>}
+                                            {isColumnVisible('commission') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums whitespace-nowrap`}>—</td>}
+                                            {isColumnVisible('swap') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums whitespace-nowrap`}>—</td>}
+                                            {isColumnVisible('fee') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums whitespace-nowrap`}>—</td>}
+                                            <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal tabular-nums whitespace-nowrap ${op.amount < 0 ? 'text-loss' : 'text-profit'}`} title={tr("Amount: {{value0}}", { value0: amountWithCurrency })}>{amountWithCurrency}</td>
+                                            {isColumnVisible('changePercent') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums whitespace-nowrap`}>—</td>}
+                                            {isColumnVisible('magicNumber') && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-500 tabular-nums whitespace-nowrap`}>—</td>}
                                             {isColumnVisible('comment') && <td className="px-1.5 py-[2px] text-center text-zinc-100 whitespace-nowrap" title={tr("Comment: {{value0}}", { value0: note })}>{note}</td>}
                                         </tr>
                                     </Fragment>
@@ -1614,7 +1787,7 @@ ${rows}
                                                 </td>
                                             );
                                         })()}
-                                        <td className={`text-zinc-100 px-1.5 py-[2px] ${cellDividerClass} text-center font-normal text-[13px]`} title={tr("Type: {{value0}}", { value0: tr(sideLabel) })}>
+                                        <td className={`text-zinc-100 px-1.5 py-[2px] ${cellDividerClass} text-center font-normal text-[13px] whitespace-nowrap`} title={tr("Type: {{value0}}", { value0: tr(sideLabel) })}>
                                             <div className="flex items-center justify-center"><span>{tr(sideLabel)}</span></div>
                                         </td>
                                         {showDirectionCol && (() => {
@@ -1625,12 +1798,12 @@ ${rows}
                                                 </td>
                                             );
                                         })()}
-                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal text-zinc-100 tabular-nums`} title={tr(volumeMode === 'lots' ? "Volume: {{value0}}" : "Amount: {{value0}}", { value0: volumeLabel })}>{volumeLabel}</td>
-                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums`} title={tr("Open price: {{value0}}", { value0: openPriceLabel })}>{openPriceLabel}</td>
-                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums${isSlHit ? ' rtx-history-cell--sl-hit' : ''}`} title={tr("Stop Loss: {{value0}}", { value0: slCellLabel })}>
+                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal text-zinc-100 tabular-nums whitespace-nowrap`} title={tr(volumeMode === 'lots' ? "Volume: {{value0}}" : "Amount: {{value0}}", { value0: volumeLabel })}>{volumeLabel}</td>
+                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Open price: {{value0}}", { value0: openPriceLabel })}>{openPriceLabel}</td>
+                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums whitespace-nowrap${isSlHit ? ' rtx-history-cell--sl-hit' : ''}`} title={tr("Stop Loss: {{value0}}", { value0: slCellLabel })}>
                                             <span className={(order.sl ?? 0) > 0 && !isSlHit ? "text-[#ff7676] bg-red-950/20 px-1 rounded-sm font-normal" : "text-zinc-100 font-normal"}>{slCellLabel}</span>
                                         </td>
-                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums${isTpHit ? ' rtx-history-cell--tp-hit' : ''}`} title={tr("Take Profit: {{value0}}", { value0: tpCellLabel })}>
+                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums whitespace-nowrap${isTpHit ? ' rtx-history-cell--tp-hit' : ''}`} title={tr("Take Profit: {{value0}}", { value0: tpCellLabel })}>
                                             <span className={(order.tp ?? 0) > 0 && !isTpHit ? "rtx-history-tp-value text-profit px-1 rounded-sm font-normal" : "text-zinc-100 font-normal"}>{tpCellLabel}</span>
                                         </td>
                                         {(() => {
@@ -1646,7 +1819,7 @@ ${rows}
                                                 </td>
                                             );
                                         })()}
-                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums`} title={tr("Close price: {{value0}}", { value0: closePriceCellLabel })}>{closePriceCellLabel}</td>
+                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Close price: {{value0}}", { value0: closePriceCellLabel })}>{closePriceCellLabel}</td>
                                         {showStatusCol && (
                                             <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center whitespace-nowrap`} data-testid={`history-row-status-${order.id}`} title={rowStatus === 'FILLED' ? undefined : tr("Status: {{value0}}", { value0: tr(rowStatus) })}>
                                                 {rowStatus === 'FILLED' ? (
@@ -1656,13 +1829,13 @@ ${rows}
                                                 )}
                                             </td>
                                         )}
-                                        {showMarketValueCol && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums`} title={tr("Market Value: {{value0}}", { value0: marketValueLabel })}>{marketValueLabel}</td>}
-                                        {showCommissionCol && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums ${moneyColor(order.commission)}`} title={tr("Commission: {{value0}}", { value0: commissionLabel })}>{commissionLabel}</td>}
-                                        {showSwapCol && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums ${moneyColor(order.swap)}`} title={tr("Swap: {{value0}}", { value0: swapLabel })}>{swapLabel}</td>}
-                                        {showFeeCol && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums ${moneyColor(order.fee)}`} title={tr("Fee: {{value0}}", { value0: feeLabel })}>{feeLabel}</td>}
-                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal tabular-nums ${moneyColor(displayProfit)}`} title={tr("Profit: {{value0}}", { value0: profitLabel })}>{profitLabel}</td>
-                                        {showChangePercentCol && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums ${moneyColor(changePercent)}`} title={tr("Change %: {{value0}}", { value0: changePercentLabel })}>{changePercentLabel}</td>}
-                                        {showMagicNumberCol && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums`} title={tr("Magic Number: {{value0}}", { value0: order.magicNumber ?? '-' })}>{order.magicNumber ?? '-'}</td>}
+                                        {showMarketValueCol && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Market Value: {{value0}}", { value0: marketValueLabel })}>{marketValueLabel}</td>}
+                                        {showCommissionCol && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums whitespace-nowrap ${moneyColor(order.commission)}`} title={tr("Commission: {{value0}}", { value0: commissionLabel })}>{commissionLabel}</td>}
+                                        {showSwapCol && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums whitespace-nowrap ${moneyColor(order.swap)}`} title={tr("Swap: {{value0}}", { value0: swapLabel })}>{swapLabel}</td>}
+                                        {showFeeCol && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums whitespace-nowrap ${moneyColor(order.fee)}`} title={tr("Fee: {{value0}}", { value0: feeLabel })}>{feeLabel}</td>}
+                                        <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center font-normal tabular-nums whitespace-nowrap ${moneyColor(displayProfit)}`} title={tr("Profit: {{value0}}", { value0: profitLabel })}>{profitLabel}</td>
+                                        {showChangePercentCol && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center tabular-nums whitespace-nowrap ${moneyColor(changePercent)}`} title={tr("Change %: {{value0}}", { value0: changePercentLabel })}>{changePercentLabel}</td>}
+                                        {showMagicNumberCol && <td className={`px-1.5 py-[2px] ${cellDividerClass} text-center text-zinc-100 tabular-nums whitespace-nowrap`} title={tr("Magic Number: {{value0}}", { value0: order.magicNumber ?? '-' })}>{order.magicNumber ?? '-'}</td>}
                                         {showCommentCol && <td className="px-1.5 py-[2px] text-center text-zinc-100 whitespace-nowrap" title={tr("Comment: {{value0}}", { value0: order.comment || '-' })}>{order.comment || '-'}</td>}
                                     </tr>
                                 </Fragment>
@@ -1719,7 +1892,7 @@ ${rows}
                                     ] as const).map(([label, value]) => (
                                         <span key={label} className="rtx-history-summary-metric" title={value === null ? (
                                             label === 'Balance' ? tr('Account balance unavailable')
-                                                : label === 'Profit' ? tr('Complete backend deal history unavailable')
+                                                : label === 'Profit' ? tr(dealsPending ? 'Loading complete deal history' : 'Complete backend deal history unavailable')
                                                     : balanceHistoryError ?? tr(balanceHistory === null ? 'Balance history loading' : 'Balance history timestamps unavailable')
                                         ) : undefined}>
                                             <span className="rtx-history-summary-label">{tr(label)}:</span>{' '}

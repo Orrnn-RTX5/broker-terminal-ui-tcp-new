@@ -24,36 +24,44 @@
   outline: none;
 }
 
+.rtx-bug-report-dialog.rtx-bug-report-dialog--receipt {
+  width: 456px;
+}
+
 .rtx-bug-report-header {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
-  padding: 14px 16px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border-primary, #444);
 }
 
 .rtx-bug-report-emblem {
-  width: 32px;
-  height: 32px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
+  border-radius: 5px;
+  background: var(--bg-quaternary, #2a2a2a);
+  border: 1px solid var(--border-primary, #444);
   color: var(--text-secondary, #b4b4b4);
 }
 
 .rtx-bug-report-heading { flex: 1; min-width: 0; }
 html:root .rtx-bug-report-heading h2 {
-  --rtx-type-size: 17px;
-  --rtx-type-weight: 500;
-  margin: 0 0 2px;
-  line-height: 1.3;
+  --rtx-type-size: 14px;
+  --rtx-type-weight: 600;
+  margin: 0;
+  line-height: 1.3 !important;
+  letter-spacing: -0.01em;
 }
 
 .rtx-bug-report-subtitle {
   --rtx-type-size: 12px;
   margin: 0;
-  line-height: 1.5;
+  line-height: 1.4;
   color: var(--text-secondary, #b4b4b4);
 }
 
@@ -61,8 +69,8 @@ html:root .rtx-bug-report-heading h2 {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
   padding: 0;
   border: 0;
@@ -77,13 +85,13 @@ html:root .rtx-bug-report-heading h2 {
 .rtx-bug-report-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 16px;
+  gap: 12px;
+  padding: 14px 16px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
-.rtx-bug-report-fields { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.rtx-bug-report-fields { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .rtx-bug-report-label {
   --rtx-type-size: 13px;
   --rtx-type-weight: 500;
@@ -91,8 +99,8 @@ html:root .rtx-bug-report-heading h2 {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 5px;
-  line-height: 1.4;
+  margin-bottom: 4px;
+  line-height: 1.35;
 }
 .rtx-bug-report-control {
   border: 1px solid var(--border-primary, #444);
@@ -113,7 +121,7 @@ html:root .rtx-bug-report-input {
 .rtx-bug-report-input::placeholder { color: var(--text-secondary, #b4b4b4); opacity: .75; }
 html:root textarea.rtx-bug-report-input { min-height: 72px; resize: vertical; }
 html:root textarea.rtx-bug-report-description { min-height: 106px; }
-.rtx-bug-report-field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.rtx-bug-report-field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .rtx-bug-report-details-toggle {
   --rtx-type-size: 13px;
   display: flex;
@@ -131,38 +139,127 @@ html:root textarea.rtx-bug-report-description { min-height: 106px; }
 }
 .rtx-bug-report-details-toggle:hover { color: var(--text-primary, #eee); }
 .rtx-bug-report-details-toggle[aria-expanded='true'] svg { transform: rotate(180deg); }
-.rtx-bug-report-details { display: flex; flex-direction: column; gap: 12px; }
+.rtx-bug-report-details { display: flex; flex-direction: column; gap: 10px; }
 
-.rtx-bug-report-evidence { min-width: 0; padding-top: 12px; border-top: 1px solid var(--border-primary, #444); }
-.rtx-bug-report-evidence-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-html:root .rtx-bug-report-evidence-title h3 { --rtx-type-size: 13px; --rtx-type-weight: 500; margin: 0; line-height: 1.4; }
+.rtx-bug-report-evidence { min-width: 0; padding-top: 10px; border-top: 1px solid var(--border-primary, #444); }
+.rtx-bug-report-evidence-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+html:root .rtx-bug-report-evidence-title h3 { --rtx-type-size: 13px; --rtx-type-weight: 500; margin: 0; line-height: 1.35 !important; }
 .rtx-bug-report-file-count { --rtx-type-size: 11px; color: var(--text-secondary, #b4b4b4); }
 .rtx-bug-report-evidence-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.rtx-bug-report-button { --rtx-type-size: 13px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 7px 12px; border-radius: 5px; cursor: pointer; line-height: 1.4; white-space: nowrap; }
+.rtx-bug-report-button { --rtx-type-size: 13px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 32px; padding: 6px 12px; border-radius: 5px; cursor: pointer; line-height: 1.35; white-space: nowrap; }
 .rtx-bug-report-control.rtx-bug-report-button:hover:not(:disabled) { border-color: var(--text-secondary, #b4b4b4); }
 .rtx-bug-report-dialog button:disabled { opacity: .45; cursor: default; }
 .rtx-bug-report-dialog :is(button, input, textarea, select):focus-visible { outline: 2px solid var(--rtx-toolbox-selected, #0078d7); outline-offset: 2px; }
-.rtx-bug-report-fine-print { --rtx-type-size: 11px; color: var(--text-secondary, #b4b4b4); line-height: 1.5; margin: 8px 0 0; }
-.rtx-bug-report-fine-print + .rtx-bug-report-fine-print { margin-top: 4px; }
-.rtx-bug-report-files { display: flex; flex-direction: column; gap: 6px; padding: 0; margin: 0 0 10px; list-style: none; }
-.rtx-bug-report-files li { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--border-primary, #444); border-radius: 5px; }
+.rtx-bug-report-fine-print { --rtx-type-size: 11px; color: var(--text-secondary, #b4b4b4); line-height: 1.45; margin: 6px 0 0; }
+.rtx-bug-report-fine-print + .rtx-bug-report-fine-print { margin-top: 3px; }
+.rtx-bug-report-files { display: flex; flex-direction: column; gap: 6px; padding: 0; margin: 0 0 8px; list-style: none; }
+.rtx-bug-report-files li { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border: 1px solid var(--border-primary, #444); border-radius: 5px; }
 .rtx-bug-report-files li > svg { flex-shrink: 0; color: var(--text-secondary, #b4b4b4); }
 .rtx-bug-report-file-info { flex: 1; min-width: 0; }
 .rtx-bug-report-file-info span { --rtx-type-size: 12px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rtx-bug-report-file-info small { --rtx-type-size: 11px; color: var(--text-secondary, #b4b4b4); }
-.rtx-bug-report-files .rtx-bug-report-icon-button { width: 24px; height: 28px; }
+.rtx-bug-report-files .rtx-bug-report-icon-button { width: 24px; height: 26px; }
 
-.rtx-bug-report-footer { flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: 14px; padding: 12px 16px; border-top: 1px solid var(--border-primary, #444); }
+.rtx-bug-report-footer { flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--border-primary, #444); }
 .rtx-bug-report-footer-actions { display: flex; flex-shrink: 0; gap: 8px; }
 .rtx-bug-report-send { background: var(--rtx-toolbox-selected, #0078d7); border: 1px solid transparent; color: #fff; }
 .rtx-bug-report-send:hover:not(:disabled) { filter: brightness(1.1); }
-.rtx-bug-report-notice, .rtx-bug-report-error { --rtx-type-size: 12px; margin: 0; padding: 12px; border: 1px solid var(--border-primary, #444); border-radius: 5px; line-height: 1.5; overflow-wrap: anywhere; }
+.rtx-bug-report-receipt-close { min-width: 84px; }
+.rtx-bug-report-notice, .rtx-bug-report-error { --rtx-type-size: 12px; margin: 0; padding: 9px 11px; border: 1px solid var(--border-primary, #444); border-radius: 5px; line-height: 1.4; overflow-wrap: anywhere; }
 .rtx-bug-report-notice { color: var(--text-secondary, #b4b4b4); }
 .rtx-bug-report-error { color: var(--danger, #f87171); }
-.rtx-bug-report-success { overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 24px 16px; text-align: center; }
-.rtx-bug-report-success > svg { color: var(--text-secondary, #b4b4b4); }
-html:root .rtx-bug-report-success h3 { --rtx-type-size: 18px; --rtx-type-weight: 500; margin: 0; line-height: 1.4; }
-.rtx-bug-report-receipt { --rtx-type-size: 13px; display: block; max-width: 100%; padding: 10px 14px; border: 1px solid var(--border-primary, #444); border-radius: 5px; overflow-wrap: anywhere; }
+.rtx-bug-report-success {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  padding: 16px;
+  text-align: left;
+}
+.rtx-bug-report-success-hero {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.rtx-bug-report-success-badge {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  color: #22c55e;
+}
+.rtx-bug-report-success-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+html:root .rtx-bug-report-success h3 {
+  --rtx-type-size: 14px;
+  --rtx-type-weight: 600;
+  margin: 0;
+  line-height: 1.3 !important;
+  color: var(--text-primary, #eee);
+}
+.rtx-bug-report-receipt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 8px 7px 11px;
+  border: 1px solid var(--border-primary, #444);
+  border-radius: 6px;
+  background: var(--bg-quaternary, #2a2a2a);
+}
+.rtx-bug-report-receipt {
+  --rtx-type-size: 12px;
+  flex: 1;
+  min-width: 0;
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary, #eee);
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.rtx-bug-report-copy-btn {
+  --rtx-type-size: 11.5px;
+  --rtx-type-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex-shrink: 0;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 1px solid var(--border-primary, #444);
+  border-radius: 4px;
+  background: var(--bg-secondary, #1f1f1f);
+  color: var(--text-secondary, #b4b4b4);
+  cursor: pointer;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.rtx-bug-report-copy-btn:hover:not(:disabled):not(.is-copied) {
+  background: var(--bg-elevated, #35353a);
+  border-color: var(--text-secondary, #b4b4b4);
+  color: var(--text-primary, #eee);
+}
+.rtx-bug-report-copy-btn.is-copied {
+  border-color: var(--border-primary, #444);
+  background: var(--bg-secondary, #1f1f1f);
+  color: #22c55e;
+}
 .rtx-bug-report-spinner { animation: rtx-bug-report-spin 1s linear infinite; }
 @keyframes rtx-bug-report-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .rtx-bug-report-spinner { animation: none; } }
@@ -181,45 +278,49 @@ html:root .rtx-bug-report-success h3 { --rtx-type-size: 18px; --rtx-type-weight:
     border-radius: 7px;
   }
 
+  .rtx-bug-report-dialog.rtx-bug-report-dialog--receipt {
+    width: 452px;
+  }
+
   .rtx-bug-report-header {
     gap: 8px;
-    padding: 10px 14px;
+    padding: 9px 14px;
   }
 
   .rtx-bug-report-emblem {
-    width: 26px;
-    height: 26px;
+    width: 22px;
+    height: 22px;
   }
 
   .rtx-bug-report-emblem svg {
-    width: 16px !important;
-    height: 16px !important;
+    width: 14px !important;
+    height: 14px !important;
   }
 
   html:root .rtx-bug-report-heading h2 {
-    --rtx-type-size: 14px;
+    --rtx-type-size: 13.5px;
     --rtx-type-weight: 600;
-    font-size: 14px !important;
+    font-size: 13.5px !important;
     font-weight: 600 !important;
-    margin: 0 0 1px;
-    line-height: 1.25;
+    margin: 0;
+    line-height: 1.25 !important;
   }
 
   .rtx-bug-report-subtitle {
-    --rtx-type-size: 10.5px;
-    font-size: 10.5px !important;
+    --rtx-type-size: 11px;
+    font-size: 11px !important;
     line-height: 1.35;
   }
 
   .rtx-bug-report-icon-button {
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
     border-radius: 5px;
   }
 
   .rtx-bug-report-icon-button svg {
-    width: 15px !important;
-    height: 15px !important;
+    width: 14px !important;
+    height: 14px !important;
   }
 
   .rtx-bug-report-body {
@@ -381,23 +482,49 @@ html:root .rtx-bug-report-success h3 { --rtx-type-size: 18px; --rtx-type-weight:
 
   .rtx-bug-report-success {
     gap: 10px;
-    padding: 18px 14px;
+    padding: 14px;
   }
 
-  .rtx-bug-report-success > svg {
-    width: 28px !important;
-    height: 28px !important;
+  .rtx-bug-report-success-hero {
+    gap: 10px;
+  }
+
+  .rtx-bug-report-success-badge {
+    width: 22px;
+    height: 22px;
+  }
+
+  .rtx-bug-report-success-badge svg {
+    width: 20px !important;
+    height: 20px !important;
   }
 
   html:root .rtx-bug-report-success h3 {
-    --rtx-type-size: 15px;
-    font-size: 15px !important;
+    --rtx-type-size: 13px;
+    font-size: 13px !important;
+    line-height: 1.3 !important;
+  }
+
+  .rtx-bug-report-receipt-row {
+    gap: 8px;
+    padding: 6px 7px 6px 10px;
   }
 
   .rtx-bug-report-receipt {
     --rtx-type-size: 11.5px;
     font-size: 11.5px !important;
-    padding: 7px 11px;
+    padding: 0;
+  }
+
+  .rtx-bug-report-copy-btn {
+    --rtx-type-size: 11px;
+    font-size: 11px !important;
+    min-height: 24px;
+    padding: 2px 7px;
+  }
+
+  .rtx-bug-report-receipt-close {
+    min-width: 76px;
   }
 }
 
@@ -406,13 +533,22 @@ html:root .rtx-bug-report-success h3 { --rtx-type-size: 18px; --rtx-type-weight:
     width: 444px;
   }
 
+  .rtx-bug-report-dialog.rtx-bug-report-dialog--receipt {
+    width: 440px;
+  }
+
   .rtx-bug-report-header {
     padding: 8px 13px;
   }
 
   html:root .rtx-bug-report-heading h2 {
-    --rtx-type-size: 13.5px;
-    font-size: 13.5px !important;
+    --rtx-type-size: 13px;
+    font-size: 13px !important;
+  }
+
+  .rtx-bug-report-success {
+    gap: 9px;
+    padding: 12px 13px;
   }
 
   .rtx-bug-report-body {
@@ -490,6 +626,10 @@ html:root .rtx-bug-report-success h3 { --rtx-type-size: 18px; --rtx-type-weight:
     width: 428px;
   }
 
+  .rtx-bug-report-dialog.rtx-bug-report-dialog--receipt {
+    width: 404px;
+  }
+
   .rtx-bug-report-header {
     padding: 7px 12px;
   }
@@ -518,10 +658,12 @@ html:root .rtx-bug-report-success h3 { --rtx-type-size: 18px; --rtx-type-weight:
 
 @media (max-width: 480px) {
   .rtx-bug-report-overlay { padding: 8px; }
-  .rtx-bug-report-dialog { width: 100%; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); border-radius: 8px; }
-  .rtx-bug-report-header { padding: 12px; gap: 8px; }
+  .rtx-bug-report-dialog,
+  .rtx-bug-report-dialog.rtx-bug-report-dialog--receipt { width: 100%; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); border-radius: 8px; }
+  .rtx-bug-report-header { padding: 10px 12px; gap: 8px; }
   .rtx-bug-report-body { padding: 12px; }
-  .rtx-bug-report-footer { padding: 10px 12px; gap: 8px; flex-wrap: wrap; }
+  .rtx-bug-report-success { padding: 12px; gap: 10px; }
+  .rtx-bug-report-footer { padding: 9px 12px; gap: 8px; flex-wrap: wrap; }
   .rtx-bug-report-footer-actions { width: 100%; }
   .rtx-bug-report-footer-actions > button { flex: 1; }
 }
@@ -564,4 +706,33 @@ html:root.rtx-advanced-view.rtx-skin-untitled-light .rtx-bug-report-dialog .rtx-
   background: var(--color-loss-dimmer);
   border-color: var(--color-loss);
   color: var(--color-loss);
+}
+
+html:root:is(.theme-light, .rtx-skin-untitled-light) .rtx-bug-report-dialog .rtx-bug-report-emblem {
+  background: var(--rtx-light-panel-subtle, #f1f4f8);
+  border-color: var(--rtx-light-border, #d0d5dd);
+  color: var(--rtx-light-text-muted, #475569);
+}
+
+html:root:is(.theme-light, .rtx-skin-untitled-light) .rtx-bug-report-dialog .rtx-bug-report-success-badge {
+  color: #15803d;
+  background: transparent;
+  border: 0;
+}
+
+html:root:is(.theme-light, .rtx-skin-untitled-light) .rtx-bug-report-dialog .rtx-bug-report-receipt-row {
+  background: var(--rtx-light-panel-subtle, #f1f4f8);
+  border-color: var(--rtx-light-border, #d0d5dd);
+}
+
+html:root:is(.theme-light, .rtx-skin-untitled-light) .rtx-bug-report-dialog .rtx-bug-report-copy-btn {
+  background: var(--rtx-light-elevated, #ffffff);
+  border-color: var(--rtx-light-border-strong, #cbd5e1);
+  color: var(--rtx-light-text-muted, #475569);
+}
+
+html:root:is(.theme-light, .rtx-skin-untitled-light) .rtx-bug-report-dialog .rtx-bug-report-copy-btn.is-copied {
+  background: var(--rtx-light-elevated, #ffffff) !important;
+  border-color: var(--rtx-light-border-strong, #cbd5e1) !important;
+  color: #15803d !important;
 }

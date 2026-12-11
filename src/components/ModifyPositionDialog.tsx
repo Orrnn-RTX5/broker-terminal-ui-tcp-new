@@ -982,9 +982,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
     const typeValueId = `modify-position-${position.id}-type-value`;
     const volumeFieldId = `modify-position-${position.id}-volume`;
     const slFieldId = `modify-position-${position.id}-sl`;
-    const slPointsFieldId = `modify-position-${position.id}-sl-points`;
     const tpFieldId = `modify-position-${position.id}-tp`;
-    const tpPointsFieldId = `modify-position-${position.id}-tp-points`;
     const priceFieldId = `modify-position-${position.id}-price`;
     const expiryFieldId = `modify-position-${position.id}-expiry`;
     const commentFieldId = `modify-position-${position.id}-comment`;
@@ -1565,10 +1563,6 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
 
         const renderDepthLevel = (level: MiniMarketDepthLevel) => {
             const isAsk = level.side === 'ASK';
-            const barColor = isAsk ? 'rgba(255,77,87,0.32)' : 'rgba(47,140,255,0.32)';
-            const rowBackground = isAsk
-                ? level.isBest ? 'bg-[#351821]' : 'bg-[#201721]'
-                : level.isBest ? 'bg-[#14243f]' : 'bg-[#111c2c]';
             const textColor = isAsk ? 'text-[#ff6a72]' : 'text-[#66a8ff]';
             const tradeBorder = isAsk ? 'border-[#6b3239]' : 'border-[#2e527f]';
             const tradeColor = isAsk ? 'border-t-[#ff7b82]' : 'border-t-[#79b3ff]';
@@ -1576,22 +1570,22 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
             return (
                 <div
                     key={`${level.side}-${level.price}`}
-                    className={`rtx-modify-depth-row rtx-modify-depth-row--${isAsk ? 'ask' : 'bid'}${level.isBest ? ' rtx-modify-depth-row--best' : ''} grid h-[19px] grid-cols-[58px_minmax(0,1fr)_28px] border-b border-[#29344a] text-[14px] font-normal ${rowBackground}`}
+                    className={`rtx-modify-depth-row rtx-modify-depth-row--${isAsk ? 'ask' : 'bid'}${level.isBest ? ' rtx-modify-depth-row--best' : ''} border-b border-[#2b2f38] bg-transparent text-[12px] font-normal`}
                 >
-                    <div className="rtx-modify-depth-volume relative flex min-w-0 items-center justify-end overflow-hidden border-r border-[#29344a] pr-1 font-mono text-[#d7e2f2]">
-                        <div
-                            className="rtx-modify-depth-bar absolute inset-y-0 left-0"
-                            style={{ width: `${level.intensity}%`, backgroundColor: barColor }}
-                        />
-                        <span className="relative z-10">{level.volume.toFixed(2)}</span>
+                    <div className="rtx-modify-depth-volume relative flex min-w-0 items-center justify-end overflow-hidden border-r border-[#2b2f38] px-1.5 font-mono text-[#d7e2f2]">
+                        <span className="rtx-modify-depth-volume-value relative z-10" title={level.volume.toFixed(2)}>
+                            {level.volume.toFixed(2)}
+                        </span>
                     </div>
-                    <div className={`rtx-modify-depth-price flex min-w-0 items-center justify-end border-r border-[#29344a] pr-1.5 font-mono ${textColor}`}>
-                        {fmtPrice(level.price)}
+                    <div className={`rtx-modify-depth-price flex min-w-0 items-center justify-end overflow-hidden border-r border-[#2b2f38] px-1.5 font-mono ${textColor}`}>
+                        <span className="rtx-modify-depth-price-value" title={fmtPrice(level.price)}>
+                            {fmtPrice(level.price)}
+                        </span>
                     </div>
-                    <div className="flex items-center justify-center">
+                    <div className="rtx-modify-depth-trade flex min-w-0 items-center justify-center px-1">
                         <button
                             type="button"
-                            className={`rtx-modify-depth-action flex h-[16px] w-[18px] items-center justify-center border bg-[#162030] ${tradeBorder}`}
+                            className={`rtx-modify-depth-action flex h-[16px] w-[18px] items-center justify-center border bg-transparent ${tradeBorder}`}
                             title={tr("Use the Sell or Buy by Market buttons to trade")}
                             aria-label={tr("{{value0}} depth level {{value1}}", { value0: level.side === 'ASK' ? 'Ask' : 'Bid', value1: fmtPrice(level.price) })}
                             onClick={() => setError('Use the Sell by Market or Buy by Market buttons to trade from this dialog.')}
@@ -1607,23 +1601,19 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
             <div
                 role="region"
                 aria-label={tr("{{value0}} market depth", { value0: position.symbol })}
-                className="rtx-modify-depth flex h-full min-h-0 flex-col overflow-hidden border border-[#334057] bg-[#0d1420]"
+                className="rtx-modify-depth flex h-full min-h-0 flex-col overflow-hidden border border-[#2b2f38] bg-transparent"
             >
-                <div className="rtx-modify-depth-header grid h-[24px] shrink-0 grid-cols-[58px_minmax(0,1fr)_28px] border-b border-[#334057] bg-[#121b2a] text-[12px] font-normal text-[#b8c4d6]">
-                    <div className="flex items-center justify-center border-r border-[#334057]">{tr("Volume")}</div>
-                    <div className="flex items-center justify-center border-r border-[#334057]">{tr("Price")}</div>
-                    <div className="flex items-center justify-center">{tr("Trade")}</div>
+                <div className="rtx-modify-depth-header shrink-0 border-b border-[#2b2f38] bg-transparent text-[12px] font-normal text-[#b8c4d6]">
+                    <div className="rtx-modify-depth-header-cell border-r border-[#2b2f38]">{tr("Volume")}</div>
+                    <div className="rtx-modify-depth-header-cell border-r border-[#2b2f38]">{tr("Price")}</div>
+                    <div className="rtx-modify-depth-header-cell">{tr("Trade")}</div>
                 </div>
-                <div className="flex-1 overflow-hidden">
-                    <div className="rtx-modify-depth-empty h-[18px] border-b border-[#29344a] bg-[#0d1420]" />
+                <div className="rtx-modify-depth-body">
                     {asks.map(renderDepthLevel)}
-                    <div className="rtx-modify-depth-spread flex h-[22px] items-center justify-center border-y border-[#3d4b64] bg-[#111827] font-mono text-[12px] font-normal text-[#8fa2bd]">
+                    <div className="rtx-modify-depth-spread border-y border-[#353a46] bg-transparent font-mono text-[12px] font-normal text-[#9ca3af]">
                         {tr("Spread ")}{spreadPoints}
                     </div>
                     {bids.map(renderDepthLevel)}
-                    <div className="rtx-modify-depth-empty h-[18px] border-b border-[#29344a] bg-[#0d1420]" />
-                    <div className="rtx-modify-depth-empty h-[18px] border-b border-[#29344a] bg-[#0d1420]" />
-                    <div className="rtx-modify-depth-empty h-[18px] border-b border-[#29344a] bg-[#0d1420]" />
                 </div>
             </div>
         );
@@ -1663,7 +1653,7 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
         const max = rawMax + rangePadding;
         const range = max - min || 1;
 
-        const w = Math.max(220, chartDimensions.width);
+        const w = Math.max(180, chartDimensions.width);
         const h = Math.max(180, chartDimensions.height);
         const plotLeft = 0;
         const plotTop = 6;
@@ -1924,50 +1914,20 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
         );
     };
 
-    // Calculate SL/TP in points from current price (or pending price for pending orders).
-    // BUY positions close on Bid (both SL and TP); SELL positions close on Ask.
-    // Points math needs real digits; unknown precision shows 0 and disables
-    // the points inputs (the price inputs stay usable; submit sends raw).
-    const pointsDigitsKnown = digits !== null;
-    const protectionPointsRef = kind === 'pending-order'
-        ? (parsedPendingPrice > 0 ? parsedPendingPrice : position.openPrice)
-        : (dialogSide === 'BUY' ? bid : ask);
-    const slPoints = pointsDigitsKnown && sl && parseFloat(sl) > 0 && protectionPointsRef > 0
-        ? Math.abs(Math.round((parseFloat(sl) - protectionPointsRef) * Math.pow(10, digits as number)))
-        : 0;
-    const tpPoints = pointsDigitsKnown && tp && parseFloat(tp) > 0 && protectionPointsRef > 0
-        ? Math.abs(Math.round((parseFloat(tp) - protectionPointsRef) * Math.pow(10, digits as number)))
-        : 0;
-
-    // Update SL/TP from points input
-    const handleSlPointsChange = (points: number) => {
-        if (!Number.isFinite(points) || points <= 0) { setSl(''); return; }
-        if (digits === null || !(protectionPointsRef > 0)) return;
-        const step = Math.pow(10, -digits);
-        const val = dialogSide === 'BUY' ? protectionPointsRef - points * step : protectionPointsRef + points * step;
-        if (val <= 0) {
-            setSl(protectionPointsRef > step ? fmtPrice(step) : '');
-            return;
-        }
-        setSl(fmtPrice(val));
-    };
-
-    const handleTpPointsChange = (points: number) => {
-        if (!Number.isFinite(points) || points <= 0) { setTp(''); return; }
-        if (digits === null || !(protectionPointsRef > 0)) return;
-        const step = Math.pow(10, -digits);
-        const val = dialogSide === 'BUY' ? protectionPointsRef + points * step : protectionPointsRef - points * step;
-        if (val <= 0) {
-            setTp(protectionPointsRef > step ? fmtPrice(step) : '');
-            return;
-        }
-        setTp(fmtPrice(val));
-    };
-
     if (typeof document === 'undefined') return null;
 
-    const dialogWidthClass = showMiniMarketDepth ? 'w-[800px]' : 'w-[700px]';
-    const chartPanelWidthClass = showMiniMarketDepth ? 'w-[400px]' : 'w-[310px]';
+    const isDepthWithChart = showMiniMarketDepth && showMiniChart;
+    const isDepthOnly = showMiniMarketDepth && !showMiniChart;
+    const dialogWidthClass = isDepthWithChart
+        ? 'rtx-modify-dialog--with-depth'
+        : isDepthOnly
+            ? 'rtx-modify-dialog--depth-only'
+            : 'rtx-modify-dialog--standard';
+    const chartPanelWidthClass = isDepthWithChart
+        ? 'rtx-modify-chart-panel--with-depth'
+        : isDepthOnly
+            ? 'rtx-modify-chart-panel--depth-only'
+            : 'rtx-modify-chart-panel--standard';
 
     return createPortal(
         <div className="rtx-modify-overlay sm:p-4">
@@ -2010,9 +1970,9 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                         {renderMiniChartToolbar()}
                         <div className="rtx-modify-chart-canvas min-h-0 flex-1 bg-[#0f1115] p-0 flex flex-col items-stretch overflow-hidden">
                             {showMiniMarketDepth ? (
-                                <div className={showMiniChart ? 'grid h-full min-h-0 grid-cols-[minmax(0,1fr)_154px] gap-1.5' : 'h-full'}>
+                                <div className={showMiniChart ? 'rtx-modify-chart-split' : 'h-full min-h-0'}>
                                     {showMiniChart && (
-                                        <div ref={chartContainerRef} className="relative h-full min-h-[210px] w-full overflow-hidden">
+                                        <div ref={chartContainerRef} className="rtx-modify-chart-pane relative h-full min-h-[180px] min-w-0 w-full overflow-hidden">
                                             {renderMiniChart()}
                                         </div>
                                     )}
@@ -2146,37 +2106,23 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                         {/* Stop Loss & Take Profit (modify mode or pending order) */}
                         {!isCloseMode && (
                             <>
-                                {/* Stop Loss with Points */}
+                                {/* Stop Loss */}
                                 <div className="rtx-modify-field-row">
                                     <label htmlFor={slFieldId} className="rtx-modify-label rtx-modify-label--sl text-[13px] font-normal">
                                         {tr("Stop Loss:")}
                                     </label>
-                                    <div className="rtx-modify-points-group">
-                                        <input
-                                            id={slFieldId}
-                                            type="number"
-                                            min={0}
-                                            step={priceStepAttr}
-                                            value={sl}
-                                            onChange={(e) => setSl(e.target.value)}
-                                            disabled={!hasProtectionReference}
-                                            title={slViolation ?? (!hasProtectionReference ? tr("No live price is available to place this level") : undefined)}
-                                            aria-invalid={slViolation ? true : undefined}
-                                            className={`rtx-modify-input rtx-modify-input--mono rtx-modify-input--price${slViolation ? ' rtx-modify-input--invalid' : ''}`}
-                                        />
-                                        <input
-                                            id={slPointsFieldId}
-                                            aria-label={tr("Stop Loss points")}
-                                            type="number"
-                                            min={0}
-                                            value={slPoints}
-                                            onChange={(e) => handleSlPointsChange(parseInt(e.target.value, 10) || 0)}
-                                            disabled={!hasProtectionReference || !pointsDigitsKnown}
-                                            title={!pointsDigitsKnown ? tr("Points need known symbol precision") : undefined}
-                                            className="rtx-modify-input rtx-modify-input--mono rtx-modify-input--points"
-                                        />
-                                        <span className="rtx-modify-points-label text-[12px] font-normal">{tr("points")}</span>
-                                    </div>
+                                    <input
+                                        id={slFieldId}
+                                        type="number"
+                                        min={0}
+                                        step={priceStepAttr}
+                                        value={sl}
+                                        onChange={(e) => setSl(e.target.value)}
+                                        disabled={!hasProtectionReference}
+                                        title={slViolation ?? (!hasProtectionReference ? tr("No live price is available to place this level") : undefined)}
+                                        aria-invalid={slViolation ? true : undefined}
+                                        className={`rtx-modify-input rtx-modify-input--mono${slViolation ? ' rtx-modify-input--invalid' : ''}`}
+                                    />
                                 </div>
                                 {!hasProtectionReference && (
                                     <div className="rtx-modify-alert rtx-modify-alert--error">
@@ -2184,37 +2130,23 @@ function ModifyPositionDialogContent({ isOpen, onClose, onClosePosition, initial
                                     </div>
                                 )}
 
-                                {/* Take Profit with Points */}
+                                {/* Take Profit */}
                                 <div className="rtx-modify-field-row">
                                     <label htmlFor={tpFieldId} className="rtx-modify-label rtx-modify-label--tp text-[13px] font-normal">
                                         {tr("Take Profit:")}
                                     </label>
-                                    <div className="rtx-modify-points-group">
-                                        <input
-                                            id={tpFieldId}
-                                            type="number"
-                                            min={0}
-                                            step={priceStepAttr}
-                                            value={tp}
-                                            onChange={(e) => setTp(e.target.value)}
-                                            disabled={!hasProtectionReference}
-                                            title={tpViolation ?? (!hasProtectionReference ? tr("No live price is available to place this level") : undefined)}
-                                            aria-invalid={tpViolation ? true : undefined}
-                                            className={`rtx-modify-input rtx-modify-input--mono rtx-modify-input--price${tpViolation ? ' rtx-modify-input--invalid' : ''}`}
-                                        />
-                                        <input
-                                            id={tpPointsFieldId}
-                                            aria-label={tr("Take Profit points")}
-                                            type="number"
-                                            min={0}
-                                            value={tpPoints}
-                                            onChange={(e) => handleTpPointsChange(parseInt(e.target.value, 10) || 0)}
-                                            disabled={!hasProtectionReference || !pointsDigitsKnown}
-                                            title={!pointsDigitsKnown ? tr("Points need known symbol precision") : undefined}
-                                            className="rtx-modify-input rtx-modify-input--mono rtx-modify-input--points"
-                                        />
-                                        <span className="rtx-modify-points-label text-[12px] font-normal">{tr("points")}</span>
-                                    </div>
+                                    <input
+                                        id={tpFieldId}
+                                        type="number"
+                                        min={0}
+                                        step={priceStepAttr}
+                                        value={tp}
+                                        onChange={(e) => setTp(e.target.value)}
+                                        disabled={!hasProtectionReference}
+                                        title={tpViolation ?? (!hasProtectionReference ? tr("No live price is available to place this level") : undefined)}
+                                        aria-invalid={tpViolation ? true : undefined}
+                                        className={`rtx-modify-input rtx-modify-input--mono${tpViolation ? ' rtx-modify-input--invalid' : ''}`}
+                                    />
                                 </div>
                             </>
                         )}

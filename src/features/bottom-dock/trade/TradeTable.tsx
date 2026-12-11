@@ -12,6 +12,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type RefObject,
   type SetStateAction,
+  type WheelEvent as ReactWheelEvent,
 } from 'react';
 import type { ClosePositionAction } from '../../../contracts/tradeActions';
 import type { ToolboxTradePosition } from '../../../hooks/useToolboxTradeData';
@@ -854,15 +855,25 @@ export function TradeTable({
     () => filterVisibleTradePositions(displayedLivePositions),
     [displayedLivePositions],
   );
+  const headerShellRef = useRef<HTMLDivElement | null>(null);
+  const headerBarRef = useRef<HTMLDivElement | null>(null);
+  const headerTableRef = useRef<HTMLTableElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const tableRef = useRef<HTMLTableElement | null>(null);
   const footerScrollRef = useRef<HTMLDivElement | null>(null);
 
   const syncFooterHorizontalScroll = useCallback(() => {
     const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    const left = scroller.scrollLeft;
+    const headerBar = headerBarRef.current;
+    if (headerBar && headerBar.scrollLeft !== left) {
+      headerBar.scrollLeft = left;
+    }
     const footer = footerScrollRef.current;
-    if (!scroller || !footer) return;
-    footer.scrollLeft = scroller.scrollLeft;
+    if (footer && footer.scrollLeft !== left) {
+      footer.scrollLeft = left;
+    }
   }, []);
 
   const totalRows = visibleLivePositions.length;
@@ -885,6 +896,13 @@ export function TradeTable({
     syncFooterHorizontalScroll();
     if (windowed) updateWindow();
   }, [syncFooterHorizontalScroll, windowed, updateWindow]);
+
+  const handleHeaderWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller || event.deltaX === 0) return;
+    scroller.scrollLeft += event.deltaX;
+    syncFooterHorizontalScroll();
+  }, [syncFooterHorizontalScroll]);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
@@ -938,20 +956,46 @@ export function TradeTable({
     const footer = footerScrollRef.current;
     if (!scroller || !footer) return undefined;
 
-    const syncFooterLayout = () => {
+    const syncChromeLayout = () => {
       const scrollbarGutter = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
-      footer.style.paddingRight = scrollbarGutter > 0 ? `${scrollbarGutter}px` : '';
-      footer.scrollLeft = scroller.scrollLeft;
+      const gutterPadding = scrollbarGutter > 0 ? `${scrollbarGutter}px` : '';
+      const scrollLeft = scroller.scrollLeft;
+      const bodyTableWidth = tableRef.current?.getBoundingClientRect().width ?? 0;
+
+      const headerShell = headerShellRef.current;
+      if (headerShell && headerShell.style.paddingRight !== gutterPadding) {
+        headerShell.style.paddingRight = gutterPadding;
+      }
+      const headerTable = headerTableRef.current;
+      if (headerTable) {
+        const nextWidth = bodyTableWidth > 0
+          ? `${bodyTableWidth}px`
+          : (autoArrange ? '100%' : `${visibleTradeTableWidth}px`);
+        const nextMinWidth = bodyTableWidth > 0 ? `${bodyTableWidth}px` : `${visibleTradeTableWidth}px`;
+        if (headerTable.style.width !== nextWidth) headerTable.style.width = nextWidth;
+        if (headerTable.style.minWidth !== nextMinWidth) headerTable.style.minWidth = nextMinWidth;
+      }
+      const headerBar = headerBarRef.current;
+      if (headerBar && headerBar.scrollLeft !== scrollLeft) {
+        headerBar.scrollLeft = scrollLeft;
+      }
+
+      if (footer.style.paddingRight !== gutterPadding) {
+        footer.style.paddingRight = gutterPadding;
+      }
+      if (footer.scrollLeft !== scrollLeft) {
+        footer.scrollLeft = scrollLeft;
+      }
     };
 
-    syncFooterLayout();
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncFooterLayout) : null;
+    syncChromeLayout();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncChromeLayout) : null;
     observer?.observe(scroller);
     if (tableRef.current) observer?.observe(tableRef.current);
     return () => observer?.disconnect();
     // Row count is intentionally not a dependency: the table's height changes with every added or
     // removed row, which already fires this ResizeObserver, so the observer is not torn down per trade.
-  }, [visibleTradeTableWidth]);
+  }, [autoArrange, visibleTradeTableWidth]);
 
   let columnVisibilityMask = 0;
   for (let i = 0; i < TRADE_COLUMN_DEFS.length; i += 1) {
@@ -969,7 +1013,7 @@ export function TradeTable({
 
   const { tableColgroup, tableHead } = useMemo(() => {
     const toColumnWidthStyle = (width: number) => (
-      visibleTradeTableWidth > 0 ? `${(width / visibleTradeTableWidth) * 100}%` : width
+      autoArrange && visibleTradeTableWidth > 0 ? `${(width / visibleTradeTableWidth) * 100}%` : `${width}px`
     );
 
     const renderColumnResizeHandle = (key: TradeColumnWidthKey) => (
@@ -1047,7 +1091,7 @@ export function TradeTable({
         </colgroup>
       ),
       tableHead: (
-        <thead className="rtx-trade-table__head sticky top-0 bg-[#17181c] text-[#c9cfdb] z-10 font-normal text-[12px] leading-[18px] uppercase border-y border-zinc-700/70 select-none shadow-[0_1px_0_0_rgba(255,255,255,0.04)]">
+        <thead className="rtx-trade-table__head bg-[#17181c] text-[#c9cfdb] font-normal text-[12px] leading-[18px] uppercase border-y border-zinc-700/70 select-none shadow-[0_1px_0_0_rgba(255,255,255,0.04)]">
           <tr className="h-[30px]">
             {renderSortableHeader('symbol', 'Symbol', 'symbol')}
             {visibleTradeColumns.map(column => {
@@ -1069,7 +1113,7 @@ export function TradeTable({
       ),
     };
   }, [
-    closeColumnWidth, columnWidths, headerDividerClass, resizingColumn, setColumnWidths, sortState,
+    autoArrange, closeColumnWidth, columnWidths, headerDividerClass, resizingColumn, setColumnWidths, sortState,
     startColumnResize, toggleSort, tr, visibleTradeColumns, visibleTradeTableWidth, volumeMode,
   ]);
 
@@ -1121,10 +1165,11 @@ export function TradeTable({
   }, [handleTradeContextMenu]);
 
   const tableStyle = useMemo(() => ({
+    width: autoArrange ? '100%' : visibleTradeTableWidth,
     minWidth: visibleTradeTableWidth,
     fontFamily: '"Segoe UI", Tahoma, Arial, sans-serif',
     fontVariantNumeric: 'tabular-nums' as const,
-    tableLayout: (autoArrange ? 'auto' : 'fixed') as 'auto' | 'fixed',
+    tableLayout: 'fixed' as const,
   }), [autoArrange, visibleTradeTableWidth]);
 
   const emptyStateStyle = useMemo(() => ({
@@ -1133,11 +1178,35 @@ export function TradeTable({
 
   return (
     <div className="rtx-trade-table-panel flex flex-1 min-h-0 flex-col overflow-hidden">
+      {/* Column header stays fixed at the top outside vertical scrolling (matches HistoryTab). */}
+      <div
+        ref={headerShellRef}
+        className="rtx-trade-header-shell shrink-0 z-10 overflow-hidden"
+        onWheel={handleHeaderWheel}
+        onContextMenu={handleContainerContextMenu}
+      >
+        <div
+          ref={headerBarRef}
+          className="rtx-trade-header-bar w-full overflow-hidden"
+        >
+          <table
+            ref={headerTableRef}
+            className="rtx-trade-header-table rtx-trade-table w-full shrink-0 text-center border-collapse"
+            data-auto-arrange={autoArrange ? 'true' : 'false'}
+            data-grid={showGrid ? 'true' : 'false'}
+            style={tableStyle}
+          >
+            {tableColgroup}
+            {tableHead}
+          </table>
+        </div>
+      </div>
+
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
         onContextMenu={handleContainerContextMenu}
-        className={`rtx-trade-scroll flex flex-1 min-h-0 flex-col ${visibleLivePositions.length === 0 ? 'overflow-x-auto overflow-y-hidden' : 'overflow-auto'} scrollbar-thin scrollbar-thumb-zinc-700`}
+        className={`rtx-trade-scroll flex flex-1 min-h-0 flex-col ${visibleLivePositions.length === 0 ? 'overflow-x-auto overflow-y-hidden' : 'overflow-auto'} overscroll-y-none scrollbar-thin scrollbar-thumb-zinc-700`}
       >
         <table
           className="rtx-trade-table w-full shrink-0 text-center border-collapse"
@@ -1147,7 +1216,6 @@ export function TradeTable({
           style={tableStyle}
         >
           {tableColgroup}
-          {tableHead}
           {tableBody}
         </table>
 

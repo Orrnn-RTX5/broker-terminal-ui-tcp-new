@@ -179,11 +179,15 @@ describe('TradeTab HistoryTab parity features', () => {
       />,
     );
 
-    const table = container.querySelector('table.rtx-trade-table') as HTMLTableElement;
+    const headerTable = container.querySelector('table.rtx-trade-header-table') as HTMLTableElement;
+    const table = container.querySelector('.rtx-trade-scroll table.rtx-trade-table') as HTMLTableElement;
     const footer = container.querySelector('.rtx-trade-footer') as HTMLElement;
+    expect(headerTable).toHaveAttribute('data-auto-arrange', 'true');
     expect(table).toHaveAttribute('data-auto-arrange', 'true');
     expect(table).toHaveAttribute('data-grid', 'true');
-    expect(table.style.tableLayout).toBe('auto');
+    expect(headerTable.style.tableLayout).toBe('fixed');
+    expect(table.style.tableLayout).toBe('fixed');
+    expect(table.querySelector('colgroup col')?.getAttribute('style')).toContain('%');
     expect(footer).toHaveAttribute('data-grid', 'true');
     expect(container.querySelector('tbody td')?.className).toContain('border-r');
 
@@ -198,9 +202,12 @@ describe('TradeTab HistoryTab parity features', () => {
 
     expect(localStorage.getItem(TRADE_AUTO_ARRANGE_STORAGE_KEY)).toBe('false');
     expect(localStorage.getItem(TRADE_GRID_STORAGE_KEY)).toBe('false');
+    expect(headerTable).toHaveAttribute('data-auto-arrange', 'false');
     expect(table).toHaveAttribute('data-auto-arrange', 'false');
     expect(table).toHaveAttribute('data-grid', 'false');
+    expect(headerTable.style.tableLayout).toBe('fixed');
     expect(table.style.tableLayout).toBe('fixed');
+    expect(table.querySelector('colgroup col')?.getAttribute('style')).toContain('px');
     expect(footer).toHaveAttribute('data-grid', 'false');
     expect(container.querySelector('tbody td')?.className).not.toContain('border-r');
     expect(container.querySelector('thead th')?.className).not.toContain('border-r');
@@ -215,9 +222,11 @@ describe('TradeTab HistoryTab parity features', () => {
     const tabRoot = container.querySelector('.rtx-trade-tab') as HTMLElement;
     fireEvent.keyDown(tabRoot, { key: 'a' });
     fireEvent.keyDown(tabRoot, { key: 'g' });
+    expect(headerTable).toHaveAttribute('data-auto-arrange', 'true');
     expect(table).toHaveAttribute('data-auto-arrange', 'true');
     expect(table).toHaveAttribute('data-grid', 'true');
-    expect(table.style.tableLayout).toBe('auto');
+    expect(table.style.tableLayout).toBe('fixed');
+    expect(table.querySelector('colgroup col')?.getAttribute('style')).toContain('%');
   });
 
   it('enables Market Value, Change %, and Magic Number columns (default hidden), renders live updates, and includes them in exports', async () => {

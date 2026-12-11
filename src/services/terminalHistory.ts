@@ -1,3 +1,4 @@
+import * as brokerSession from './brokerSession';
 import {
     clearTradeHistoryRequestCache,
     invalidateSettledTradeHistoryReads,
@@ -5,13 +6,14 @@ import {
     type TradeHistoryDataSet,
 } from '../api/tradeGateway';
 
-type HistoryListener = (data: TradeHistoryDataSet, ordersPending: boolean) => void;
+type HistoryListener = (data: TradeHistoryDataSet, ordersPending: boolean, dealsPending?: boolean) => void;
 
 type HistoryCacheEntry = {
     login: number;
     scopeKey: string;
     data: TradeHistoryDataSet;
     ordersPending: boolean;
+    dealsPending: boolean;
 };
 
 type HistoryFlight = {
@@ -37,16 +39,27 @@ export const peekTerminalHistory = (login: number, scopeKey: string): HistoryCac
     matchesCache(login, scopeKey)
 );
 
+const hasHistoryDataErrors = (data: TradeHistoryDataSet): boolean => Boolean(
+    data.errors.positions || data.errors.deals || data.errors.orders,
+);
+
 const publishHistory = (
     flight: HistoryFlight,
     login: number,
     scopeKey: string,
     data: TradeHistoryDataSet,
     ordersPending: boolean,
+    dealsPending = false,
 ) => {
     if (flight.generation !== generation || flight.serial !== publishSerial) return;
-    cache = { login, scopeKey, data, ordersPending };
-    flight.listeners.forEach(listener => listener(data, ordersPending));
+    if (hasHistoryDataErrors(data)) {
+        if (cache && cache.login === login && cache.scopeKey === scopeKey) {
+            cache = null;
+        }
+    } else {
+        cache = { login, scopeKey, data, ordersPending, dealsPending };
+    }
+    flight.listeners.forEach(listener => listener(data, ordersPending, dealsPending));
 };
 
 // Drops the account-history snapshot when the signed-in account changes.
@@ -59,6 +72,13 @@ export const resetTerminalHistorySession = (): void => {
     flights.clear();
     clearTradeHistoryRequestCache();
 };
+
+if (typeof brokerSession.onSessionChange === 'function') {
+    brokerSession.onSessionChange((reason) => {
+        if (reason === 'token_rotation') return;
+        resetTerminalHistorySession();
+    });
+}
 
 // The first refresh shares the prefetch already in flight. Later refreshes,
 // such as a fill or close, drop that snapshot so the next read is current.
@@ -119,15 +139,15 @@ export const loadTerminalHistory = (
             if (onUpdate) {
                 existing.listeners.add(onUpdate);
                 const cached = matchesCache(login, scopeKey);
-                if (cached) onUpdate(cached.data, cached.ordersPending);
+                if (cached) onUpdate(cached.data, cached.ordersPending, cached.dealsPending);
             }
             return existing.promise.finally(() => {
                 if (onUpdate) existing.listeners.delete(onUpdate);
             });
         }
         const cached = matchesCache(login, scopeKey);
-        if (!refresh && cached && !cached.ordersPending) {
-            onUpdate?.(cached.data, false);
+        if (!refresh && cached && !cached.ordersPending && !cached.dealsPending) {
+            onUpdate?.(cached.data, false, false);
             return Promise.resolve(cached.data);
         }
     }
@@ -145,9 +165,16 @@ export const loadTerminalHistory = (
     };
     const promise = tradeGatewayApi.getHistoryDataSet(login, {
         force,
-        onPartial: (data) => publishHistory(flight, login, scopeKey, data, true),
+        onPartial: (data, meta) => publishHistory(
+            flight,
+            login,
+            scopeKey,
+            data,
+            meta?.ordersPending ?? true,
+            meta?.dealsPending ?? false,
+        ),
     }).then((data) => {
-        publishHistory(flight, login, scopeKey, data, false);
+        publishHistory(flight, login, scopeKey, data, false, false);
         return data;
     }).finally(() => {
         if (flights.get(key)?.promise === promise) flights.delete(key);

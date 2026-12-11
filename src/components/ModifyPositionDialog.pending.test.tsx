@@ -202,7 +202,7 @@ describe('ModifyPositionDialog pending-order', () => {
     expect(mocks.modifyPendingOrder).not.toHaveBeenCalled();
   });
 
-  it('computes Buy TP points from Bid for positions and from pending priceStr for pending orders', () => {
+  it('omits SL/TP points inputs and renders direct SL/TP price fields for pending orders', () => {
     render(
       <ModifyPositionDialog
         isOpen
@@ -218,10 +218,10 @@ describe('ModifyPositionDialog pending-order', () => {
       />,
     );
 
-    const slPts = document.getElementById('modify-position-34671-sl-points') as HTMLInputElement;
-    const tpPts = document.getElementById('modify-position-34671-tp-points') as HTMLInputElement;
-    expect(slPts.value).toBe('100');
-    expect(tpPts.value).toBe('100');
+    expect(document.getElementById('modify-position-34671-sl-points')).toBeNull();
+    expect(document.getElementById('modify-position-34671-tp-points')).toBeNull();
+    expect((document.getElementById('modify-position-34671-sl') as HTMLInputElement).value).toBe('81690.0');
+    expect((document.getElementById('modify-position-34671-tp') as HTMLInputElement).value).toBe('81710.0');
   });
 
   it('requires a positive price for pending modify', async () => {

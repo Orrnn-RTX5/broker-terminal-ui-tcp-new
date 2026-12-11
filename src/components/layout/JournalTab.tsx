@@ -780,6 +780,17 @@ const rememberJournalLogFollowPin = (
     journalLogFollowPins.set(pinId, { autoScroll, logs });
 };
 
+const JOURNAL_COLGROUP = (
+    <colgroup>
+        <col className="w-48" />
+        <col className="w-16" />
+        <col className="w-20" />
+        <col className="w-28" />
+        <col className="w-24" />
+        <col />
+    </colgroup>
+);
+
 const JournalLogTableHeader = React.memo(
     React.forwardRef<HTMLTableSectionElement>(function JournalLogTableHeader(_props, ref) {
         const tr = useUiTranslation();
@@ -870,7 +881,11 @@ const JournalLogTable = React.memo(function JournalLogTable({
     onAutoScrollChange,
 }: JournalLogTableProps) {
     const pinId = useId();
+    const headerShellRef = useRef<HTMLDivElement>(null);
+    const headerBarRef = useRef<HTMLDivElement>(null);
+    const headerTableRef = useRef<HTMLTableElement>(null);
     const scrollViewportRef = useRef<HTMLDivElement>(null);
+    const bodyTableRef = useRef<HTMLTableElement>(null);
     const headerRef = useRef<HTMLTableSectionElement>(null);
     const firstRowRef = useRef<HTMLTableRowElement | null>(null);
     const [rowGeometry, setRowGeometry] = useState({
@@ -882,6 +897,22 @@ const JournalLogTable = React.memo(function JournalLogTable({
         height: JOURNAL_FALLBACK_VIEWPORT_HEIGHT,
     });
     const [selectedLogKey, setSelectedLogKey] = useState<React.Key | null>(null);
+
+    const syncHeaderHorizontalScroll = useCallback(() => {
+        const element = scrollViewportRef.current;
+        const headerBar = headerBarRef.current;
+        if (!element || !headerBar) return;
+        if (headerBar.scrollLeft !== element.scrollLeft) {
+            headerBar.scrollLeft = element.scrollLeft;
+        }
+    }, []);
+
+    const handleHeaderWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
+        const element = scrollViewportRef.current;
+        if (!element || event.deltaX === 0) return;
+        element.scrollLeft += event.deltaX;
+        syncHeaderHorizontalScroll();
+    }, [syncHeaderHorizontalScroll]);
 
     // Snap the virtual window when auto-follow is on and the row list or the
     // follow flag changes. scrollTop 0 is already pinned, so it does not
@@ -904,6 +935,25 @@ const JournalLogTable = React.memo(function JournalLogTable({
         const measure = () => {
             const height = element.clientHeight || JOURNAL_FALLBACK_VIEWPORT_HEIGHT;
             setViewport(current => current.height === height ? current : { ...current, height });
+
+            const scrollbarGutter = Math.max(0, element.offsetWidth - element.clientWidth);
+            const gutterPadding = scrollbarGutter > 0 ? `${scrollbarGutter}px` : '';
+            const headerShell = headerShellRef.current;
+            if (headerShell && headerShell.style.paddingRight !== gutterPadding) {
+                headerShell.style.paddingRight = gutterPadding;
+            }
+            const headerTable = headerTableRef.current;
+            const bodyWidth = bodyTableRef.current?.getBoundingClientRect().width ?? 0;
+            if (headerTable) {
+                const nextWidth = bodyWidth > 0 ? `${bodyWidth}px` : '';
+                if (headerTable.style.width !== nextWidth) {
+                    headerTable.style.width = nextWidth;
+                }
+            }
+            const headerBar = headerBarRef.current;
+            if (headerBar && headerBar.scrollLeft !== element.scrollLeft) {
+                headerBar.scrollLeft = element.scrollLeft;
+            }
         };
 
         measure();
@@ -911,6 +961,7 @@ const JournalLogTable = React.memo(function JournalLogTable({
 
         const observer = new ResizeObserver(measure);
         observer.observe(element);
+        if (bodyTableRef.current) observer.observe(bodyTableRef.current);
         return () => observer.disconnect();
     }, []);
 
@@ -925,6 +976,7 @@ const JournalLogTable = React.memo(function JournalLogTable({
         const element = scrollViewportRef.current;
         if (!element) return;
 
+        syncHeaderHorizontalScroll();
         const scrollTop = element.scrollTop;
         const height = element.clientHeight || JOURNAL_FALLBACK_VIEWPORT_HEIGHT;
         setViewport(current => (
@@ -935,18 +987,12 @@ const JournalLogTable = React.memo(function JournalLogTable({
 
         const shouldAutoScroll = scrollTop < 40;
         if (shouldAutoScroll !== autoScroll) onAutoScrollChange(shouldAutoScroll);
-    }, [autoScroll, onAutoScrollChange]);
+    }, [autoScroll, onAutoScrollChange, syncHeaderHorizontalScroll]);
 
     const virtualWindow = useMemo(() => {
-        const { rowHeight, headerHeight } = rowGeometry;
-        const rowViewportHeight = Math.max(
-            rowHeight,
-            viewport.height - headerHeight,
-        );
-        const maxScrollTop = Math.max(
-            0,
-            headerHeight + logs.length * rowHeight - viewport.height,
-        );
+        const { rowHeight } = rowGeometry;
+        const rowViewportHeight = Math.max(rowHeight, viewport.height);
+        const maxScrollTop = Math.max(0, logs.length * rowHeight - viewport.height);
         const effectiveScrollTop = Math.min(viewport.scrollTop, maxScrollTop);
         const startIndex = Math.max(
             0,
@@ -1021,46 +1067,66 @@ const JournalLogTable = React.memo(function JournalLogTable({
     const visibleLogs = logs.slice(virtualWindow.startIndex, virtualWindow.endIndex);
 
     return (
-        <div
-            ref={scrollViewportRef}
-            data-testid="journal-scroll-viewport"
-            onScroll={handleScroll}
-            className="virtualized-list flex-1 overflow-auto scrollbar-thin scrollbar-thumb-zinc-700"
-        >
-            <table
-                aria-rowcount={logs.length + 1}
-                className="rtx-journal-table w-full table-fixed text-center border-collapse"
-                style={{ fontFamily: '"Segoe UI", Tahoma, Arial, sans-serif', fontVariantNumeric: 'tabular-nums' }}
+        <div className="rtx-journal-table-panel flex flex-1 min-h-0 flex-col overflow-hidden">
+            {/* Column header stays fixed outside vertical scrolling (matches HistoryTab & TradeTable). */}
+            <div
+                ref={headerShellRef}
+                className="rtx-journal-header-shell shrink-0 z-10 overflow-hidden"
+                onWheel={handleHeaderWheel}
             >
-                <JournalLogTableHeader ref={headerRef} />
-                <tbody className="divide-y divide-zinc-800/90 text-zinc-100 text-[13px] leading-[19.5px] font-normal">
-                    {virtualWindow.topSpacerHeight > 0 && (
-                        <tr aria-hidden="true" className="rtx-journal-spacer-row" style={{ height: virtualWindow.topSpacerHeight }}>
-                            <td colSpan={6} className="rtx-journal-spacer-cell p-0 border-0" style={{ padding: 0, border: 0, lineHeight: 0 }} />
-                        </tr>
-                    )}
-                    {visibleLogs.map((log, visibleIndex) => {
-                        const absoluteIndex = virtualWindow.startIndex + visibleIndex;
-                        const rowKey = getJournalLogKey(log, absoluteIndex);
-                        return (
-                            <JournalLogRow
-                                key={rowKey}
-                                log={log}
-                                rowKey={rowKey}
-                                absoluteIndex={absoluteIndex}
-                                isSelected={selectedLogKey === rowKey}
-                                rowRef={visibleIndex === 0 ? setFirstRowElement : undefined}
-                                onSelect={handleSelectRow}
-                            />
-                        );
-                    })}
-                    {virtualWindow.bottomSpacerHeight > 0 && (
-                        <tr aria-hidden="true" className="rtx-journal-spacer-row" style={{ height: virtualWindow.bottomSpacerHeight }}>
-                            <td colSpan={6} className="rtx-journal-spacer-cell p-0 border-0" style={{ padding: 0, border: 0, lineHeight: 0 }} />
-                        </tr>
-                    )}
-                </tbody>
-            </table>
+                <div ref={headerBarRef} className="rtx-journal-header-bar w-full overflow-hidden">
+                    <table
+                        ref={headerTableRef}
+                        className="rtx-journal-table rtx-journal-header-table w-full table-fixed text-center border-collapse"
+                        style={{ fontFamily: '"Segoe UI", Tahoma, Arial, sans-serif', fontVariantNumeric: 'tabular-nums' }}
+                    >
+                        {JOURNAL_COLGROUP}
+                        <JournalLogTableHeader ref={headerRef} />
+                    </table>
+                </div>
+            </div>
+            <div
+                ref={scrollViewportRef}
+                data-testid="journal-scroll-viewport"
+                onScroll={handleScroll}
+                className="virtualized-list flex-1 min-h-0 overflow-auto overscroll-y-none scrollbar-thin scrollbar-thumb-zinc-700"
+            >
+                <table
+                    ref={bodyTableRef}
+                    aria-rowcount={logs.length + 1}
+                    className="rtx-journal-table w-full table-fixed text-center border-collapse"
+                    style={{ fontFamily: '"Segoe UI", Tahoma, Arial, sans-serif', fontVariantNumeric: 'tabular-nums' }}
+                >
+                    {JOURNAL_COLGROUP}
+                    <tbody className="divide-y divide-zinc-800/90 text-zinc-100 text-[13px] leading-[19.5px] font-normal">
+                        {virtualWindow.topSpacerHeight > 0 && (
+                            <tr aria-hidden="true" className="rtx-journal-spacer-row" style={{ height: virtualWindow.topSpacerHeight }}>
+                                <td colSpan={6} className="rtx-journal-spacer-cell p-0 border-0" style={{ padding: 0, border: 0, lineHeight: 0 }} />
+                            </tr>
+                        )}
+                        {visibleLogs.map((log, visibleIndex) => {
+                            const absoluteIndex = virtualWindow.startIndex + visibleIndex;
+                            const rowKey = getJournalLogKey(log, absoluteIndex);
+                            return (
+                                <JournalLogRow
+                                    key={rowKey}
+                                    log={log}
+                                    rowKey={rowKey}
+                                    absoluteIndex={absoluteIndex}
+                                    isSelected={selectedLogKey === rowKey}
+                                    rowRef={visibleIndex === 0 ? setFirstRowElement : undefined}
+                                    onSelect={handleSelectRow}
+                                />
+                            );
+                        })}
+                        {virtualWindow.bottomSpacerHeight > 0 && (
+                            <tr aria-hidden="true" className="rtx-journal-spacer-row" style={{ height: virtualWindow.bottomSpacerHeight }}>
+                                <td colSpan={6} className="rtx-journal-spacer-cell p-0 border-0" style={{ padding: 0, border: 0, lineHeight: 0 }} />
+                            </tr>
+                        )}
+                    </tbody>
+                </table>
+            </div>
         </div>
     );
 });

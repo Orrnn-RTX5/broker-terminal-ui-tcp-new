@@ -121,6 +121,7 @@ export const useHistoryDataController = (
   loading: boolean;
   balanceLoading: boolean;
   ordersPending: boolean;
+  dealsPending: boolean;
   error: string | null;
   financialDealsAvailable: boolean;
   balanceHistory: HistoryBalanceOperation[] | null;
@@ -138,10 +139,14 @@ export const useHistoryDataController = (
   const [loading, setLoading] = useState(() => !cachedHistory);
   const [balanceLoading, setBalanceLoading] = useState(false);
   const [ordersPending, setOrdersPending] = useState(() => cachedHistory?.ordersPending ?? false);
+  const [dealsPending, setDealsPending] = useState(() => cachedHistory?.dealsPending ?? false);
   const [error, setError] = useState<string | null>(null);
   const [sessionResetVersion, setSessionResetVersion] = useState(0);
+  const [sessionReloadVersion, setSessionReloadVersion] = useState(0);
   const requestScope = `${activeScopeKey}\0${activeLogin}`;
-  const [financialScope, setFinancialScope] = useState<string | null>(() => cachedHistory ? requestScope : null);
+  const [financialScope, setFinancialScope] = useState<string | null>(() => (
+    cachedHistory && !cachedHistory.dealsPending ? requestScope : null
+  ));
   const [ledger, setLedger] = useState<{
     scope: string; operations: HistoryBalanceOperation[] | null; error: string | null;
   } | null>(null);
@@ -243,13 +248,16 @@ export const useHistoryDataController = (
       const data = await loadTerminalHistory(login, activeScopeKey, {
         force: options?.force,
         refresh: options?.refresh,
-        onUpdate: (next, pending) => {
+        onUpdate: (next, nextOrdersPending, nextDealsPending = false) => {
           if (!stillCurrent()) return;
           setHistoryData(next);
           setHistoryLoadedAt(Date.now());
-          setFinancialScope(`${activeScopeKey}\0${login}`);
-          setOrdersPending(pending);
-          if (!pending || next.positions.length > 0 || next.deals.length > 0 || next.orders.length > 0) {
+          if (!nextDealsPending) {
+            setFinancialScope(`${activeScopeKey}\0${login}`);
+          }
+          setOrdersPending(nextOrdersPending);
+          setDealsPending(nextDealsPending);
+          if ((!nextOrdersPending && !nextDealsPending) || next.positions.length > 0 || next.deals.length > 0 || next.orders.length > 0) {
             setLoading(false);
           }
         },
@@ -259,10 +267,12 @@ export const useHistoryDataController = (
       setHistoryLoadedAt(Date.now());
       setFinancialScope(`${activeScopeKey}\0${login}`);
       setOrdersPending(false);
+      setDealsPending(false);
     } catch (caught: unknown) {
       if (!stillCurrent()) return;
       console.warn('[History] Failed to load:', caught);
       setOrdersPending(false);
+      setDealsPending(false);
       if (!options?.background) {
         setError(caught instanceof Error ? caught.message : 'Failed to load history');
       }
@@ -278,11 +288,13 @@ export const useHistoryDataController = (
     if (cached) {
       setHistoryData(cached.data);
       setOrdersPending(cached.ordersPending);
+      setDealsPending(cached.dealsPending);
       setLoading(false);
-      setFinancialScope(requestScope);
+      setFinancialScope(cached.dealsPending ? null : requestScope);
     } else {
       setHistoryData(EMPTY_HISTORY_DATA_SET);
       setOrdersPending(false);
+      setDealsPending(false);
       setFinancialScope(null);
     }
     setLedger(null);
@@ -293,7 +305,7 @@ export const useHistoryDataController = (
       return;
     }
     void fetchHistory({ background: Boolean(cached) });
-  }, [activeLogin, activeScopeKey, fetchHistory, requestScope]);
+  }, [activeLogin, activeScopeKey, fetchHistory, requestScope, sessionReloadVersion]);
 
   // Lets background refreshes know a visible tab needs one refresh after an invalidation.
   useEffect(() => registerHistoryTabMounted(), []);
@@ -509,6 +521,7 @@ export const useHistoryDataController = (
       setHistoryData(EMPTY_HISTORY_DATA_SET);
       setLoading(false);
       setOrdersPending(false);
+      setDealsPending(false);
       setBalanceLoading(false);
       setError(null);
       setFinancialScope(null);
@@ -523,6 +536,13 @@ export const useHistoryDataController = (
         window.clearTimeout(historyStateRefreshTimerRef.current);
         historyStateRefreshTimerRef.current = null;
       }
+      setLoading(false);
+      setOrdersPending(false);
+      setDealsPending(false);
+      setBalanceLoading(false);
+      if (reason !== 'logout') {
+        setSessionReloadVersion(version => version + 1);
+      }
     });
     return () => {
       unsubscribeScope();
@@ -536,8 +556,9 @@ export const useHistoryDataController = (
     loading,
     balanceLoading,
     ordersPending,
+    dealsPending,
     error,
-    financialDealsAvailable: financialScope === requestScope && !historyData.errors.deals,
+    financialDealsAvailable: financialScope === requestScope && !dealsPending && !historyData.errors.deals,
     balanceHistory: ledger?.scope === requestScope ? ledger.operations : null,
     balanceHistoryError: ledger?.scope === requestScope ? ledger.error : null,
     sessionResetVersion,

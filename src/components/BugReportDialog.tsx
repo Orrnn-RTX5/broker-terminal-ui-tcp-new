@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, FormEvent } from 'react';
-import { Bug, CheckCircle2, ChevronDown, FileText, LoaderCircle, Paperclip, Send, X } from 'lucide-react';
+import { Bug, Check, CheckCircle2, ChevronDown, Copy, FileText, LoaderCircle, Paperclip, Send, X } from 'lucide-react';
 import '../styles/bug-report-dialog.css';
 
 import { useUiTranslation } from '../hooks/useUiTranslation';
@@ -56,6 +56,7 @@ export function BugReportDialog({ isOpen, onClose, context = {} }: BugReportDial
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState('');
     const [receipt, setReceipt] = useState<BugReportReceipt | null>(null);
+    const [copiedReportId, setCopiedReportId] = useState(false);
     const [storageEnabled, setStorageEnabled] = useState(true);
     const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
 
@@ -67,6 +68,7 @@ export function BugReportDialog({ isOpen, onClose, context = {} }: BugReportDial
             setForm(EMPTY_FORM);
             setAttachments([]);
             setReceipt(null);
+            setCopiedReportId(false);
             setError('');
             setShowDetails(false);
         }
@@ -75,7 +77,15 @@ export function BugReportDialog({ isOpen, onClose, context = {} }: BugReportDial
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const titleInputRef = useRef<HTMLInputElement | null>(null);
     const dialogRef = useRef<HTMLDivElement | null>(null);
+    const copyResetTimerRef = useRef<number | null>(null);
     const { dragStyle, dragHandleProps } = useDraggableSheet({ isOpen, elementRef: dialogRef });
+
+    useEffect(() => () => {
+        if (copyResetTimerRef.current !== null) {
+            window.clearTimeout(copyResetTimerRef.current);
+            copyResetTimerRef.current = null;
+        }
+    }, []);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -119,6 +129,43 @@ export function BugReportDialog({ isOpen, onClose, context = {} }: BugReportDial
         });
     }, []);
 
+    const handleCopyReportId = useCallback(async () => {
+        if (!receipt?.report_id) return;
+        let copied = false;
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(receipt.report_id);
+                copied = true;
+            }
+        } catch {
+            copied = false;
+        }
+        if (!copied) {
+            try {
+                const helper = document.createElement('textarea');
+                helper.value = receipt.report_id;
+                helper.setAttribute('readonly', '');
+                helper.style.position = 'fixed';
+                helper.style.opacity = '0';
+                document.body.appendChild(helper);
+                helper.select();
+                copied = document.execCommand('copy');
+                helper.remove();
+            } catch {
+                copied = false;
+            }
+        }
+        if (!copied) return;
+        setCopiedReportId(true);
+        if (copyResetTimerRef.current !== null) {
+            window.clearTimeout(copyResetTimerRef.current);
+        }
+        copyResetTimerRef.current = window.setTimeout(() => {
+            copyResetTimerRef.current = null;
+            setCopiedReportId(false);
+        }, 2000);
+    }, [receipt]);
+
     if (!isOpen) return null;
 
     const titleLength = form.title.trim().length;
@@ -158,7 +205,7 @@ export function BugReportDialog({ isOpen, onClose, context = {} }: BugReportDial
             <div
                 ref={dialogRef}
                 tabIndex={-1}
-                className="rtx-bug-report-dialog"
+                className={`rtx-bug-report-dialog${receipt ? ' rtx-bug-report-dialog--receipt' : ''}`}
                 style={dragStyle}
                 onClick={(event) => event.stopPropagation()}
                 onKeyDown={(event) => {
@@ -183,38 +230,60 @@ export function BugReportDialog({ isOpen, onClose, context = {} }: BugReportDial
                 role="dialog"
                 aria-modal="true"
                 aria-label={tr('Report a Bug')}
-                aria-describedby="terminal-bug-introduction"
             >
                 <div className="rtx-bug-report-header" {...dragHandleProps}>
-                    <span className="rtx-bug-report-emblem" aria-hidden="true"><Bug size={20} strokeWidth={1.5} /></span>
+                    <span className="rtx-bug-report-emblem" aria-hidden="true"><Bug size={16} strokeWidth={1.75} /></span>
                     <div className="rtx-bug-report-heading">
                         <h2>{tr('Report a Bug')}</h2>
-                        <p id="terminal-bug-introduction" className="rtx-bug-report-subtitle">{tr('Tell us what happened.')}</p>
                     </div>
-                    <button type="button" onClick={onClose} disabled={submitting} aria-label={tr('Close')} className="rtx-bug-report-icon-button"><X size={18} strokeWidth={1.5} aria-hidden="true" /></button>
+                    <button type="button" onClick={onClose} disabled={submitting} aria-label={tr('Close')} className="rtx-bug-report-icon-button"><X size={16} strokeWidth={1.75} aria-hidden="true" /></button>
                 </div>
 
                 {receipt ? (
-                    <div className="rtx-bug-report-success">
-                        <CheckCircle2 size={36} strokeWidth={1.5} aria-hidden="true" />
-                        <h3>{tr('Bug report sent')}</h3>
-                        <p className="rtx-bug-report-subtitle">
-                            {tr('Your broker and the RTX5 team can see this report.')}
-                        </p>
-                        <code className="rtx-bug-report-receipt">
-                            {receipt.report_id}
-                        </code>
-                        {receipt.failed_attachments?.length ? (
-                            <p className="rtx-bug-report-notice">
-                                {tr('The report was sent, but an attachment could not be uploaded.')}
-                            </p>
-                        ) : null}
-                        <div>
-                            <button type="button" onClick={onClose} className="rtx-bug-report-control rtx-bug-report-button">
-                                {tr('Close')}
-                            </button>
+                    <>
+                        <div className="rtx-bug-report-success">
+                            <div className="rtx-bug-report-success-hero">
+                                <span className="rtx-bug-report-success-badge" aria-hidden="true">
+                                    <CheckCircle2 size={22} strokeWidth={1.75} />
+                                </span>
+                                <div className="rtx-bug-report-success-copy">
+                                    <h3>{tr('Bug report sent')}</h3>
+                                    <p className="rtx-bug-report-subtitle">
+                                        {tr('Your broker and the RTX5 team can see this report.')}
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="rtx-bug-report-receipt-row">
+                                <code className="rtx-bug-report-receipt">
+                                    {receipt.report_id}
+                                </code>
+                                <button
+                                    type="button"
+                                    onClick={handleCopyReportId}
+                                    className={`rtx-bug-report-copy-btn${copiedReportId ? ' is-copied' : ''}`}
+                                    aria-label={copiedReportId ? tr('Copied') : tr('Copy')}
+                                    title={copiedReportId ? tr('Copied') : tr('Copy')}
+                                >
+                                    {copiedReportId
+                                        ? <Check size={13} strokeWidth={2} aria-hidden="true" />
+                                        : <Copy size={13} strokeWidth={1.75} aria-hidden="true" />}
+                                    <span>{copiedReportId ? tr('Copied') : tr('Copy')}</span>
+                                </button>
+                            </div>
+                            {receipt.failed_attachments?.length ? (
+                                <p className="rtx-bug-report-notice">
+                                    {tr('The report was sent, but an attachment could not be uploaded.')}
+                                </p>
+                            ) : null}
                         </div>
-                    </div>
+                        <div className="rtx-bug-report-footer">
+                            <div className="rtx-bug-report-footer-actions">
+                                <button type="button" onClick={onClose} className="rtx-bug-report-button rtx-bug-report-send rtx-bug-report-receipt-close">
+                                    {tr('Close')}
+                                </button>
+                            </div>
+                        </div>
+                    </>
                 ) : (
                     <form onSubmit={handleSubmit} className="rtx-bug-report-form">
                         <div className="rtx-bug-report-body">
