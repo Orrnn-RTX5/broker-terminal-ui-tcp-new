@@ -1,7 +1,7 @@
 import { useDockLayoutStore } from '../store/useDockLayoutStore';
 import type { DockContainer, DockPanelConfig } from './dockManager';
 
-export type BottomDockNavigationTab = 'History' | 'Toolbox' | 'Historical Data' | 'Experts' | 'Code Base' | 'Replay';
+export type BottomDockNavigationTab = 'History' | 'Toolbox' | 'Historical Data' | 'Calendar' | 'Experts' | 'Code Base' | 'Replay';
 let requestedTab: BottomDockNavigationTab | null = null;
 
 export const getRequestedBottomDockTab = (): BottomDockNavigationTab | null => requestedTab;

@@ -56,6 +56,8 @@ const dockStoreFixture = vi.hoisted(() => ({
         floatingPanels: [],
     } as DockLayout,
     arrangeIcons: vi.fn(() => 1),
+    addPanel: vi.fn(),
+    setLayout: vi.fn(),
     resetWindows: vi.fn(),
     resetToDefaultLayout: vi.fn(),
 }));
@@ -458,10 +460,8 @@ describe('MenuBar hamburger launcher', () => {
         expect(screen.queryByRole('menuitem', { name: 'Appearance' })).not.toBeInTheDocument();
 
         const calendarItem = screen.getByRole('menuitem', { name: 'Economic Calendar' });
-        expect(calendarItem).toBeDisabled();
-        expect(calendarItem.querySelector('.rtx-menu-row__lock')).toBeInTheDocument();
-        fireEvent.click(calendarItem);
-        expect(screen.getByRole('menu', { name: 'Application menu' })).toBeInTheDocument();
+        expect(calendarItem).toBeEnabled();
+        expect(calendarItem.querySelector('.rtx-menu-row__lock')).not.toBeInTheDocument();
         const tradingAccountsItem = screen.getByRole('menuitem', { name: 'Trading accounts' });
         const chartSettingsItem = screen.getByRole('menuitem', { name: 'Chart settings' });
         expect(screen.queryByTestId('connected-account-card')).not.toBeInTheDocument();
@@ -1077,11 +1077,14 @@ describe('MenuBar Electron desktop menubar', () => {
 
         fireEvent.click(screen.getByRole('menuitem', { name: 'View' }));
         const calendar = within(screen.getByRole('menu', { name: 'View menu' })).getByRole('menuitem', { name: 'Economic Calendar' });
-        expect(calendar).toBeDisabled();
-        expect(calendar.querySelector('.rtx-menu-row__lock')).toBeInTheDocument();
+        expect(calendar).toBeEnabled();
+        expect(calendar.querySelector('.rtx-menu-row__lock')).not.toBeInTheDocument();
         fireEvent.click(calendar);
-        expect(windowDispatchSpy.mock.calls.some(([event]) => event.type === 'rtx:open-bottom-dock-tab')).toBe(false);
-        expect(screen.getByRole('menu', { name: 'View menu' })).toBeInTheDocument();
+        expect(windowDispatchSpy.mock.calls.some(([event]) => (
+            event.type === 'rtx:open-bottom-dock-tab'
+            && (event as CustomEvent<{ tab?: string }>).detail?.tab === 'Calendar'
+        ))).toBe(true);
+        expect(screen.queryByRole('menu', { name: 'View menu' })).not.toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('menuitem', { name: 'Help' }));
         fireEvent.click(within(screen.getByRole('menu', { name: 'Help menu' })).getByRole('menuitem', { name: 'Shortcuts' }));

@@ -108,7 +108,7 @@ const TABS: { id: TabType; locked?: boolean }[] = [
   { id: 'Toolbox' },
   { id: 'News' },
   { id: 'Mailbox' },
-  { id: 'Calendar', locked: true },
+  { id: 'Calendar' },
   { id: 'Company' },
   { id: 'Alerts' },
   { id: 'Journal' },
@@ -468,7 +468,7 @@ export function BottomDock({
                     hidden={activeTab !== 'Calendar'}
                     aria-hidden={activeTab !== 'Calendar'}
                 >
-                    <RetainedLazyFeature active={activeTab === 'Calendar'}><MemoCalendarTab /></RetainedLazyFeature>
+                    <RetainedLazyFeature active={activeTab === 'Calendar'}><MemoCalendarTab active={activeTab === 'Calendar'} /></RetainedLazyFeature>
                 </div>
                 <div
                     className="h-full min-h-0"

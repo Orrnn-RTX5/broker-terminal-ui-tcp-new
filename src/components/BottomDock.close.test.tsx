@@ -42,6 +42,7 @@ vi.mock('../features/bottom-dock/toolbox/ToolboxTab', () => ({ ToolboxTab: () =>
 vi.mock('./HistoryDownloader', () => ({ HistoryDownloader: () => null }));
 vi.mock('./layout/JournalTab', () => ({ JournalTab: () => null }));
 vi.mock('./layout/NewsTab', () => ({ NewsTab: () => <div data-testid="mock-news-tab" /> }));
+vi.mock('./layout/CalendarTab', () => ({ CalendarTab: () => <div data-testid="mock-calendar-tab" /> }));
 vi.mock('./layout/CompanyTab', () => ({ CompanyTab: () => <div data-testid="mock-company-tab" /> }));
 vi.mock('../features/bottom-dock/alerts/AlertsTab', () => ({ AlertsTab: () => <div data-testid="mock-alerts-tab" /> }));
 vi.mock('../features/bottom-dock/mailbox/MailboxTab', () => ({ MailboxTab: () => <div data-testid="mock-mailbox-tab" /> }));
@@ -126,7 +127,7 @@ describe('Toolbox header close control', () => {
             expect(onClose).toHaveBeenCalledTimes(sectionsClosed);
         }
 
-        expect(sectionsClosed).toBe(9);
+        expect(sectionsClosed).toBe(10);
         expect(openSpy).not.toHaveBeenCalled();
         expect(onCloseBulk).not.toHaveBeenCalled();
         expect(onClosePosition).not.toHaveBeenCalled();
@@ -134,7 +135,7 @@ describe('Toolbox header close control', () => {
         expect(onCancelOrder).not.toHaveBeenCalled();
     });
 
-    it('removes Historical Data, Articles, Code Base, and Experts, opens Exposure/Alerts/Company/Mailbox in-app like News, and keeps Calendar locked', async () => {
+    it('removes Historical Data, Articles, Code Base, and Experts, and opens Exposure/Alerts/Company/Mailbox/Calendar in-app like News', async () => {
         const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
         const { container } = render(
             <BottomDock
@@ -148,23 +149,12 @@ describe('Toolbox header close control', () => {
             expect(screen.queryByRole('button', { name: new RegExp(`^${removed}`) })).not.toBeInTheDocument();
         }
 
-        const lockedTabs = [
-            'Calendar',
-        ];
-
-        for (const label of lockedTabs) {
-            const tab = screen.getByRole('button', { name: label });
-            expect(tab).toBeDisabled();
-            expect(tab).toHaveClass('rtx-dock-tab--locked');
-            expect(tab.querySelector('[aria-hidden="true"]')).toBeTruthy();
-            expect(tab.getAttribute('aria-description')).toContain('currently unavailable');
-            fireEvent.click(tab);
-        }
-
         const contentArea = container.querySelector<HTMLElement>('.rtx-bottom-dock__content')!;
         expect(screen.getByRole('button', { name: /^News/ })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Calendar — Economic calendar events' })).toBeEnabled();
         expect(within(contentArea).queryByTestId('mock-company-tab')).toBeNull();
         expect(within(contentArea).queryByTestId('mock-mailbox-tab')).toBeNull();
+        expect(within(contentArea).queryByTestId('mock-calendar-tab')).toBeNull();
 
         const mailboxTab = screen.getByRole('button', { name: 'Mailbox — Broker mailbox messages' });
         expect(mailboxTab).toBeEnabled();
@@ -197,9 +187,14 @@ describe('Toolbox header close control', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Journal — Terminal logs and connection events' }));
         expect(screen.getByRole('button', { name: 'Journal — Terminal logs and connection events' })).toHaveClass('active-tab');
 
-        window.dispatchEvent(new CustomEvent('rtx:open-bottom-dock-tab', { detail: { tab: 'Calendar' } }));
-        expect(screen.getByRole('button', { name: 'Journal — Terminal logs and connection events' })).toHaveClass('active-tab');
-        expect(screen.getByRole('button', { name: 'Calendar' })).toBeDisabled();
+        await act(async () => {
+            window.dispatchEvent(new CustomEvent('rtx:open-bottom-dock-tab', { detail: { tab: 'Calendar' } }));
+        });
+        const calendarTab = screen.getByRole('button', { name: 'Calendar — Economic calendar events' });
+        expect(calendarTab).toBeEnabled();
+        expect(calendarTab).toHaveClass('active-tab');
+        const calendarContent = await within(contentArea).findByTestId('mock-calendar-tab');
+        expect(calendarContent.parentElement).not.toHaveAttribute('hidden');
     });
 
     it('marks the active bulk-close tab with active-tab while its confirmation sheet is open and restores Trade on close', () => {

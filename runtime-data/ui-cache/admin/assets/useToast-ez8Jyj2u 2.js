@@ -1,1 +1,0 @@
-import{a as e}from"./rolldown-runtime-Dd404Og2.js";import{i as t}from"./react-vendor-CC-2LdHj.js";var n=e(t(),1),r=n.createContext(null),i=()=>{let e=n.useContext(r);if(!e)throw Error(`useToast must be used inside <ToastProvider>`);return e};export{i as n,r as t};

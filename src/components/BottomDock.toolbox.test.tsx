@@ -13,6 +13,9 @@ import { MARKET_ORDER_PLACEMENT_STATE_EVENT, type MarketOrderPlacementState } fr
 vi.mock('./layout/JournalTab', () => ({
   JournalTab: () => <div>Journal entries</div>,
 }));
+vi.mock('./layout/CalendarTab', () => ({
+  CalendarTab: () => <div data-testid="calendar-tab">Economic Calendar</div>,
+}));
 
 vi.mock('../services/shortcutCatalog', async importOriginal => ({
   ...await importOriginal<typeof import('../services/shortcutCatalog')>(),
@@ -26,8 +29,7 @@ vi.mock('../hooks/useToolboxTradeData', () => ({
   }),
 }));
 
-// openBottomDockTab only routes the Terminal-level tabs (History/Toolbox/Historical Data).
-// Locked tabs like Calendar stay unselectable even when targeted via window events.
+// openBottomDockTab routes Terminal-level tabs (History/Toolbox/Calendar/Historical Data).
 const requestDockSurfaceTab = (tab: 'Trade' | 'Exposure' | 'Mailbox' | 'Calendar') => {
   window.dispatchEvent(new CustomEvent('rtx:open-bottom-dock-tab', { detail: { tab } }));
 };
@@ -70,11 +72,12 @@ describe('Toolbox utility commands', () => {
     expect(container.querySelector('.rtx-trade-tab')).toBeVisible();
   });
 
-  it('mounts optional Toolbox, Exposure, and Mailbox content on first activation, retains their surfaces, and keeps Calendar locked', async () => {
+  it('mounts optional Toolbox, Exposure, Mailbox, and Calendar content on first activation and retains their surfaces', async () => {
     const { container } = render(<BottomDock height={300} onClosePosition={vi.fn()} onModifyPosition={vi.fn()} />);
     expect(screen.queryByTitle('Cascade')).not.toBeInTheDocument();
     expect(container.querySelector('.rtx-exposure-tab')).toBeNull();
     expect(screen.queryByTestId('mailbox-tab')).toBeNull();
+    expect(screen.queryByTestId('calendar-tab')).toBeNull();
     expect(container.querySelector('.rtx-trade-tab')).toBeInTheDocument();
 
     act(() => openBottomDockTab('Toolbox'));
@@ -97,18 +100,21 @@ describe('Toolbox utility commands', () => {
     expect(mailboxSurface).toBeVisible();
     expect(container.querySelector('.rtx-exposure-tab')).not.toBeVisible();
 
-    const calendarTab = screen.getByRole('button', { name: 'Calendar' });
-    expect(calendarTab).toBeDisabled();
-    expect(calendarTab).toHaveClass('rtx-dock-tab--locked');
-    fireEvent.click(calendarTab);
-    act(() => requestDockSurfaceTab('Calendar'));
-    expect(mailboxSurface).toBeVisible();
+    const calendarTab = screen.getByRole('button', { name: 'Calendar — Economic calendar events' });
+    expect(calendarTab).toBeEnabled();
+    expect(calendarTab).not.toHaveClass('rtx-dock-tab--locked');
+    await act(async () => { fireEvent.click(calendarTab); });
+    const calendarSurface = await screen.findByTestId('calendar-tab', undefined, { timeout: 4000 });
+    expect(calendarSurface).toBeVisible();
+    expect(mailboxSurface).not.toBeVisible();
 
     act(() => requestDockSurfaceTab('Trade'));
     expect(toolboxCommand).toBeInTheDocument();
     expect(toolboxCommand).not.toBeVisible();
     expect(mailboxSurface).toBeInTheDocument();
     expect(mailboxSurface).not.toBeVisible();
+    expect(calendarSurface).toBeInTheDocument();
+    expect(calendarSurface).not.toBeVisible();
     act(() => requestDockSurfaceTab('Mailbox'));
     expect(mailboxSurface).toBeVisible();
     act(() => openBottomDockTab('Toolbox'));

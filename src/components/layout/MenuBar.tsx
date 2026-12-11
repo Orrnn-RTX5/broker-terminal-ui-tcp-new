@@ -24,6 +24,7 @@ import { useDrawingSidebarStore } from '../../store/useDrawingSidebarStore';
 import { useTerminalBarsStore } from '../../store/useTerminalBarsStore';
 import { TERMINAL_RESOLUTION_PRESETS, useTerminalResolutionStore } from '../../store/useTerminalResolutionStore';
 import { isUnavailableDockSection, lockedTerminalTool, unavailableDockSections } from '../../config/terminalToolAvailability';
+import { openBottomDockTab } from '../../services/bottomDockNavigation';
 import { supportedLanguages } from '../../config/supportedLanguages';
 import { changeInterfaceLanguage } from '../../i18n';
 import { getTerminalShortcutHint, runTerminalShortcutAction } from '../../services/shortcutCatalog';
@@ -989,8 +990,10 @@ export const MenuBar = ({
             {
                 label: 'Economic Calendar',
                 icon: <Icon name="calendar" size="sm" />,
-                disabled: true,
-                unavailableReason: unavailableDockSections.Calendar,
+                action: () => {
+                    openBottomDockTab('Calendar');
+                    setActiveMenu(null);
+                },
             },
             ...viewTrailingMenuItems,
             { divider: true, label: '' },
@@ -1226,8 +1229,10 @@ export const MenuBar = ({
             label: 'Economic Calendar',
             icon: 'calendar',
             dividerBefore: true,
-            disabled: true,
-            unavailableReason: unavailableDockSections.Calendar,
+            action: () => {
+                openBottomDockTab('Calendar');
+                closeMenu();
+            },
         },
         {
             id: 'language',

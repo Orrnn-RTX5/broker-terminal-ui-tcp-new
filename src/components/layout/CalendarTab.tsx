@@ -1,58 +1,60 @@
 import { useUiTranslation } from '../../hooks/useUiTranslation';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../ui/Icon';
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Flag } from 'lucide-react';
-// --- Types ---
+import {
+    CALENDAR_REFRESH_INTERVAL_MS,
+    CalendarServiceError,
+    fetchCalendarEvents,
+    type CalendarErrorKind,
+    type CalendarEvent,
+    type CalendarPriority,
+    type CalendarQuery,
+} from '../../services/calendarService';
+import { onCommittedBrokerMarketScopeChange, onSessionChange } from '../../services/brokerSession';
 
-interface CalendarEvent {
-    id: string;
-    time: string; // ISO date string
-    currency: string;
-    event: string;
-    priority: 'High' | 'Medium' | 'Low' | 'Holiday';
-    period: string;
-    actual: string;
-    forecast: string;
-    previous: string;
-    country: string;
-}
-
-// --- Mock Data ---
-
-const MOCK_EVENTS: CalendarEvent[] = [
-    // Today
-    { id: '1', time: '2026-01-19T09:00:00', currency: 'EUR', country: 'Germany', event: 'German PPI m/m', priority: 'Medium', period: 'Dec', actual: '0.2%', forecast: '0.1%', previous: '-0.1%' },
-    { id: '2', time: '2026-01-19T10:30:00', currency: 'GBP', country: 'United Kingdom', event: 'Retail Sales m/m', priority: 'High', period: 'Dec', actual: '-1.2%', forecast: '-0.5%', previous: '0.1%' },
-    { id: '3', time: '2026-01-19T14:30:00', currency: 'USD', country: 'United States', event: 'Empire State Manufacturing Index', priority: 'High', period: 'Jan', actual: '', forecast: '-4.9', previous: '-14.5' },
-    { id: '4', time: '2026-01-19T16:00:00', currency: 'CAD', country: 'Canada', event: 'Bank of Canada Business Outlook Survey', priority: 'Medium', period: 'Q4', actual: '', forecast: '', previous: '' },
-
-    // Tomorrow
-    { id: '5', time: '2026-01-20T03:00:00', currency: 'CNY', country: 'China', event: 'GDP q/y', priority: 'High', period: 'Q4', actual: '', forecast: '5.3%', previous: '4.9%' },
-    { id: '6', time: '2026-01-20T08:00:00', currency: 'GBP', country: 'United Kingdom', event: 'Claimant Count Change', priority: 'Medium', period: 'Dec', actual: '', forecast: '18.2K', previous: '16.0K' },
-    { id: '7', time: '2026-01-20T11:00:00', currency: 'EUR', country: 'European Union', event: 'ZEW Economic Sentiment', priority: 'Medium', period: 'Jan', actual: '', forecast: '21.0', previous: '23.0' },
-
-    // Day After
-    { id: '8', time: '2026-01-21T08:30:00', currency: 'CAD', country: 'Canada', event: 'CPI m/m', priority: 'High', period: 'Dec', actual: '', forecast: '-0.3%', previous: '0.1%' },
-    { id: '9', time: '2026-01-21T14:30:00', currency: 'USD', country: 'United States', event: 'Retail Sales m/m', priority: 'High', period: 'Dec', actual: '', forecast: '0.4%', previous: '0.3%' },
-
-    // Holiday Example
-    { id: '10', time: '2026-01-19T00:00:00', currency: 'USD', country: 'United States', event: 'Martin Luther King, Jr. Day', priority: 'Holiday', period: '', actual: '', forecast: '', previous: '' },
-];
-
-const PRIORITIES = ['High', 'Medium', 'Low', 'Holiday'] as const;
-const CURRENCIES = ['ALL', 'USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF', 'CNY', 'NZD'];
-const COUNTRIES = [
+const PRIORITIES: readonly CalendarPriority[] = ['High', 'Medium', 'Low', 'Holiday'];
+const DEFAULT_CURRENCIES = ['ALL', 'USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF', 'CNY', 'NZD'] as const;
+const DEFAULT_COUNTRIES = [
     'All Countries', 'United States', 'European Union', 'United Kingdom', 'Japan',
-    'Australia', 'Canada', 'Switzerland', 'China', 'New Zealand', 'Germany', 'France'
-];
+    'Australia', 'Canada', 'Switzerland', 'China', 'New Zealand', 'Germany', 'France',
+] as const;
 
-function actualTone(actual: string): string {
-    if (!actual) return '';
-    return actual.includes('-') ? 'rtx-calendar-value--down' : 'rtx-calendar-value--up';
+const CALENDAR_RANGE_TABS = [
+    { id: 'today', label: 'Today' },
+    { id: 'week', label: 'This Week' },
+    { id: 'month', label: 'Next 30 Days' },
+] as const;
+
+type CalendarRangeFilter = (typeof CALENDAR_RANGE_TABS)[number]['id'];
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function buildRangeQuery(range: CalendarRangeFilter): Pick<CalendarQuery, 'from' | 'to'> {
+    if (range === 'week') {
+        // Default server window: [now - 24h, now + 7d].
+        return {};
+    }
+    const now = new Date();
+    if (range === 'today') {
+        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+        const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
+        return { from: start, to: end };
+    }
+    const nowMs = now.getTime();
+    return { from: nowMs - DAY_MS, to: nowMs + 30 * DAY_MS };
 }
 
-function ImpactMark({ priority }: { priority: CalendarEvent['priority'] }) {
+function actualTone(event: CalendarEvent): string {
+    if (!event.actual) return '';
+    if (event.surpriseDirection === 'higher') return 'rtx-calendar-value--up';
+    if (event.surpriseDirection === 'lower') return 'rtx-calendar-value--down';
+    if (event.surpriseDirection === 'equal') return '';
+    return event.actual.includes('-') ? 'rtx-calendar-value--down' : 'rtx-calendar-value--up';
+}
+
+function ImpactMark({ priority }: { priority: CalendarPriority }) {
     const tr = useUiTranslation();
     if (priority === 'Holiday') {
         return (
@@ -75,54 +77,173 @@ function ImpactMark({ priority }: { priority: CalendarEvent['priority'] }) {
     );
 }
 
-// --- Components ---
+export interface CalendarTabProps {
+    /** True while the Calendar dock tab is the visible one. */
+    active?: boolean;
+}
 
-export function CalendarTab() {
+export function CalendarTab({ active = true }: CalendarTabProps) {
     const tr = useUiTranslation();
     const { i18n } = useTranslation();
     const locale = i18n.resolvedLanguage || i18n.language;
-    // State
-    const [events, setEvents] = useState<CalendarEvent[]>(MOCK_EVENTS);
+
+    const [events, setEvents] = useState<CalendarEvent[]>([]);
+    const [loading, setLoading] = useState(false);
+    const [loaded, setLoaded] = useState(false);
+    const [errorKind, setErrorKind] = useState<CalendarErrorKind | null>(null);
+    const [rangeFilter, setRangeFilter] = useState<CalendarRangeFilter>('week');
+    const [brokerScopeVersion, setBrokerScopeVersion] = useState(0);
     const [filterPriority, setFilterPriority] = useState<string[]>(['High', 'Medium', 'Low', 'Holiday']);
     const [filterCurrency, setFilterCurrency] = useState<string[]>(['ALL']);
     const [filterCountry, setFilterCountry] = useState<string[]>(['All Countries']);
-    const [contextMenu, setContextMenu] = useState<{ x: number, y: number, show: boolean } | null>(null);
+    const [contextMenu, setContextMenu] = useState<{ x: number; y: number; show: boolean } | null>(null);
     const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
 
-    // Filter Logic
-    const filteredEvents = useMemo(() => {
-        return events.filter(e => {
+    const controllerRef = useRef<AbortController | null>(null);
+    const lastSuccessRef = useRef(0);
+
+    const load = useCallback(async (range: CalendarRangeFilter = rangeFilter) => {
+        controllerRef.current?.abort();
+        const controller = new AbortController();
+        controllerRef.current = controller;
+        setLoading(true);
+        try {
+            const next = await fetchCalendarEvents({
+                ...buildRangeQuery(range),
+                signal: controller.signal,
+            });
+            if (controller.signal.aborted) return;
+            lastSuccessRef.current = Date.now();
+            setEvents(next);
+            setErrorKind(null);
+            setLoaded(true);
+        } catch (error) {
+            if (controller.signal.aborted) return;
+            setErrorKind(error instanceof CalendarServiceError ? error.kind : 'failed');
+            setLoaded(true);
+        } finally {
+            if (controllerRef.current === controller) {
+                controllerRef.current = null;
+                if (!controller.signal.aborted) setLoading(false);
+            }
+        }
+    }, [rangeFilter]);
+
+    // Clear stale events immediately when switching brokers or logging out.
+    useEffect(() => {
+        const clearStaleCalendar = (shouldReload: boolean) => {
+            controllerRef.current?.abort();
+            controllerRef.current = null;
+            lastSuccessRef.current = 0;
+            setEvents([]);
+            setErrorKind(null);
+            setLoaded(false);
+            setLoading(false);
+            setSelectedEventId(null);
+            if (shouldReload) {
+                setBrokerScopeVersion((v) => v + 1);
+            }
+        };
+
+        const unsubMarket = onCommittedBrokerMarketScopeChange(() => {
+            clearStaleCalendar(true);
+        });
+        const unsubSession = onSessionChange((reason) => {
+            if (reason === 'logout' || reason === 'broker_switch') {
+                clearStaleCalendar(reason === 'broker_switch');
+            }
+        });
+        return () => {
+            unsubMarket();
+            unsubSession();
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!active) return undefined;
+        // Fetch-on-show is an external-service sync; load() only updates state around the request.
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        void load(rangeFilter);
+        const timer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            void load(rangeFilter);
+        }, CALENDAR_REFRESH_INTERVAL_MS);
+        const onVisibility = () => {
+            if (document.visibilityState !== 'visible') return;
+            if (controllerRef.current) return;
+            if (Date.now() - lastSuccessRef.current < CALENDAR_REFRESH_INTERVAL_MS) return;
+            void load(rangeFilter);
+        };
+        document.addEventListener('visibilitychange', onVisibility);
+        return () => {
+            clearInterval(timer);
+            document.removeEventListener('visibilitychange', onVisibility);
+            controllerRef.current?.abort();
+            controllerRef.current = null;
+            setLoading(false);
+        };
+    }, [active, brokerScopeVersion, load, rangeFilter]);
+
+    const availableCurrencies = useMemo(() => {
+        const set = new Set<string>(DEFAULT_CURRENCIES);
+        for (const event of events) {
+            if (event.currency) set.add(event.currency);
+        }
+        return Array.from(set);
+    }, [events]);
+
+    const availableCountries = useMemo(() => {
+        const set = new Set<string>(DEFAULT_COUNTRIES);
+        for (const event of events) {
+            if (event.country) set.add(event.country);
+        }
+        return Array.from(set);
+    }, [events]);
+
+    const filteredEvents = useMemo(() => (
+        events.filter((e) => {
             const matchPriority = filterPriority.includes(e.priority);
             const matchCurrency = filterCurrency.includes('ALL') || filterCurrency.includes(e.currency);
             const matchCountry = filterCountry.includes('All Countries') || filterCountry.includes(e.country);
             return matchPriority && matchCurrency && matchCountry;
-        });
-    }, [events, filterPriority, filterCurrency, filterCountry]);
+        })
+    ), [events, filterPriority, filterCurrency, filterCountry]);
 
-    // Grouping Logic
     const groupedEvents = useMemo(() => {
-        const groups: Record<string, CalendarEvent[]> = {};
-        filteredEvents.forEach(e => {
-            const date = new Date(e.time);
-            const dateKey = date.toLocaleDateString(locale, {
-                weekday: 'long',
-                day: 'numeric',
-                month: 'long'
-            }); // "Monday, 19 January"
-            if (!groups[dateKey]) groups[dateKey] = [];
-            groups[dateKey].push(e);
-        });
-        // Sort groups by time (simple hack: using the first event's time)
-        return Object.entries(groups).sort((a, b) => {
-            return new Date(a[1][0].time).getTime() - new Date(b[1][0].time).getTime();
-        });
+        const groups = new Map<string, { label: string; sortKey: number; items: CalendarEvent[] }>();
+        for (const event of filteredEvents) {
+            const date = new Date(event.eventTime);
+            const dayKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+            let group = groups.get(dayKey);
+            if (!group) {
+                const label = date.toLocaleDateString(locale, {
+                    weekday: 'long',
+                    day: 'numeric',
+                    month: 'long',
+                });
+                group = {
+                    label,
+                    sortKey: new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime(),
+                    items: [],
+                };
+                groups.set(dayKey, group);
+            }
+            group.items.push(event);
+        }
+        return Array.from(groups.values())
+            .sort((a, b) => a.sortKey - b.sortKey)
+            .map((group): [string, CalendarEvent[]] => [group.label, group.items]);
     }, [filteredEvents, locale]);
 
-    const formatTime = (isoString: string) => {
-        return new Date(isoString).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
-    };
+    const formatTime = useCallback((event: CalendarEvent) => {
+        if (event.allDay) return tr('All Day');
+        return new Date(event.eventTime).toLocaleTimeString(locale, {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+        });
+    }, [locale, tr]);
 
-    // Context Menu Handlers
     const handleContextMenu = (e: React.MouseEvent) => {
         e.preventDefault();
         setContextMenu({ x: e.clientX, y: e.clientY, show: true });
@@ -151,7 +272,7 @@ export function CalendarTab() {
         if (newList.includes(allKey)) newList = [];
 
         if (newList.includes(item)) {
-            newList = newList.filter(i => i !== item);
+            newList = newList.filter((i) => i !== item);
         } else {
             newList.push(item);
         }
@@ -168,12 +289,85 @@ export function CalendarTab() {
     };
 
     const refreshEvents = () => {
-        setEvents([...MOCK_EVENTS]);
+        void load(rangeFilter);
         closeContextMenu();
     };
 
+    const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (event.key === 'F5') {
+            event.preventDefault();
+            void load(rangeFilter);
+        }
+    };
+
+    let emptyStateMessage: string | null = null;
+    if (!loaded && loading) {
+        emptyStateMessage = tr('Loading economic calendar…');
+    } else if (loaded && errorKind === 'unavailable' && events.length === 0) {
+        emptyStateMessage = tr('Economic calendar is not available on this server yet');
+    } else if (loaded && errorKind === 'failed' && events.length === 0) {
+        emptyStateMessage = tr('Could not load economic calendar');
+    } else if (loaded && events.length === 0) {
+        emptyStateMessage = tr('No upcoming economic events.');
+    } else if (loaded && groupedEvents.length === 0) {
+        emptyStateMessage = tr('No events match the current filters.');
+    }
+
+    const bannerMessage = errorKind && events.length > 0
+        ? (errorKind === 'unavailable'
+            ? tr('Economic calendar is not available on this server yet')
+            : tr('Could not load economic calendar'))
+        : null;
+
     return (
-        <div className="rtx-calendar-tab h-full flex flex-col font-sans text-[14px] font-normal relative" onContextMenu={handleContextMenu}>
+        <div
+            className="rtx-calendar-tab h-full flex flex-col font-sans text-[14px] font-normal relative"
+            data-testid="calendar-tab"
+            tabIndex={-1}
+            onContextMenu={handleContextMenu}
+            onKeyDown={handleKeyDown}
+        >
+            <div
+                className="rtx-calendar-toolbar rtx-trade-view-bar"
+                role="tablist"
+                aria-label={tr('Calendar time filters')}
+                data-dock-inner-header="true"
+            >
+                <div className="rtx-calendar-toolbar__tabs">
+                    {CALENDAR_RANGE_TABS.map((tab) => (
+                        <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={rangeFilter === tab.id}
+                            onClick={() => setRangeFilter(tab.id)}
+                            className="rtx-calendar-subtab-btn rtx-trade-subtab-btn"
+                        >
+                            {tr(tab.label)}
+                        </button>
+                    ))}
+                </div>
+                <div className="rtx-calendar-toolbar__meta">
+                    {bannerMessage ? (
+                        <span className="rtx-calendar-banner" role="status">{bannerMessage}</span>
+                    ) : null}
+                    <span className="rtx-calendar-toolbar__count">
+                        {filteredEvents.length} {tr('records')}
+                    </span>
+                    <button
+                        type="button"
+                        className="rtx-calendar-refresh rtx-history-refresh-btn"
+                        title={tr('Refresh')}
+                        aria-label={tr('Refresh')}
+                        disabled={loading}
+                        onClick={() => { void load(rangeFilter); }}
+                    >
+                        <Icon name="refresh" size="xs" className={loading ? 'animate-spin' : ''} />
+                        <span>{loading ? tr('Loading…') : tr('Refresh')}</span>
+                    </button>
+                </div>
+            </div>
+
             <div className="rtx-calendar-tab__scroll">
                 <table className="rtx-calendar-tab__table">
                     <thead className="rtx-calendar-tab__head font-normal text-[12px] leading-[18px]">
@@ -189,9 +383,9 @@ export function CalendarTab() {
                         </tr>
                     </thead>
                     <tbody className="rtx-calendar-tab__body text-[13px] font-normal leading-[19.5px]">
-                        {groupedEvents.length === 0 && (
+                        {emptyStateMessage !== null && groupedEvents.length === 0 && (
                             <tr className="rtx-calendar-empty">
-                                <td colSpan={8}>{tr("No events match the current filters.")}</td>
+                                <td colSpan={8} role="status">{emptyStateMessage}</td>
                             </tr>
                         )}
                         {groupedEvents.map(([dateLabel, groupEvents]) => (
@@ -208,14 +402,16 @@ export function CalendarTab() {
                                         data-selected={selectedEventId === e.id || undefined}
                                         data-priority={e.priority}
                                     >
-                                        <td className="rtx-calendar-tab__col--time">{formatTime(e.time)}</td>
-                                        <td className="rtx-calendar-tab__col--currency">{e.currency}</td>
+                                        <td className="rtx-calendar-tab__col--time">{formatTime(e)}</td>
+                                        <td className="rtx-calendar-tab__col--currency">{e.currency || '—'}</td>
                                         <td className="rtx-calendar-tab__col--impact">
                                             <ImpactMark priority={e.priority} />
                                         </td>
-                                        <td className="rtx-calendar-tab__col--event">{e.event}</td>
+                                        <td className="rtx-calendar-tab__col--event" title={e.country ? `${e.title} (${e.country})` : e.title}>
+                                            {e.title}
+                                        </td>
                                         <td className="rtx-calendar-tab__col--period">{e.period}</td>
-                                        <td className={`rtx-calendar-tab__col--actual ${actualTone(e.actual)}`}>{e.actual}</td>
+                                        <td className={`rtx-calendar-tab__col--actual ${actualTone(e)}`}>{e.actual}</td>
                                         <td className="rtx-calendar-tab__col--forecast">{e.forecast}</td>
                                         <td className="rtx-calendar-tab__col--previous">{e.previous}</td>
                                     </tr>
@@ -246,7 +442,7 @@ export function CalendarTab() {
                         <span>{tr("Priority")}</span>
                         <Icon name="chevron-right" size="xs" className="rtx-calendar-menu__chevron" />
                         <div className="rtx-calendar-menu__submenu">
-                            {PRIORITIES.map(p => (
+                            {PRIORITIES.map((p) => (
                                 <button
                                     type="button"
                                     key={p}
@@ -266,7 +462,7 @@ export function CalendarTab() {
                         <span>{tr("Currency")}</span>
                         <Icon name="chevron-right" size="xs" className="rtx-calendar-menu__chevron" />
                         <div className="rtx-calendar-menu__submenu">
-                            {CURRENCIES.map(c => (
+                            {availableCurrencies.map((c) => (
                                 <button
                                     type="button"
                                     key={c}
@@ -286,7 +482,7 @@ export function CalendarTab() {
                         <span>{tr("Country")}</span>
                         <Icon name="chevron-right" size="xs" className="rtx-calendar-menu__chevron" />
                         <div className="rtx-calendar-menu__submenu">
-                            {COUNTRIES.map(c => (
+                            {availableCountries.map((c) => (
                                 <button
                                     type="button"
                                     key={c}
@@ -301,10 +497,6 @@ export function CalendarTab() {
                             ))}
                         </div>
                     </div>
-
-                    <div className="rtx-calendar-menu__divider" role="separator" />
-                    <button type="button" className="rtx-calendar-menu__item" role="menuitem">{tr("Auto Arrange")}</button>
-                    <button type="button" className="rtx-calendar-menu__item" role="menuitem">{tr("Grid")}</button>
                 </div>
             )}
         </div>

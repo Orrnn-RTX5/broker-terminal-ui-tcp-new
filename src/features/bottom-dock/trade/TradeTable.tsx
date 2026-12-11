@@ -1091,7 +1091,7 @@ export function TradeTable({
         </colgroup>
       ),
       tableHead: (
-        <thead className="rtx-trade-table__head bg-[#17181c] text-[#c9cfdb] font-normal text-[12px] leading-[18px] uppercase border-y border-zinc-700/70 select-none shadow-[0_1px_0_0_rgba(255,255,255,0.04)]">
+        <thead className="rtx-trade-table__head sticky top-0 bg-[#17181c] text-[#c9cfdb] z-10 font-normal text-[12px] leading-[18px] uppercase border-y border-zinc-700/70 select-none shadow-[0_1px_0_0_rgba(255,255,255,0.04)]">
           <tr className="h-[30px]">
             {renderSortableHeader('symbol', 'Symbol', 'symbol')}
             {visibleTradeColumns.map(column => {

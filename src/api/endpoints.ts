@@ -887,18 +887,101 @@ export const notificationsApi = {
 };
 
 // ====================
-// Economic Calendar Endpoints
+// Economic Calendar Endpoints (`/api/v1/calendar`)
 // ====================
 
+export interface BrokerCalendarRawItem {
+  id: number;
+  title: string;
+  country: string;
+  currency: string;
+  impact: string;
+  forecast?: string;
+  previous?: string;
+  actual?: string;
+  event_time: number;
+  period?: string;
+  source?: string;
+  all_day?: boolean;
+  actual_num?: number | null;
+  forecast_num?: number | null;
+  previous_num?: number | null;
+  surprise_direction?: 'higher' | 'lower' | 'equal' | null;
+}
+
+export interface BrokerCalendarResponse {
+  count: number;
+  from?: number;
+  to?: number;
+  items: BrokerCalendarRawItem[];
+}
+
+const mapBrokerCalendarItem = (item: BrokerCalendarRawItem): EconomicEvent => {
+  const normalizedImpact = String(item.impact || '').trim().toLowerCase();
+  const impact: EconomicEvent['impact'] =
+    normalizedImpact === 'high' ? 'high'
+      : normalizedImpact === 'medium' ? 'medium'
+        : 'low';
+  return {
+    id: String(item.id),
+    timestamp: new Date(item.event_time).toISOString(),
+    currency: String(item.currency || '').toUpperCase(),
+    impact,
+    name: item.title,
+    actual: item.actual || undefined,
+    forecast: item.forecast || undefined,
+    previous: item.previous || undefined,
+  };
+};
+
+const toCalendarQueryTimestamp = (value?: string | number): number | undefined => {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.trunc(value);
+  if (typeof value === 'string' && value.trim() !== '') {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric > 0) return Math.trunc(numeric);
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return undefined;
+};
+
+const requestBrokerCalendar = async (
+  path: string,
+  params?: Record<string, string | number>,
+): Promise<{ events: EconomicEvent[]; total: number }> => {
+  const apiRootBaseUrl = getApiRootBaseUrl();
+  const response = await apiClient.get<BrokerCalendarResponse>(path, {
+    ...(apiRootBaseUrl ? { baseUrl: apiRootBaseUrl, skipDynamicUrl: true } : {}),
+    skipAuth: true,
+    timeoutMs: 8000,
+    ...(params && Object.keys(params).length > 0 ? { params } : {}),
+    headers: { accept: 'application/json' },
+  });
+  const items = Array.isArray(response?.items) ? response.items : [];
+  return {
+    events: items.map(mapBrokerCalendarItem),
+    total: typeof response?.count === 'number' ? response.count : items.length,
+  };
+};
+
 export const economicCalendarApi = {
-  getEvents: (params?: { from?: string; to?: string; currencies?: string[]; impact?: string[] }) =>
-    apiClient.get<{ events: EconomicEvent[]; total: number }>('/economic-calendar/events', {
-      headers: params ? { 'X-Query-Params': JSON.stringify(params) } : undefined,
-    }),
+  getEvents: (params?: { from?: string | number; to?: string | number; currencies?: string[]; currency?: string; country?: string; impact?: string[] | string }) => {
+    const query: Record<string, string | number> = {};
+    const from = toCalendarQueryTimestamp(params?.from);
+    const to = toCalendarQueryTimestamp(params?.to);
+    if (from !== undefined) query.from = from;
+    if (to !== undefined) query.to = to;
+    const currency = params?.currency ?? params?.currencies?.[0];
+    if (currency) query.currency = currency.trim().toUpperCase();
+    if (params?.country) query.country = params.country.trim();
+    const impact = Array.isArray(params?.impact) ? params.impact[0] : params?.impact;
+    if (impact) query.impact = impact.trim().toUpperCase();
+    return requestBrokerCalendar('/api/v1/calendar', query);
+  },
 
   getEventsForToday: () =>
-    apiClient.get<{ events: EconomicEvent[]; total: number }>('/economic-calendar/events/today'),
+    requestBrokerCalendar('/api/v1/calendar/today'),
 
   getEventsForWeek: () =>
-    apiClient.get<{ events: EconomicEvent[]; total: number }>('/economic-calendar/events/week'),
+    requestBrokerCalendar('/api/v1/calendar/week'),
 };
