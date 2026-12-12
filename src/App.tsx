@@ -1885,6 +1885,13 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     [],
   );
 
+  const reloadMarketInstruments = marketInstrumentsSnapshot.reload;
+  const reloadActiveMarketSnapshot = activeMarketSnapshot.reload;
+  const reloadMarketSymbols = useCallback(() => {
+    void reloadMarketInstruments();
+    void reloadActiveMarketSnapshot();
+  }, [reloadMarketInstruments, reloadActiveMarketSnapshot]);
+
   useTradeStreamRuntime({
     isAuthenticated,
     subscribe,
@@ -1897,7 +1904,7 @@ function App({ initialSessionHandoff = null, onSessionEnded }: AppProps = {}) {
     markTradeWsMessage,
     reconcileOptimisticClosedPositions,
     refreshOrdersAndHistory: postTradeRefresh.refreshOrdersAndHistory,
-    reloadMarketSymbols: activeMarketSnapshot.reload,
+    reloadMarketSymbols,
   });
   useServerPriceAlertMonitor();
   const {

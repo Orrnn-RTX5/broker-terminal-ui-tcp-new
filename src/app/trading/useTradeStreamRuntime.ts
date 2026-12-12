@@ -164,12 +164,48 @@ export const useTradeStreamRuntime = ({
 }: UseTradeStreamRuntimeOptions): void => {
   const historyRefreshTimerRef = useRef<number | null>(null);
   const openRefreshTimerRef = useRef<number | null>(null);
+  const catalogueRefreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!isAuthenticated) return undefined;
 
     let configurationChanged = false;
     let historyPurgeScheduled = false;
+    let lastCatalogueRevision = '';
+    const scheduleCatalogueReload = (message: unknown): void => {
+      if (!isSessionActive() || isTradeSubscriptionControlFrame(message)) return;
+      const data = asRecord(message);
+      const payloadData = asRecord(data?.data);
+      const rawChannel = typeof data?.channel === 'string' && data.channel.trim()
+        ? normalizeTradeChannelName(data.channel)
+        : '';
+      const eventType = String(payloadData?.type ?? data?.type ?? '').trim().toLowerCase();
+      const isCatalogueChannel = rawChannel === 'catalogue' || rawChannel.startsWith('catalogue.');
+      if (rawChannel && !isCatalogueChannel && eventType !== 'instrument_catalogue_changed') {
+        return;
+      }
+      if (!rawChannel && eventType && eventType !== 'instrument_catalogue_changed') {
+        return;
+      }
+      const rawRevision = payloadData?.revision ?? data?.revision;
+      const revision = typeof rawRevision === 'string' || typeof rawRevision === 'number'
+        ? String(rawRevision).trim()
+        : '';
+      if (revision && revision === lastCatalogueRevision) {
+        return;
+      }
+      if (revision) {
+        lastCatalogueRevision = revision;
+      }
+      if (catalogueRefreshTimerRef.current !== null) {
+        window.clearTimeout(catalogueRefreshTimerRef.current);
+      }
+      catalogueRefreshTimerRef.current = window.setTimeout(() => {
+        catalogueRefreshTimerRef.current = null;
+        if (!isSessionActive()) return;
+        void reloadMarketSymbols();
+      }, 200);
+    };
     const changedEntities = new Set<string>();
     const invalidator = createStateInvalidator((login) => {
       if (!isSessionActive() || getLiveTradingLogin() !== login) return;
@@ -362,12 +398,23 @@ export const useTradeStreamRuntime = ({
       historyCoalescer.onFrame(targetLogin, kind);
     };
 
+    const unsubscribeCatalogue = subscribe('catalogue', scheduleCatalogueReload);
     const unsubscribe = subscribe('*', (message: unknown) => {
       try {
         const data = (asRecord(message) ?? {}) as WebSocketMessage;
         const normalizedChannel = typeof data.channel === 'string' && data.channel.trim()
           ? normalizeTradeChannelName(data.channel)
           : '';
+        const cataloguePayload = asRecord(data.data);
+        const catalogueEventType = String(cataloguePayload?.type ?? data.type ?? '').trim().toLowerCase();
+        if (
+          normalizedChannel === 'catalogue'
+          || normalizedChannel.startsWith('catalogue.')
+          || catalogueEventType === 'instrument_catalogue_changed'
+        ) {
+          scheduleCatalogueReload(data);
+          return;
+        }
         const isTickLikeUpdate = data.type === 'update' && (
           Number.isFinite(Number(data?.bid))
           || Number.isFinite(Number(data?.ask))
@@ -907,6 +954,7 @@ export const useTradeStreamRuntime = ({
       pendingPositionRecords.clear();
       pendingTouchedTickets.clear();
       invalidator.dispose();
+      unsubscribeCatalogue();
       unsubscribe();
       historyCoalescer.dispose();
       historyPurgeCoalescer.dispose();
@@ -918,6 +966,10 @@ export const useTradeStreamRuntime = ({
       if (historyRefreshTimerRef.current !== null) {
         window.clearTimeout(historyRefreshTimerRef.current);
         historyRefreshTimerRef.current = null;
+      }
+      if (catalogueRefreshTimerRef.current !== null) {
+        window.clearTimeout(catalogueRefreshTimerRef.current);
+        catalogueRefreshTimerRef.current = null;
       }
     };
   }, [
